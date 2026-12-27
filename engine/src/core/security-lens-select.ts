@@ -26,8 +26,9 @@ import type { LoomCommands } from "./loom-cli-command";
 import { SECURITY_AUDIT_LIMITS } from "./security-audit-contract";
 import { SECURITY_LENSES, type SecurityLens } from "./security-lenses";
 
-/** Repository facts the selector reads. Every field is optional: a selector
- *  that demands facts a cheap scan cannot produce is a selector that guesses. */
+/** Repository facts the selector reads. Every field is required, and each is one
+ *  a cheap scan can answer: a fact nobody looked for is not the fact that it is
+ *  absent, and would leave a lens out without a word (ADR-0203). */
 export type StackSignals = Readonly<{
   /** Lowercase language ids or extensions: "ts", "java", "rs", "c", "go". */
   languages: readonly string[];
@@ -87,22 +88,6 @@ const keysOf = <K extends string>(record: Readonly<Record<K, unknown>>): readonl
 
 /** Every stack signal name, in declaration order — derived from the table. */
 export const STACK_SIGNAL_NAMES: readonly (keyof StackSignals)[] = Object.freeze(keysOf(STACK_SIGNAL_SHAPES));
-
-/** No signal at all: what an absent `signals` object means. */
-export const NO_STACK_SIGNALS: StackSignals = Object.freeze({
-  languages: [],
-  manifests: [],
-  servesHttp: false,
-  rendersClientSide: false,
-  drivesModelsOrTools: false,
-  usesQueuesOrRpc: false,
-  isolatesTenants: false,
-  deploysInfrastructure: false,
-  hasNativeMemory: false,
-  hasAppOrLocalIpc: false,
-  hasReleasePipelines: false,
-  hasSharedResourcePressure: false,
-});
 
 export type LensSelectionEntry = Readonly<{
   lens: SecurityLens;

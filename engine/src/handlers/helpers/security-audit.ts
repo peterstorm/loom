@@ -80,7 +80,8 @@ import {
   type SecurityProfile,
   type SecurityRunMetadata,
 } from "../../core/security-audit-contract";
-import { parseSecurityAuditStart, startMetadata, type SecurityAuditStart } from "../../core/security-audit-start";
+import { parseStartInput, startMetadata, type StartInput } from "../../core/security-audit-start";
+import { admitSubmission, type SubmissionRefusal } from "../../core/security-submission";
 import {
   HUNTER_RESULT_KIND,
   admitArtifactNonce,
@@ -90,12 +91,10 @@ import {
   deferPlannedUnits,
   deferUnit,
   mergeCritic,
-  parseCoverageSeeds,
   parseCriticMergeMaps,
   parseCriticResult,
   parseHunterResult,
   parseLedger,
-  recordUnitResult,
   reportedRunStatus,
   runStatusOf,
   summarizeCoverage,
@@ -103,7 +102,7 @@ import {
   type UnattributedDeferrals,
   type UnitResult,
 } from "../../core/security-coverage";
-import { fileCandidates, parseSecurityFindings, type Absorption, type SecurityFinding } from "../../core/security-findings";
+import { parseSecurityFindings, type Absorption, type SecurityFinding } from "../../core/security-findings";
 import { adjudicateRun } from "../../core/security-adjudication";
 import {
   importVerificationResult,
@@ -434,12 +433,10 @@ function readSourceRevision(repo: string, explicit: string | null): DomainResult
 /** `start`'s inputs: the flags plus the seeded ledger, or the first refusal.
  *  Separated so `runStart` reads as the three steps it performs — resolve,
  *  derive, write — rather than as nine sequential validations. */
-function startInputs(store: Store, args: readonly string[], stdin: string): DomainResult<Readonly<{
+function startInputs(store: Store, args: readonly string[], stdin: string): DomainResult<StartInput & Readonly<{
   repo: string;
   profile: SecurityProfile;
   budget: number | null;
-  payload: SecurityAuditStart;
-  ledger: CoverageLedger;
 }>, string> {
   if (store.has(FILES.run) && !hasFlag(args, "--force")) {
     return failure(`${join(store.out, FILES.run)} already exists — this run directory holds a run; pass --force to start over`);
@@ -451,11 +448,9 @@ function startInputs(store: Store, args: readonly string[], stdin: string): Doma
   if (!budget.ok) return budget;
   const raw = parseJsonInput("start", stdin);
   if (!raw.ok) return raw;
-  const payload = parseSecurityAuditStart(raw.value);
-  if (!payload.ok) return failure(`start input is malformed —\n${describeAuditRefusal(payload.error)}`);
-  const ledger = parseCoverageSeeds(payload.value.units);
-  if (!ledger.ok) return failure(describeAuditRefusal(ledger.error));
-  return success({ repo, profile: profile.value, budget: budget.value, payload: payload.value, ledger: ledger.value });
+  const input = parseStartInput(raw.value);
+  if (!input.ok) return failure(`start input is malformed —\n${describeAuditRefusal(input.error)}`);
+  return success({ repo, profile: profile.value, budget: budget.value, ...input.value });
 }
 
 /** Commit the five documents a fresh run starts with, `run.json` last (the
@@ -675,14 +670,22 @@ function checkLocalReceipts(store: Store, results: readonly UnitResult[]): Domai
   return success(undefined);
 }
 
+/** What a refused submit is headed with, by the step that refused it. */
+const SUBMIT_REFUSED: Readonly<Record<SubmissionRefusal["stage"], string>> = {
+  filing: "filed findings refused —\n",
+  references: "submit refused: its units and its findings do not match, so nothing was recorded —\n",
+  settlement: "",
+};
+
 /**
  * Settle a hunter's units and file its candidates.
  *
  * Every decision is a core's: the envelope is `parseHunterResult`'s, the receipt
- * judgement the sandbox core's, the merge of filed records `fileCandidates`'s
- * (a verbatim re-file converges; a re-filed fingerprint with different content
- * is REFUSED), and each unit's settlement `recordUnitResult`'s. All of them run
- * before the first write, so a refused submit leaves the run exactly as it was.
+ * judgement the sandbox core's, and the rest `admitSubmission`'s — the records
+ * filed (a verbatim re-file converges; a re-filed fingerprint with different
+ * content is REFUSED), fingerprints and units checked against each other, the
+ * units settled. All of them run before the first write, so a refused submit
+ * leaves the run exactly as it was.
  */
 function runSubmit(store: Store, args: readonly string[], stdin: string): DomainResult<string, string> {
   const flags = parseFlags(args, ["--out"]);
@@ -691,14 +694,13 @@ function runSubmit(store: Store, args: readonly string[], stdin: string): Domain
   if (!payload.ok) return payload;
   const parsed = parseHunterResult(payload.value);
   if (!parsed.ok) return failure(`submit input is not a ${HUNTER_RESULT_KIND} —\n${describeAuditRefusal(parsed.error)}`);
-  const { units: results, findings: filed } = parsed.value;
   const run = openRun(store, "submit");
   if (!run.ok) return run;
   // A `local` check claims something OBSERVED, so its receipt is read and
   // judged here: a run recorded as observed must rest on a sandbox that
   // finished zero, stayed inside its scratch allowance, and really applied
   // every limit (INV-S1). Prose is not evidence.
-  const receipts = checkLocalReceipts(store, results);
+  const receipts = checkLocalReceipts(store, parsed.value.units);
   if (!receipts.ok) return receipts;
 
   const ledger = readLedger(store);
@@ -706,12 +708,9 @@ function runSubmit(store: Store, args: readonly string[], stdin: string): Domain
   const existing = readFindings(store);
   if (!existing.ok) return existing;
 
-  const records = fileCandidates(existing.value, filed);
-  if (!records.ok) return failure(`filed findings refused —\n${describeAuditRefusal(records.error)}`);
-  const settlement = settleUnits(ledger.value, results);
-  if (!settlement.ok) return settlement;
-  const { ledger: next, settled } = settlement.value;
-  const { findings, absorbed } = records.value;
+  const admitted = admitSubmission({ ledger: ledger.value, findings: existing.value }, parsed.value);
+  if (!admitted.ok) return failure(`${SUBMIT_REFUSED[admitted.error.stage]}${describeAuditRefusal(admitted.error.error)}`);
+  const { ledger: next, settled, findings, absorbed } = admitted.value;
 
   // Findings FIRST, the ledger LAST. If the ledger write fails, the units are
   // still in flight and the findings are already on disk; the retried submit
@@ -731,23 +730,6 @@ function runSubmit(store: Store, args: readonly string[], stdin: string): Domain
  *  named so the claim can be checked against it. */
 const absorptionLine = ({ fingerprint, keptAs }: Absorption): string =>
   `absorbed ${fingerprint}: same sink and root cause as ${keptAs}, which the run keeps in its place`;
-
-/** Settle every result against the ledger in memory; the caller persists once.
- *  A refusal names the unit, so a hunter is not left guessing which one broke. */
-function settleUnits(
-  ledger: CoverageLedger,
-  results: readonly UnitResult[],
-): DomainResult<Readonly<{ ledger: CoverageLedger; settled: readonly string[] }>, string> {
-  let next = ledger;
-  const settled: string[] = [];
-  for (const result of results) {
-    const recorded = recordUnitResult(next, result);
-    if (!recorded.ok) return failure(describeAuditRefusal(recorded.error));
-    next = recorded.value;
-    settled.push(result.coverageId);
-  }
-  return success({ ledger: next, settled });
-}
 
 function runDefer(store: Store, args: readonly string[]): DomainResult<string, string> {
   const flags = parseFlags(args, ["--out", "--unit", "--cause", "--reason"]);
@@ -830,6 +812,7 @@ function runMergeCritic(store: Store, args: readonly string[], stdin: string): D
   return success([
     `accepted ${merged.value.accepted.length} unit(s)`,
     `reassigned ${merged.value.reassigned.length}`,
+    `confirmed ${merged.value.confirmed.length} exclusion(s)`,
     `resolved ${merged.value.resolved.length} prior lead(s)`,
     `critic stop: ${critic.value.stop}`,
   ].join("\n"));
@@ -1090,13 +1073,15 @@ async function verificationStatus(snapshot: AuditSnapshot): Promise<DomainResult
 }
 
 /** The status document: one projection of the snapshot and its adjudication, so
- *  the JSON and the prose cannot describe different runs. The run's status is
- *  DERIVED from the ledger (`reportedRunStatus`), never read back from `run.json`'s
- *  copy, which is only as current as the last `start` or `publish`. */
+ *  the JSON and the prose cannot describe different runs. An open run's status is
+ *  DERIVED from the ledger (`reportedRunStatus`), because `run.json`'s copy is
+ *  only as current as the `start` that wrote it. A published run is closed, so
+ *  its status is the one `publish` committed: a rule added since (ADR-0203) does
+ *  not reopen it. */
 function statusDocument(snapshot: AuditSnapshot, adjudicated: Adjudicated, verification: VerificationStatus) {
   const { run, ledger } = snapshot;
   const summary = summarizeCoverage(ledger);
-  const status = reportedRunStatus(ledger);
+  const status = run.published ? run : reportedRunStatus(ledger);
   const count = (verdict: SecurityFinding["verdict"]): number =>
     adjudicated.findings.filter((finding) => finding.verdict === verdict).length;
   return {

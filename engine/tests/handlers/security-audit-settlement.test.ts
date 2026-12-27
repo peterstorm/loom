@@ -8,7 +8,8 @@
 import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { HUNTER_ENVELOPE, aConfirmedFinding, aUnitResult, nSeeds } from "../security/fixtures";
+import type { SecurityFinding } from "../../src/core/security-findings";
+import { HUNTER_ENVELOPE, aConfirmedFinding, aCriticResult, aUnitResult, nSeeds } from "../security/fixtures";
 import {
   SQLI,
   aRun,
@@ -110,7 +111,7 @@ describe("coverage settlement", () => {
       units: [aUnitResult({ coverageId: unitIdFor(0), agentId: "security-critic-agent" })],
     }));
     expect(wrong.ok).toBe(false);
-    expect(wrong.error).toContain("wrong-owner");
+    expect(wrong.error).toMatch(/^wrong-owner: /);
   });
 
   it("refuses to publish while a unit is still planned", async () => {
@@ -126,10 +127,7 @@ describe("coverage settlement", () => {
 const aCritic = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   schemaVersion: 1,
   kind: "security-coverage-critic",
-  missingUnits: [],
-  reassignIds: [],
-  resolvedPriorLeads: [],
-  stop: false,
+  ...aCriticResult(),
   ...overrides,
 });
 
@@ -146,10 +144,10 @@ const aProposal = (index: number): Record<string, unknown> => {
 };
 
 /** A one-unit run whose unit has settled, so the critic may reassign it. */
-const settledRun = async (unit: Record<string, unknown> = {}): Promise<Run> => {
+const settledRun = async (unit: Record<string, unknown> = {}, findings: readonly SecurityFinding[] = []): Promise<Run> => {
   const run = await startRun(aRun());
   expect((await run.invoke(["assign", "--unit", unitIdFor(0), "--agent", "security-hunter-agent"])).error).toBeNull();
-  expect((await run.invoke(["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [aUnitResult({ coverageId: unitIdFor(0), ...unit })] }))).error).toBeNull();
+  expect((await run.invoke(["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [aUnitResult({ coverageId: unitIdFor(0), ...unit })], findings }))).error).toBeNull();
   return run;
 };
 
@@ -185,7 +183,7 @@ describe("merge-critic", () => {
   });
 
   it("resolves a prior lead on the unit that carries it", async () => {
-    const run = await settledRun({ status: "candidate", fingerprints: [SQLI], unresolved: ["lead:admin-export"] });
+    const run = await settledRun({ status: "candidate", fingerprints: [SQLI], unresolved: ["lead:admin-export"] }, [aConfirmedFinding()]);
     const merged = await run.invoke(["merge-critic"], JSON.stringify({
       critic: aCritic({ resolvedPriorLeads: ["lead:admin-export"] }),
       priorLeadOwners: { "lead:admin-export": unitIdFor(0) },
@@ -193,6 +191,18 @@ describe("merge-critic", () => {
     expect(merged.error).toBeNull();
     expect(run.stdout()).toContain("resolved 1 prior lead(s)");
     expect(readLedger(run.out)[0]!.unresolved).toEqual([]);
+  });
+
+  it("holds a run open on a unit seeded not_applicable until the critic confirms it, and reports it as never hunted (ADR-0203)", async () => {
+    const run = await startRun(aRun(), { units: [{ ...seedFor(0), status: "not_applicable", unresolved: ["no browser surface"] }] });
+    const refused = await run.invoke(["publish"]);
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain(`not_applicable units no critic confirmed: ${unitIdFor(0)}`);
+    expect((await run.invoke(["merge-critic"], JSON.stringify(aCritic({ confirmedExclusions: [unitIdFor(0)] })))).error).toBeNull();
+    expect(run.stdout()).toContain("confirmed 1 exclusion(s)");
+    expect((await run.invoke(["publish"])).error).toBeNull();
+    expect(readFileSync(join(run.out, "REPORT.md"), "utf8"))
+      .toContain(`Units never hunted:\n\n- \`${unitIdFor(0)}\` (not_applicable, confirmed by the critic of wave 1): no browser surface`);
   });
 
   it("refuses a malformed critic document, naming the field", async () => {
@@ -353,10 +363,25 @@ describe("a submit whose ledger write fails", () => {
   it("keeps one copy of a verbatim re-file, whatever its key order", async () => {
     const run = await startRun(aRun());
     await assignUnit(run, 0);
-    expect((await run.invoke(["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [], findings: [aConfirmedFinding()] }))).error).toBeNull();
+    expect((await run.invoke(["submit"], claimPayload(0))).error).toBeNull();
     const reordered = Object.fromEntries(Object.entries(aConfirmedFinding()).reverse());
     const again = await run.invoke(["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [], findings: [reordered] }));
     expect(again.error).toBeNull();
     expect(readClaims(run.out)).toHaveLength(1);
+  });
+
+  it("refuses units and findings that do not match, naming both sides, before writing anything (ADR-0203)", async () => {
+    const run = await startRun(aRun());
+    await assignUnit(run, 0);
+    const before = ["ledger.json", "findings.json"].map((file) => readFileSync(join(run.out, file), "utf8"));
+    const refused = await run.invoke(["submit"], JSON.stringify({ ...HUNTER_ENVELOPE,
+      units: [aUnitResult({ coverageId: unitIdFor(0), status: "candidate", fingerprints: ["api/login:typo"] })],
+      findings: [aConfirmedFinding()],
+    }));
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain("submit refused: its units and its findings do not match, so nothing was recorded —\n");
+    expect(refused.error).toContain('units[0].fingerprints[0]: "api/login:typo" is no record this run holds');
+    expect(refused.error).toContain(`findings["${SQLI}"]: no unit cites this record`);
+    expect(["ledger.json", "findings.json"].map((file) => readFileSync(join(run.out, file), "utf8"))).toEqual(before);
   });
 });

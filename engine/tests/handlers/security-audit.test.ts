@@ -28,8 +28,9 @@ import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../src/handle
 import { SECURITY_AUDIT_OPERATIONS, SECURITY_AUDIT_OPERATION_ORDER, parseSecurityAuditOperation, securityAuditOperationWrites } from "../../src/handlers/helpers/security-audit-operations";
 import { SECURITY_AUDIT_LIMITS } from "../../src/core/security-audit-contract";
 import type { SecurityFinding } from "../../src/core/security-findings";
-import { nSeeds } from "../security/fixtures";
-import { SOURCE, SQLI, aRun, claimPayload, isolateSubagentDir, readClaims, readLedger, readPublished, readRunMetadata, removeRuns, seedFor, startInvocation, startRun, unitIdFor } from "./security-audit-harness";
+import { seedCoverageUnit, sortLedger } from "../../src/core/security-coverage";
+import { aRefs, aSeed, aSignals, nSeeds, ok } from "../security/fixtures";
+import { SOURCE, SQLI, aRun, claimPayload, isolateSubagentDir, publishedRun, readClaims, readLedger, readPublished, readRunMetadata, removeRuns, seedFor, startInvocation, startRun, unitIdFor, writeArtifact } from "./security-audit-harness";
 import { verifyWith } from "./security-verification-harness";
 
 beforeEach(() => { isolateSubagentDir(); });
@@ -75,7 +76,7 @@ describe("a full run", () => {
 
     const started = await run.invoke(
       ["start", "--repo", run.out, "--source", SOURCE, "--profile", "standard", "--budget", "12"],
-      JSON.stringify({ units: [seedFor(0)], signals: { languages: ["typescript"], servesHttp: true } }),
+      JSON.stringify({ units: [seedFor(0)], signals: aSignals({ languages: ["typescript"], servesHttp: true }) }),
     );
     expect(started.error).toBeNull();
 
@@ -145,7 +146,7 @@ describe("budget", () => {
     const run = aRun();
     const tooSmall = await run.invoke(
       ["start", "--repo", run.out, "--source", SOURCE, "--budget", "1"],
-      JSON.stringify({ units: nSeeds(SECURITY_AUDIT_LIMITS.units > 4 ? 4 : 2) }),
+      JSON.stringify({ units: nSeeds(SECURITY_AUDIT_LIMITS.units > 4 ? 4 : 2), signals: aSignals() }),
     );
     expect(tooSmall.ok).toBe(false);
     expect(tooSmall.error ?? "").toContain("budget");
@@ -199,6 +200,23 @@ describe("status derives the run's status from the ledger", () => {
     const report = JSON.parse(run.stdout()) as { runStatus: string; incompleteReason: string | null };
     expect(report.runStatus).toBe("incomplete");
     expect(report.incompleteReason).toBe("critic_budget_exhausted");
+  });
+
+  it("reports a published run as it was committed, though a rule added since would hold an open run back (ADR-0203)", async () => {
+    // A run published before exclusions needed a critic: complete, one of its
+    // units excluded on its seeder's word alone.
+    const run = await publishedRun();
+    const [hunted] = readLedger(run.out);
+    const excluded = ok(seedCoverageUnit(aSeed({ refs: aRefs({ subsystem: "worker" }), status: "not_applicable", unresolved: ["no browser surface"] })));
+    writeArtifact(run, "ledger.json", JSON.stringify(sortLedger([hunted, excluded])));
+    const statusOf = async (): Promise<unknown> => {
+      expect((await run.invoke(["status", "--json"])).error).toBeNull();
+      return JSON.parse(run.stdout());
+    };
+    expect(await statusOf()).toMatchObject({ runStatus: "complete", incompleteReason: null });
+    // The same ledger under an open run is still in progress.
+    writeArtifact(run, "run.json", JSON.stringify({ ...readRunMetadata(run.out), published: false }));
+    expect(await statusOf()).toMatchObject({ runStatus: "in_progress" });
   });
 
   it("reports an unset budget and an empty run without inventing numbers", async () => {

@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 228 docs incl. **199 ADRs** (index test-enforced) | — |
+| `docs/` | 229 docs incl. **200 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1036,6 +1036,11 @@ killed" — both engine-observed.
   - a **coverage-ledger state machine** (`security-coverage.ts`): the one place
     coverage is assigned; hunters are issued **per coverage unit** across 13 vendored
     security lenses; "we looked at everything" is replaced by enumerated cells;
+  - **entries name only what exists** (ADR-0203): attack classes and lens blocks are
+    parsed against the vendored lenses (`security-lens-index.ts`), every stack signal is
+    asked for by name, a submit's fingerprints and units are checked in both directions
+    before anything is recorded (`security-submission.ts`), and a `not_applicable` cell
+    stays open until the critic confirms it;
   - hunters run Read/Glob/Grep/Bash only, with **sandboxed** impact proof
     (`scripts/security-sandbox.sh`; the sandbox contract is typed in
     `security-sandbox.ts`): a receipt says the limits held, bound to the artifact by
@@ -1362,7 +1367,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **About 1040 executed test files** (326k lines of TS under `engine/tests/`,
+- **About 1160 executed test files** (326k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
   (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 65,
   utils 40, machine 35, acceptance 20, security 20, …)
@@ -1373,7 +1378,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (199 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (200 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

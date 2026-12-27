@@ -47,7 +47,7 @@ import {
   positiveIntegerSchema,
   type WireViolation,
 } from "./security-audit-contract";
-import { catalogAgentOfOwner, coverageSettled, type CoverageLedger } from "./security-coverage";
+import { catalogAgentOfOwner, coverageBlockers, type CoverageLedger } from "./security-coverage";
 import {
   sortByFingerprint,
   type ConfirmedFinding,
@@ -342,8 +342,7 @@ export function adjudicateRun(
   const huntProfiles = huntingProfiles(input.ledger);
   if (!huntProfiles.ok) return huntProfiles;
   const adjudication = adjudicateCandidates({ findings: input.findings, verdicts: input.verdicts, huntProfiles: huntProfiles.value });
-  const blockers = adjudication.gaps.map(blockerFor);
-  if (!coverageSettled(input.ledger)) blockers.push("coverage ledger still has planned, in-progress or blocked units");
+  const blockers = [...adjudication.gaps.map(blockerFor), ...coverageBlockers(input.ledger)];
   const passthrough = input.findings.filter((finding) => finding.verdict !== "confirmed");
   return success({
     adjudication,

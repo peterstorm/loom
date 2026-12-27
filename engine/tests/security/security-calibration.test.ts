@@ -39,8 +39,8 @@ import {
   isOneOf,
   isWireRecord,
   parseSecurityRunMetadata,
-  type CoverageRefs,
 } from "../../src/core/security-audit-contract";
+import { ATTACK_CLASSES, baseBlockSchema, companionBlockSchema, type AttackClass, type ClassifiedRefs } from "../../src/core/security-lens-index";
 import {
   assignUnits,
   parseCoverageSeeds,
@@ -64,7 +64,7 @@ type PlantedDefect = Readonly<{
   id: string;
   file: string;
   line: number;
-  attack_class: string;
+  attack_class: AttackClass;
   surface: string;
   boundary: string;
   subsystem: string;
@@ -102,7 +102,8 @@ const parseDefect = (raw: unknown, index: number): PlantedDefect => {
     if (!isVisibleText(value)) throw new Error(`DEFECTS.json ${path}.${key}: expected visible text`);
     return value;
   };
-  const { file, line, lens, impact } = raw;
+  const { file, line, lens, impact, attack_class } = raw;
+  if (!isOneOf(ATTACK_CLASSES, attack_class)) throw new Error(`DEFECTS.json ${path}.attack_class: expected a class a vendored lens defines`);
   if (!isSafeSourcePath(file)) throw new Error(`DEFECTS.json ${path}.file: expected a repository-relative path`);
   if (typeof line !== "number" || !Number.isInteger(line) || line < 1) throw new Error(`DEFECTS.json ${path}.line: expected a positive integer`);
   if (!isOneOf(SECURITY_LENSES, lens)) throw new Error(`DEFECTS.json ${path}.lens: expected a vendored lens`);
@@ -111,7 +112,7 @@ const parseDefect = (raw: unknown, index: number): PlantedDefect => {
     id: text("id"),
     file,
     line,
-    attack_class: text("attack_class"),
+    attack_class,
     surface: text("surface"),
     boundary: text("boundary"),
     subsystem: text("subsystem"),
@@ -155,7 +156,7 @@ const METADATA = aRunMetadata({
   budget: 24,
 });
 
-const refsFor = (defect: PlantedDefect): CoverageRefs =>
+const refsFor = (defect: PlantedDefect): ClassifiedRefs =>
   aRefs({ surface: defect.surface, boundary: defect.boundary, subsystem: defect.subsystem, attack_class: defect.attack_class });
 
 /** The coverage id of the unit that hunts `defect`. */
@@ -173,12 +174,17 @@ const checkFor = (defect: PlantedDefect): LocalCheck => ({
   artifact: null,
 });
 
-const seedFor = (defect: PlantedDefect): CoverageSeed => aSeed({
-  refs: refsFor(defect),
-  starting_paths: [defect.file],
-  ordinary_attack_class_block: `Ordinary ${defect.attack_class} block for ${defect.subsystem}.`,
-  selected_companion_blocks: [`${defect.lens}#${defect.attack_class}`],
-});
+/** The seed that hunts `defect`: its class comes from the base list, or from the
+ *  companion lens the defect names. */
+const seedFor = (defect: PlantedDefect): CoverageSeed => {
+  const ordinary = baseBlockSchema.safeParse(`ATTACK-CLASSES.md#${defect.attack_class}`);
+  return aSeed({
+    refs: refsFor(defect),
+    starting_paths: [defect.file],
+    ordinary_attack_class_block: ordinary.success ? ordinary.data : null,
+    selected_companion_blocks: ordinary.success ? [] : [companionBlockSchema.parse(`${defect.lens}#${defect.attack_class}`)],
+  });
+};
 
 const seeds = (): readonly CoverageSeed[] => DEFECTS.defects.map(seedFor);
 
@@ -249,6 +255,7 @@ describe("the calibration fixture is honest", () => {
     if (!isWireRecord(raw)) throw new Error("DEFECTS.json is not an object");
     const [first] = DEFECTS.defects;
     expect(() => parseDefectSet({ ...raw, defects: [{ ...first, lens: "NOT-A-LENS.md" }] })).toThrow(/defects\[0\]\.lens/);
+    expect(() => parseDefectSet({ ...raw, defects: [{ ...first, attack_class: "sqli" }] })).toThrow(/defects\[0\]\.attack_class/);
     expect(() => parseDefectSet({ ...raw, defects: [{ ...first, line: 0 }] })).toThrow(/defects\[0\]\.line/);
     expect(() => parseDefectSet({ ...raw, signals: { ...DEFECTS.signals, servesHttp: "yes" } })).toThrow(/signals\.servesHttp/);
     expect(() => parseDefectSet({ ...raw, schemaVersion: 2 })).toThrow(/schemaVersion/);
@@ -430,8 +437,8 @@ describe("the fixture is not a happy-path prop", () => {
     // the reduced seed list — which planted defects no unit would hunt. The
     // answer must be the dropped one and only it: the gap the enumeration exists
     // to make visible.
-    const authz = DEFECTS.defects.find((defect) => defect.attack_class === "broken-access-control");
-    if (authz === undefined) throw new Error("the fixture plants no broken-access-control defect");
+    const authz = DEFECTS.defects.find((defect) => defect.attack_class === "access-control");
+    if (authz === undefined) throw new Error("the fixture plants no access-control defect");
     const reduced = ok(parseCoverageSeeds(DEFECTS.defects.filter((defect) => defect !== authz).map(seedFor)));
     expect(unreachedDefects(reduced)).toEqual([authz.id]);
   });

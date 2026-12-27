@@ -28,9 +28,9 @@ import type { DomainResult } from "../../src/core/orchestration-contract/identit
 import { SECURITY_VERIFICATION_PROGRAM } from "../../src/core/orchestration-contract/programs";
 import { SECURITY_VERIFIER_ROLE } from "../../src/core/security-adjudication";
 import { VERIFICATION_SLOT_PREFIX, verificationRequestIds } from "../../src/core/security-verification";
-import { parseLedger, type CoverageSeed } from "../../src/core/security-coverage";
+import { parseLedger, type CoverageCriticResult, type CoverageSeed } from "../../src/core/security-coverage";
 import type { ConfirmedFinding, NeedsValidationFinding, RejectedFinding } from "../../src/core/security-findings";
-import { NO_STACK_SIGNALS, STACK_SIGNAL_NAMES, STACK_SIGNAL_SHAPES, type StackSignals } from "../../src/core/security-lens-select";
+import { STACK_SIGNAL_NAMES, STACK_SIGNAL_SHAPES, type StackSignals } from "../../src/core/security-lens-select";
 
 const clone = <T>(value: T): T => structuredClone(value);
 
@@ -91,8 +91,23 @@ export function aRunMetadata(overrides: Partial<SecurityRunMetadata> = {}): Secu
   }));
 }
 
-/** Repository facts with every signal off: a test turns on exactly the ones it
- *  is about. */
+const NO_STACK_SIGNALS: StackSignals = {
+  languages: [],
+  manifests: [],
+  servesHttp: false,
+  rendersClientSide: false,
+  drivesModelsOrTools: false,
+  usesQueuesOrRpc: false,
+  isolatesTenants: false,
+  deploysInfrastructure: false,
+  hasNativeMemory: false,
+  hasAppOrLocalIpc: false,
+  hasReleasePipelines: false,
+  hasSharedResourcePressure: false,
+};
+
+/** Repository facts with every signal answered and off: a test turns on exactly
+ *  the ones it is about. */
 export function aSignals(overrides: Partial<StackSignals> = {}): StackSignals {
   return { ...NO_STACK_SIGNALS, ...clone(overrides) };
 }
@@ -106,15 +121,23 @@ export const BOOLEAN_SIGNALS: readonly (keyof StackSignals)[] = STACK_SIGNAL_NAM
 // --- Coverage ---
 
 /** A complete canonical-ref tuple. Two calls give the same cell, so a test
- *  that wants a second unit overrides a coordinate. */
-export function aRefs(overrides: Partial<Record<"surface" | "boundary" | "subsystem" | "attack_class" | "lifecycle", string>> = {}): CoverageRefs {
+ *  that wants a second unit overrides a coordinate. The class keeps its literal
+ *  type, so refs over a class no lens defines do not type as a seed's. */
+export function aRefs<const Class extends string = "injection">(
+  overrides: Partial<Record<"surface" | "boundary" | "subsystem" | "lifecycle", string>> & Readonly<{ attack_class?: Class }> = {},
+): CoverageRefs & Readonly<{ attack_class: Class }> {
   return ok(parseCoverageRefs({
     surface: "http-ingress",
     boundary: "api-edge",
     subsystem: "auth",
     attack_class: "injection",
     ...clone(overrides),
-  }));
+  })) as CoverageRefs & Readonly<{ attack_class: Class }>;
+}
+
+/** A parsed critic result that changes nothing: a test names what it does. */
+export function aCriticResult(overrides: Partial<CoverageCriticResult> = {}): CoverageCriticResult {
+  return { missingUnits: [], reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [], stop: false, ...clone(overrides) };
 }
 
 /** A seed as it arrives on the wire (`start`'s `units` payload). Typed as the
@@ -124,7 +147,7 @@ export function aSeed(overrides: Partial<CoverageSeed> = {}): CoverageSeed {
   return {
     refs: aRefs(),
     starting_paths: ["src/api/login.ts"],
-    ordinary_attack_class_block: "Injection: untrusted input reaching an interpreter without parameterisation.",
+    ordinary_attack_class_block: "ATTACK-CLASSES.md#injection",
     // A unit always names at least one selected block: a unit with no lens
     // behind it is a unit nobody chose, so the ledger requires the choice.
     selected_companion_blocks: ["WEB-PROTOCOL-AND-AUTH.md#browser-session-attack-classes"],

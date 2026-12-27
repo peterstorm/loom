@@ -30,7 +30,7 @@ import {
   sortLedger,
 } from "../../src/core/security-coverage";
 import { parseVerificationResultWire, VERIFICATION_RESULT_KIND } from "../../src/core/security-verification";
-import { HUNTER_AGENT, HUNTER_ENVELOPE, aConfirmedFinding, aRefs, aSeed, aUnitResult, aVerdict, ok } from "./fixtures";
+import { HUNTER_AGENT, HUNTER_ENVELOPE, aConfirmedFinding, aCriticResult, aRefs, aSeed, aSignals, aUnitResult, aVerdict, ok } from "./fixtures";
 
 type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 type Segment = string | number;
@@ -78,7 +78,7 @@ function aStoredLedger(prose: string): Json {
     }));
   };
   const first = settle(sortLedger([planned, hunted]), "first", 1);
-  const reassigned = ok(mergeCritic(first, { missingUnits: [], reassignIds: [hunted.coverage_id], resolvedPriorLeads: [], stop: false },
+  const reassigned = ok(mergeCritic(first, aCriticResult({ reassignIds: [hunted.coverage_id] }),
     { wave: 2, reassignmentReasons: { [hunted.coverage_id]: prose } })).ledger;
   return json(settle(reassigned, "second", 2));
 }
@@ -128,11 +128,12 @@ const SHAPES: readonly WireShape[] = [
       missingUnits: [{
         refs: aRefs({ surface: "http:DELETE /export" }),
         startingPaths: ["src/api/export.ts"],
-        ordinaryAttackClassBlock: prose,
-        selectedCompanionBlocks: [prose],
-        excludedBlocks: [{ block: "CLIENT-SIDE.md#dom", reason: prose }],
+        ordinaryAttackClassBlock: "ATTACK-CLASSES.md#access-control",
+        selectedCompanionBlocks: ["WEB-PROTOCOL-AND-AUTH.md#browser-session-attack-classes"],
+        excludedBlocks: [{ block: "CLIENT-SIDE.md#dom-and-object-state-attack-classes", reason: prose }],
       }],
       reassignIds: ["unit"],
+      confirmedExclusions: ["excluded"],
       resolvedPriorLeads: ["lead"],
       stop: false,
     }),
@@ -144,7 +145,7 @@ const SHAPES: readonly WireShape[] = [
     build: (prose) => json({
       units: [],
       scope: { kind: "diff", baseRef: "a".repeat(40), headRef: "b".repeat(40) },
-      signals: { languages: [prose], servesHttp: true },
+      signals: aSignals({ languages: [prose], servesHttp: true }),
     }),
     violations: (raw) => violationsOf(parseSecurityAuditStart(raw)),
   },

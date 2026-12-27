@@ -214,3 +214,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0199](ADR-0199-the-guards-read-brace-expansion-one-word-at-a-time.md) | The guards read brace expansion one word at a time | Accepted (2026-12-26) | — |
 | [ADR-0200](ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md) | A check that ran out of time decided nothing | Accepted (2026-12-27) | part of loom#257; extends ADR-0111 |
 | [ADR-0201](ADR-0201-one-engine-call-works-on-a-run-at-a-time.md) | One engine call works on a run at a time | Accepted (2026-12-27) | closes loom#539; follows ADR-0123, ADR-0155 |
+| [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066 |

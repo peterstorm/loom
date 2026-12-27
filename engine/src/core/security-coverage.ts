@@ -71,6 +71,7 @@ import {
   type SecurityIncompleteReason,
   type WireViolation,
 } from "./security-audit-contract";
+import { baseBlockSchema, classifiedRefsSchema, companionBlockSchema, lensBlockSchema } from "./security-lens-index";
 
 // --- Vocabulary ---
 
@@ -98,26 +99,26 @@ type CoveragePhase =
   | "awaiting-hunt"
   /** Assigned, the hunt not yet settled. */
   | "hunting"
-  /** The hunt ended `blocked`: only a critic's reassignment (then a new hunt,
-   *  or a deferral) moves it on. */
+  /** Only a decision moves it on: a hunt that ended `blocked` (a critic's
+   *  reassignment, then a new hunt or a deferral), or a `not_applicable` cell no
+   *  critic has confirmed (ADR-0203). */
   | "awaiting-decision"
   /** Nothing left to do: hunted with evidence, or settled without a hunt
-   *  (`not_applicable`, `out_of_scope`). */
+   *  (`not_applicable` once confirmed, `out_of_scope`). */
   | "settled"
   /** Settled as a gap with a reason: the run reports it, never claims it. */
   | "disclosed-gap";
 
-/** The one statement of the coverage lifecycle: every status's phase. Total
- *  over `CoverageStatus` by type, and `coverageSettled`, `coverageComplete`
- *  and `runStatusOf` are all read from it, so the completeness claim the report
- *  rests on has one definition. */
-const COVERAGE_PHASES: Readonly<Record<CoverageStatus, CoveragePhase>> = {
+/** The phase of every status that fixes one. Only `not_applicable` does not: its
+ *  phase turns on the critic's confirmation (`phaseOf`). Total by type, and
+ *  `coverageSettled`, `coverageComplete` and `runStatusOf` are all read through
+ *  `phaseOf`, so the completeness claim the report rests on has one definition. */
+const COVERAGE_PHASES: Readonly<Record<Exclude<CoverageStatus, "not_applicable">, CoveragePhase>> = {
   planned: "awaiting-hunt",
   in_progress: "hunting",
   blocked: "awaiting-decision",
   covered: "settled",
   candidate: "settled",
-  not_applicable: "settled",
   out_of_scope: "settled",
   deferred: "disclosed-gap",
 };
@@ -303,7 +304,14 @@ const coverageUnitSchema = z
     "status",
     [
       unitVariant({ ...unhunted("planned"), unresolved: keptEmpty("planned") }),
-      unitVariant({ ...unhunted("not_applicable"), unresolved: unresolvedFacts("not_applicable") }),
+      unitVariant({
+        ...unhunted("not_applicable"),
+        unresolved: unresolvedFacts("not_applicable"),
+        /** The wave whose critic confirmed the exclusion (ADR-0203). Absent
+         *  until one does, and on every ledger written before it was recorded:
+         *  the cell was never hunted, so silence never settles it. */
+        exclusion_confirmed_wave: positiveIntegerSchema.optional(),
+      }),
       unitVariant({ ...unhunted("out_of_scope"), unresolved: unresolvedFacts("out_of_scope") }),
       deferredUnitSchema,
       unitVariant({
@@ -333,10 +341,20 @@ export type CoverageUnit = z.output<typeof coverageUnitSchema>;
 type SettledUnit = Extract<CoverageUnit, Readonly<{ status: TerminalDisposition }>>;
 type PlannedUnit = Extract<CoverageUnit, Readonly<{ status: "planned" }>>;
 type DeferredUnit = Extract<CoverageUnit, Readonly<{ status: "deferred" }>>;
+/** A unit that was never hunted and may yet be: deferred, or excluded. */
+type NotHunted = DeferredUnit | Extract<CoverageUnit, Readonly<{ status: "not_applicable" }>>;
 
 const isSettledUnit = (unit: CoverageUnit): unit is SettledUnit => isOneOf(TERMINAL_DISPOSITIONS, unit.status);
 
-const phaseOf = (unit: CoverageUnit): CoveragePhase => COVERAGE_PHASES[unit.status];
+/** A cell seeded as not applying to the target, whose exclusion no critic has
+ *  confirmed: never hunted, and so far only its seeder's word. */
+const isUnconfirmedExclusion = (unit: CoverageUnit): boolean =>
+  unit.status === "not_applicable" && unit.exclusion_confirmed_wave === undefined;
+
+const phaseOf = (unit: CoverageUnit): CoveragePhase => {
+  if (unit.status !== "not_applicable") return COVERAGE_PHASES[unit.status];
+  return isUnconfirmedExclusion(unit) ? "awaiting-decision" : "settled";
+};
 
 /** The ledger's name for the shared wire diagnostic. */
 export type CoverageViolation = WireViolation;
@@ -541,17 +559,26 @@ const replaceUnit = (ledger: CoverageLedger, next: CoverageUnit): CoverageLedger
 
 // --- Seeding ---
 
+/** The blocks a NEW unit may name, shared by the seed and the critic's proposal. */
+const companionBlocksSchema = z.array(companionBlockSchema, expecting("expected an array of blocks")).readonly().default([]);
+const excludedLensBlocksSchema = z
+  .array(z.strictObject({ block: lensBlockSchema, reason: visibleTextSchema }).readonly())
+  .readonly()
+  .default([]);
+
 /** The coverage seed a run starts from, as `start`'s `units` payload carries it.
  *  Closed on purpose: a misspelled optional field (`lifeCycle`) would be dropped
  *  while the seed still parsed, seeding a different cell. Absent lists are
- *  empty, an absent block is none, an absent prior is no prior record; the
- *  entries themselves are judged by the unit the seed builds. */
+ *  empty, an absent block is none, an absent prior is no prior record. The
+ *  attack class and every block must be ones the vendored lenses define
+ *  (ADR-0203): a misspelled class is a second cell for one class, a misspelled
+ *  block a brief with no lens behind it. A stored ledger keeps the older text. */
 const coverageSeedSchema = z.strictObject({
-  refs: coverageRefsSchema,
+  refs: classifiedRefsSchema,
   starting_paths: stringListSchema.default([]),
-  ordinary_attack_class_block: visibleTextSchema.nullable().default(null),
-  selected_companion_blocks: stringListSchema.default([]),
-  excluded_blocks: z.array(excludedBlockSchema).readonly().default([]),
+  ordinary_attack_class_block: baseBlockSchema.nullable().default(null),
+  selected_companion_blocks: companionBlocksSchema,
+  excluded_blocks: excludedLensBlocksSchema,
   /** Prior-run facts; the carry status is derived, never caller-supplied. */
   prior: priorRecordFactsSchema.nullable().default(null),
   lifecycle: z.string(expecting("expected a string")).optional(),
@@ -561,8 +588,10 @@ const coverageSeedSchema = z.strictObject({
 }).readonly();
 export type CoverageSeed = z.output<typeof coverageSeedSchema>;
 
+/** The seed list, its entries still raw: each is parsed on its own, so a seed one
+ *  rule refuses does not hide what another rule says of its siblings. */
 const coverageSeedsSchema = z
-  .array(coverageSeedSchema, expecting("expected a top-level array"))
+  .array(z.unknown(), expecting("expected a top-level array"))
   .min(1, "a run must seed at least one unit")
   .max(SECURITY_AUDIT_LIMITS.units, UNIT_CEILING);
 
@@ -634,8 +663,10 @@ export function parseCoverageSeeds(raw: unknown): DomainResult<CoverageLedger, C
   if (!seeds.ok) return failure(invalid(seeds.error));
   const units: CoverageUnit[] = [];
   const violations: CoverageViolation[] = [];
-  seeds.value.forEach((seed, index) => {
-    const seeded = seedUnitAt(seed, `units[${index}]`);
+  seeds.value.forEach((entry, index) => {
+    const root = `units[${index}]`;
+    const seed = parseWire(coverageSeedSchema, entry, root);
+    const seeded = seed.ok ? seedUnitAt(seed.value, root) : failure(invalid(seed.error));
     if (seeded.ok) units.push(seeded.value);
     else violations.push(...seeded.error.violations);
   });
@@ -650,19 +681,21 @@ export function parseCoverageSeeds(raw: unknown): DomainResult<CoverageLedger, C
 
 // --- Fingerprint ownership ---
 
+/** Every fingerprint a unit filed: its live result's, and its ARCHIVED attempts'
+ *  — a reassignment moves `result_fingerprints` into `attempts` and clears the
+ *  live list, and the finding is still that unit's. */
+const filedFingerprints = (unit: CoverageUnit): readonly string[] =>
+  [unit, ...unit.attempts].flatMap((hunt): readonly string[] => hunt.result_fingerprints);
+
 /**
- * The unit that filed a fingerprint: the one whose live result lists it, else
- * the one whose ARCHIVED attempt does — a reassignment moves a unit's
- * `result_fingerprints` into `attempts` and clears the live list, and the
- * finding it filed is still that unit's. `null` when no unit ever filed it.
- * The ledger's one answer to "who filed this", so a report cannot lose a
- * finding's boundary because its unit was reassigned and re-hunted.
+ * Every unit that filed a fingerprint, in ledger order. The ledger's one answer
+ * to "who filed this": `submit` refuses a record it answers with nobody, and a
+ * report names each of these units' boundaries. Several may have: two hunters
+ * who met one defect cite the one record the run keeps for it. Empty only on a
+ * ledger written before `submit` checked (ADR-0203).
  */
-export function unitOfFingerprint(ledger: CoverageLedger, fingerprint: string): CoverageUnit | null {
-  return ledger.find((unit) => hasEntry(unit.result_fingerprints, fingerprint)) ??
-    ledger.find((unit) => unit.attempts.some((attempt) => hasEntry(attempt.result_fingerprints, fingerprint))) ??
-    null;
-}
+export const unitsOfFingerprint = (ledger: CoverageLedger, fingerprint: string): readonly CoverageUnit[] =>
+  ledger.filter((unit) => filedFingerprints(unit).includes(fingerprint));
 
 /** Plain membership. A list a status keeps empty is typed `readonly []`, whose
  *  own `includes` accepts nothing, so a status-dependent list is widened to
@@ -857,13 +890,14 @@ export function recordUnitResult(
 // --- Critics ---
 
 /** One cell the critic says the ledger is missing, with the evidence a hunter
- *  needs to hunt it. Its paths and blocks are judged when it is seeded. */
+ *  needs to hunt it. Its class and blocks are held to the lens index, as a
+ *  seed's are; its paths are judged when it is seeded. */
 const coverageProposalShape = z.strictObject({
-  refs: coverageRefsSchema,
+  refs: classifiedRefsSchema,
   startingPaths: stringListSchema.default([]),
-  ordinaryAttackClassBlock: visibleTextSchema.nullable().default(null),
-  selectedCompanionBlocks: stringListSchema.default([]),
-  excludedBlocks: z.array(excludedBlockSchema).readonly().default([]),
+  ordinaryAttackClassBlock: baseBlockSchema.nullable().default(null),
+  selectedCompanionBlocks: companionBlocksSchema,
+  excludedBlocks: excludedLensBlocksSchema,
 });
 const coverageProposalSchema = coverageProposalShape.readonly();
 export type CoverageProposal = z.output<typeof coverageProposalSchema>;
@@ -875,7 +909,7 @@ export const CRITIC_PROPOSAL_KEYS: readonly string[] = coverageProposalShape.key
 
 /** A coverage critic's document. Fail-closed: every key is allowlisted, the
  *  identity is required (a document the run cannot prove came from the critic
- *  cannot license `publish` to call a run complete), and the three collections
+ *  cannot license `publish` to call a run complete), and the four collections
  *  are required — a critic that sends `{}` has not said "nothing to report", it
  *  has said nothing. */
 const coverageCriticShape = z.strictObject({
@@ -883,14 +917,15 @@ const coverageCriticShape = z.strictObject({
   kind: z.literal("security-coverage-critic", expecting("expected security-coverage-critic")),
   missingUnits: z.array(coverageProposalSchema, expecting("expected an array of proposals")).readonly(),
   reassignIds: stringListSchema,
+  /** `not_applicable` units whose exclusion the critic checked and agrees with. */
+  confirmedExclusions: stringListSchema,
   resolvedPriorLeads: stringListSchema,
   stop: z.boolean(expecting("expected a boolean")).default(false),
 });
 
 export const CRITIC_KEYS: readonly string[] = coverageCriticShape.keyof().options;
 
-const coverageCriticSchema = coverageCriticShape.transform(({ missingUnits, reassignIds, resolvedPriorLeads, stop }) =>
-  ({ missingUnits, reassignIds, resolvedPriorLeads, stop }));
+const coverageCriticSchema = coverageCriticShape.transform(({ schemaVersion: _version, kind: _kind, ...critic }) => critic);
 export type CoverageCriticResult = z.output<typeof coverageCriticSchema>;
 
 /**
@@ -933,6 +968,7 @@ export type CriticMerge = Readonly<{
   ledger: CoverageLedger;
   accepted: readonly string[];
   reassigned: readonly string[];
+  confirmed: readonly string[];
   resolved: readonly string[];
 }>;
 
@@ -947,7 +983,7 @@ export type CriticError =
   | Readonly<{ kind: "unplaceable-resolution"; fingerprint: string; reason: string }>;
 
 /**
- * Merge a coverage critic's proposals. Three effects, each mechanical and each
+ * Merge a coverage critic's proposals. Four effects, each mechanical and each
  * its own phase, applied in this order to the ledger the previous one left:
  *
  * - `acceptProposals`: a proposal enters as `planned` unless its semantic tuple
@@ -957,7 +993,10 @@ export type CriticError =
  * - `reassignUnits`: a reassigned unit archives its live evidence into
  *   `attempts` with the critic's reason (required per reassigned id), increments
  *   its wave, and clears the live evidence, so the next hunter starts fresh by
- *   construction;
+ *   construction. A reassigned `not_applicable` unit was never hunted: it is
+ *   planned, with nothing to archive;
+ * - `confirmExclusions`: a `not_applicable` unit the critic agrees with records
+ *   the critic's wave, and only then counts as settled (ADR-0203);
  * - `resolveLeads`: a resolved prior lead is recorded on the unit that owns it.
  *
  * Every unit a phase builds is parsed by the unit schema. The ledger-wide
@@ -978,12 +1017,15 @@ export function mergeCritic(
   if (!proposals.ok) return proposals;
   const reassignment = reassignUnits(proposals.value.ledger, critic.reassignIds, options);
   if (!reassignment.ok) return reassignment;
-  const resolution = resolveLeads(reassignment.value.ledger, critic.resolvedPriorLeads, options.priorLeadOwners ?? {});
+  const confirmation = confirmExclusions(reassignment.value.ledger, critic.confirmedExclusions, options.wave);
+  if (!confirmation.ok) return confirmation;
+  const resolution = resolveLeads(confirmation.value, critic.resolvedPriorLeads, options.priorLeadOwners ?? {});
   if (!resolution.ok) return resolution;
   return success({
     ledger: resolution.value.ledger,
     accepted: proposals.value.accepted,
     reassigned: reassignment.value.reassigned,
+    confirmed: critic.confirmedExclusions,
     resolved: resolution.value.resolved,
   });
 }
@@ -1051,17 +1093,24 @@ function archived(ledger: CoverageLedger, unit: SettledUnit, reason: string): Do
  *  the critic's reason and the unit planned again one wave on. A reassigned id
  *  with no visible reason is refused: the archive records only what the run
  *  can name. A settled unit always has the owner its attempt is archived
- *  under — its type says so. */
+ *  under — its type says so. A `not_applicable` unit has no attempt, so it
+ *  needs no reason: the critic disagrees that the cell is excluded, and it is
+ *  planned at the merge's wave like a cell the critic proposed. */
 function reassignUnits(
   ledger: CoverageLedger,
   coverageIds: readonly string[],
-  options: Readonly<{ reassignmentReasons: Readonly<Record<string, string>> }>,
+  options: Readonly<{ wave: number; reassignmentReasons: Readonly<Record<string, string>> }>,
 ): DomainResult<Readonly<{ ledger: CoverageLedger; reassigned: readonly string[] }>, CriticError> {
   let next = ledger;
   const reassigned: string[] = [];
   for (const coverageId of coverageIds) {
     const unit = next.find((candidate) => candidate.coverage_id === coverageId);
     if (unit === undefined) return failure(invalid([wireViolation("reassignIds", `unknown coverage ID ${coverageId}`)]));
+    if (unit.status === "not_applicable") {
+      next = replaceUnit(next, { ...asPlanned(unit), wave: options.wave });
+      reassigned.push(coverageId);
+      continue;
+    }
     if (!isSettledUnit(unit)) return failure({ kind: "reassign-unit-has-no-evidence" as const, coverageId, status: unit.status });
     const reason = options.reassignmentReasons[coverageId];
     if (!isVisibleText(reason)) return failure({ kind: "missing-reassignment-reason" as const, coverageId });
@@ -1073,7 +1122,40 @@ function reassignUnits(
   return success({ ledger: next, reassigned });
 }
 
-/** Phase 3: each prior lead the critic resolved, removed from the unit that
+/** An unhunted unit as the planned unit it would be: its reasons for not being
+ *  hunted, and any confirmation of them, are gone. */
+function asPlanned(unit: NotHunted): PlannedUnit {
+  const { deferral_cause: _cause, exclusion_confirmed_wave: _confirmed, ...rest } =
+    { deferral_cause: undefined, exclusion_confirmed_wave: undefined, ...unit };
+  return { ...rest, status: "planned", unresolved: [] };
+}
+
+/** Phase 3: each exclusion the critic confirmed, recorded with the wave it was
+ *  confirmed at. Only a `not_applicable` unit has an exclusion to confirm; every
+ *  id that names anything else is refused at once. A second confirmation keeps
+ *  the first one's wave. */
+function confirmExclusions(
+  ledger: CoverageLedger,
+  coverageIds: readonly string[],
+  wave: number,
+): DomainResult<CoverageLedger, CoverageError> {
+  const statuses = new Map(ledger.map((unit) => [unit.coverage_id, unit.status]));
+  const violations = coverageIds.flatMap((id, index) => {
+    const status = statuses.get(id);
+    if (status === "not_applicable") return [];
+    return [wireViolation(`confirmedExclusions[${index}]`, status === undefined
+      ? `unknown coverage ID ${id}`
+      : `${id} is ${status}; only a not_applicable unit has an exclusion to confirm — leave it out`)];
+  });
+  if (violations.length > 0) return failure(invalid(violations));
+  const confirmed = new Set(coverageIds);
+  return success(ledger.map((unit) =>
+    unit.status === "not_applicable" && confirmed.has(unit.coverage_id)
+      ? { ...unit, exclusion_confirmed_wave: unit.exclusion_confirmed_wave ?? wave }
+      : unit));
+}
+
+/** Phase 4: each prior lead the critic resolved, removed from the unit that
  *  carries it. A resolution the engine cannot place is a refusal, and so is one
  *  that would leave a unit without the facts its status requires (a blocked
  *  unit's last unresolved fact). */
@@ -1152,9 +1234,11 @@ export type DeferralError =
  *
  * Only a `planned` unit may be deferred. Deferring an in-flight unit would erase
  * the owner's live attempt without archiving it, and deferring a settled one
- * would rewrite a record that already has a disposition. The one exception is a
- * deferred unit that names no cause (a ledger written before causes were
- * typed, ADR-0131): deferring it again records its cause and reason.
+ * would rewrite a record that already has a disposition. Two unhunted units may
+ * be deferred too: a deferred unit that names no cause (a ledger written before
+ * causes were typed, ADR-0131), which this gives one; and a `not_applicable`
+ * unit no critic confirmed (ADR-0203), which becomes a disclosed gap when no
+ * budget is left for the critic.
  */
 export function deferUnit(
   ledger: CoverageLedger,
@@ -1164,13 +1248,17 @@ export function deferUnit(
   if (!isVisibleText(deferral.reason)) return failure(deferralReasonRefused());
   const unit = ledger.find((candidate) => candidate.coverage_id === coverageId);
   if (unit === undefined) return failure({ kind: "unknown-coverage-id" as const, coverageId });
-  if (unit.status === "deferred" && deferralCauseOf(unit) === null) {
-    const recaused = asDeferred(ledger, { ...unit, status: "planned", unresolved: [] }, deferral);
-    return recaused.ok ? success(replaceUnit(ledger, recaused.value)) : failure(invalid(recaused.error));
-  }
-  if (unit.status !== "planned") return failure({ kind: "unit-not-planned" as const, coverageId, status: unit.status });
-  const deferred = asDeferred(ledger, unit, deferral);
+  const deferrable = deferrableAs(unit);
+  if (deferrable === null) return failure({ kind: "unit-not-planned" as const, coverageId, status: unit.status });
+  const deferred = asDeferred(ledger, deferrable, deferral);
   return deferred.ok ? success(replaceUnit(ledger, deferred.value)) : failure(invalid(deferred.error));
+}
+
+/** The planned unit a deferral starts from, or null for one it may not touch. */
+function deferrableAs(unit: CoverageUnit): PlannedUnit | null {
+  if (unit.status === "planned") return unit;
+  if (unit.status === "deferred" && deferralCauseOf(unit) === null) return asPlanned(unit);
+  return unit.status === "not_applicable" && isUnconfirmedExclusion(unit) ? asPlanned(unit) : null;
 }
 
 // --- Reporting ---
@@ -1228,7 +1316,7 @@ const deferralCauseOf = (unit: DeferredUnit): SecurityIncompleteReason | null =>
 
 /**
  * A run is `in_progress` while any unit awaits a hunt, is being hunted, or
- * ended its hunt `blocked` and awaits a critic's decision (`COVERAGE_PHASES`);
+ * awaits a critic's decision (a `blocked` hunt, an unconfirmed exclusion);
  * `complete` once every unit is settled and none is a disclosed gap; and
  * `incomplete` when settled coverage still holds deferred units.
  *
@@ -1265,11 +1353,29 @@ export function coverageComplete(ledger: CoverageLedger): boolean {
   return ledger.length > 0 && ledger.every((unit) => phaseOf(unit) === "settled");
 }
 
+const isSettledPhase = (unit: CoverageUnit): boolean => phaseOf(unit) === "settled" || phaseOf(unit) === "disclosed-gap";
+
 /** SETTLED coverage allows disclosed deferrals: every unit reached `settled` or
  *  `disclosed-gap`, so some may be gaps with a reason. A settled run reports; a
  *  complete run claims. An empty ledger is not settled coverage of anything. */
 export function coverageSettled(ledger: CoverageLedger): boolean {
-  return ledger.length > 0 && ledger.every((unit) => phaseOf(unit) === "settled" || phaseOf(unit) === "disclosed-gap");
+  return ledger.length > 0 && ledger.every(isSettledPhase);
+}
+
+/** What keeps coverage from being settled, in the words `publish` refuses with:
+ *  empty exactly when `coverageSettled` holds. Unconfirmed exclusions are named,
+ *  because each needs its own decision; the other open units are the run's
+ *  ordinary work, which `status` counts. */
+export function coverageBlockers(ledger: CoverageLedger): readonly string[] {
+  const exclusions = ledger.filter(isUnconfirmedExclusion).map((unit) => unit.coverage_id);
+  const others = ledger.length === 0 || ledger.some((unit) => !isSettledPhase(unit) && !isUnconfirmedExclusion(unit));
+  return [
+    ...(others ? ["coverage ledger still has planned, in-progress or blocked units"] : []),
+    ...(exclusions.length === 0 ? [] : [
+      `coverage ledger still has not_applicable units no critic confirmed: ${exclusions.join(", ")} — merge a critic result that lists ` +
+        "each in confirmedExclusions (agreed) or reassignIds (hunt it), or record it as a gap with `defer --unit`",
+    ]),
+  ];
 }
 
 // --- The hunter's envelope ---
@@ -1303,7 +1409,7 @@ const hunterResultShape = z.strictObject(
       error: (issue) => `expected ${JSON.stringify(HUNTER_RESULT_KIND)}, got ${JSON.stringify(issue.input) ?? "nothing"} — ` +
         "a hunter returns its own envelope, not a reviewer payload",
     }),
-    units: z.array(unitResultSchema, expecting("expected an array of unit results (empty when only filing findings)")).readonly(),
+    units: z.array(unitResultSchema, expecting("expected an array of unit results")).readonly(),
     findings: z.preprocess(sortWireByFingerprint, securityFindingsSchema).optional(),
   },
   { error: (issue) => (issue.code === "invalid_type" ? `expected a ${HUNTER_RESULT_KIND} object` : undefined) },

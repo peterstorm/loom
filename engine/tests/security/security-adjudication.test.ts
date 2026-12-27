@@ -43,9 +43,9 @@ const wire = (fingerprint: string, overrides: Parameters<typeof aVerdict>[0] = {
 /** Ballots as adjudication receives them: through the ballot parser. */
 const ballots = (...wires: readonly VerdictWire[]): readonly VerificationVerdict[] => ok(parseVerificationVerdicts(wires));
 
-/** One planned, unassigned unit for the `/export` idor cell. */
+/** One planned, unassigned unit for the `/export` access-control cell. */
 const seededUnit = () => ok(seedCoverageUnit(aSeed({
-  refs: aRefs({ surface: "http:GET /export", boundary: "tenant", subsystem: "reports", attack_class: "idor" }),
+  refs: aRefs({ surface: "http:GET /export", boundary: "tenant", subsystem: "reports", attack_class: "access-control" }),
   starting_paths: ["src/export.ts"],
   ordinary_attack_class_block: null,
   selected_companion_blocks: [],
@@ -195,6 +195,12 @@ describe("adjudicateRun", () => {
       "confirmed claim a:1 was verified only on the hunt profile refutation",
     ]);
     expect(blockers(HUNTED, ballots(wire("a:1")))).toEqual([]);
+    // Every blocker at once, the ledger's own after the claims' (ADR-0203).
+    const excluded = ok(seedCoverageUnit(aSeed({ status: "not_applicable", unresolved: ["no browser surface"] })));
+    expect(blockers([...HUNTED, excluded], [])).toEqual([
+      "confirmed claim a:1 has no verification verdict",
+      expect.stringContaining(`not_applicable units no critic confirmed: ${excluded.coverage_id}`),
+    ]);
   });
 
   it("refuses rather than adjudicates when an owner cannot be placed", () => {

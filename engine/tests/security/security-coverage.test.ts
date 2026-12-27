@@ -25,6 +25,8 @@ import {
   TERMINAL_DISPOSITIONS,
   admitArtifactNonce,
   assignUnits,
+  coverageBlockers,
+  unitsOfFingerprint,
   catalogAgentOfOwner,
   coverageComplete,
   coverageSettled,
@@ -47,6 +49,7 @@ import {
   type CoverageCriticResult,
   type CoverageError,
   type CoverageLedger,
+  type CoverageProposal,
   type CoverageSeed,
   type CoverageAttempt,
   type CoverageUnit,
@@ -57,8 +60,8 @@ import {
 } from "../../src/core/security-coverage";
 import { failure, success, type DomainResult } from "../../src/core/orchestration-contract/identity";
 import { AGENT_POLICIES } from "../../src/core/model-profiles";
-import { isSecurityAgentId, SECURITY_AUDIT_LIMITS, SECURITY_INCOMPLETE_REASONS, type SecurityAgentId } from "../../src/core/security-audit-contract";
-import { HUNTER_AGENT as HUNTER, HUNTER_ENVELOPE, aConfirmedFinding, anAgentId, aRefs, aSeed, aUnitResult, ledgerViolations, nSeeds, ok } from "./fixtures";
+import { canonicalCoverageId, isSecurityAgentId, SECURITY_AUDIT_LIMITS, SECURITY_INCOMPLETE_REASONS, type SecurityAgentId } from "../../src/core/security-audit-contract";
+import { HUNTER_AGENT as HUNTER, HUNTER_ENVELOPE, aConfirmedFinding, aCriticResult, anAgentId, aRefs, aSeed, aUnitResult, ledgerViolations, nSeeds, ok } from "./fixtures";
 
 const require = createRequire(import.meta.url);
 const FIXTURES = join(import.meta.dirname, "..", "fixtures", "security", "upstream");
@@ -85,18 +88,21 @@ const STRICTER_THAN_UPSTREAM: readonly string[] = [
   "semantic fields disagree with refs",
 ];
 
+/** The cell `seed` builds unless a test names another. */
+const REPORT_CELL = {
+  surface: "http:GET /reports/:id",
+  boundary: "tenant isolation",
+  subsystem: "reporting",
+  attack_class: "http-framing-and-cache-attack-classes",
+} as const;
+
 const seed = (overrides: Partial<Parameters<typeof seedCoverageUnit>[0]> = {}) =>
   ok(seedCoverageUnit({
-    refs: aRefs({
-      surface: "http:GET /reports/:id",
-      boundary: "tenant isolation",
-      subsystem: "reporting",
-      attack_class: "cache-key-poisoning",
-    }),
+    refs: aRefs(REPORT_CELL),
     starting_paths: ["src/reports/controller.ts"],
     ordinary_attack_class_block: "ATTACK-CLASSES.md#access-control",
-    selected_companion_blocks: ["DATA-ISOLATION-AND-LIFECYCLE.md#tenant-and-object-isolation"],
-    excluded_blocks: [{ block: "CLIENT-SIDE.md#dom", reason: "no browser surface" }],
+    selected_companion_blocks: ["DATA-ISOLATION-AND-LIFECYCLE.md#tenant-and-object-isolation-attack-classes"],
+    excluded_blocks: [{ block: "CLIENT-SIDE.md#dom-and-object-state-attack-classes", reason: "no browser surface" }],
     prior: null,
     ...overrides,
   }));
@@ -145,7 +151,7 @@ describe("coverage ledger: TS port vs upstream validator", () => {
 
     const reassigned = ok(mergeCritic(
       candidate,
-      { missingUnits: [], reassignIds: [unit.coverage_id], resolvedPriorLeads: [], stop: false },
+      { missingUnits: [], reassignIds: [unit.coverage_id], confirmedExclusions: [], resolvedPriorLeads: [], stop: false },
       { wave: 2, reassignmentReasons: { [unit.coverage_id]: "critic: the cache path was not followed" } },
     ));
     expect(oursValid(reassigned.ledger)).toBe(true);
@@ -163,7 +169,7 @@ describe("coverage ledger: TS port vs upstream validator", () => {
 
     const mutations: readonly { name: string; document: unknown }[] = [
       { name: "not an array", document: {} },
-      { name: "unsorted", document: [seed({ refs: aRefs({ surface: "z", boundary: "b", subsystem: "s", attack_class: "a" }) }), seed()] },
+      { name: "unsorted", document: [seed({ refs: aRefs({ surface: "z", boundary: "b", subsystem: "s", attack_class: "injection" }) }), seed()] },
       { name: "duplicate id", document: [base, base] },
       { name: "canonical id mismatch", document: [{ ...base, coverage_id: "wrong::id" }] },
       { name: "unsafe starting path", document: [{ ...base, starting_paths: ["/etc/passwd"] }] },
@@ -253,7 +259,7 @@ describe("coverage ledger: state machine", () => {
     const candidate = settled(assigned([unit], unit.coverage_id, HUNTER), unit.coverage_id, HUNTER, "tenant-scope/cache-key");
     const merged = ok(mergeCritic(
       candidate,
-      { missingUnits: [], reassignIds: [unit.coverage_id], resolvedPriorLeads: [], stop: false },
+      { missingUnits: [], reassignIds: [unit.coverage_id], confirmedExclusions: [], resolvedPriorLeads: [], stop: false },
       { wave: 2, reassignmentReasons: { [unit.coverage_id]: "critic: sibling path unread" } },
     ));
     const [next] = merged.ledger;
@@ -328,7 +334,7 @@ describe("coverage ledger: state machine", () => {
       {
         missingUnits: [
           {
-            refs: unit.canonical_refs,
+            refs: aRefs(REPORT_CELL),
             startingPaths: ["src/elsewhere.ts"],
             ordinaryAttackClassBlock: null,
             selectedCompanionBlocks: [],
@@ -336,7 +342,7 @@ describe("coverage ledger: state machine", () => {
           },
         ],
         reassignIds: [],
-        resolvedPriorLeads: [],
+        confirmedExclusions: [], resolvedPriorLeads: [],
         stop: false,
       },
       { wave: 1, reassignmentReasons: {} },
@@ -347,11 +353,11 @@ describe("coverage ledger: state machine", () => {
 
   it("accepts a proposal for a new cell under its canonical id, planned at the critic's wave", () => {
     const unit = seed();
-    const refs = aRefs({ surface: "http:GET /admin", boundary: "role check", subsystem: "admin", attack_class: "authz-bypass" });
+    const refs = aRefs({ surface: "http:GET /admin", boundary: "role check", subsystem: "admin", attack_class: "access-control" });
     const merged = ok(mergeCritic([unit], {
       missingUnits: [{ refs, startingPaths: ["src/admin.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: [] }],
       reassignIds: [],
-      resolvedPriorLeads: [],
+      confirmedExclusions: [], resolvedPriorLeads: [],
       stop: false,
     }, { wave: 3, reassignmentReasons: {} }));
     const accepted = merged.ledger.find((entry) => entry.coverage_id === merged.accepted[0]);
@@ -360,8 +366,8 @@ describe("coverage ledger: state machine", () => {
   });
 
   it("defers unreachable units with a reason and only then claims completeness", () => {
-    const a = seed({ refs: aRefs({ surface: "s1", boundary: "b", subsystem: "s", attack_class: "a1" }) });
-    const b = seed({ refs: aRefs({ surface: "s2", boundary: "b", subsystem: "s", attack_class: "a2" }) });
+    const a = seed({ refs: aRefs({ surface: "s1", boundary: "b", subsystem: "s", attack_class: "injection" }) });
+    const b = seed({ refs: aRefs({ surface: "s2", boundary: "b", subsystem: "s", attack_class: "access-control" }) });
     const ledger = sortLedger([a, b]);
     expect(coverageComplete(ledger)).toBe(false);
     const deferred = ok(deferPlannedUnits(ledger, { cause: "budget_cannot_reserve_critics_and_validation", reason: "the budget ran out" }));
@@ -373,8 +379,8 @@ describe("coverage ledger: state machine", () => {
   });
 
   it("keeps ids deterministic and sorted for any seed order", () => {
-    const a = seed({ refs: aRefs({ surface: "s1", boundary: "b", subsystem: "s", attack_class: "a1" }) });
-    const b = seed({ refs: aRefs({ surface: "s2", boundary: "b", subsystem: "s", attack_class: "a2" }) });
+    const a = seed({ refs: aRefs({ surface: "s1", boundary: "b", subsystem: "s", attack_class: "injection" }) });
+    const b = seed({ refs: aRefs({ surface: "s2", boundary: "b", subsystem: "s", attack_class: "access-control" }) });
     expect(sortLedger([b, a]).map((unit) => unit.coverage_id)).toEqual(sortLedger([a, b]).map((unit) => unit.coverage_id));
     expect(ledgerViolations(sortLedger([b, a]))).toEqual([]);
   });
@@ -397,8 +403,7 @@ describe("mergeCritic fails closed rather than dropping a lead or erasing an att
     unresolved: ["prior/lead-1", "the cache configuration is not in the repository"],
     wave: 1,
   }));
-  const critic = (overrides: Partial<CoverageCriticResult>): CoverageCriticResult =>
-    ({ missingUnits: [], reassignIds: [], resolvedPriorLeads: [], stop: false, ...overrides });
+  const critic = aCriticResult;
   const REASON = { [unit.coverage_id]: "critic: the cache path was not followed" };
 
   it.each<readonly [string, () => CoverageLedger, CoverageCriticResult, Readonly<{ reassignmentReasons: Readonly<Record<string, string>>; priorLeadOwners?: Readonly<Record<string, string>> }>, Partial<CriticError> & Readonly<{ kind: CriticError["kind"] }>]>([
@@ -491,7 +496,7 @@ describe("parseLedger returns its own proof, never the caller's array", () => {
     // a new owner field fails to compile here until it is proved refused.
     const unit = seed();
     const first = settled(assigned([unit], unit.coverage_id, HUNTER), unit.coverage_id, HUNTER, "tenant-scope/cache-key");
-    const archived = ok(mergeCritic(first, { missingUnits: [], reassignIds: [unit.coverage_id], resolvedPriorLeads: [], stop: false },
+    const archived = ok(mergeCritic(first, { missingUnits: [], reassignIds: [unit.coverage_id], confirmedExclusions: [], resolvedPriorLeads: [], stop: false },
       { wave: 2, reassignmentReasons: { [unit.coverage_id]: "critic: again" } })).ledger;
     const second = settled(assigned(archived, unit.coverage_id, HUNTER, 2), unit.coverage_id, HUNTER_2, "tenant-scope/cache-key", 2);
     const stored = (): StoredUnit[] => JSON.parse(JSON.stringify(second));
@@ -589,7 +594,7 @@ describe("coverage ledger: present-but-malformed wire fields are named, never dr
       ["a scalar unresolved", { status: "deferred", unresolved: "budget" }, "units[0].unresolved"],
       ["a non-string companion block", { selected_companion_blocks: [7] }, "units[0].selected_companion_blocks[0]"],
       ["an object for excluded blocks", { excluded_blocks: {} }, "units[0].excluded_blocks"],
-      ["an exclusion with no reason", { excluded_blocks: [{ block: "CLIENT-SIDE.md#dom" }] }, "units[0].excluded_blocks[0].reason"],
+      ["an exclusion with no reason", { excluded_blocks: [{ block: "CLIENT-SIDE.md#dom-and-object-state-attack-classes" }] }, "units[0].excluded_blocks[0].reason"],
       ["refs that are not a canonical tuple", { refs: { surface: "s" } }, "units[0].refs"],
       ["an unsafe starting path", { starting_paths: ["/etc/passwd"] }, "units[0].starting_paths[0]"],
     ];
@@ -612,14 +617,14 @@ describe("coverage ledger: present-but-malformed wire fields are named, never dr
   });
 
   it("parses exclusions once, the same way for a seed and a critic proposal", () => {
-    const malformed = [{ block: "CLIENT-SIDE.md#dom", reason: " " }];
+    const malformed = [{ block: "CLIENT-SIDE.md#dom-and-object-state-attack-classes", reason: " " }];
     const fromSeed = refusedPaths(parseCoverageSeeds([{ ...aSeed(), excluded_blocks: malformed }]));
     const fromCritic = refusedPaths(parseCriticResult({
       schemaVersion: 1,
       kind: "security-coverage-critic",
       missingUnits: [{ refs: aSeed().refs, startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: malformed }],
       reassignIds: [],
-      resolvedPriorLeads: [],
+      confirmedExclusions: [], resolvedPriorLeads: [],
     }));
     expect(fromSeed).toEqual(["units[0].excluded_blocks[0].reason"]);
     expect(fromCritic).toEqual(["critic.missingUnits[0].excludedBlocks[0].reason"]);
@@ -647,7 +652,7 @@ describe("parseOwnedArtifactPath", () => {
 });
 
 describe("admitArtifactNonce", () => {
-  const other = () => seed({ refs: aRefs({ surface: "http:GET /admin", boundary: "role check", subsystem: "admin", attack_class: "authz-bypass" }) });
+  const other = () => seed({ refs: aRefs({ surface: "http:GET /admin", boundary: "role check", subsystem: "admin", attack_class: "access-control" }) });
   const artifact = `agents/${HUNTER}/artifacts/repro.txt`;
 
   it("admits an artifact of an owner with a unit in flight, naming every unit it holds", () => {
@@ -689,7 +694,7 @@ describe("admitArtifactNonce", () => {
     }));
     const reassigned = ok(mergeCritic(
       settledLocal,
-      { missingUnits: [], reassignIds: [first.coverage_id], resolvedPriorLeads: [], stop: false },
+      { missingUnits: [], reassignIds: [first.coverage_id], confirmedExclusions: [], resolvedPriorLeads: [], stop: false },
       { wave: 2, reassignmentReasons: { [first.coverage_id]: "critic: the receipt's tenant pair was never varied" } },
     )).ledger;
     // HUNTER is still in flight on the second unit, so only the archive refuses.
@@ -748,7 +753,7 @@ describe("parseCriticResult parses each proposal's refs", () => {
       kind: "security-coverage-critic",
       missingUnits: [{ refs: { surface: "x" }, startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: [] }],
       reassignIds: [],
-      resolvedPriorLeads: [],
+      confirmedExclusions: [], resolvedPriorLeads: [],
     });
     expect(refused.ok).toBe(false);
     expect(refused.ok ? [] : refused.error.violations.map((entry) => entry.path)).toEqual(["critic.missingUnits[0].refs"]);
@@ -789,18 +794,19 @@ describe("a defect is reported once, wherever it sits", () => {
     expect(archivedViolations).toEqual([{ path: "$[0].attempts[0].reviewed_paths[0]", message: unsafe }]);
   });
 
-  const CRITIC: Readonly<Record<string, unknown>> = { schemaVersion: 1, kind: "security-coverage-critic", missingUnits: [], reassignIds: [], resolvedPriorLeads: [] };
+  const CRITIC: Readonly<Record<string, unknown>> = { schemaVersion: 1, kind: "security-coverage-critic", missingUnits: [], reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [] };
 
   it.each([
     ["missingUnits", "expected an array of proposals"],
     ["reassignIds", "expected an array of strings"],
+    ["confirmedExclusions", "expected an array of strings"],
     ["resolvedPriorLeads", "expected an array of strings"],
   ])("names a present but non-array critic %s once", (key, message) => {
     const refused = parseCriticResult({ ...CRITIC, [key]: "not-a-list" });
     expect(refused.ok ? [] : refused.error.violations).toEqual([{ path: `critic.${key}`, message }]);
   });
 
-  it.each(["missingUnits", "reassignIds", "resolvedPriorLeads"])("names a missing critic %s once, as required", (key) => {
+  it.each(["missingUnits", "reassignIds", "confirmedExclusions", "resolvedPriorLeads"])("names a missing critic %s once, as required", (key) => {
     const { [key]: _omitted, ...rest } = CRITIC;
     const refused = parseCriticResult(rest);
     expect(refused.ok ? [] : refused.error.violations).toEqual([{ path: `critic.${key}`, message: "required" }]);
@@ -862,7 +868,7 @@ describe("seeds and critic proposals: a malformed optional field is named, never
 
   it("refuses a proposal whose ordinary block is not prose, instead of reading it as none", () => {
     const proposal = (ordinaryAttackClassBlock: unknown) => parseCriticResult({
-      schemaVersion: 1, kind: "security-coverage-critic", reassignIds: [], resolvedPriorLeads: [],
+      schemaVersion: 1, kind: "security-coverage-critic", reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [],
       missingUnits: [{ refs: aSeed().refs, startingPaths: ["src/a.ts"], ordinaryAttackClassBlock, selectedCompanionBlocks: [], excludedBlocks: [] }],
     });
     expect(refusedPaths(proposal(42))).toEqual(["critic.missingUnits[0].ordinaryAttackClassBlock"]);
@@ -933,6 +939,154 @@ describe("the coverage lifecycle has one definition", () => {
   });
 });
 
+/** ADR-0203: "never hunted" is settled by someone other than its seeder. */
+describe("a not_applicable unit is a gap until a critic confirms it", () => {
+  const WHY = "no browser surface";
+  /** One excluded unit, and one planned beside it. */
+  const excluded = seed({ status: "not_applicable", unresolved: [WHY] });
+  const other = seed({ refs: aRefs({ surface: "http:POST /login" }) });
+  const id = excluded.coverage_id;
+  const merge = (ledger: CoverageLedger, overrides: Partial<CoverageCriticResult>, wave = 2) =>
+    mergeCritic(ledger, aCriticResult(overrides), { wave, reassignmentReasons: {} });
+  const confirm = (ledger: CoverageLedger, wave = 2) => ok(merge(ledger, { confirmedExclusions: [id] }, wave));
+  const OPEN = "coverage ledger still has planned, in-progress or blocked units";
+  const UNCONFIRMED = `coverage ledger still has not_applicable units no critic confirmed: ${id} — merge a critic result that lists ` +
+    "each in confirmedExclusions (agreed) or reassignIds (hunt it), or record it as a gap with `defer --unit`";
+
+  it("keeps the run open while unconfirmed, and settles it with the critic's wave on record", () => {
+    expect(runStatusOf([excluded])).toEqual(success({ runStatus: "in_progress", incompleteReason: null }));
+    const merged = confirm([excluded]);
+    expect(merged.confirmed).toEqual([id]);
+    expect(merged.ledger).toEqual([{ ...excluded, exclusion_confirmed_wave: 2 }]);
+    expect(coverageComplete(merged.ledger)).toBe(true);
+    expect(ledgerViolations(JSON.parse(JSON.stringify(merged.ledger)))).toEqual([]);
+    expect(upstreamValid(merged.ledger)).toBe(true);
+  });
+
+  it("names each blocker of its own: open work, unconfirmed exclusions, both, or neither", () => {
+    expect(coverageBlockers([excluded])).toEqual([UNCONFIRMED]);
+    expect(coverageBlockers([other])).toEqual([OPEN]);
+    expect(coverageBlockers(sortLedger([excluded, other]))).toEqual([OPEN, UNCONFIRMED]);
+    expect(coverageBlockers(confirm([excluded]).ledger)).toEqual([]);
+    expect(coverageBlockers([])).toEqual([OPEN]);
+  });
+
+  it("keeps the first confirmation's wave", () => {
+    expect(confirm(confirm([excluded], 2).ledger, 5).ledger[0]).toMatchObject({ exclusion_confirmed_wave: 2 });
+  });
+
+  it("confirms only the exclusions the critic lists", () => {
+    const unlisted = seed({ refs: aRefs({ surface: "http:POST /login" }), status: "not_applicable", unresolved: [WHY] });
+    expect(coverageBlockers(confirm(sortLedger([excluded, unlisted])).ledger)).toEqual([UNCONFIRMED.replace(id, unlisted.coverage_id)]);
+  });
+
+  it("refuses every id that names no exclusion, at once, and confirms none", () => {
+    const refused = merge(sortLedger([excluded, other]), { confirmedExclusions: [other.coverage_id, id, "no::such::cell::x"] });
+    expect(refused.ok ? null : refused.error).toEqual({
+      kind: "invalid-coverage-operation",
+      violations: [
+        { path: "confirmedExclusions[0]", message: `${other.coverage_id} is planned; only a not_applicable unit has an exclusion to confirm — leave it out` },
+        { path: "confirmedExclusions[2]", message: "unknown coverage ID no::such::cell::x" },
+      ],
+    });
+  });
+
+  it("is planned at the critic's wave when the critic disagrees, with no reason asked and nothing archived", () => {
+    for (const ledger of [[excluded], confirm([excluded]).ledger]) {
+      const merged = ok(merge(ledger, { reassignIds: [id] }, 3));
+      expect(merged.reassigned).toEqual([id]);
+      expect(merged.ledger).toEqual([{ ...seed(), wave: 3 }]);
+    }
+    // One critic cannot say both of one unit.
+    expect(merge([excluded], { reassignIds: [id], confirmedExclusions: [id] }).ok).toBe(false);
+  });
+
+  it("may be recorded as a gap instead, but not once a critic confirmed it", () => {
+    const gap = { cause: "critic_budget_exhausted", reason: "no budget for the critic" } as const;
+    const deferred = ok(deferUnit([excluded], id, gap));
+    expect(deferred).toEqual([{ ...excluded, status: "deferred", unresolved: [gap.reason], deferral_cause: gap.cause }]);
+    expect(runStatusOf(deferred)).toEqual(success({ runStatus: "incomplete", incompleteReason: gap.cause }));
+    expect(deferUnit(confirm([excluded]).ledger, id, gap)).toEqual(failure({ kind: "unit-not-planned", coverageId: id, status: "not_applicable" }));
+  });
+
+  it("refuses a confirmation on any other status, and a wave that is none", () => {
+    expect(ledgerViolations([{ ...other, exclusion_confirmed_wave: 1 }])).toEqual([{ path: "$[0].exclusion_confirmed_wave", message: "unknown field" }]);
+    expect(ledgerViolations([{ ...excluded, exclusion_confirmed_wave: 0 }]).map((entry) => entry.path)).toEqual(["$[0].exclusion_confirmed_wave"]);
+  });
+});
+
+/** ADR-0203: what a seed must spell as the lens index does, an older ledger may
+ *  hold in its own words. */
+describe("a ledger written before the lens index still reads and still moves", () => {
+  const legacy = (): CoverageLedger => {
+    const refs = aRefs({ attack_class: "sqli" });
+    return ok(parseLedger(JSON.parse(JSON.stringify([{
+      ...seed(),
+      coverage_id: canonicalCoverageId(refs),
+      canonical_refs: refs,
+      ...refs,
+      ordinary_attack_class_block: "Injection: untrusted input reaching an interpreter.",
+      selected_companion_blocks: ["CLIENT-SIDE.md#dom"],
+      excluded_blocks: [{ block: "the memory lens", reason: "no native code" }],
+    }]))));
+  };
+
+  it("hunts, settles and re-plans a unit under a class and blocks no lens defines", () => {
+    const [unit] = legacy();
+    const id = unit!.coverage_id;
+    const done = settled(assigned(legacy(), id, HUNTER), id, HUNTER, "api/x:1");
+    const again = ok(mergeCritic(done, aCriticResult({ reassignIds: [id] }), { wave: 2, reassignmentReasons: { [id]: "again" } })).ledger;
+    expect(again[0]).toMatchObject({ status: "planned", attack_class: "sqli", ordinary_attack_class_block: "Injection: untrusted input reaching an interpreter." });
+    expect(unitsOfFingerprint(again, "api/x:1").map((entry) => entry.coverage_id)).toEqual([id]);
+    expect(unitsOfFingerprint(again, "api/x:2")).toEqual([]);
+  });
+});
+
+/** ADR-0203: the refusals themselves are security-lens-index.test.ts's. */
+describe("a new unit names its class and blocks as the lens index spells them", () => {
+  const BLOCKS = [
+    ["ordinary_attack_class_block", "ordinaryAttackClassBlock", "CLIENT-SIDE.md#dom-and-object-state-attack-classes", ""],
+    ["selected_companion_blocks", "selectedCompanionBlocks", ["ATTACK-CLASSES.md#injection"], "[0]"],
+    ["excluded_blocks", "excludedBlocks", [{ block: "CLIENT-SIDE.md#dom", reason: "none" }], "[0].block"],
+  ] as const;
+
+  it.each(BLOCKS)("refuses a %s that names no such block, in a seed and in a proposal (%s)", (seedKey, proposalKey, value, at) => {
+    expect(refusedPaths(parseCoverageSeeds([{ ...aSeed(), [seedKey]: value }]))).toEqual([`units[0].${seedKey}${at}`]);
+    const proposal = { refs: aRefs(), startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: [], [proposalKey]: value };
+    expect(refusedPaths(parseCriticResult({ schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult(), missingUnits: [proposal] })))
+      .toEqual([`critic.missingUnits[0].${proposalKey}${at}`]);
+  });
+
+  const critic = (missingUnits: readonly unknown[]) =>
+    parseCriticResult({ schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult(), missingUnits });
+
+  it("refuses a proposal whose attack class no lens defines", () => {
+    expect(refusedPaths(critic([{ refs: aRefs({ attack_class: "sqli" }), startingPaths: ["src/a.ts"] }]))).toEqual(["critic.missingUnits[0].refs.attack_class"]);
+  });
+
+  it("reads absent blocks as none, in a seed and in a proposal", () => {
+    expect(ok(parseCoverageSeeds([{ refs: aRefs(), starting_paths: ["src/a.ts"] }]))[0])
+      .toMatchObject({ ordinary_attack_class_block: null, selected_companion_blocks: [], excluded_blocks: [] });
+    expect(ok(critic([{ refs: aRefs(), startingPaths: ["src/a.ts"] }])).missingUnits)
+      .toEqual([{ refs: aRefs(), startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: [] }]);
+  });
+
+  it("refuses more seeds than a ledger holds, whatever they are", () => {
+    const refused = parseCoverageSeeds(Array.from({ length: SECURITY_AUDIT_LIMITS.units + 1 }, () => null));
+    expect(refused.ok ? [] : refused.error.violations).toEqual([{ path: "units", message: `exceeds ${SECURITY_AUDIT_LIMITS.units} coverage units` }]);
+  });
+
+  it("lists every defect of every seed at once, whichever rule found it", () => {
+    const refused = refusedPaths(parseCoverageSeeds([
+      { ...aSeed(), refs: aRefs({ attack_class: "sqli" }), selected_companion_blocks: ["X.md#y"] },
+      { ...aSeed(), status: "deferred" },
+      { ...aSeed(), wave: 0 },
+    ]));
+    expect(refused).toEqual(["units[0].refs.attack_class", "units[0].selected_companion_blocks[0]", "units[1].unresolved", "units[2].wave"]);
+    expect(refusedPaths(parseCoverageSeeds([aSeed(), aSeed(), { ...aSeed(), wave: 0 }]))).toEqual(["units[2].wave", "units"]);
+  });
+});
+
 describe("an archived attempt's local artifacts are spent as they are read", () => {
   it("names a second check of one archived attempt that cites the artifact its first check spent", () => {
     const unit = seed();
@@ -966,7 +1120,7 @@ describe("transitions refuse what the next read would refuse", () => {
   /** The owner of a unit's `n`th attempt, as `assignUnits` mints it. */
   const ownerOf = (n: number): SecurityAgentId => (n === 1 ? HUNTER : anAgentId(`${HUNTER}--${n}`));
   const reassign = (ledger: CoverageLedger, coverageId: string) =>
-    mergeCritic(ledger, { missingUnits: [], reassignIds: [coverageId], resolvedPriorLeads: [], stop: false },
+    mergeCritic(ledger, { missingUnits: [], reassignIds: [coverageId], confirmedExclusions: [], resolvedPriorLeads: [], stop: false },
       { wave: 2, reassignmentReasons: { [coverageId]: "critic: again" } });
 
   it("assign refuses a wave that does not follow the unit's archived attempts", () => {
@@ -985,8 +1139,8 @@ describe("transitions refuse what the next read would refuse", () => {
   });
 
   it("assign refuses the whole batch when one assignment's wave is refused, leaving the ledger as it was", () => {
-    const a = seed({ refs: aRefs({ surface: "s1", boundary: "b", subsystem: "s", attack_class: "a1" }) });
-    const b = { ...seed({ refs: aRefs({ surface: "s2", boundary: "b", subsystem: "s", attack_class: "a2" }) }), wave: 3, attempts: [attemptAt(2, HUNTER)] };
+    const a = seed({ refs: aRefs({ surface: "s1", boundary: "b", subsystem: "s", attack_class: "injection" }) });
+    const b = { ...seed({ refs: aRefs({ surface: "s2", boundary: "b", subsystem: "s", attack_class: "access-control" }) }), wave: 3, attempts: [attemptAt(2, HUNTER)] };
     const ledger = sortLedger([a, b]);
     const before = JSON.stringify(ledger);
     const refused = assignUnits(ledger, [
@@ -1000,12 +1154,12 @@ describe("transitions refuse what the next read would refuse", () => {
 
   it("merge refuses a proposal past the unit ceiling, and accepts the one that reaches it", () => {
     const full = ok(parseCoverageSeeds(nSeeds(SECURITY_AUDIT_LIMITS.units - 1)));
-    const proposal = (subsystem: string) => ({
+    const proposal = (subsystem: string): CoverageProposal => ({
       refs: aRefs({ subsystem }), startingPaths: ["src/extra.ts"], ordinaryAttackClassBlock: null,
       selectedCompanionBlocks: ["WEB-PROTOCOL-AND-AUTH.md#browser-session-attack-classes"], excludedBlocks: [],
     });
     const critic = (subsystems: readonly string[]): CoverageCriticResult =>
-      ({ missingUnits: subsystems.map(proposal), reassignIds: [], resolvedPriorLeads: [], stop: false });
+      ({ missingUnits: subsystems.map(proposal), reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [], stop: false });
 
     const reached = ok(mergeCritic(full, critic(["extra-1"]), { wave: 1, reassignmentReasons: {} }));
     expect(reached.ledger).toHaveLength(SECURITY_AUDIT_LIMITS.units);
@@ -1064,8 +1218,9 @@ describe("transitions refuse what the next read would refuse", () => {
     type Step =
       | Readonly<{ kind: "assign"; pick: number }>
       | Readonly<{ kind: "settle"; pick: number; status: TerminalDisposition; tag: number }>
-      | Readonly<{ kind: "merge"; wave: number; cells: readonly number[]; reassign: readonly number[]; resolve: readonly number[] }>
-      | Readonly<{ kind: "defer" }>;
+      | Readonly<{ kind: "merge"; wave: number; cells: readonly number[]; reassign: readonly number[]; resolve: readonly number[]; confirm: readonly number[] }>
+      | Readonly<{ kind: "defer" }>
+      | Readonly<{ kind: "defer-one"; pick: number }>;
 
     const step: fc.Arbitrary<Step> = fc.oneof(
       fc.record({ kind: fc.constant("assign" as const), pick: fc.nat() }),
@@ -1078,9 +1233,16 @@ describe("transitions refuse what the next read would refuse", () => {
         cells: fc.array(fc.nat({ max: 7 }), { maxLength: 3 }),
         reassign: fc.array(fc.nat(), { maxLength: 2 }),
         resolve: fc.array(fc.nat(), { maxLength: 2 }),
+        confirm: fc.array(fc.nat(), { maxLength: 2 }),
       }),
       fc.constant({ kind: "defer" as const }),
+      fc.record({ kind: fc.constant("defer-one" as const), pick: fc.nat() }),
     );
+
+    /** A run of 1 to 4 units, any of them seeded as not applicable. */
+    const seeded: fc.Arbitrary<CoverageLedger> = fc.array(fc.boolean(), { minLength: 1, maxLength: 4 }).map((excluded) =>
+      ok(parseCoverageSeeds(nSeeds(excluded.length).map((plain, index) =>
+        (excluded[index] ? { ...plain, status: "not_applicable", unresolved: ["no browser surface"] } : plain)))));
 
     const pickOf = <T,>(items: readonly T[], pick: number): T | undefined => items[pick % Math.max(items.length, 1)];
     const isInFlight = (unit: CoverageUnit): unit is InFlightUnit => unit.status === "in_progress";
@@ -1113,8 +1275,9 @@ describe("transitions refuse what the next read would refuse", () => {
               : [],
           }));
         })
-        .with({ kind: "merge" }, ({ wave, cells, reassign, resolve }) => {
-          const settledIds = ledger.filter(isSettled).map((unit) => unit.coverage_id);
+        .with({ kind: "merge" }, ({ wave, cells, reassign, resolve, confirm }) => {
+          const excludedIds = ledger.filter((unit) => unit.status === "not_applicable").map((unit) => unit.coverage_id);
+          const settledIds = [...ledger.filter(isSettled).map((unit) => unit.coverage_id), ...excludedIds];
           const reassignIds = reassign.flatMap((pick) => pickOf(settledIds, pick) ?? []);
           const leads = ledger.flatMap((unit) =>
             unit.unresolved.filter((fact) => fact.startsWith("prior/")).map((fact) => ({ fact, owner: unit.coverage_id })));
@@ -1128,6 +1291,7 @@ describe("transitions refuse what the next read would refuse", () => {
               excludedBlocks: [],
             })),
             reassignIds,
+            confirmedExclusions: confirm.flatMap((pick) => pickOf(excludedIds, pick) ?? []),
             resolvedPriorLeads: resolved.map(({ fact }) => fact),
             stop: false,
           }, {
@@ -1138,13 +1302,17 @@ describe("transitions refuse what the next read would refuse", () => {
           return result.ok ? result.value.ledger : null;
         })
         .with({ kind: "defer" }, () => accepted(deferPlannedUnits(ledger, { cause: "critic_budget_exhausted", reason: "r" })))
+        .with({ kind: "defer-one" }, ({ pick }) => {
+          const unit = pickOf(ledger, pick);
+          return unit === undefined ? null : accepted(deferUnit(ledger, unit.coverage_id, { cause: "critic_budget_exhausted", reason: "r" }));
+        })
         .exhaustive();
 
     it("holds for any run of assign, settle, critic merge and deferral steps", () => {
       const landed = new Set<Step["kind"]>();
       fc.assert(
-        fc.property(fc.integer({ min: 1, max: 4 }), fc.array(step, { maxLength: 12 }), (units, steps) => {
-          let ledger = ok(parseCoverageSeeds(nSeeds(units)));
+        fc.property(seeded, fc.array(step, { maxLength: 12 }), (start, steps) => {
+          let ledger = start;
           for (const next of steps) {
             const result = applied(ledger, next);
             if (result === null) continue;
@@ -1156,15 +1324,20 @@ describe("transitions refuse what the next read would refuse", () => {
         { numRuns: 300 },
       );
       // Not vacuous: every kind of transition landed at least once.
-      expect([...landed].sort()).toEqual(["assign", "defer", "merge", "settle"]);
+      expect([...landed].sort()).toEqual(["assign", "defer", "defer-one", "merge", "settle"]);
     });
 
     it("derives the run status the lifecycle states, for any run: in progress until settled, complete exactly when no gap remains (ADR-0131)", () => {
       fc.assert(
-        fc.property(fc.integer({ min: 1, max: 4 }), fc.array(step, { maxLength: 12 }), (units, steps) => {
-          const ledger = steps.reduce((current, next) => applied(current, next) ?? current, ok(parseCoverageSeeds(nSeeds(units))));
+        fc.property(seeded, fc.array(step, { maxLength: 12 }), (start, steps) => {
+          const ledger = steps.reduce((current, next) => applied(current, next) ?? current, start);
           const status = ok(runStatusOf(ledger));
           expect(status.runStatus === "in_progress").toBe(!coverageSettled(ledger));
+          expect(coverageBlockers(ledger).length === 0).toBe(coverageSettled(ledger));
+          // An exclusion only its seeder vouches for keeps the run open (ADR-0203).
+          if (ledger.some((unit) => unit.status === "not_applicable" && unit.exclusion_confirmed_wave === undefined)) {
+            expect(status.runStatus).toBe("in_progress");
+          }
           expect(status.runStatus === "complete").toBe(coverageComplete(ledger));
           // Every deferral these steps make names its cause, so an incomplete run has it.
           if (status.runStatus === "incomplete") expect(status.incompleteReason).toBe("critic_budget_exhausted");
