@@ -112,6 +112,7 @@ Every registered program — Wave Gate, standalone review, disposition, remediat
 run.<id>/
 ├── authority.json      # the run's issued authority
 ├── abandoned.json      # present only once an operator retires the run
+├── call.json           # the engine call that works on the run: removed when it ends, left behind when it crashes (ADR-0201)
 ├── program.json
 ├── checkpoint.json     # a projection; never the history
 ├── events/             # append-only journal, dedup-keyed events

@@ -274,6 +274,7 @@ Canonical layout:
 run.<id>/
 ├── authority.json
 ├── abandoned.json    # present only once an operator retires the run
+├── call.json         # the engine call that works on the run: removed when it ends, left behind when it crashes (ADR-0201)
 ├── program.json
 ├── checkpoint.json
 ├── events/
