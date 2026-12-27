@@ -22,7 +22,7 @@
  * Pure: the shell reads the template, rules, graph and spec and passes them in.
  */
 
-import { reopenScopeKind } from "./reopen-scope";
+import { changeableSupportFilesOf, reopenScopeKind } from "./reopen-scope";
 import type { LoomCommands } from "./loom-cli-command";
 import { AGENT_CATALOG, type LoomAgentName } from "./model-profiles";
 import { canonicalRecord, type DomainResult, type NonEmpty } from "./orchestration-contract";
@@ -50,7 +50,7 @@ import type { OwnerObligation } from "./owner-verification/types";
 import { ANCHOR_RULE_BRIEF, contractRole, coveredAnchors, frozenPaths, type AcceptanceContract, type RuntimeSeam } from "./acceptance-contract";
 import { redThenGreenDuty } from "./implementation-application";
 import { deriveImplementationRetryDisposition } from "./implementation-retry";
-import { testFileTaskOfProof, testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
+import { frozenRedThenGreenEra, testFileTaskOfProof, testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
 import { isRedThenGreenFailureKind } from "./red-then-green";
 import { createdFilesRed, TESTCASE_RED } from "./red-then-green-wording";
 import type { RedThenGreenFailureKind, TestFileClassification } from "./red-then-green-types";
@@ -1054,7 +1054,7 @@ export function redThenGreenRemedy(
   ];
 }
 
-/** The Test Support Files section (ADR-0152), only when there are any, so a brief without them reads as before. */
+/** The section of the Test Support Files the Task may change (ADR-0152), only when there are any, so a brief without them reads as before. */
 function testSupportFilesLines(support: readonly string[]): readonly string[] {
   if (support.length === 0) return [];
   return [
@@ -1154,7 +1154,7 @@ function redThenGreenSection(
       "",
       "Implementation files:",
       bulleted(classification.implementationFiles, "None."),
-      ...testSupportFilesLines(classification.testSupportFiles),
+      ...testSupportFilesLines(changeableSupportFilesOf(task, frozenRedThenGreenEra(manifest))),
       "",
       input.testEvidence === undefined
         ? "Only ledger runs with an exit code and a parsed structured report count, under every evaluation policy: a run without its report, a chained, piped or redirected run, and transcript test evidence never satisfy a step. " +

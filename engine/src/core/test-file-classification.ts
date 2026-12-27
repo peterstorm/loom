@@ -138,7 +138,8 @@ export const nonTestFiles = (fileList: readonly string[], testFiles: FrozenTestF
 /**
  * Partition a Task's `file_list` by the frozen classification, in `file_list`
  * order (FR-013, ADR-0152): each entry is a test file, a Test Support File or
- * an implementation file, as `testFileClassOf` reads it.
+ * an implementation file, as `testFileClassOf` reads it. The one constructor of
+ * a `TestFileClassification`.
  *
  * The created implementation files are the implementation files `baseline`
  * records as missing (FR-007a). `baseline` is the Task-level
@@ -180,7 +181,7 @@ export function classifyTaskFiles(
     testSupportFiles: Object.freeze(filesOf("test-support")),
     implementationFiles,
     createdImplementationFiles: Object.freeze(implementationFiles.filter((file) => missing.has(normalizePlanPath(file)))),
-  });
+  }) as TestFileClassification;
 }
 
 /** The parts of a Task its file classification reads. */

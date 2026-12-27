@@ -21,6 +21,7 @@ import {
 } from "../../src/core/i6-restore-scope";
 import { redThenGreenRemedy } from "../../src/core/implementation-brief";
 import type { Task } from "../../src/types";
+import { classifiedFiles } from "../fixtures/classified-files";
 import {
   baselineEntries,
   baselineOf,
@@ -195,10 +196,8 @@ describe("restorePlan", () => {
 });
 
 describe("the I6 repair of a retry", () => {
-  const classification = (implementationFiles: readonly string[], created: readonly string[] = []) =>
-    ({ testFiles: ["a.test.ts"], deletedTestFiles: [], testSupportFiles: [], implementationFiles, createdImplementationFiles: created });
   const remedy = (roster: readonly Task[], files: readonly string[], source: RestoreSource, created: readonly string[] = []): string =>
-    redThenGreenRemedy(roster[0] as Task, classification(files, created), ["proof:red-then-green-unproven:implementation-write-missing"],
+    redThenGreenRemedy(roster[0] as Task, classifiedFiles(["a.test.ts", ...files], { created }), ["proof:red-then-green-unproven:implementation-write-missing"],
       { repositoryRoot: ROOT, roster, restoreSource: source }).join("\n");
   const AT_START = restoreSourceAt(START, { "a.ts": bytes("1"), "package.json": bytes("1"), "new.ts": MISSING, "earlier.ts": MISSING, "drift.ts": bytes("2") });
 

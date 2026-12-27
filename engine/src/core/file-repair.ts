@@ -24,7 +24,7 @@ export const fileOwners = (graph: TaskGraph, file: string): readonly Task[] =>
 function dispatchOwed(graph: TaskGraph, task: Task): boolean {
   const reserved = new Set(graph.executing_tasks ?? []);
   return !reserved.has(task.id) && task.active_implementation_attempt === undefined && dispatchHoldOf(graph, reserved, task) === null &&
-    deriveTaskImplementationDispatch(task, graph.export_bindings).kind === "dispatch";
+    deriveTaskImplementationDispatch(task, graph).kind === "dispatch";
 }
 
 /** The one owner of `file` in the current Wave changes it: reopened when it is implemented, else told in its brief. */

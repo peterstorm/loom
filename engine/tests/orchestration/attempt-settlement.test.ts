@@ -161,7 +161,7 @@ async function registerWith(one: ArmedClaudeImplementation, appendix: string): P
 
 /** The appendix the engine's dispatch of `task` carries now. */
 function dispatchAppendix(task: Task): string {
-  const derived = deriveTaskImplementationDispatch(task, undefined);
+  const derived = deriveTaskImplementationDispatch(task, {});
   if (derived.kind !== "dispatch") throw new Error(derived.kind);
   return derived.dispatch.promptAppendix ?? "";
 }

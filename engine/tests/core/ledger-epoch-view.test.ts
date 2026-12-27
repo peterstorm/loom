@@ -18,6 +18,7 @@ import {
 import { judgeRedThenGreen } from "../../src/core/red-then-green";
 import { epochOf, eventsForEpoch, parseEvidenceLine } from "../../src/machine/evidence";
 import type { Epoch, EvidenceRecord } from "../../src/machine/types";
+import { classifiedFiles } from "../fixtures/classified-files";
 import { agentIdOf, agentTypeOf, sessionIdOf } from "../fixtures/machine-identities";
 import { aSandboxReceipt } from "../security/sandbox-fixtures";
 import { AGENT_COMMAND_EVIDENCE } from "../../src/core/test-evidence-policy";
@@ -308,7 +309,7 @@ describe("positions agree with I6 settlement", () => {
     const events = eventsForEpoch(records, IMPL);
     const verdict = judgeRedThenGreen(
       events,
-      { testFiles: [testFile], deletedTestFiles: [], testSupportFiles: [], implementationFiles: ["src/feature.ts"], createdImplementationFiles: [] },
+      classifiedFiles([testFile, "src/feature.ts"]),
       repo,
       false, AGENT_COMMAND_EVIDENCE,
     );
