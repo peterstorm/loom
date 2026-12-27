@@ -31,6 +31,7 @@ import { isReadOnlyAwkInvocation } from "./read-only-awk";
 import { FILTER_INERT_ENVIRONMENT, isReadOnlyFilterInvocation } from "./read-only-filters";
 import { GH_INERT_ENVIRONMENT, isReadOnlyGhInvocation } from "./read-only-gh";
 import { isReadOnlyGitInvocation } from "./read-only-git";
+import { plainReading } from "./shell-line-lexer";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 import { collapseVariants, hasRuntimePart, literalSpelling, staticSpelling } from "./shell-match-views";
 import type { SubstitutionViews } from "./shell-substitution";
@@ -234,7 +235,13 @@ export function commandNamesRebound(line: string): boolean {
   return reboundAt(line, 0);
 }
 
+/** A line of its own, as written or in its plain spelling; one bash may not parse may do anything. */
 function reboundAt(line: string, depth: number): boolean {
+  const plain = plainReading(line);
+  return plain.kind === "unreadable" || readingRebinds(line, depth) || (plain.text !== line && readingRebinds(plain.text, depth));
+}
+
+function readingRebinds(line: string, depth: number): boolean {
   if (depth > MAX_EVAL_DEPTH) return true;
   const views = collapseVariants(line);
   if (views === null) return true;

@@ -6,8 +6,10 @@
  */
 
 import { splitCommandSegments, stripComment, stripEnvPrefix } from "./shell-command";
+import { executedShellTexts } from "./shell-heredoc";
 import { CONTINUE, halt, lexShellQuotes } from "./shell-quoting";
 import { redirectTargetsOf } from "./shell-redirects";
+import { displayText } from "./shell-word-parts";
 
 /** Quote-aware words of a segment with their quotes and escapes removed,
  *  stopping at the first unquoted redirect character (`>`, `<`, `&`) —
@@ -176,6 +178,9 @@ function normalizeAbsolute(path: string): string {
  * Unexpandable targets (`$VAR/…`) are kept as-is: they resolve to paths
  * that match nothing, which only fails closed. Targets are NOT resolved
  * here — consumers normalize with their cwd like every other FileWrite.
+ * The command is read as written and in the plain spelling of every shell text
+ * it runs (`executedShellTexts`), and a write either reading shows is one: a
+ * write too many costs a report its trust, a write missed grants it (ADR-0179).
  * A device stream (`isDeviceStreamPath`: `2>/dev/null`, `tee /dev/stderr`)
  * is not a file and is never a target.
  *
@@ -188,11 +193,12 @@ function normalizeAbsolute(path: string): string {
  */
 export function extractShellWriteTargets(command: string): string[] {
   const targets: string[] = [];
-  for (const raw of splitCommandSegments(command)) {
+  for (const raw of [command, ...executedShellTexts(command)].flatMap(splitCommandSegments)) {
     const segment = stripComment(raw);
     targets.push(...redirectTargetsOf(segment));
     collectTeeTargets(segment, targets);
     collectMoveCopyTargets(segment, targets);
   }
-  return [...new Set(targets)].filter((target) => !isDeviceStreamPath(target));
+  // A substitution's output has no spelling of its own: a target shows it as a refusal does (`displayText`).
+  return [...new Set(targets.map(displayText))].filter((target) => !isDeviceStreamPath(target));
 }

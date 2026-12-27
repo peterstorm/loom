@@ -1,0 +1,93 @@
+# ADR-0179: A command is judged as written and in its plain spelling
+
+## Status
+Accepted (2026-12-27). Extends
+[ADR-0147](ADR-0147-the-subagent-guard-reads-text-and-code-as-bash-does.md) from the text inside a word to the line.
+
+## Context
+Every Bash guard and recorder reads a command through one shell grammar: a set of scanners that know quotes and little
+else. Bash knows more, and each difference hid the command behind it from every guard:
+
+- `echo hi # it's`, a newline, then any command. The apostrophe opened a quote that ran over the newline.
+- `echo $'\'' ; any command #'`. The quote closed one character early, and the command stood inside the next one.
+- `true && \`, a newline, then any command. The backslash-newline was read as part of the command's name.
+- `cat <<E;any command`. The delimiter was read up to the next blank, so the rest of the line was part of it.
+- `sh -s 'a`, a newline, `b' <<E`, then a script. The here-document's line was taken to start at the quoted newline, so
+  nothing said that `sh` reads the script.
+- `.claude/a/$(echo ..)/state`. The printed segment was read as a name, never as a parent.
+
+An ordinary comment with an apostrophe was enough. The write recorder minted no write for such a command, and the test
+recorder credited the exit of a later command to the tests.
+
+## Options Considered
+1. **Teach the quote lexer comments and ANSI-C quotes.**
+   - Pros: small.
+   - Cons: callers start it in the middle of a text and hand it cut pieces. A piece has lost what decides whether its
+     `#` opens a comment: ` # } > f`, cut out of `${x:-a; # } > f`, would hide a redirect bash performs.
+2. **Replace the grammar's reading by one walk that knows where bash is.** Built first, over 53 files.
+   - Pros: one reading, and no command is refused for a quote in a comment.
+   - Cons: whatever the walk has wrong is allowed, where the old reading may have refused it. Each review round found
+     another such form: a loop with no `in`, a delimiter that holds an expansion.
+3. **Judge two readings, the old one and one in a plain spelling, and refuse when either is refused (chosen).**
+   - Pros: a mistake in the new reading can refuse too much, and never allow what was refused. The scanners stay as they
+     are, since the text they get is one they read right.
+   - Cons: a harmless command the old reading refuses for an odd comment stays refused, and a command whose plain
+     spelling differs is judged twice.
+
+## Decision
+**`plainReading` (`core/shell-line-lexer.ts`) writes a command text in its plain spelling: the same commands to bash, in
+forms the grammar reads as bash does. A guard judges the text as written and in its plain spelling, and refuses when
+either is refused.**
+
+- The module is the one walk that knows where in a text bash is. Its header lists each form it spells otherwise and each
+  rule of bash it follows. Most commands hold none of them, and their plain spelling is the text itself.
+- It is asked wherever a whole text enters a guard: a command, a here-document's body a shell reads, a substitution's
+  body, the program of a `bash -c`, an `eval`. A piece cut from a line is never respelled.
+- **A comment wrongly seen hides every command after it on its line, so one is blanked only where the walk is certain.**
+  Everything open around it is plain command text: a line, a substitution, a subshell, a group, a loop, an `if`.
+  Elsewhere (a condition, an array, a `case`, an expansion, what bash may read otherwise) its words stay and are judged,
+  and what opens something its line does not close is taken out of it.
+- **Text bash may not parse as the walk did is `unreadable`.** No quote, comment or here-document in it can be trusted to
+  be data. The reading carries every spelling to search for a name in: as written, with the quotes gone, and with
+  them blanks. Both guards search the same ones, and refuse a name they protect anywhere in them. An unreadable
+  program inside a readable line does its worst: it reads its stdin as commands, and rebinds every name.
+- What a reading costs is bounded by the length of the text: 200 levels of nesting, 64 steps a character. Text past
+  either bound is unreadable.
+
+**The recorders use the two readings each in its own safe direction.** `extractShellWriteTargets` records a write that
+either shows: a write too many costs a report its trust, a write missed grants it. A test run counts only when both show
+it, in the same place among the commands of the line; Pi credits a run's exit through a `tail` only when both show that
+pipe.
+
+**A path segment that a command prints may be any number of parents.** `foldedPaths` (`core/shell-match-views.ts`)
+returns every path a word may be, and both guards match each. A segment counts when a name follows it: with nothing
+after it, `rm $(mktemp)` is any path at all, as it was. More than 256 ways to fold one path is a reference.
+
+**The state-file guard judges a substitution's body that names guarded state even when the line does not.** An
+expansion may drop the text a command ran inside it (`: ${x:?$(rm …)}`).
+
+## Consequences
+
+**Positive:**
+- Nothing the guards refused is allowed. Over about 224,000 real commands neither guard allowed one it had refused. The
+  state-file guard refuses 5 more and the authority guard 21 more: commands a comment or a continued line had hidden,
+  and commands bash rejects or reads otherwise than their author meant (backticks between double quotes).
+- `tests/core/shell-line-lexer.differential.test.ts` holds the readings to real bash: over generated lines, no command
+  bash traces is hidden from the state-file guard, the authority guard or the write recorder.
+
+**Negative:**
+- A harmless command refused today for an odd comment or quote stays refused.
+- A test run the old reading does not see is not credited: `# it's the suite`, then the tests on a line with another
+  apostrophe in a comment.
+- Some valid but rare text is refused when it names a protected path: an operator or an extended glob in an array, a
+  here-document closed on its opener's line inside `$(…)`, a substitution in single quotes in arithmetic.
+
+**Known gaps (not addressed):**
+- A variable that holds `..` or part of a name. The state-file guard reads words as written, without values.
+- `extractShellWriteTargets` returns a list of paths, and has no way to say that the writes of a command are unknown. For
+  unreadable text the list may miss one, as it does for `sed -i` or an interpreter.
+- Bash evaluates some quoted words this walk takes for data: the array element a builtin is handed by name
+  (`test -v 'a[$(cmd)]'`, `read`, `printf -v`, `declare`), and a value an arithmetic expression reads later.
+- In text that parses, the word normalizer drops the replacement of `${x/a/<path>}`, so the state-file guard does not see
+  a path spelled there.
+- A command name the shell builds from an expansion (`${x:-echo a}`), already among the authority guard's gaps.

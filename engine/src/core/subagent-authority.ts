@@ -143,6 +143,7 @@ import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
 import { substitutionViews } from "./shell-substitution";
 import { stripComment, type SegmentOp } from "./shell-command";
+import { plainReading, type PlainReading } from "./shell-line-lexer";
 import {
   analyzeCommandHead,
   ASSIGNMENT_WORD,
@@ -188,6 +189,7 @@ import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell
 import {
   collapseVariants,
   hasRuntimePart,
+  foldedPaths,
   holdsGlob,
   holdsStandInTag,
   isWildcardStandIn,
@@ -611,11 +613,14 @@ function candidateTouches(piece: PathPiece, scope: PathScope, runtime: boolean, 
   const reachesThroughPattern = piece.expansion === "globbed" || holdsStandInTag(path);
   const reaches = reach && scope.mode === "typed" && (!glob || reachesThroughPattern);
   for (const base of relative ? scope.cwds : ["/"]) {
-    const absolute = absoluteUnder(base, path);
+    // A pattern's path is folded in every way it may fold: a command may print `..` for one of its segments.
+    const folded = glob ? foldedPaths(isAbsolute(path) ? path : `${base}/${path}`) : null;
+    if (glob && folded === null) return piece.text;
     // A literal path is judged in its spelling AND its canonical spelling, so
     // a symlinked alias of a run (an ancestor link, `/tmp` ↔ `/private/tmp`)
     // reaches the run it names. A glob is never resolved: it names no file.
-    const spellings = glob ? [absolute] : [...new Set([absolute, scope.canonicalize(absolute)])];
+    const absolute = absoluteUnder(base, path);
+    const spellings = folded?.map((one) => trimSlash(normalize(one))) ?? [...new Set([absolute, scope.canonicalize(absolute)])];
     for (const spelling of spellings) {
       for (const root of scope.roots) {
         const touches = glob ? globTouches(spelling, root, reaches, scope.policy) : literalTouches(spelling, root, reaches);
@@ -1681,8 +1686,13 @@ type ParsedLine =
   | Readonly<{ kind: "too-deep"; text: string }>
   | Readonly<{
       kind: "parsed";
-      /** The line as written. */
+      /** The line as this parse reads it: as written, or in its plain spelling. */
       text: string;
+      /** The same line in its plain spelling (ADR-0179), when that is another text and this parse is of the line as
+       *  written. Every judgment reads both. */
+      plain: ParsedLine | null;
+      /** Every spelling to search for a protected name when bash may not parse the line; none when it does. */
+      unreadable: readonly string[];
       /** Heredoc bodies a shell executes, the substitutions in every other
        *  heredoc body the shell expands, then the line's own substitution
        *  bodies. A quoted data body drops out. */
@@ -1711,6 +1721,8 @@ const isHeredocCode = (body: HeredocBody): body is HeredocCode => body.kind === 
  *  the command line (a body, an executed or fed program) is guard text too. */
 type LineParser = (text: string, depth: number) => ParsedLine;
 
+const NO_SPELLINGS: readonly string[] = Object.freeze([]);
+
 /**
  * The parser for one command's tree: the command line, read as outside text
  * (`LiteralText`), at depth 0, and each (text, depth) under it parsed once
@@ -1724,14 +1736,26 @@ function lineParser(): (line: LiteralText) => ParsedLine {
     const key = `${depth}:${text}`;
     const known = parsed.get(key);
     if (known !== undefined) return known;
-    const line = parseLine(text, depth, parse);
+    const line = parseReadings(text, depth, parse);
     parsed.set(key, line);
     return line;
   };
   return (line) => parse(line, 0);
 }
 
-/** One line at `depth`, each line nested in it parsed through `parse`. */
+/** One line at `depth` as written, with its plain spelling beside it. */
+function parseReadings(text: string, depth: number, parse: LineParser): ParsedLine {
+  const line = parseLine(text, depth, parse);
+  if (line.kind !== "parsed") return line;
+  const plain: PlainReading = plainReading(text);
+  return {
+    ...line,
+    plain: plain.text === text ? null : parseLine(plain.text, depth, parse),
+    unreadable: plain.kind === "unreadable" ? plain.spellings : NO_SPELLINGS,
+  };
+}
+
+/** One spelling of a line at `depth`, each line nested in it parsed through `parse`. */
 function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
   if (text.trim() === "") return { kind: "blank", text };
   if (depth > MAX_SUBSTITUTION_DEPTH) return { kind: "too-deep", text };
@@ -1744,6 +1768,8 @@ function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
   return {
     kind: "parsed",
     text,
+    plain: null,
+    unreadable: NO_SPELLINGS,
     nested: [
       ...heredocs.bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)),
       ...views.bodies,
@@ -1782,8 +1808,21 @@ type SegmentJudgment =
 function judgeLine(line: ParsedLine, context: LiteralContext, scope: PathScope): Judged {
   if (line.kind === "blank") return null;
   if (line.kind === "too-deep") return refuseUnparseable(line.text);
-  return judgeScopedLine(scopedLine(line, scope), context);
+  return judgeReadings(scopedLine(line, scope), context, scope);
 }
+
+/** A line as written, then in its plain spelling, each in the scope the line runs in, then by the names a line bash may
+ *  not parse holds anywhere: the first refusal. */
+function judgeReadings(written: ScopedLine, context: LiteralContext, scope: PathScope): Judged {
+  const { line, everywhere } = written;
+  const judged = judgeScopedLine(written, context) ?? (line.plain === null ? null : judgeLine(line.plain, context, scope));
+  if (judged !== null) return judged;
+  return line.unreadable.some((spelling) => namesAuthority(spelling, everywhere)) ? refuseUnparseable(line.text) : null;
+}
+
+/** Does text no reader follows name a protected path, or a helper whose operations change authority? */
+const namesAuthority = (text: string, everywhere: PathScope): boolean =>
+  segmentTouches(text, everywhere) !== null || /security-audit|orchestration/.test(text);
 
 function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: LiteralContext): Judged {
   // What the line does to the shell reaches its nested bodies too (`T=/tmp; echo $(rm -rf $T/x)`).
@@ -1801,7 +1840,7 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
     // flattened view at its opener, hiding everything after it — and with it
     // the separators each segment's own directories follow from.
     const named = pipeChains(line.unflattened).flat().find((segment) =>
-      segmentTouches(segment, everywhere) !== null || /security-audit|orchestration/.test(segment));
+      namesAuthority(segment, everywhere));
     if (named !== undefined) return refuseUnparseable(named);
   }
 
@@ -2088,8 +2127,8 @@ export function readAuthorityLine(raw: string, observed: SubagentAuthorityContex
   const scoped = scopedLine(line, scope);
   return {
     moves: scoped.chains.map((chain) => chain.map(({ site, move }) => ({ segment: site.segment, move }))),
-    decision: () => decided(judgeScopedLine(scoped, context)),
-    verifyInvocations: () => displayFields(collectScopedVerifyInvocations(scoped, context)),
+    decision: () => decided(judgeReadings(scoped, context, scope)),
+    verifyInvocations: () => displayFields(collectReadings(scoped, context, scope)),
   };
 }
 
@@ -2164,7 +2203,17 @@ function collectVerifyInvocations(
   if (line.kind === "blank") return [];
   if (line.kind === "too-deep") return [{ kind: "unresolved", segment: line.text, reason: "nested too deeply to read" }];
   // The line's segments run where its `cd`s lead, exactly as `judgeLine` reads them.
-  return collectScopedVerifyInvocations(scopedLine(line, scope), context);
+  return collectReadings(scopedLine(line, scope), context, scope);
+}
+
+/** What a line as written and its plain spelling invoke, together: an invocation both show is one, however each spells its segment. */
+function collectReadings(written: ScopedLine, context: LiteralContext, scope: PathScope): readonly FoundVerifyInvocation[] {
+  const found = collectScopedVerifyInvocations(written, context);
+  const { plain } = written.line;
+  if (plain === null) return found;
+  const invoked = (invocation: FoundVerifyInvocation): string => JSON.stringify({ ...invocation, segment: null });
+  const known = new Set(found.map(invoked));
+  return [...found, ...collectVerifyInvocations(plain, context, scope).filter((invocation) => !known.has(invoked(invocation)))];
 }
 
 function collectScopedVerifyInvocations({ line, everywhere, chains }: ScopedLine, context: LiteralContext): readonly FoundVerifyInvocation[] {
@@ -2173,7 +2222,7 @@ function collectScopedVerifyInvocations({ line, everywhere, chains }: ScopedLine
     ...line.nested.flatMap((body) => collectVerifyInvocations(body, context, everywhere)),
     ...line.code.flatMap((body) => codeVerifyInvocations(heredocProgram(body), body.reader)),
   ];
-  if (line.unparseable && /security-audit/.test(command)) {
+  if ((line.unparseable && /security-audit/.test(command)) || line.unreadable.some((spelling) => /security-audit/.test(spelling))) {
     found.push({ kind: "unresolved", segment: command, reason: "the command cannot be parsed" });
   }
   for (const chain of chains) {

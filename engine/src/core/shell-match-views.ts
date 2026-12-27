@@ -810,27 +810,70 @@ function doubleQuotedValue(word: string, start: number): Readonly<{ value: strin
  * and `/tmp/x/../claude-subagents` both name the subagent dir, and the front
  * gate must see either spelling as that dir (loom#282). Lexical, so a symlink
  * before a `..` may resolve elsewhere; that only reveals a name the kernel
- * would not reach. referencesPattern tests this view BESIDE the unfolded one,
- * never instead of it, so folding cannot hide a mention.
+ * would not reach. referencesPattern tests these views BESIDE the unfolded one,
+ * never instead of it, so folding cannot hide a mention. One view per way its
+ * paths may fold (`foldedPaths`); null when there are too many.
  */
-function foldDotSegments(view: string): string {
-  return view.split(/(\s+)/).map((path) => (path.includes("/.") ? foldedPath(path) : path)).join("");
+function foldDotSegments(view: string): readonly string[] | null {
+  const views: string[] = [];
+  for (const { 0: path, index } of view.matchAll(/\S*[/]\S*/g)) {
+    const folded = foldedPaths(path);
+    if (folded === null) return null;
+    views.push(...folded.map((one) => `${view.slice(0, index)}${one}${view.slice(index + path.length)}`));
+  }
+  return views;
 }
 
-function foldedPath(path: string): string {
-  const kept: string[] = [];
-  path.replace(/\/{2,}/g, "/").split("/").forEach((segment, index) => {
-    const parent = kept.at(-1);
-    if (segment === "." && index > 0) return;
-    if (segment !== ".." || parent === undefined || parent === "" || parent === "..") {
-      kept.push(segment);
-      return;
+/** How many ways one path may fold before its reading fails closed. */
+const MAX_FOLDINGS = 256;
+
+/** May the shell put parent segments in this one's place: a substitution's output in it (`$(echo ..)`, `.$(echo .)`), or
+ *  a pattern that an older bash matches with `..` (`.?`)? */
+const mayBeParents = (segment: string): boolean => holdsGlob(segment) && segmentGlobMatches(segment, "..", "explicit-only");
+
+/** Does the segment hold text of its own, no wildcard stand-in and no dot? */
+const holdsText = (segment: string): boolean => [...segment].some((character) => character !== "." && !isWildcardStandIn(character));
+
+/** A place in a path: its last segment, and the place that stands in. Null before the first segment. */
+type Place = Readonly<{ segment: string; above: Place }> | null;
+
+const ROOT: Place = Object.freeze({ segment: "", above: null });
+
+/** The place above `place`; null at the root, and among the parents a relative path starts with. */
+function parentOf(place: Place): Place {
+  if (place === null || place.segment === "" || place.segment === "..") return null;
+  // What a relative path folds away entirely leaves a leading `/`: only a name is asked for, not where it is.
+  return place.above ?? ROOT;
+}
+
+function spelled(place: Place): string {
+  const segments: string[] = [];
+  for (let at = place; at !== null; at = at.above) segments.push(at.segment);
+  return segments.reverse().join("/");
+}
+
+/**
+ * Every path `path` may be once its `.` and `..` segments are folded: one, unless a segment before a name may itself be
+ * parents (`mayBeParents`), which then goes up any number of segments, since a command may print `../..` too. With
+ * nothing named after it, such a segment is any path at all, and is left to be one. Null past `MAX_FOLDINGS`.
+ */
+export function foldedPaths(path: string): readonly string[] | null {
+  const segments = path.replace(/\/{2,}/g, "/").split("/");
+  const lastNamed = segments.findLastIndex(holdsText);
+  let places: ReadonlySet<Place> = new Set([null]);
+  for (const [index, segment] of segments.entries()) {
+    if (segment === "." && index > 0) continue;
+    const rising = index < lastNamed && mayBeParents(segment);
+    const next = new Set<Place>();
+    for (const place of places) {
+      const parent = parentOf(place);
+      next.add(segment === ".." && parent !== null ? parent : { segment, above: place });
+      for (let up = rising ? parent : null; up !== null; up = parentOf(up)) next.add(up);
     }
-    kept.pop();
-    // What a relative path folds away entirely leaves a leading `/`: only a name is asked for, not where it is.
-    if (kept.length === 0) kept.push("");
-  });
-  return kept.join("/");
+    if (next.size > MAX_FOLDINGS) return null;
+    places = next;
+  }
+  return [...new Set([...places].map(spelled))];
 }
 
 /**
@@ -863,7 +906,8 @@ function wordReferences(
     // → `/tmp/claude-subagents`); reveal it so a doubled slash can't hide the
     // guarded dir literal. Reveal-monotonic — only ever joins path parts.
     const view = revealed.replace(/\/{2,}/g, "/");
-    return [...new Set([view, foldDotSegments(view)])].some((spelled) =>
+    const folded = foldDotSegments(view);
+    return folded === null || [...new Set([view, ...folded])].some((spelled) =>
       pattern.test(unmarked(spelled)) || globTokens(spelled).some((token) => tokenGlobHitsGuardedDir(token, dirs, policy)));
   });
 }

@@ -20,10 +20,11 @@
  */
 
 import { match } from "ts-pattern";
-import { findClosingBacktick, findClosingParen } from "./shell-substitution";
+import { findClosingBacktick, findClosingParen, scanSubstitutions } from "./shell-substitution";
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
 import { analyzeCommandHead, headBase, resolvedCommand, resolvedInterpreter, unquote } from "./shell-command-head";
 import { inlinePrograms, readInlinePrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
+import { plainReading } from "./shell-line-lexer";
 import { OPAQUE_PART, renderWordParts } from "./shell-word-parts";
 
 /** A substitution's output as the code an interpreter receives shows it: the
@@ -549,7 +550,16 @@ function commandsExecuteStdin(text: string, depth: number): StdinRun {
 function inlineProgramRun(resolved: ResolvedCommand, depth: number): StdinRun | "executes-variable" {
   if (inlineProgramIsVariable(resolved.head, resolved.args)) return "executes-variable";
   return inlinePrograms(resolved.head, resolved.args)
-    .reduce<StdinRun>((run, program) => strongest(run, commandsExecuteStdin(program.text, depth + 1)), DATA_RUN);
+    .reduce<StdinRun>((run, program) => strongest(run, programRun(resolved.head, program.text, depth + 1)), DATA_RUN);
+}
+
+/** What one inline program of `head` runs of its stdin, read as written and in its plain spelling (ADR-0179). A
+ *  shell's program that bash may not parse may run all of it. */
+function programRun(head: string, program: string, depth: number): StdinRun {
+  const plain = plainReading(program);
+  if (plain.kind === "unreadable" && SH_FAMILY_HEADS.has(head)) return SHELL_RUN;
+  const written = commandsExecuteStdin(program, depth);
+  return plain.text === program ? written : strongest(written, commandsExecuteStdin(plain.text, depth));
 }
 
 /** Who runs the body of the heredoc opener at `openerPos`: its pipe-chain
@@ -640,6 +650,30 @@ export function splitHeredocs(text: string): HeredocSplit {
   }
 
   return Object.freeze({ stripped, bodies: Object.freeze(bodies), unparseable });
+}
+
+/**
+ * Every shell text a command runs, each with its here-documents taken out and
+ * each substitution shown as its opaque output: the command, the here-document
+ * bodies a shell reads, and the substitutions of all of those, to any depth,
+ * as written and in the plain spelling of each (ADR-0179). A program an
+ * interpreter takes from its words (`bash -c '…'`, `eval '…'`, a here-string)
+ * is not followed. It answers for a text that does not parse too, as far as its
+ * pieces read. Two spellings of one text mostly hold the same nested ones, so
+ * each is read once.
+ */
+export function executedShellTexts(command: string): readonly string[] {
+  const texts: string[] = [];
+  const waiting = new Set([command]);
+  for (const text of waiting) {
+    waiting.add(plainReading(text).text);
+    const { stripped, bodies } = splitHeredocs(text);
+    const scan = scanSubstitutions(stripped, () => [OPAQUE_PART]);
+    texts.push(scan.unclosed ? stripped : scan.rebuilt);
+    for (const body of bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions))) waiting.add(body);
+    for (const body of scan.bodies) waiting.add(body);
+  }
+  return texts;
 }
 
 interface HeredocSplit {

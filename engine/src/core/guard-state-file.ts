@@ -87,6 +87,10 @@
  * are named here, and tests/core/guard-state-file-walkers.test.ts pins the
  * contracts an independent reference walker would catch if any of them drift:
  *
+ *  - plainReading (core/shell-line-lexer) — not a reader of this grammar but
+ *    what feeds it: the one walk that knows comments, continued lines and what
+ *    nests in what, which respells a whole text so that the walkers below read
+ *    it as bash does. `decideAt` judges both spellings (ADR-0179).
  *  - lexShellQuotes / scanUnquoted (core/shell-quoting) — THE quote lexer
  *    (`"` `'` `` ` `` regions, `\` escapes except in single quotes). Every
  *    command-level scan walks it: the segment splitter, stripComment,
@@ -170,6 +174,7 @@ import {
   type SegmentMove,
 } from "./shell-directory-moves";
 import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
+import { plainReading } from "./shell-line-lexer";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
 import { leadingDotPolicyOf, readingBudget, referencesPattern, staticSpelling, type LeadingDotPolicy, type ReadingBudget } from "./shell-match-views";
 import { CONTINUE, lexShellQuotes, type ShellQuoteToken } from "./shell-quoting";
@@ -488,8 +493,18 @@ export function guardStateFileDecision(command: string, configured: GuardedLocat
 const decide = (line: LiteralText, scope: GuardScope): HookResult => decideAt(line, 0, scope);
 
 /** The decision for guard text at a nesting depth: the line at 0, and each
- *  body cut from it (a heredoc's, a substitution's) one level deeper. */
+ *  body cut from it (a heredoc's, a substitution's) one level deeper. The text
+ *  is judged as written and in its plain spelling, and either may refuse it
+ *  (ADR-0179); a text bash may not parse is refused for a guarded name anywhere in it. */
 function decideAt(command: string, depth: number, scope: GuardScope): HookResult {
+  const plain = plainReading(command);
+  if (plain.kind === "unreadable" && plain.spellings.some(scope.guardedState)) return BLOCK;
+  const written = judgeReading(command, depth, scope);
+  return written.kind === "block" || plain.text === command ? written : judgeReading(plain.text, depth, scope);
+}
+
+/** The judgment of one spelling of a text. */
+function judgeReading(command: string, depth: number, scope: GuardScope): HookResult {
   if (!command) return { kind: "allow" };
 
   // Heredoc bodies are data, not command text: strip them BEFORE the front
@@ -520,9 +535,13 @@ function decideAt(command: string, depth: number, scope: GuardScope): HookResult
   // at decision time — a re-pointed LOOM_MACHINES_DIR is guarded without a
   // module reload.)
   // An engine helper's quoted literal argument is the literal it spells (ADR-0142, `inertHelperPatterns`).
-  if (!scope.guardedState(inertHelperPatterns(hd.stripped))) return { kind: "allow" };
-
   const flat = flattenSubstitutions(hd.stripped, scope);
+  if (!scope.guardedState(inertHelperPatterns(hd.stripped))) {
+    // The line reads as words here, and an expansion drops the text a command stands in (`${x:?$(rm …)}`).
+    const naming = (flat?.bodies ?? []).filter(scope.guardedState);
+    return naming.some((body) => decideAt(body, depth + 1, scope).kind === "block") ? BLOCK : { kind: "allow" };
+  }
+
   if (flat === null) return BLOCK;
   for (const body of flat.bodies) {
     if (decideAt(body, depth + 1, scope).kind === "block") return BLOCK;

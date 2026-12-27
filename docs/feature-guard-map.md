@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 228 docs incl. **199 ADRs** (index test-enforced) | — |
+| `docs/` | 229 docs incl. **200 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -340,12 +340,18 @@ the State File through the old contract). Design, verified in source:
   scope, like their variable spellings. An output still reaches guarded state through the
   text it completes (`.claude/stat$(printf e)`, `$(cat f)/state`) and the text its body
   spells (`$(echo .loom)`) (ADR-0148).
+- Every command text is judged **as written and in its plain spelling** (`plainReading`, ADR-0179), and refused
+  when either is: the scanners below know quotes and little else, and a comment's apostrophe, a continued
+  line or a quoted newline beside a here-document hid the command after it. Text bash may not parse is searched
+  whole for a guarded name.
 - **Brace expansion** is read one word at a time, as bash does it (`braceWords`), so a script full of object
   literals is not refused for its size, and a group inside a function body or a group command is expanded:
   `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199).
 - **Substitutions** (`$(…)`, backticks, `<(…)`, `>(…)`) are extracted and recursively
   judged depth-capped, then replaced by placeholders that preserve guarded-token
-  status; unbalanced substitution syntax fails closed. A substitution's output is a
+  status; unbalanced substitution syntax fails closed. A path segment that is such an output may be any
+  number of parents (`.claude/a/$(echo ..)/state`), and every path the word may be is matched
+  (`foldedPaths`, ADR-0179). A substitution's output is a
   word tag (`core/shell-word-parts.ts`, ADR-0117): a reserved noncharacter code unit
   that no outside text can spell. The command line, configured directories, scripts the
   guard reads and decoded `$'…'` escapes are read through `literalText` first, so a typed
@@ -381,6 +387,7 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-quoting.ts` | THE one quote lexer (`lexShellQuotes`) and its unquoted projection (`scanUnquoted`): the segment splitter, env-prefix strip, fused-redirect split, redirect scans and the evidence word reader all walk it | backtick-as-opener drift (round 15–18 class); six later hand-copied loops |
 | `shell-substitution.ts` | THE one substitution traversal (`scanSubstitutions`: quote state `'"/null`, `'` inside `"…"` literal, `$(…)`/backticks live in double quotes) | the round-20 double-quoted-apostrophe regression, round-21's incomplete fix |
 | `shell-normalize.ts` | THE one word normalizer: quote stripping, backslash escapes, line continuation, ANSI-C decode (NUL truncates), `$"…"`, parameter expansion — including the **default** forms (`${x:-w}` yields `w`) and the **alternate** forms (`${x:+w}`/`${x+w}`: empty on unset, `w` on set — the round-24 fail-open). Two entry points: `normalizeShellSpan` (the evidence reader's redirect word, every variable unset) and `normalizeShellVariants` (the guard's matching view: every reveal/empty combination of the optional word forms, null past the bound) | guard vs evidence scanner disagreeing about what a word *is* |
+| `shell-line-lexer.ts` | THE one walk that knows where in a whole text bash is (`plainReading`): it respells comments, continued lines, backticks, `${ …; }`, here-document delimiters and what else the scanners read otherwise, so none of them needs a rule for it; pinned against real bash (ADR-0179) | `# it's` read as an open quote by every scanner, and each of them fixed alone |
 | `shell-ansi-c.ts` | shared `$'…'` decode | `\x2e`-spelled paths seen by one scanner and not the other |
 | `shell-command.ts` / `shell-command-head.ts` | segment splitting (an `&` or `\|` binds to a redirect only after a `>` the walk read unquoted: `>&`, `>\|`; `readShellOperator` owns that walk for the splitter and the heredoc group walk alike), tokenizer (`( ) { }` standalone so compound syntax never hides a head), wrapper unwrap (`sudo env timeout …`), the read-only head | truncated-body analysis; `echo \>& rm <state>` read as one `echo` |
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
@@ -1373,7 +1380,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (199 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (200 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
