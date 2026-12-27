@@ -660,20 +660,30 @@ export function splitHeredocs(text: string): HeredocSplit {
  * interpreter takes from its words (`bash -c '…'`, `eval '…'`, a here-string)
  * is not followed. It answers for a text that does not parse too, as far as its
  * pieces read. Two spellings of one text mostly hold the same nested ones, so
- * each is read once.
+ * each is read once. A plain spelling is not respelled: every text still to be
+ * read nests less deep than the one that held it, so the reading ends.
  */
 export function executedShellTexts(command: string): readonly string[] {
-  const texts: string[] = [];
+  const texts = new Set<string>();
   const waiting = new Set([command]);
-  for (const text of waiting) {
-    waiting.add(plainReading(text).text);
-    const { stripped, bodies } = splitHeredocs(text);
-    const scan = scanSubstitutions(stripped, () => [OPAQUE_PART]);
-    texts.push(scan.unclosed ? stripped : scan.rebuilt);
-    for (const body of bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions))) waiting.add(body);
-    for (const body of scan.bodies) waiting.add(body);
+  for (const written of waiting) {
+    for (const text of new Set([written, plainReading(written).text])) {
+      const { shown, nested } = readOneText(text);
+      texts.add(shown);
+      for (const body of nested) waiting.add(body);
+    }
   }
-  return texts;
+  return [...texts];
+}
+
+/** One shell text without its here-documents and with each substitution opaque, and the shell texts it runs. */
+function readOneText(text: string): Readonly<{ shown: string; nested: readonly string[] }> {
+  const { stripped, bodies } = splitHeredocs(text);
+  const scan = scanSubstitutions(stripped, () => [OPAQUE_PART]);
+  return {
+    shown: scan.unclosed ? stripped : scan.rebuilt,
+    nested: [...bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)), ...scan.bodies],
+  };
 }
 
 interface HeredocSplit {

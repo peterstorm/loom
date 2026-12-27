@@ -91,19 +91,16 @@ type TextSpan = Readonly<{ start: number; end: number }>;
 /** A stretch of a text and what is put in its place. */
 type Replacement = TextSpan & Readonly<{ text: string }>;
 
-/** `text` with each of `replacements`, which stand in order and apart, made. */
+/** `text` with each of `replacements`, which stand apart, made. */
 function replaced(text: string, replacements: readonly Replacement[]): string {
   let kept = "";
   let from = 0;
-  for (const { start, end, text: instead } of replacements) {
+  for (const { start, end, text: instead } of replacements.toSorted((a, b) => a.start - b.start || a.end - b.end)) {
     kept += text.slice(from, start) + instead;
     from = end;
   }
   return kept + text.slice(from);
 }
-
-const inOrder = (replacements: readonly Replacement[]): readonly Replacement[] =>
-  replacements.toSorted((a, b) => a.start - b.start || a.end - b.end);
 
 /** One `<<`/`<<-` operator: from its first `<` through its delimiter word. */
 type HeredocOperator = Readonly<{
@@ -432,7 +429,7 @@ function closeSpan(walk: Walk, start: number, end: number): void {
   if (walk.text.slice(start, end).includes("\n")) lineAt(walk)?.spanning.push({ start, end });
 }
 
-/** Write `span` as `text` in the plain spelling. */
+/** Write `[start, end)` as `text` in the plain spelling. */
 function respell({ whole, respelled }: Walk, start: number, end: number, text: string): void {
   if (whole) respelled.push({ start, end, text });
 }
@@ -539,8 +536,10 @@ function ansiC(walk: Walk, i: number): number {
 function plainWord(body: string): string {
   const word = decodeAnsiC(body);
   if (!word.includes("\n")) return quoteShellArgument(word);
-  return `$'${body.replace(/\\?[^]/g, (unit) => (unit === "\\'" ? "\\047" : unit === "\n" ? "\\n" : unit))}'`;
+  return `$'${body.replace(/\\?[^]/g, (unit) => ON_ONE_LINE.get(unit) ?? unit)}'`;
 }
+
+const ON_ONE_LINE: ReadonlyMap<string, string> = new Map([["\\'", "\\047"], ["\n", "\\n"]]);
 
 /** A backtick, `$$`, `$(…)`, `$((…))`, `${…}` or `$[…]` opening at `i`, live
  *  inside double quotes too, as `quotedOrExpansion` answers. */
@@ -579,8 +578,8 @@ function backticks(walk: Walk, i: number): number {
 /** The commands that `written` runs between backticks: bash drops the backslash before a backtick, a `$` or a backslash
  *  there, and before a `"` when the whole stands in double quotes, and joins continued lines even in single quotes. */
 const backtickBody = (written: string, inDoubleQuotes: boolean): string =>
-  written.replace(/\\([^])/g, (escape, escaped: string) =>
-    (escaped === "\n" ? "" : /[`$\\]/.test(escaped) || (inDoubleQuotes && escaped === '"') ? escaped : escape));
+  written.replace(inDoubleQuotes ? /\\([`$\\"\n])|\\[^]/g : /\\([`$\\\n])|\\[^]/g, (escape, dropped?: string) =>
+    (dropped === "\n" ? "" : dropped ?? escape));
 
 /**
  * The frame of the `$((` whose second `(` is at `i`: arithmetic, or a
@@ -1015,9 +1014,9 @@ function readDocument(walk: Walk, start: number, body: string): string {
   walkFrom(document, 0, DOCUMENT);
   if (document.unclosed || document.stack.some(neverClosed)) walk.unclosed = true;
   walk.continuations.push(...document.continuations.map((at) => start + at));
-  if (document.hoisted.length > 0) walk.hoisted.push(...document.hoisted.map(({ from, spanning }) =>
+  walk.hoisted.push(...document.hoisted.map(({ from, spanning }) =>
     ({ from: start + from, spanning: spanning.map((span) => ({ start: start + span.start, end: start + span.end })) })));
-  return replaced(body, inOrder(document.respelled));
+  return replaced(body, document.respelled);
 }
 
 /** How far the parentheses of `text` are from pairing up, for a reader that knows quotes and nothing else. */
@@ -1040,8 +1039,9 @@ const QUOTES = ["", ...SHELL_QUOTE_CHARS];
 const REBALANCING: readonly string[] = [...new Set(QUOTES.flatMap((a) => QUOTES.flatMap((b) => QUOTES.map((c) => a + b + c))))];
 
 /**
- * `body`, of a here-document inside a substitution, with a first and a last line that pair up what is odd in it: the guards' grammar looks for the substitution's end through the body, as if it were commands. The lines are data
- * like the rest, and to a shell that reads the body an open quote or parenthesis hides nothing.
+ * `body`, of a here-document inside a substitution, with a first and a last line that pair up what is odd in it: the
+ * guards' grammar looks for the substitution's end through the body, as if it were commands. The lines are data like the
+ * rest, and to a shell that reads the body an open quote or parenthesis hides nothing.
  */
 function balanced(body: string): string {
   const { opens, closes } = unpaired(body);
@@ -1207,11 +1207,11 @@ const neverClosed = (frame: Frame): boolean => (frame.kind === "command" ? frame
 /** `walk`'s text with every continued line joined to the next, or, when none continues, with every substitution that
  *  spans lines beside a here-document run on a line of its own before: `sh -s "$(⏎a⏎)" <<E` as `: $(⏎a⏎)⏎sh -s "$(:)" <<E`. */
 function joinedLines({ text, continuations, hoisted }: Walk): string {
-  if (continuations.length > 0) return replaced(text, inOrder(continuations.map((start) => ({ start, end: start + 2, text: "" }))));
-  return replaced(text, inOrder(hoisted.flatMap(({ from, spanning }) => [
+  if (continuations.length > 0) return replaced(text, continuations.map((start) => ({ start, end: start + 2, text: "" })));
+  return replaced(text, hoisted.flatMap(({ from, spanning }) => [
     { start: from, end: from, text: `: ${spanning.map(({ start, end }) => text.slice(start, end)).join(" ")}\n` },
     ...spanning.map(({ start, end }) => ({ start, end, text: "$(:)" })),
-  ])));
+  ]));
 }
 
 /** The walk of a whole command text once no line of it continues or need be moved. */
@@ -1234,7 +1234,7 @@ const spellingsOf = (command: string): readonly string[] =>
 /** The plain spelling of `command`, whose walks cost `work`, and whether bash may not parse it as they did. */
 function plainText(command: string, work: Work, around: readonly Frame[] = []): Readonly<{ text: string; unclosed: boolean }> {
   const { text, respelled, unclosed } = walkJoined(command, work, around);
-  return { text: replaced(text, inOrder(respelled)), unclosed: unclosed || work.exhausted };
+  return { text: replaced(text, respelled), unclosed: unclosed || work.exhausted };
 }
 
 /** Read one whole command text (`PlainReading`). A piece cut from a line is none: whether a `#` in it opens a comment

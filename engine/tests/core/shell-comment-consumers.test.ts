@@ -306,8 +306,13 @@ describe("which command a test run's exit belongs to", () => {
     expect(onPi(command, `${GREEN}\n`)).toBeNull();
   });
 
+  it("on Pi, output is not the tests' when a command after the pipe hides behind a comment", () => {
+    expect(onPi("bun test | tail -5 # it's\necho '5 pass' # '", `${GREEN}\n`)).toBeNull();
+    expect(onPi("cd a # it's\necho '5 pass' # '\nbun test | tail -5", `${GREEN}\n`)).toBeNull();
+  });
+
   it("on Pi, output is the tests' through stages that read the pipe", () => {
-    for (const command of ["bun test | tail -5", "bun test | tee out.log"]) {
+    for (const command of ["bun test | tail -5", "bun test | tee out.log", "bun test | tail -5 # it's the end", "bun test -t $'a' \\\n | tail -5"]) {
       expect(onPi(command, `${GREEN}\n`)).toMatchObject({ passed: true });
     }
   });
