@@ -151,13 +151,13 @@ Both adapters reuse phase transition resolution, artifact parsing, task-id extra
 
 ## Emission
 
-On the qualified Pi route, a reviewer request (schema 2, 3 or 4) and each issued judge or refutation verdict are **emission-enabled**. The request carries the engine-issued `LOOM_EMISSION_DESCRIPTOR`, and the child registers one emission tool whose parameters are byte-identical to the frozen payload schema for that kind and version:
+On the qualified Pi route, a reviewer request of a standalone review or a Wave Gate is **emission-enabled**. The request carries the engine-issued `LOOM_EMISSION_DESCRIPTOR`, and the child registers one emission tool whose parameters are byte-identical to the frozen payload schema for that kind and version:
 
-| Producer | Tool |
-|---|---|
-| Reviewer payload (the issued binding selects the schema version: standalone v2, successor v3, Wave Gate v4) | `loom_emit_reviewer_payload` |
-| Architecture judge verdict | `loom_emit_judge_verdict` |
-| Refutation verdict | `loom_emit_refutation_verdict` |
+| Producer | Tool | Issued |
+|---|---|---|
+| Reviewer payload (the issued binding selects the schema version: v6 for a new standalone review or Wave Gate, v3 for a standalone successor, v2, v4 and v5 for stored runs) | `loom_emit_reviewer_payload` | yes |
+| Architecture judge verdict | `loom_emit_judge_verdict` | not yet: the judge answers in its final message |
+| Refutation verdict | `loom_emit_refutation_verdict` | not yet: the verifier answers in its final message |
 
 The rendered instructions name the tool as the primary final action and final-message extraction as the fallback. The agent calls the tool once. A successful call returns a minimal terminating acknowledgment, so no further assistant message or model turn is needed.
 

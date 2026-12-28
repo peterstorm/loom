@@ -32,8 +32,10 @@ const streamOf = (args, split = 7) => {
 describe("assembleToolCalls", () => {
   it("reconstructs the recorded wire arguments exactly, with no malformed chunk in any recording", () => {
     const first = assembleToolCalls(recording("001-response.sse"));
-    expect(first.calls.map((call) => call.name)).toEqual(["loom_emit_reviewer_payload_v2"]);
-    expect(JSON.parse(first.calls[0].arguments)).toEqual(JSON.parse(recording("001-emitted-args.json")));
+    const reviewer = manifest.find((spec) => spec.registeredToolName === "loom_emit_reviewer_payload_v2");
+    expect(first.calls.map((call) => call.name)).toEqual([reviewer.registeredToolName]);
+    // The acceptance call asked for exactly the canonical fixture, and got it.
+    expect(JSON.parse(first.calls[0].arguments)).toEqual(JSON.parse(reviewer.fixtureJson));
     for (const name of readdirSync(join(here, "recordings")).filter((entry) => entry.endsWith(".sse"))) {
       expect(assembleToolCalls(recording(name)).malformed, name).toEqual([]);
     }
