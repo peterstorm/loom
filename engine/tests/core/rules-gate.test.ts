@@ -5,12 +5,12 @@
 import { describe, expect, it } from "vitest";
 import {
   claudeCodeScratchpad,
-  coveredInFull,
   decideRulesGate,
   inSessionScratchpad,
   NO_SCRATCHPAD,
   renderGateBlock,
   targetToGate,
+  unreadLines,
   type GatePorts,
 } from "../../src/core/rules-gate";
 import { parseTranscriptEvents } from "../../src/handlers/pre-tool-use/claude-transcript-events";
@@ -200,6 +200,22 @@ describe("decideRulesGate", () => {
   });
 });
 
+describe("the lines a Claude Code read returned", () => {
+  const returned = (file: Record<string, unknown>) =>
+    parseTranscriptEvents(line({
+      type: "user", message: { content: [{ type: "tool_result", tool_use_id: "r" }] }, toolUseResult: { type: "text", file },
+    }));
+
+  it("are counted when the read stopped before the end of the file", () => {
+    expect(returned({ startLine: 1, numLines: 25, totalLines: 40 })).toEqual([{ kind: "result", callId: "r", ok: true, returnedLines: 25 }]);
+    expect(returned({ startLine: 16, numLines: 25, totalLines: 40 })).toEqual([{ kind: "result", callId: "r", ok: true, returnedLines: null }]);
+  });
+
+  it.each(["startLine", "numLines", "totalLines"])("are unknown when %s is no number", (field) => {
+    expect(returned({ startLine: 1, numLines: 2, totalLines: 40, [field]: "2" })).toMatchObject([{ returnedLines: null }]);
+  });
+});
+
 // #315: the session's own scratchpad holds throwaway files, never project code.
 describe("the session scratchpad", () => {
   const SESSION = "9673a20d-4d53-4eb1-a9a4-fcdd59a54424";
@@ -263,21 +279,21 @@ describe("the session scratchpad", () => {
   });
 });
 
-describe("coveredInFull", () => {
-  it("covers a file read in one default-limit read", () => {
-    expect(coveredInFull([[1, 2001]], 477)).toBe(true);
+describe("unreadLines", () => {
+  it("leaves nothing of a file read in one default-limit read", () => {
+    expect(unreadLines([[1, 2001]], 477)).toEqual([]);
   });
-  it("rejects a one-line gap", () => {
-    expect(coveredInFull([[1, 10], [11, 478]], 477)).toBe(false);
+  it("names a one-line gap", () => {
+    expect(unreadLines([[1, 10], [11, 478]], 477)).toEqual([[10, 11]]);
   });
-  it("rejects coverage short of the final line", () => {
-    expect(coveredInFull([[1, 477]], 477)).toBe(false);
+  it("names the final line when the reads stop short of it", () => {
+    expect(unreadLines([[1, 477]], 477)).toEqual([[477, 478]]);
   });
-  it("never covers an unreadable file", () => {
-    expect(coveredInFull([[1, 2001]], Number.POSITIVE_INFINITY)).toBe(false);
+  it("never finishes an unreadable file", () => {
+    expect(unreadLines([[1, 2001]], Number.POSITIVE_INFINITY)).toEqual([[2001, Number.POSITIVE_INFINITY]]);
   });
-  it("treats an empty file as covered", () => {
-    expect(coveredInFull([], 0)).toBe(true);
+  it("leaves nothing of an empty file", () => {
+    expect(unreadLines([], 0)).toEqual([]);
   });
 });
 
@@ -309,6 +325,37 @@ describe("renderGateBlock", () => {
     if (d.kind === "allow") throw new Error("expected a block");
     expect(renderGateBlock(d, "edit x", "pi")).toContain("skill:deepen — ask the user to run /skill:deepen   (");
     expect(renderGateBlock(d, "edit x", "claude-code")).toContain(`skill:deepen — invoke the Skill tool with "deepen"   (`);
+  });
+
+  const blockAfter = (lines: readonly string[], gatePorts = ports): string => {
+    const d = decideRulesGate({ target: TARGET, events: parseTranscriptEvents(lines.join("\n")), pendingCallId: "edit-1", dirs: DIRS, scratchpad: NO_SCRATCHPAD }, gatePorts);
+    if (d.kind === "allow") throw new Error("expected a block");
+    return renderGateBlock(d, "edit x", "pi");
+  };
+  const withoutTargetRead = (): string[] => fullContext().filter((l) => !l.includes('"r3"'));
+
+  it("names the lines a partly read file still lacks", () => {
+    const out = blockAfter([
+      ...withoutTargetRead(),
+      ...read("p1", "rp1", TARGET, { offset: 1, limit: 9 }),
+      ...read("p2", "rp2", TARGET, { offset: 11, limit: 20 }),
+    ]);
+    expect(out).toContain(`1. ${TARGET} — still unread: line 10, lines 31-40   (target file in context`);
+  });
+
+  it("names the unread lines of a partly read rule and SKILL.md too", () => {
+    const out = blockAfter([...read("p1", "rp1", ARCH, { limit: 60 }), ...read("p2", "rp2", DEEPEN_SKILL, { offset: 16 })]);
+    expect(out).toContain(`${ARCH} — still unread: lines 61-477   (`);
+    expect(out).toContain(`(or ask the user to run /skill:deepen) — still unread: lines 1-15   (`);
+  });
+
+  it("names no lines for a file no read has shown", () => {
+    expect(blockAfter(withoutTargetRead())).not.toContain("— still unread:");
+  });
+
+  it("names an open end for a file whose length cannot be told", () => {
+    const unreadable: GatePorts = { ...ports, lineCount: (p) => (p === TARGET ? Number.POSITIVE_INFINITY : ports.lineCount(p)) };
+    expect(blockAfter(fullContext(), unreadable)).toContain(`${TARGET} — still unread: line 2001 to the end   (`);
   });
 
   it("shows the marker example for a missing marker", () => {
