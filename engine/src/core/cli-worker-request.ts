@@ -26,6 +26,7 @@ import { parseEmissionDescriptor } from "./issued-emission-capability";
 import { resolveAgentPolicy, type AgentPolicy, type LoomAgentName } from "./model-profiles";
 import type { ContextDigest } from "./orchestration-contract";
 import { holdsWriteGrant } from "./pi-write-grant-marker";
+import { JUDGE_VERDICT_SCHEMA_V1 } from "./panel-contract";
 import { REFUTATION_VERDICT_SCHEMA_V1 } from "./review-panel";
 import { VERIFICATION_RESULT_JSON_SCHEMA } from "./security-verification";
 import { parseIssuedTaskIdentity } from "./spawn-task-text";
@@ -33,6 +34,7 @@ import { parseIssuedTaskIdentity } from "./spawn-task-text";
 const ANSWER_SCHEMAS: Readonly<Record<CliAnswerRole, string>> = Object.freeze({
   "review-verifier-agent": REFUTATION_VERDICT_SCHEMA_V1,
   "security-verifier-agent": VERIFICATION_RESULT_JSON_SCHEMA,
+  "arch-judge-agent": JUDGE_VERDICT_SCHEMA_V1,
 });
 
 export type IssuedCliTaskIdentity = Extract<ReturnType<typeof parseIssuedTaskIdentity>, { contextDigest: ContextDigest }>;

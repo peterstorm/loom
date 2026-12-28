@@ -4,7 +4,7 @@ Read by the `/loom` orchestrator when `--panel` or `--panel=N` was passed, befor
 
 Panel mode changes only how the plan is produced: an interviewer, N designers and K judges run first, and one final `architecture-agent` writes the one plan. `current_phase` stays `architecture` throughout. Panel agents are admitted only in that phase and never advance it; the final `architecture-agent` advances to plan alignment, or to decompose when `--skip-plan-alignment` is set.
 
-Panel mode is driven by `helper panel-contract` plus `helper panel-program architecture`. It is not a registered `helper orchestration` program (ADR-0096).
+Panel mode is driven by `helper panel-contract` plus `helper panel-program architecture`. Its judges alone are a registered `helper orchestration` program, `architecture-panel` (ADR-0213).
 
 ## Validate the flag
 
@@ -19,7 +19,6 @@ Panel mode is driven by `helper panel-contract` plus `helper panel-program archi
 |---|---|
 | `phase-arch-interview.md` | `{feature_description}`, `{spec_file_path}`, `{interview_file_path}`, `{loom_dir}` |
 | `phase-arch-design.md` | `{feature_description}`, `{lens_name}`, `{lens_prompt}`, `{spec_file_path}`, `{interview_file_path}`, `{candidate_output_path}` |
-| `phase-arch-judge.md` | `{criterion}`, `{candidate_manifest_path}`, `{interview_json_path}` |
 | `phase-arch-finalize.md` | `{feature_description}`, `{spec_file_path}`, `{interview_file_path}`, `{candidate_manifest_path}`, `{judge_verdicts}`, `{panel_ranking}`, `{date_slug}`, `{loom_dir}` |
 
 Templates are in `{LOOM_DIR}/commands/templates/`. `{loom_dir}` is the resolved `LOOM_DIR`; the other values are given in the steps below. The spawn rules of `commands/loom.md` apply to every spawn here.
@@ -32,12 +31,11 @@ Create a unique directory under the spec directory before spawning any panel age
 PANEL_RUNS_DIR=".claude/specs/{date_slug}/panel-runs"
 mkdir -p "$PANEL_RUNS_DIR" || exit 1
 PANEL_RUN_DIR="$(mktemp -d "$PANEL_RUNS_DIR/run.XXXXXXXXXX")" || exit 1
-mkdir "$PANEL_RUN_DIR/candidates" "$PANEL_RUN_DIR/verdicts" || exit 1
-PANEL_RUN_ID="${PANEL_RUN_DIR##*/}"
+mkdir "$PANEL_RUN_DIR/candidates" "$PANEL_RUN_DIR/verdicts" "$PANEL_RUN_DIR/judge-runs" || exit 1
 printf '%s\n' "$PANEL_RUN_DIR"
 ```
 
-Keep the printed path and substitute it for `<panel-run-dir>` in every later call; shell variables do not persist between Bash calls. Never reuse an existing run directory. Every interview, candidate, manifest and verdict artifact of this run lives under it. Older runs may stay on disk; never discover or read them implicitly.
+Keep the printed path and substitute it for `<panel-run-dir>` in every later call, and its last segment for `<panel-run-id>`; shell variables do not persist between Bash calls. Never reuse an existing run directory. Every interview, candidate, manifest and verdict artifact of this run lives under it. Older runs may stay on disk; never discover or read them implicitly.
 
 ## Step 1: Interview (once, interactive)
 
@@ -84,7 +82,7 @@ bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract criteria \
   --designers "<N>"
 ```
 
-It prints a JSON array of exactly K criteria: the digest's `primaryAxis` verbatim, its `testabilityBar` verbatim, then the fixed `codebase fit + effort`. Later steps reject any criterion outside this list.
+It prints a JSON array of exactly K criteria: the digest's `primaryAxis` verbatim, its `testabilityBar` verbatim, then the fixed `codebase fit + effort`. The judges are issued over exactly this list.
 
 ## Step 4: Start the Panel Program
 
@@ -107,7 +105,7 @@ Pipe it to:
 bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-program architecture
 ```
 
-The first returned action is the designer `spawn-batch`. After every spawn or engine operation, append its canonical `spawn-outcome` or `engine-outcome` event to `events` and replay the whole document; execute only the newly returned action. Completion order does not matter. The program allows one retry per failed slot and returns it as the next action. Stop on `blocked`; never advance a stage by hand.
+The first returned action is the designer `spawn-batch`. After every spawn or engine operation, append its canonical `spawn-outcome` or `engine-outcome` event to `events` and replay the whole document; execute only the newly returned action. Completion order does not matter. The program allows one retry per failed designer and returns it as the next action. Stop on `blocked`; never advance a stage by hand.
 
 ## Step 5: Designers (parallel, headless)
 
@@ -115,24 +113,36 @@ For each manifest entry, fill `phase-arch-design.md` with `{lens_name}`, `{lens_
 
 Spawn the exact `arch-designer-agent` batch the Panel Program returned, one entry of its `spawnChunks` per message (parallel Agent calls), in order, using each request's resolved `modelProfile`. The engine sizes each chunk to the harness (ADR-0156); a designer batch is one chunk. Wait for all of them. Then check every manifest path: it must be a non-empty regular file and not a symbolic link. For an entry that fails the check, delete this run's empty or invalid artifact and report the slot as failed in its `spawn-outcome`; when the program returns the retry, spawn only that designer and repeat the check.
 
-Compare the candidate directory's bare filenames with `manifest.candidates[].filename` in both directions and stop on any missing or extra file. Judges and the finalizer still read only manifest paths, never the directory.
+Compare the candidate directory's bare filenames with `manifest.candidates[].filename` in both directions and stop on any missing or extra file. The finalizer still reads only manifest paths, never the directory.
 
 ## Step 6: Judges (parallel, headless)
 
-For each criterion from Step 3, fill `phase-arch-judge.md` with `{criterion}`, `{candidate_manifest_path}` (`<panel-run-dir>/manifest.json`) and `{interview_json_path}` (`<panel-run-dir>/interview.json`).
+When the Panel Program returns the `architecture-judge` operation, start the judges' own run. The engine writes each judge's task, gives it the interview and every candidate, reads its answer, retries a refused one once and writes the verdict files:
 
-Spawn the exact `arch-judge-agent` batch the Panel Program returned, one entry of its `spawnChunks` per message, in order, using each request's resolved `modelProfile`. Validate each raw output before it goes any further, in the same Bash call that defines the two shell variables:
-
-```bash
-printf '%s' "$RAW_JUDGE_OUTPUT" | bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract verdict \
-  --criterion "$EXACT_CRITERION" \
-  --runs-root ".claude/specs/{date_slug}/panel-runs" \
-  --manifest "<panel-run-dir>/manifest.json" \
-  --designers "<N>" \
-  > "<panel-run-dir>/verdicts/verdict-1.json"
+<!-- wire-example: panel-judging-input -->
+```json
+{ "schemaVersion": 1, "manifest": "<panel-run-dir>/manifest.json", "designers": 3 }
 ```
 
-Repeat with `verdict-2.json` and `verdict-3.json`: `verdict-N.json` holds criterion N, and aggregation fails on a swapped slot. The helper emits canonical JSON with curly braces stripped from the judge's prose. On a rejected output, report that judge's slot as failed with the diagnostics; when the program returns the retry, spawn only that judge. Then combine the three files in criterion order with `jq -s`, naming each path, not a directory glob. The result is `{judge_verdicts}`.
+Pipe it, with `designers` = `<N>`, to:
+
+```bash
+bun "{LOOM_DIR}/engine/src/cli.ts" helper orchestration start architecture-panel \
+  --runs-root "<panel-run-dir>/judge-runs" --run "<panel-run-dir>/judge-runs/<panel-run-id>"
+```
+
+It returns a `spawn-batch`. Spawn every request with its `task` exactly as printed, one entry of `spawnChunks` per message, in order. When they have all finished, continue the run:
+
+```bash
+bun "{LOOM_DIR}/engine/src/cli.ts" helper orchestration resume \
+  --runs-root "<panel-run-dir>/judge-runs" --run "<panel-run-dir>/judge-runs/<panel-run-id>"
+```
+
+- `spawn-batch`: spawn what it returns, a judge's one retry, and resume again. A judge that ended without an answer the engine captured is returned as it was.
+- `done`: `<panel-run-dir>/verdicts/verdict-N.json` holds criterion N, and `<panel-run-dir>/judge-runs/<panel-run-id>/result.json` is the JSON array of all of them, in criterion order. That array is `{judge_verdicts}`. Report `architecture-judge` to the Panel Program as `succeeded`.
+- `blocked`: a judge's retry was refused too, or a file of the panel run changed while it was judged. Report `architecture-judge` as `failed` with the message.
+
+Never write a judge's task or a verdict file yourself.
 
 ## Step 7: Aggregate (no agent)
 
@@ -148,7 +158,7 @@ bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract aggregate \
 
 ## Step 8: Finalize (interactive, writes the plan)
 
-Fill `phase-arch-finalize.md` with `{interview_file_path}`, `{candidate_manifest_path}`, `{judge_verdicts}` (the canonical three-verdict JSON array, inlined), `{panel_ranking}` (the contents of `ranking.json`, inlined), `{date_slug}` and `{loom_dir}`.
+Fill `phase-arch-finalize.md` with `{interview_file_path}`, `{candidate_manifest_path}`, `{judge_verdicts}` (the judging run's `result.json`, inlined), `{panel_ranking}` (the contents of `ranking.json`, inlined), `{date_slug}` and `{loom_dir}`.
 
 Spawn `architecture-agent` with it (under Pi with `loom_interactive_subagent`). It presents the top-ranked candidates to the user, synthesizes the user's choice, writes `.claude/plans/{date_slug}.md` with `### AD-1: Approach selection (panel)`, and commits.
 

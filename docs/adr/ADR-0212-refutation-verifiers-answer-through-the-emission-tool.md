@@ -65,4 +65,5 @@ Two parts of the engine stood in the way.
   ([ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md)). A verifier routed there before it is issued
   gets no tool and answers in its message, as before.
 - The architecture panel's judges still answer in their final message. They are spawned from the runbook and not from an
-  issued request, and a tool may only be given to an issued one (FR-001). They need an issuing program first.
+  issued request, and a tool may only be given to an issued one (FR-001). They need an issuing program first, which
+  [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md) gives them.

@@ -138,7 +138,7 @@ export type Delivery =
  * SubagentStop capture of the transcript the agent wrote.
  */
 export async function deliver(
-  plan: Plan,
+  plan: Pick<Plan, "runsRoot" | "run">,
   request: SpawnTask,
   finalText: string,
   role = "security-verifier-agent",

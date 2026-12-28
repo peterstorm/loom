@@ -174,15 +174,22 @@ export function standaloneRestartAppendixFrame(protocolVersion: StandaloneRetryP
  * terminal-blocking whole runs. Naming the defect is what makes the retry worth
  * spending.
  */
-export function refutationRetryAppendixFrame(route: IssuedSpawnEmissionRoute): DiagnosticFrame {
-  const coverage = "criterion covering every finding id you were given.";
+export const refutationRetryAppendixFrame = (route: IssuedSpawnEmissionRoute): DiagnosticFrame =>
+  verdictRetryAppendixFrame(route, "criterion covering every finding id you were given.");
+
+/** The same for an architecture judge (ADR-0213): its verdict ranks candidates. */
+export const panelJudgeRetryAppendixFrame = (route: IssuedSpawnEmissionRoute): DiagnosticFrame =>
+  verdictRetryAppendixFrame(route, "criterion ranking every candidate you were given exactly once.");
+
+/** A verdict's retry, closing on what the verdict must `cover`. */
+function verdictRetryAppendixFrame(route: IssuedSpawnEmissionRoute, cover: string): DiagnosticFrame {
   return lineFrame(["", "Your previous attempt was rejected:", ""], route.kind === "emission"
-    ? ["", "Re-emit the verdict for the same", coverage, reviewerRetryInstruction(route)]
+    ? ["", "Re-emit the verdict for the same", cover, reviewerRetryInstruction(route)]
     : [
       "",
       "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
       "no postscript, no code fences, no second object. Re-emit the verdict for the same",
-      coverage,
+      cover,
     ]);
 }
 

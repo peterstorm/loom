@@ -108,12 +108,12 @@ function snapshotAmbient(): () => void {
   };
 }
 
-/** Load the real Pi extension against `handlers`, with every catalog reviewer's agent definition rendered under `agentDir`. */
+/** Load the real Pi extension against `handlers`, with every issued reviewer's and judge's agent definition rendered under `agentDir`. */
 async function installPiExtension(handlers: Map<string, Handler[]>, agentDir: string): Promise<void> {
   const extension = await import("../../../pi/extension");
   const render = await import("../../src/utils/render-pi-agent");
   const { STANDALONE_REVIEWER_ROLES } = await import("../../src/core/standalone-review-scope");
-  for (const role of [...STANDALONE_REVIEWER_ROLES, "review-verifier-agent"]) {
+  for (const role of [...STANDALONE_REVIEWER_ROLES, "review-verifier-agent", "arch-judge-agent"]) {
     writeFileSync(join(agentDir, "agents", `${role}.md`), render.expectedPiAgentDefinition(role, packageRoot));
   }
   // Every catalog reviewer is issued on the emission-qualified local route,

@@ -270,9 +270,9 @@ Three shipped machines: `code-implementer-agent` (read-context → implement →
 `helper orchestration <operation>` (`engine/src/handlers/helpers/orchestration.ts`) is the parent-facing interface:
 
 ```text
-status        brief         inspect        start <architecture|refutation|standalone-review|
+status        brief         inspect        start <standalone-review|
                                            standalone-disposition|wave-gate|remediation|
-                                           security-verification>
+                                           security-verification|architecture-panel>
 resume        restart       recover-orphan abandon       submit       correlate
 complete      decide        disposition    remediate     attest
 reopen-task   rescope-task  add-dependency amend-export-binding
@@ -350,11 +350,11 @@ Mandatory when more than `CLARIFY_THRESHOLD` (3) unresolved markers remain, unle
 1. **Interview once** — `arch-interviewer-agent` writes a labeled digest; the panel contract rejects missing, duplicate, empty, or invalid fields.
 2. **Distinct lenses** — `simplicity-first` and `type-driven-fp` are baseline; sensitive boundaries, performance priority, brownfield maturity select additional lenses from the five (`risk-security-first`, `performance-first`, `codebase-conventionist`). Panel size default 3, accepted 2–5, because every designer must have a distinct lens.
 3. **Design in parallel** — one `arch-designer-agent` per lens, one manifest-bound candidate each.
-4. **Judge in parallel** — three `arch-judge-agent` requests, each scoring *every* candidate against *one* criterion: the interview's primary axis, its testability bar, codebase fit + effort.
+4. **Judge in parallel** — the `architecture-panel` program (`core/panel-judging.ts`, ADR-0213) issues three `arch-judge-agent` requests, each scoring *every* candidate against *one* criterion: the interview's primary axis, its testability bar, codebase fit + effort. It binds the digest of every file it issues over, retries a refused verdict once, and writes the verdict files.
 5. **Aggregate in code** — `core/panel-kernel.ts`/`panel-contract.ts` validate verdicts against exact slots (a slot's identity binds its lens/criterion; caller prose cannot swap it); verdicts must cover the exact candidate set; ranking by total, then ordered criterion scores, then lexical candidate filename.
 6. **Choose and finalize** — ranking is a recommendation; the user still chooses; `architecture-agent` may graft compatible strongest ideas and records `AD-1: Approach selection (panel)`.
 
-Panel evidence lives in a fresh run directory under `.claude/specs/<slug>/panel-runs/` (interview, manifest, candidates, verdicts, ranking). Dispatch order and retries come from the Panel Program: the parent appends each `spawn-outcome`/`engine-outcome` event to its journal and replays it through `helper panel-program architecture`, which returns the next action. The program starts at the candidate fan-out with the interview and candidate preparation recorded as complete, so a journal that replays an outcome for either is refused as a duplicate; `helper panel-contract` validates every artifact. The architecture panel is not a registered façade program (ADR-0096).
+Panel evidence lives in a fresh run directory under `.claude/specs/<slug>/panel-runs/` (interview, manifest, candidates, verdicts, ranking). Dispatch order and retries come from the Panel Program: the parent appends each `spawn-outcome`/`engine-outcome` event to its journal and replays it through `helper panel-program architecture`, which returns the next action. The program starts at the candidate fan-out with the interview and candidate preparation recorded as complete, so a journal that replays an outcome for either is refused as a duplicate; `helper panel-contract` validates every artifact. The panel's judges alone are a registered façade program, whose run is `judge-runs/<panel run id>` in the panel run; the Panel Program sees it as the one operation `architecture-judge` (ADR-0096, ADR-0213).
 
 ### 6.5 Phase 3.5 — plan alignment
 
@@ -559,7 +559,7 @@ Read-only implementation/spec comparison with machine-readable finding counts. I
 
 ### 8.2 Emission tools (grammar-constrained decoding)
 
-On a qualified route, a producer (a reviewer or a refutation verifier; a judge is not an issued request yet) may return its payload as tool arguments under the frozen schema instead of (or alongside) the final message. Route classes: **constrained** (schema enforced at sampling), **unconstrained** (exact schema bytes accepted, not enforced — the recorded class of the qualified local route; the engine parser stays authoritative), **extraction-only** (no tool advertised; no schema rewritten). Qualification is bound to route identity (provider, served model, frozen schema digest) and re-qualified on model/schema/serialization changes; selection follows ADR-0019 (§5.3): one closed `EmissionObservation` per attempt (`absent | single-call | multiple-calls | unusable`), pure selection kernel (`core/emission-ingestion.ts`), containment law property-tested.
+On a qualified route, a producer (a reviewer, a refutation verifier or an architecture judge) may return its payload as tool arguments under the frozen schema instead of (or alongside) the final message. Route classes: **constrained** (schema enforced at sampling), **unconstrained** (exact schema bytes accepted, not enforced — the recorded class of the qualified local route; the engine parser stays authoritative), **extraction-only** (no tool advertised; no schema rewritten). Qualification is bound to route identity (provider, served model, frozen schema digest) and re-qualified on model/schema/serialization changes; selection follows ADR-0019 (§5.3): one closed `EmissionObservation` per attempt (`absent | single-call | multiple-calls | unusable`), pure selection kernel (`core/emission-ingestion.ts`), containment law property-tested.
 
 ### 8.3 The rules gate
 
@@ -616,7 +616,7 @@ Determinism is scoped to what Loom can observe and own ([Architecture §Honest l
 | Findings, admission, aggregation | `core/review-output.ts`, `core/findings.ts` |
 | Wave review roster/narrowing/carry | `core/wave-review-authority.ts`, `core/review-narrowing.ts`, `core/review-change.ts`, `core/reviewed-file.ts`, `core/wave-review-roles.ts`, `core/wave-review-carry.ts`, `core/wave-review-carry-plan.ts`, `core/review-subject.ts`, `core/retired-wave-review-runs.ts` |
 | Wave Gate machine, readiness, status | `core/wave-gate-machine.ts`, `core/wave-gate-checks.ts`, `core/wave-completion-suite-readiness.ts`, `core/wave-gate-preparation.ts`, `core/wave-gate-registration.ts`, `core/loom-status.ts` |
-| Panels (architecture + refutation) | `core/panel-kernel.ts`, `core/panel-contract.ts`, `core/panel-program.ts`, `core/review-panel.ts`, `core/persistent-panel.ts` |
+| Panels (architecture + refutation) | `core/panel-kernel.ts`, `core/panel-contract.ts`, `core/panel-program.ts`, `core/panel-judging.ts`, `core/review-panel.ts`, `core/persistent-panel.ts`; `core/two-attempt-slots.ts` decides the judges' slots and the security verifiers' |
 | Standalone review & lineage | `core/standalone-review.ts`, `core/standalone-review-scope.ts`, `core/standalone-lineage-contract.ts`, `core/standalone-disposition-machine.ts` |
 | Plan design review | `core/plan-design-review.ts`, `handlers/helpers/accept-plan-design-review.ts` |
 | Remediation | `core/remediation-machine.ts` |

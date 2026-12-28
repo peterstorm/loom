@@ -21,7 +21,8 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { HookResult } from "../../types";
 import type { ParseResult, RunLayout } from "../../core/panel-kernel";
-import { fail, ok } from "../../core/panel-kernel";
+import { ARCHITECTURE_LAYOUT, fail, ok } from "../../core/panel-kernel";
+import { admitPanelRun, type AdmittedPanelRun, type PanelContractResult } from "../../core/panel-contract";
 
 // `RunLayout` and the architecture layout are pure data and live in the kernel, beside
 // the manifest parsers that give them meaning — those parsers used to hardcode
@@ -209,6 +210,35 @@ function surplusItemErrors(
           `(${surplus.join(", ")}) — the panel that produced them was larger than the manifest ` +
           `declares, so this run would decide on a subset of the work done`,
       ];
+}
+
+/**
+ * Read and admit the architecture panel run in `directory`, whose manifest names
+ * its files below `namedDirectory` (the same directory, as the panel was started
+ * with it). The interview digest must exist always; the candidates only once they
+ * should, because a manifest is checked before any designer has written one.
+ */
+export function readPanelRun(
+  directory: string,
+  namedDirectory: string,
+  designers: number,
+  stage: "before-candidates" | "with-candidates",
+): PanelContractResult<AdmittedPanelRun> {
+  const refused = (contract: string, errors: readonly string[]) => ({ ok: false as const, failure: { contract, errors } });
+  let artifacts: Parameters<typeof admitPanelRun>[0];
+  try {
+    const manifestJson: unknown = JSON.parse(readFileSync(join(directory, "manifest.json"), "utf-8"));
+    const interviewJson: unknown = JSON.parse(readFileSync(join(directory, ARCHITECTURE_LAYOUT.contextJson), "utf-8"));
+    artifacts = { manifestJson, interviewJson, interviewMarkdown: readFileSync(join(directory, ARCHITECTURE_LAYOUT.contextMd), "utf-8") };
+  } catch (error) {
+    return refused("panel JSON", [`cannot read manifest/interview artifacts: ${error instanceof Error ? error.message : String(error)}`]);
+  }
+  const admitted = admitPanelRun(artifacts, namedDirectory, ARCHITECTURE_LAYOUT, designers);
+  if (!admitted.ok) return admitted;
+  const errors = runArtifactErrors(directory, ARCHITECTURE_LAYOUT,
+    [ARCHITECTURE_LAYOUT.contextMd, ARCHITECTURE_LAYOUT.contextJson].map((file) => join(directory, file)),
+    stage === "with-candidates" ? admitted.value.candidates.map((file) => join(directory, ARCHITECTURE_LAYOUT.itemDir, file)) : []);
+  return errors.length > 0 ? refused("panel artifacts", errors) : admitted;
 }
 
 /** Canonical per-criterion verdict path. Positional by index, but the content

@@ -14,7 +14,9 @@
 
 import type { AdmittedSpawnItem, SpawnAdmissionPorts } from "../engine/src/core/spawn-admission";
 import { createHash } from "node:crypto";
+import { match } from "ts-pattern";
 import {
+  issuedJudgeVerdictClaim,
   issuedRefutationVerdictClaim,
   issuedReviewerPayloadClaim,
   qualifyIssuedSpawnEmissionRoute,
@@ -41,8 +43,7 @@ import {
   renderIssuedRequestHead,
   type ReviewRequestExpansion,
 } from "../engine/src/handlers/helpers/programs";
-import { appendixText } from "../engine/src/core/issued-request-task";
-import { securityVerifierRetryAppendixFrame, specCheckRetryAppendixFrame } from "../engine/src/core/reviewer-retry";
+import { appendixText, frameOnlyAppendixFrame } from "../engine/src/core/issued-request-task";
 import {
   issuedTaskForDispatch,
   parseIssuedTaskIdentity,
@@ -213,6 +214,11 @@ export type PiIssuedReviewRequestClass =
       kind: "refutation-panel-emission";
       claim: IssuedProducerClaim;
     }>
+  /** An `architecture-panel` judge request (ADR-0213). */
+  | Readonly<{
+      kind: "architecture-panel-emission";
+      claim: IssuedProducerClaim;
+    }>
   /** A `security-verification` verifier request (ADR-0067): extraction-only,
    *  its result parsed by the program itself, never an emission tool. */
   | Readonly<{
@@ -266,6 +272,20 @@ export function classifyPiSecurityVerificationRequest(
   return request.program === "security-verification" && request.role === "security-verifier-agent"
     ? success({ kind: "security-verification-extraction", claim: issuedReviewerPayloadClaim({ schemaVersion: 1 }, request) })
     : failure({ message: `request ${request.requestId} is not a security-verification verifier request` });
+}
+
+/** Classify a request of a registered `architecture-panel` run (ADR-0213): only
+ *  that run's own judges belong to it, and each owes the panel's verdict. */
+export function classifyPiPanelJudgeRequest(
+  registeredRunId: string,
+  request: PiIssuedReviewRequest,
+): DomainResult<PiIssuedReviewRequestClass, Readonly<{ message: string }>> {
+  if (request.runId !== registeredRunId) {
+    return failure({ message: `request ${request.requestId} belongs to another orchestration run` });
+  }
+  return request.program === "architecture-panel" && request.role === "arch-judge-agent"
+    ? success({ kind: "architecture-panel-emission", claim: issuedJudgeVerdictClaim(request) })
+    : failure({ message: `request ${request.requestId} is not an architecture-panel judge request` });
 }
 
 type PublishedPiReviewRouteAuthority = Readonly<{
@@ -359,12 +379,14 @@ export function authenticatePiIssuedReviewRequest(
     return Object.freeze({ kind: "unclaimed-program" as const, registration: stored.value });
   }
   const program = registration.program;
-  if (program.kind !== "wave-gate" && program.kind !== "standalone-review" && program.kind !== "security-verification") {
-    return Object.freeze({ kind: "other-program" as const });
-  }
-  const classified = program.kind === "security-verification"
-    ? classifyPiSecurityVerificationRequest(handle.runId, request)
-    : classifyPiIssuedReviewRequest(handle.runId, program, request);
+  const classified = match(program)
+    .returnType<ReturnType<typeof classifyPiIssuedReviewRequest> | null>()
+    .with({ kind: "wave-gate" }, { kind: "standalone-review" }, (review) => classifyPiIssuedReviewRequest(handle.runId, review, request))
+    .with({ kind: "security-verification" }, () => classifyPiSecurityVerificationRequest(handle.runId, request))
+    .with({ kind: "architecture-panel" }, () => classifyPiPanelJudgeRequest(handle.runId, request))
+    .with({ kind: "remediation" }, { kind: "standalone-disposition" }, () => null)
+    .exhaustive();
+  if (classified === null) return Object.freeze({ kind: "other-program" as const });
   if (!classified.ok) return Object.freeze({ kind: "unclassified" as const, message: classified.error.message });
   // Reservation and registration do not issue a spawn. The exact immutable
   // publication receipt must independently authenticate this same authority.
@@ -565,7 +587,7 @@ export async function recordPiSpawnCorrelators(
  *  the tail by `licensedDispatchAppendix`, never by re-rendering attempt 2 and
  *  hoping both sides remembered the same reason. The tail proof differs by
  *  license: the journal-backed and packet-backed programs prove the record's
- *  WORDS; the two frame-only licenses (spec-check, security verifier) prove the
+ *  WORDS; the frame-only licenses (spec-check, security verifier, judge) prove the
  *  licensed frame around one line instead, because their rejection is a
  *  decision under state this boundary may not re-read.
  *
@@ -637,7 +659,7 @@ async function licensedDispatchAppendix(
   if (value.kind === "frame-only") {
     return success({
       kind: "frame-only",
-      frame: value.license === "spec-check-retry" ? specCheckRetryAppendixFrame() : securityVerifierRetryAppendixFrame(),
+      frame: frameOnlyAppendixFrame(value.license, route),
     });
   }
   // The observed rejection FACT becomes the licensed words through the core's

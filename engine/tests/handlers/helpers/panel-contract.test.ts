@@ -134,23 +134,6 @@ describe("panel-contract helper CLI", () => {
     expect(result.stderr).toContain("interview.md and interview.json describe different validated constraints");
   });
 
-  it("rejects a --criterion that the digest does not derive", () => {
-    const verdict = JSON.stringify({
-      criterion: "performance",
-      rankings: [
-        { candidate: A, score: 9, fatal_flaw: null, strongest_idea: "x" },
-        { candidate: B, score: 8, fatal_flaw: null, strongest_idea: "y" },
-      ],
-    });
-    const result = run(
-      tmp,
-      ["verdict", "--criterion", "performance", ...RUN_ARGS()],
-      verdict,
-    );
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("must be one of the derived criteria");
-  });
-
   it("aggregates verdicts from disk into a deterministic ranking", () => {
     writeVerdicts([
       [[A, 3], [B, 9]],
@@ -267,38 +250,9 @@ describe("panel-contract helper CLI", () => {
     rmSync(candidate);
     symlinkSync(outside, candidate);
 
-    const result = run(tmp, [
-      "verdict", "--criterion", "simplicity", "--runs-root", runsRoot,
-      "--manifest", manifestPath, "--designers", "2",
-    ], "{}");
+    const result = run(tmp, ["aggregate", ...RUN_ARGS()]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("must not be a symbolic link");
-  });
-
-  it("validates and sanitizes verdict output through the real CLI", () => {
-    const verdict = JSON.stringify({
-      criterion: "simplicity",
-      rankings: [
-        {
-          candidate: "candidate-simplicity-first.md",
-          score: 9,
-          fatal_flaw: null,
-          strongest_idea: "one {pure} core",
-        },
-        {
-          candidate: "candidate-type-driven-fp.md",
-          score: 7,
-          fatal_flaw: "too much ceremony",
-          strongest_idea: "typed errors",
-        },
-      ],
-    });
-    const result = run(tmp, [
-      "verdict", "--criterion", "simplicity", "--runs-root", runsRoot,
-      "--manifest", manifestPath, "--designers", "2",
-    ], verdict);
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout).rankings[0].strongest_idea).toBe("one pure core");
   });
 
   describe("surplus candidates on disk", () => {
@@ -317,31 +271,11 @@ describe("panel-contract helper CLI", () => {
       expect(result.stderr).toContain("the manifest does not name");
     });
 
-    it("catches it at the verdict step too, before a judge is ever spawned", () => {
-      writeFileSync(join(runDir, "candidates", "candidate-performance-first.md"), "# extra\n");
-      const verdict = JSON.stringify({
-        criterion: "simplicity",
-        rankings: [
-          { candidate: A, score: 9, fatal_flaw: null, strongest_idea: "x" },
-          { candidate: B, score: 8, fatal_flaw: null, strongest_idea: "y" },
-        ],
-      });
-      const result = run(tmp, ["verdict", "--criterion", "simplicity", ...RUN_ARGS()], verdict);
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("the manifest does not name");
-    });
-
     it("fails closed when named candidates are traversable but the directory cannot be listed", () => {
       const candidates = join(runDir, "candidates");
       chmodSync(candidates, 0o111);
       try {
-        const result = run(tmp, ["verdict", "--criterion", "simplicity", ...RUN_ARGS()], JSON.stringify({
-          criterion: "simplicity",
-          rankings: [
-            { candidate: A, score: 9, fatal_flaw: null, strongest_idea: "x" },
-            { candidate: B, score: 8, fatal_flaw: null, strongest_idea: "y" },
-          ],
-        }));
+        const result = run(tmp, ["aggregate", ...RUN_ARGS()]);
         expect(result.status).toBe(1);
         expect(result.stderr).toContain("cannot list candidates directory");
       } finally {

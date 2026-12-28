@@ -104,7 +104,7 @@ describe("architecture panel program", () => {
     });
   });
 
-  it("emits the exact candidates → judges → aggregate → finalize ordering", () => {
+  it("emits the exact candidates → judging → aggregate → finalize ordering", () => {
     let step = enterCandidates();
     expect(step.action?.type).toBe("spawn-batch");
     if (step.action?.type !== "spawn-batch") throw new Error("expected candidate batch");
@@ -128,17 +128,13 @@ describe("architecture panel program", () => {
     expect(step.action).toMatchObject({ type: "engine-operation", operation: "architecture-prepare-judges" });
 
     step = value(reduceArchitectureProgram(step.state, engineSucceeded("architecture-prepare-judges")));
-    expect(step.action?.type).toBe("spawn-batch");
-    if (step.action?.type !== "spawn-batch") throw new Error("expected judge batch");
-    expect(step.action.requests).toHaveLength(3);
-    expect(step.action.requests.every((request) =>
-      request.interaction === "headless" &&
-      request.modelProfile === PANEL_PROGRAM_MODEL_PROFILES.judging,
-    )).toBe(true);
-
-    for (const id of ["architecture:judge:3", "architecture:judge:1", "architecture:judge:2"]) {
-      step = value(reduceArchitectureProgram(step.state, spawnSucceeded(id)));
+    // The judges are the judging program's to issue: here they are one operation that names every criterion.
+    expect(step.action).toMatchObject({ type: "engine-operation", operation: "architecture-judge" });
+    for (const criterion of architectureInput.judgeCriteria) {
+      expect(JSON.stringify(step.action)).toContain(JSON.stringify(JSON.stringify(criterion)).slice(1, -1));
     }
+
+    step = value(reduceArchitectureProgram(step.state, engineSucceeded("architecture-judge")));
     expect(step.action).toMatchObject({ type: "engine-operation", operation: "architecture-aggregate" });
 
     step = value(reduceArchitectureProgram(step.state, engineSucceeded("architecture-aggregate")));
@@ -157,7 +153,7 @@ describe("architecture panel program", () => {
     expect(step.action).toEqual({ type: "done", panel: "architecture", outcome: "completed" });
   });
 
-  it("blocks on failed prepare and aggregate engine operations with the original reason", () => {
+  it("blocks on failed prepare, judging and aggregate engine operations with the original reason", () => {
     let candidates = enterCandidates();
     for (const id of ["architecture:candidate:1", "architecture:candidate:2"]) {
       candidates = value(reduceArchitectureProgram(candidates.state, spawnSucceeded(id)));
@@ -173,10 +169,14 @@ describe("architecture panel program", () => {
       type: "blocked", panel: "architecture", stage: "prepare-judges", reason: "judge criteria invalid",
     });
 
-    let aggregate = enterJudges();
-    for (const id of ["architecture:judge:1", "architecture:judge:2", "architecture:judge:3"]) {
-      aggregate = value(reduceArchitectureProgram(aggregate.state, spawnSucceeded(id)));
-    }
+    const judgingFailed = value(reduceArchitectureProgram(enterJudges().state, {
+      type: "engine-outcome", operationId: "architecture-judge", outcome: "failed", error: "a judge exhausted its retry",
+    }));
+    expect(judgingFailed.action).toEqual({
+      type: "blocked", panel: "architecture", stage: "judges", reason: "a judge exhausted its retry",
+    });
+
+    const aggregate = value(reduceArchitectureProgram(enterJudges().state, engineSucceeded("architecture-judge")));
     const aggregateFailed = value(reduceArchitectureProgram(aggregate.state, {
       type: "engine-outcome",
       operationId: "architecture-aggregate",
@@ -189,21 +189,12 @@ describe("architecture panel program", () => {
     });
   });
 
-  it("does not make aggregate reachable until every judge slot succeeds", () => {
-    let step = enterJudges();
-    step = value(reduceArchitectureProgram(step.state, spawnSucceeded("architecture:judge:1")));
-    step = value(reduceArchitectureProgram(step.state, spawnSucceeded("architecture:judge:3")));
-    expect(step.state.stage).toBe("judges");
-    expect(step.action).toBeNull();
-
-    const early = reduceArchitectureProgram(step.state, engineSucceeded("architecture-aggregate"));
-    expect(early).toEqual({
-      ok: false,
-      error: { kind: "unexpected-event", panel: "architecture", stage: "judges" },
-    });
-
-    step = value(reduceArchitectureProgram(step.state, spawnSucceeded("architecture:judge:2")));
-    expect(step.state.stage).toBe("aggregate");
+  it("does not make aggregate reachable until the judging succeeds, and takes no judge's own spawn outcome", () => {
+    const judging = enterJudges();
+    expect(judging.state.stage).toBe("judges");
+    expect(reduceArchitectureProgram(judging.state, engineSucceeded("architecture-aggregate")).ok).toBe(false);
+    expect(reduceArchitectureProgram(judging.state, spawnSucceeded("architecture:judge:1")).ok).toBe(false);
+    expect(value(reduceArchitectureProgram(judging.state, engineSucceeded("architecture-judge"))).state.stage).toBe("aggregate");
   });
 
   it("retries only the failed slot once, then blocks", () => {
@@ -275,28 +266,15 @@ describe("architecture panel program", () => {
     });
   });
 
-  it("is deterministic for every candidate and judge completion order", () => {
-    const run = (
-      candidateOrder: readonly string[],
-      judgeOrder: readonly string[],
-    ): ProgramStep<ArchitectureProgramState> => {
+  it("is deterministic for every candidate completion order", () => {
+    const run = (candidateOrder: readonly string[]): ProgramStep<ArchitectureProgramState> => {
       let step = enterCandidates();
       for (const id of candidateOrder) step = value(reduceArchitectureProgram(step.state, spawnSucceeded(id)));
-      step = value(reduceArchitectureProgram(step.state, engineSucceeded("architecture-prepare-judges")));
-      for (const id of judgeOrder) step = value(reduceArchitectureProgram(step.state, spawnSucceeded(id)));
-      return step;
+      return value(reduceArchitectureProgram(step.state, engineSucceeded("architecture-prepare-judges")));
     };
-
-    const forward = run(
-      ["architecture:candidate:1", "architecture:candidate:2"],
-      ["architecture:judge:1", "architecture:judge:2", "architecture:judge:3"],
-    );
-    const reverse = run(
-      ["architecture:candidate:2", "architecture:candidate:1"],
-      ["architecture:judge:3", "architecture:judge:2", "architecture:judge:1"],
-    );
-    expect(reverse).toEqual(forward);
-    expect(forward.action).toMatchObject({ type: "engine-operation", operation: "architecture-aggregate" });
+    const forward = run(["architecture:candidate:1", "architecture:candidate:2"]);
+    expect(run(["architecture:candidate:2", "architecture:candidate:1"])).toEqual(forward);
+    expect(forward.action).toMatchObject({ type: "engine-operation", operation: "architecture-judge" });
   });
 });
 

@@ -25,7 +25,7 @@ Only these six advance protected phase state.
 |---|---|---|
 | `arch-interviewer-agent` | Run the architecture questionnaire once and write the digest | the panel's Run Directory |
 | `arch-designer-agent` | Produce one candidate through one design lens (preloads `architecture-tech-lead`) | one candidate file |
-| `arch-judge-agent` | Score every candidate against one criterion | nothing; returns JSON |
+| `arch-judge-agent` | Score every candidate against one criterion (engine-issued) | nothing; returns its verdict |
 
 They run inside the architecture phase and never advance it. The finalizer is `architecture-agent`.
 

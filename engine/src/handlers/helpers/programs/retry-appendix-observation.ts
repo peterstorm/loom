@@ -336,6 +336,7 @@ export async function observeIssuedRetryAppendix(
       return NO_APPENDIX;
     case "spec-check-retry":
     case "security-verifier-retry":
+    case "panel-judge-retry":
       return { ok: true, value: { kind: "frame-only", license: licensed } };
     case "wave-reviewer-retry":
     case "refutation-retry":

@@ -32,6 +32,7 @@ import { prepareStandaloneLineageSource } from "../../../../src/core/standalone-
 import { standaloneOriginReference } from "../../../../src/core/standalone-finding-origin";
 import { parseSecurityFindings } from "../../../../src/core/security-findings";
 import { STANDALONE_REVIEW_CONTEXT_MARKER } from "../../../../src/core/review-output";
+import { registerPanelJudging } from "../../../../src/core/panel-judging";
 import { parseAuditReference, planVerificationStart, registerSecurityVerification } from "../../../../src/core/security-verification";
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
@@ -115,6 +116,11 @@ async function securityVerificationRun(): Promise<RunDirHandle> {
   return registeredRun(plan.run, value(registerSecurityVerification(plan.run, plan.input, plan.briefs)));
 }
 
+/** An architecture panel's judging registered through its one constructor. */
+const panelJudgingRun = (): Promise<RunDirHandle> => registeredRun("run.route-judging", value(registerPanelJudging(
+  "run.route-judging", { schemaVersion: 1, manifest: "panel-runs/run.route-judging/manifest.json", designers: 2 },
+  [{ path: "manifest.json", digest: "a".repeat(64) }])));
+
 /** A run whose registration storage cannot be read at all. */
 function unavailableProgramRun(): RunDirHandle {
   const handle = value(createRunDirectory(freshRunsRoot(), "run.route-unavailable"));
@@ -175,6 +181,7 @@ describe("the run's registered program decides the issued task's class", () => {
     "standalone-review": async () => (await standaloneRun()).handle,
     "wave-gate": waveRun,
     "security-verification": securityVerificationRun,
+    "architecture-panel": panelJudgingRun,
     "remediation": remediationRun,
     "standalone-disposition": dispositionRun,
   };
@@ -234,7 +241,7 @@ describe("the run's registered program decides the issued task's class", () => {
   // An emission-eligible reviewer request is issued only under a review program:
   // every other registered kind refuses it with the bootstrap refusal, while the
   // same run still renders an ineligible request.
-  it.each(["security-verification", "remediation", "standalone-disposition"] as const)(
+  it.each(["security-verification", "architecture-panel", "remediation", "standalone-disposition"] as const)(
     "refuses an emission-eligible reviewer request on a %s run, which is not a review program",
     async (kind) => {
       const handle = await PROGRAM_RUNS[kind]();

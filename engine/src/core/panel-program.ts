@@ -1,9 +1,12 @@
 /**
  * The architecture panel's dispatch program: the reducer that orders the
- * candidate and judge fan-outs, engine operations and finalization over plain spawn
+ * candidate fan-out, engine operations and finalization over plain spawn
  * outcomes, and the reader of the journal `/loom --panel` keeps
  * (its run's panel-program.json). `helper panel-program architecture` replays that
  * journal through the reducer and prints the next action (ADR-0096).
+ *
+ * The judges are one of those engine operations: a registered program of their
+ * own issues, retries and admits them (`core/panel-judging`, ADR-0213).
  *
  * The Refutation Panel does not run here: its program is `persistent-panel`,
  * inside the Wave Gate and standalone review.
@@ -32,7 +35,6 @@ export const PANEL_PROGRAM_MODEL_PROFILES = Object.freeze({
   architecture: "panel-design",
   architectureFinalization: "architecture-finalize",
   design: "panel-design",
-  judging: "panel-judge",
 } as const satisfies Readonly<Record<string, LlmProfileId>>);
 
 export type PanelProgramModelProfileId =
@@ -64,6 +66,7 @@ export type SpawnRequest = InteractiveSpawnRequest | HeadlessSpawnRequest;
 const ARCHITECTURE_OPERATIONS = Object.freeze([
   "architecture-prepare-candidates",
   "architecture-prepare-judges",
+  "architecture-judge",
   "architecture-aggregate",
 ] as const);
 
@@ -170,7 +173,7 @@ export type ArchitectureProgramState =
       stage: "prepare-judges";
       operation: "architecture-prepare-judges";
     }>
-  | Readonly<ArchitectureStateBase & { stage: "judges"; slots: NonEmpty<HeadlessSlot> }>
+  | Readonly<ArchitectureStateBase & { stage: "judges"; operation: "architecture-judge" }>
   | Readonly<ArchitectureStateBase & {
       stage: "aggregate";
       operation: "architecture-aggregate";
@@ -220,15 +223,6 @@ const candidateRequests = (lenses: NonEmpty<PanelLens>, attempt: 1 | 2 = 1): Non
     PANEL_PROGRAM_MODEL_PROFILES.design,
     attempt,
     `non-empty architecture candidate for design lens ${lens}`,
-  ));
-
-const judgeRequests = (criteria: NonEmpty<ArchitectureCriterion>, attempt: 1 | 2 = 1): NonEmpty<HeadlessSpawnRequest> =>
-  mapNonEmpty(criteria, (criterion, index) => headlessRequest(
-    `architecture:judge:${index + 1}`,
-    "arch-judge-agent",
-    PANEL_PROGRAM_MODEL_PROFILES.judging,
-    attempt,
-    `canonical judge verdict for criterion ${JSON.stringify(criterion)} covering every candidate exactly once`,
   ));
 
 const batch = (requests: NonEmpty<HeadlessSpawnRequest>): SpawnBatchAction => ({
@@ -396,8 +390,8 @@ const unexpected = <T>(stage: string): ProgramResult<T> =>
 const blocked = (stage: string, reason: string): BlockedAction =>
   ({ type: "blocked", panel: "architecture", stage, reason });
 
-/** The two headless fan-out stages: their slots only ever hold headless requests. */
-type FanOutState = Extract<ArchitectureProgramState, { stage: "candidates" | "judges" }>;
+/** The headless fan-out stage: its slots only ever hold headless requests. */
+type FanOutState = Extract<ArchitectureProgramState, { stage: "candidates" }>;
 
 /**
  * One spawn outcome over a headless fan-out stage: a retry re-batches the one
@@ -433,6 +427,27 @@ function settleFanOut(
   }
 }
 
+/** The stages that wait for one engine operation. */
+type OperationState = Extract<ArchitectureProgramState, { operation: ArchitectureEngineOperation }>;
+
+/** One engine outcome over a stage that waits for its operation: a failure
+ *  blocks the stage, a success hands the completed operations to `advance`. */
+function settleOperation(
+  state: OperationState,
+  event: ArchitectureProgramEvent,
+  advance: (completedOperationIds: readonly ArchitectureEngineOperation[]) => ProgramStep<ArchitectureProgramState>,
+): ProgramResult<ProgramStep<ArchitectureProgramState>> {
+  if (event.type !== "engine-outcome") return unexpected(state.stage);
+  const outcome = operationOutcome(state.operation, state.completedOperationIds, event);
+  if (!outcome.ok) return outcome;
+  if (outcome.value !== "succeeded") {
+    const reason = outcome.value.failed;
+    const { operation: _failed, ...rest } = state;
+    return success({ state: { ...rest, stage: "blocked", reason }, action: blocked(state.stage, reason) });
+  }
+  return success(advance([...state.completedOperationIds, state.operation]));
+}
+
 /** The architecture panel reducer. It does not delegate to a generic panel machine. */
 export function reduceArchitectureProgram(
   state: ArchitectureProgramState,
@@ -459,58 +474,48 @@ export function reduceArchitectureProgram(
         action: operation("architecture-prepare-judges", "validated candidate set and exact ordered judge criteria"),
       }));
 
-    case "prepare-judges": {
-      if (event.type !== "engine-outcome") return unexpected(state.stage);
-      const outcome = operationOutcome(state.operation, state.completedOperationIds, event);
-      if (!outcome.ok) return outcome;
-      if (outcome.value !== "succeeded") {
-        const reason = outcome.value.failed;
-        return success({ state: { ...state, stage: "blocked", reason }, action: blocked(state.stage, reason) });
-      }
-      const requests = judgeRequests(state.input.judgeCriteria);
-      const next: ArchitectureProgramState = {
-        panel: state.panel,
-        input: state.input,
-        stage: "judges",
-        slots: pendingSlots(requests),
-        completedRequestIds: state.completedRequestIds,
-        completedOperationIds: [...state.completedOperationIds, state.operation],
-      };
-      return success({ state: next, action: batch(requests) });
-    }
+    case "prepare-judges":
+      return settleOperation(state, event, (completedOperationIds) => ({
+        state: {
+          panel: state.panel,
+          input: state.input,
+          stage: "judges",
+          operation: "architecture-judge",
+          completedRequestIds: state.completedRequestIds,
+          completedOperationIds,
+        },
+        action: operation("architecture-judge",
+          `one admitted verdict over every candidate for each criterion, in order: ${state.input.judgeCriteria.map((criterion) => JSON.stringify(criterion)).join(", ")}`),
+      }));
 
     case "judges":
-      return settleFanOut(state, event, (completedRequestIds) => ({
+      return settleOperation(state, event, (completedOperationIds) => ({
         state: {
           panel: state.panel,
           input: state.input,
           stage: "aggregate",
           operation: "architecture-aggregate",
-          completedRequestIds,
-          completedOperationIds: state.completedOperationIds,
+          completedRequestIds: state.completedRequestIds,
+          completedOperationIds,
         },
         action: operation("architecture-aggregate", "deterministic total ranking over every candidate and criterion"),
       }));
 
-    case "aggregate": {
-      if (event.type !== "engine-outcome") return unexpected(state.stage);
-      const outcome = operationOutcome(state.operation, state.completedOperationIds, event);
-      if (!outcome.ok) return outcome;
-      if (outcome.value !== "succeeded") {
-        const reason = outcome.value.failed;
-        return success({ state: { ...state, stage: "blocked", reason }, action: blocked(state.stage, reason) });
-      }
-      const request = finalizerRequest(1);
-      const next: ArchitectureProgramState = {
-        panel: state.panel,
-        input: state.input,
-        stage: "finalize",
-        slot: { request, status: "pending" },
-        completedRequestIds: state.completedRequestIds,
-        completedOperationIds: [...state.completedOperationIds, state.operation],
-      };
-      return success({ state: next, action: awaitUser(request) });
-    }
+    case "aggregate":
+      return settleOperation(state, event, (completedOperationIds) => {
+        const request = finalizerRequest(1);
+        return {
+          state: {
+            panel: state.panel,
+            input: state.input,
+            stage: "finalize",
+            slot: { request, status: "pending" },
+            completedRequestIds: state.completedRequestIds,
+            completedOperationIds,
+          },
+          action: awaitUser(request),
+        };
+      });
 
     case "finalize": {
       if (event.type !== "spawn-outcome") return unexpected(state.stage);

@@ -33,7 +33,6 @@ export const LOOM_TEMPLATE_VARIABLES: ReadonlySet<string> = new Set([
   "agent_type",
   "candidate_manifest_path",
   "candidate_output_path",
-  "criterion",
   "date_slug",
   "deferred_advisories",
   "dependencies",
