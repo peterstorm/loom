@@ -227,7 +227,8 @@ describe("redThenGreenOwing — the one red-then-green duty rule, against the re
       const expected = [
         ...owing
           .filter((task) => classified && !task.fileList.some((file) => isTestFileBySuffixes(file, suffixes)))
-          .map((task) => ({ kind: "no-test-file", taskId: task.id, suffixes })),
+          // The retired rule knew one suffix list; the refusal now names the whole rule, which has no toolchain here (ADR-0207).
+          .map((task) => ({ kind: "no-test-file", taskId: task.id, testFiles: { suffixes, toolchains: [] } })),
         ...(owing.length > 0 && frozen?.affectedRunner === undefined
           ? [{ kind: "no-engine-runner", taskIds: owing.map(({ id }) => id) }]
           : []),
