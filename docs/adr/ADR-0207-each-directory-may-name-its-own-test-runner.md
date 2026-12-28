@@ -34,7 +34,7 @@ Adding the suffix to the list would only have moved the failure: Maven would hav
   another under one lock and one Run Scope, and prints one receipt. Its exit is the first that is not zero, and its report
   joins theirs. No judge changes: a green still is one run in which every test file ran and passed. A runner that exits 0
   without a readable report leaves the whole receipt without one. A result for a test file another toolchain owns is left
-  out, since it is no evidence from the runner that must give it.
+  out, since it is no evidence from the runner that must give it, and stderr names the runner and the files.
 - **Reports of two formats** are joined under the JUnit rule, in which a file that failed to load is one failing testcase.
 - **Mutation, the collection question, the baseline arm and owner verification** each use the runner that owns the file
   they ask about. A mutant is run with the Task's tests of the same toolchain only.

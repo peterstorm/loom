@@ -1,9 +1,10 @@
 /**
- * Which runner owns a file (ADR-0207). A repository may hold more than one
+ * Which toolchain owns a file (ADR-0207). A repository may hold more than one
  * toolchain: each of the manifest's `toolchains` owns one directory, and the
  * `affectedRunner` owns every file outside them. The directories never
  * overlap (the manifest parser refuses it), so every file has exactly one
- * runner, and no other module decides it.
+ * owner (`ToolchainOwner`), and no other module decides it. Callers compare
+ * owners, never runners: a copied runner is still its owner's.
  *
  * Ownership is asked of source files too: a changed script is run by the
  * toolchain whose directory holds it. Whether a file is a test is the
@@ -29,33 +30,42 @@ export type RunnableRunners = Readonly<{
 export const runnableRunners = ({ affectedRunner, toolchainRunners }: DeclaredRunners): RunnableRunners | null =>
   affectedRunner === undefined ? null : Object.freeze({ affectedRunner, ...(toolchainRunners === undefined ? {} : { toolchainRunners }) });
 
-/** One runner with the files it owns, in the order they were asked about. */
-export type ToolchainRun = Readonly<{ runner: AffectedRunner; files: NonEmpty<string> }>;
+/** What owns a file: the directory of its toolchain, or null for the `affectedRunner`. */
+export type ToolchainOwner = SupportRootPrefix | null;
 
-const ownerOf = (runners: DeclaredRunners | undefined, path: string) =>
+/** The runner of one owner, as every operator message names it. */
+export const describeOwner = (owner: ToolchainOwner): string =>
+  owner === null ? "the affectedRunner" : `the runner of the toolchain \`${owner}\``;
+
+/** One owner's runner with the files it owns, in the order they were asked about. */
+export type ToolchainRun = Readonly<{ owner: ToolchainOwner; runner: AffectedRunner; files: NonEmpty<string> }>;
+
+const toolchainOf = (runners: DeclaredRunners | undefined, path: string) =>
   runners?.toolchainRunners?.find(({ directory }) => holdsPath(directory, path));
 
-/** The directory of the toolchain that owns `path`, or null when the `affectedRunner` does. */
-export const owningDirectory = (runners: DeclaredRunners | undefined, path: string): SupportRootPrefix | null =>
-  ownerOf(runners, path)?.directory ?? null;
+/** The one owner of `path`. */
+export const ownerOf = (runners: DeclaredRunners | undefined, path: string): ToolchainOwner =>
+  toolchainOf(runners, path)?.directory ?? null;
+
+/** The files among `files` that `owner` owns, in their given order. */
+export const ownedBy = <Path extends string>(runners: DeclaredRunners | undefined, owner: ToolchainOwner, files: readonly Path[]): readonly Path[] =>
+  files.filter((path) => ownerOf(runners, path) === owner);
 
 /** The runner that owns `path`; undefined only when the manifest declares no `affectedRunner`. */
 export const runnerOf = (runners: DeclaredRunners | undefined, path: string): AffectedRunner | undefined =>
-  ownerOf(runners, path)?.runner ?? runners?.affectedRunner;
+  toolchainOf(runners, path)?.runner ?? runners?.affectedRunner;
 
 /** `runnerOf` for runners that can run tests: every path then has one. */
-export const owningRunner = (runners: RunnableRunners, path: string): AffectedRunner => ownerOf(runners, path)?.runner ?? runners.affectedRunner;
+export const owningRunner = (runners: RunnableRunners, path: string): AffectedRunner => toolchainOf(runners, path)?.runner ?? runners.affectedRunner;
 
-/** `files` as one run per runner that owns any of them, in the order each runner is first needed. */
+/** `files` as one run per owner of any of them, in the order each owner first appears. */
 export function toolchainRuns(runners: RunnableRunners, files: NonEmpty<string>): NonEmpty<ToolchainRun> {
-  const ownerRunner = (path: string): AffectedRunner => owningRunner(runners, path);
-  const [first, ...rest] = files;
-  const runOf = (path: string): ToolchainRun => {
-    const runner = ownerRunner(path);
-    return Object.freeze({ runner, files: nonEmptyOf(path, ...files.filter((file) => file !== path && ownerRunner(file) === runner)) });
+  const runFrom = (path: string): ToolchainRun => {
+    const owner = ownerOf(runners, path);
+    const [, ...others] = ownedBy(runners, owner, files);
+    return Object.freeze({ owner, runner: owningRunner(runners, path), files: nonEmptyOf(path, ...others) });
   };
-  const lead = runOf(first);
-  const others = rest.filter((path, index) =>
-    ownerRunner(path) !== lead.runner && rest.findIndex((other) => ownerRunner(other) === ownerRunner(path)) === index);
-  return nonEmptyOf(lead, ...others.map(runOf));
+  const owners = files.map((path) => ownerOf(runners, path));
+  const [, ...laterOwners] = files.filter((path, index) => owners.indexOf(ownerOf(runners, path)) === index);
+  return nonEmptyOf(runFrom(files[0]), ...laterOwners.map(runFrom));
 }

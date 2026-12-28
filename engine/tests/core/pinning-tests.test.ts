@@ -10,9 +10,7 @@ import {
   type PinningTaskView,
 } from "../../src/core/pinning-tests";
 import { NOTHING_NEEDED, NOTHING_SEEN, type RepositoryView } from "../../src/core/repository-view";
-import { ENGINE_DEFAULT_TEST_FILES } from "../../src/core/test-file-classification";
-
-const testFiles = ENGINE_DEFAULT_TEST_FILES;
+import { DEFAULT_TEST_FILE_RULE as testFiles } from "../fixtures/classified-files";
 
 const observation = (pins: Readonly<Record<string, readonly string[]>>, present: readonly string[] = Object.keys(pins)): PinningObservation => ({
   pinningTests: new Map(Object.entries(pins)),

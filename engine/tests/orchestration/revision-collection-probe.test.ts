@@ -12,6 +12,7 @@ import type { TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { LOADING_ACCEPTANCE_RUNNER, LOADING_RUNNER } from "../fixtures/loading-runner";
 import { value } from "../fixtures/parse-result";
+import { runnerWriting } from "../fixtures/second-toolchain";
 import { canonicalSkeletonOf, cleanupSkeletonRepos, JAVA_CONTRACT, PATHS, seededRecord, skeletonRepo, TS_CONTRACT, TS_TYPES_TEXT } from "../fixtures/skeleton-repo";
 import { protectedGraphFixture } from "../fixtures/task-lifecycle";
 import { mutationManifest } from "../fixtures/task-mutation";
@@ -145,6 +146,21 @@ describe("probeRevision", { timeout: 60_000 }, () => {
     const specs = mutationManifest({ acceptanceRunner: LOADING_ACCEPTANCE_RUNNER, testFileSuffixes: [".spec.ts"] });
     expect(await probe(revised(test, { whole: "" }), TS_CONTRACT.id, specs)).toEqual({ kind: "untold", reason: expect.stringContaining("holds no other test") });
     expect(await probe(revised(test, { whole: "" }), TS_CONTRACT.id, UNCLASSIFIED)).toMatchObject({ kind: "broken" });
+  });
+
+  it("takes no test of another toolchain for its control: the acceptance runner need not run it (ADR-0207)", async () => {
+    const elsewhere = () => {
+      const repo = revised(imports("refundOrder", "../src/order/pricing"), { whole: "", "scripts/a.test.ts": "export {};\n" });
+      repo.remove("tests/order/existing.test.ts");
+      return repo;
+    };
+    const mixed = mutationManifest({
+      acceptanceRunner: LOADING_ACCEPTANCE_RUNNER,
+      toolchains: [{ directory: "scripts", testFileSuffixes: [".test.ts"], affectedRunner: runnerWriting("bun", "scripts.xml") }],
+    });
+    expect(await probe(elsewhere(), TS_CONTRACT.id, mixed)).toEqual({ kind: "untold", reason: expect.stringContaining("the repository holds no other test") });
+    // The same file is a control when the one toolchain owns it.
+    expect(await probe(elsewhere())).toMatchObject({ kind: "broken" });
   });
 
   it("cannot tell when a stub would be written through a link", async () => {

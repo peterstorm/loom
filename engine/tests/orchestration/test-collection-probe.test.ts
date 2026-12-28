@@ -187,7 +187,7 @@ describe("probeCollection over two toolchains", () => {
     const asked = ["apps/new.test.ts", "lib/new.test.ts", "scripts/unit/new.check.ts"];
     expect(await probeCollection(twoRunners({ "scripts/no-report": "" }), mixed, asked)).toEqual({
       kind: "undetermined", asked, uncollected: ["lib/new.test.ts"], untold: ["scripts/unit/new.check.ts"],
-      reason: "node in scripts: the runner wrote no report (exit 1)",
+      reason: "the runner of the toolchain `scripts`: the runner wrote no report (exit 1)",
     });
   });
 });

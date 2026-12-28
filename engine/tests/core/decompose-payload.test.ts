@@ -9,10 +9,10 @@ import {
   type DecomposeParse,
   type DecomposeTask,
 } from "../../src/core/decompose-payload";
-import { ENGINE_DEFAULT_TEST_FILES } from "../../src/core/test-file-classification";
+import { DEFAULT_TEST_FILE_RULE } from "../fixtures/classified-files";
 import { notAJsonObject, wireOf } from "../fixtures/json-wire";
 
-const context = { testFiles: ENGINE_DEFAULT_TEST_FILES };
+const context = { testFiles: DEFAULT_TEST_FILE_RULE };
 const required = { kind: "required" } as const;
 const existingTestsSufficient = { regression: required, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } } as const;
 const documentationOnly = {

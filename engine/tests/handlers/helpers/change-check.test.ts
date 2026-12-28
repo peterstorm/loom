@@ -102,8 +102,11 @@ function repository(base: Files, change: Files) {
   const printed: string[] = [];
   const check = (args: readonly string[] = [], ports: Partial<ChangeCheckPorts> = {}) =>
     createChangeCheckHandler({ cwd: () => root, receiptDirectory: () => receipts, write: (text) => { printed.push(text); }, ...ports })("", [...args]);
-  const readReceipts = (): readonly { outcome: string; mode: string; digest: string; steps: { step: string; verdict: { kind: string }; durationMs: number }[] }[] =>
-    readdirSync(receipts).sort().map((name) => JSON.parse(readFileSync(join(receipts, name), "utf-8")));
+  type Receipt = { outcome: string; mode: string; digest: string; startedAt: string; steps: { step: string; verdict: { kind: string }; durationMs: number }[] };
+  // Oldest first by start: a receipt's name begins with the digest of the change, which says nothing of when it was written.
+  const readReceipts = (): readonly Receipt[] =>
+    readdirSync(receipts).map((name): Receipt => JSON.parse(readFileSync(join(receipts, name), "utf-8")))
+      .sort((left, right) => left.startedAt.localeCompare(right.startedAt));
   const steps = (): Readonly<Record<string, string>> => {
     const latest = readReceipts().at(-1);
     if (latest === undefined) throw new Error("no receipt was written");

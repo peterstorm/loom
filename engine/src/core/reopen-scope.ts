@@ -270,7 +270,7 @@ export type CommentsOnlyClassificationRefusal =
 export type ObservedCommentFile = Readonly<{ before: CommentFingerprint; current: CommentFingerprint }>;
 
 /** The rule for files already known to be implementation files. */
-const NONE_IS_A_TEST: TestFileRule = Object.freeze({ suffixes: Object.freeze([]) });
+const NONE_IS_A_TEST: TestFileRule = Object.freeze({ suffixes: Object.freeze([]), toolchains: Object.freeze([]) });
 
 /**
  * The implementation files of `files` whose `current` fingerprint differs

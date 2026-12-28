@@ -50,7 +50,7 @@ import {
   type TaskMutantRun,
   type TaskMutationResult,
 } from "../core/task-mutation-check";
-import { owningRunner, type RunnableRunners } from "../core/toolchains";
+import { ownedBy, ownerOf, owningRunner, type RunnableRunners, type ToolchainOwner } from "../core/toolchains";
 import { changedHeadLines } from "../core/unified-diff";
 import type { AffectedRunner, FileRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
@@ -389,16 +389,18 @@ function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): D
   return success(written.toSorted((left, right) => right.lines - left.lines).map(({ path }) => path));
 }
 
-/** The change's tests that `runner` owns: no runner is handed another toolchain's. */
-const testsOf = ({ runners, tests }: ChangedLineMutation, runner: AffectedRunner): readonly string[] =>
-  tests.filter((path) => owningRunner(runners, path) === runner);
+/** The change's tests that `owner` owns: no runner is handed another toolchain's. */
+const testsOf = ({ runners, tests }: ChangedLineMutation, owner: ToolchainOwner): readonly string[] => ownedBy(runners, owner, tests);
 
-/** The quick tests of the change, each as the command that runs it over a mutant. */
+/** The most one run of `runner` may take. */
+const longestRunOf = ({ longestRunMs }: ChangedLineMutation, runner: AffectedRunner): number => longestRunMs ?? runner.timeoutMs;
+
+/** The quick tests of the change, the `affectedRunner`'s own, each as the command that runs it over a mutant. */
 async function quickTests(input: MutationRun, base: string, anyFile: string): Promise<DomainResult<QuickTests<QuickTest>, string>> {
   const { order, expectation, budgetMs, now, execute } = input;
   const runner = input.runners.affectedRunner;
-  const longestRunMs = input.longestRunMs ?? runner.timeoutMs;
-  const tests = testsOf(input, runner);
+  const longestRunMs = longestRunOf(input, runner);
+  const tests = testsOf(input, null);
   if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
   const ordered = mostWrittenFirst({ ...input, tests }, base);
   if (!ordered.ok) return ordered;
@@ -431,18 +433,19 @@ async function runFile(
   deadlineMs: number,
 ): Promise<FileRuns> {
   const { runners, expectation } = input;
+  const owner = ownerOf(runners, file.path);
   const runner = owningRunner(runners, file.path);
-  const tests = testsOf(input, runner);
+  const tests = testsOf(input, owner);
   // A related-tests runner resolves the mutated file; one that runs exactly the files it is given runs the change's tests.
   const targets = mutationRunFiles(file.path, tests);
-  const command = commandOver(runner, targets, input.longestRunMs ?? runner.timeoutMs);
+  const command = commandOver(runner, targets, longestRunOf(input, runner));
   if (!command.ok) return stopped(command.error);
   const budget: TaskMutationBudget = { deadlineMs, now: input.now, longestRunMs: command.value.timeoutMs };
   // Kept outside the worktree's own result: a worktree that cannot be removed takes no verdict with it.
   const finished: FileRuns[] = [];
   const ran = await inWorkspace(input, runner, file.path, async (workspace) => {
     const over = (formed: MatrixTestCommand): RunTaskFile => (variant, limitMs) => input.execute(workspace, shortenedTo(formed, limitMs), variant);
-    const quickRuns = namesakesFirst(file.path, runner === runners.affectedRunner ? quick : []).map(({ command: test, limitMs }) => ({ run: over(test), limitMs }));
+    const quickRuns = namesakesFirst(file.path, owner === null ? quick : []).map(({ command: test, limitMs }) => ({ run: over(test), limitMs }));
     const runs = await runFileMutantsQuickFirst({ quick: quickRuns, affected: over(command.value) }, file, text, expectation, budget);
     finished.push(runs);
     return runs;

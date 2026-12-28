@@ -1,22 +1,22 @@
 /**
- * The reports of one engine run over several toolchains (ADR-0207), read so
- * that no judge has to know there were several: each runner's report is first
- * cut down to the files that runner may vouch for (`ownResults`), and the
- * parts are then joined into the one report of the run (`joinedReport`).
+ * The verdict of one engine run over several toolchains (ADR-0207), formed so
+ * that no judge has to know there were several (`runVerdict`): each runner's
+ * report is first cut down to the files that runner may vouch for
+ * (`ownResults`), and the parts are then joined into the one report of the run
+ * (`joinedReport`).
  *
- * A result for a test file another toolchain owns is dropped. A runner that
+ * A result for a test file another toolchain owns is removed. A runner that
  * runs more than it was asked could otherwise prove a file its own runner
- * never ran.
+ * never ran. What was removed is part of the verdict, so it is never silent.
  *
  * Pure. Every summary is minted by `parseReportSummary`.
  */
 
-import type { NonEmpty } from "./orchestration-contract/identity";
+import { mapNonEmpty, nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { normalizePlanPath } from "./plan-path-match";
 import { attributeReportedFile, repositoryRelative } from "./report-file-attribution";
 import { mergeSummaries, parseReportSummary, type TestFileResult, type TestReportSummary } from "./structured-test-report";
-import { owningRunner, type RunnableRunners } from "./toolchains";
-import type { AffectedRunner } from "./verification-manifest";
+import { describeOwner, ownedBy, type RunnableRunners, type ToolchainOwner, type ToolchainRun } from "./toolchains";
 
 /** Where a runner ran, and the known test files: those it owns, and those another toolchain owns. */
 export type RunnerFiles = Readonly<{
@@ -26,16 +26,14 @@ export type RunnerFiles = Readonly<{
   repositoryRoot: string;
 }>;
 
-/** Who owns each of `testFiles`, as `runner` sees it. */
-export const runnerFilesOf = (
-  runners: RunnableRunners,
-  runner: AffectedRunner,
-  testFiles: readonly string[],
-  repositoryRoot: string,
-): RunnerFiles => {
-  const owns = (file: string): boolean => owningRunner(runners, file) === runner;
-  return { cwd: runner.cwd, own: testFiles.filter(owns), foreign: testFiles.filter((file) => !owns(file)), repositoryRoot };
-};
+/** What every part of a run is read against: the declared runners, every known test file, and the repository root. */
+export type RunFiles = Readonly<{ runners: RunnableRunners; knownTests: readonly string[]; repositoryRoot: string }>;
+
+/** Who owns each known test file, as the runner of one part sees it. */
+function runnerFilesOf({ owner, runner }: Pick<ToolchainRun, "owner" | "runner">, { runners, knownTests, repositoryRoot }: RunFiles): RunnerFiles {
+  const own = ownedBy(runners, owner, knownTests);
+  return { cwd: runner.cwd, own, foreign: knownTests.filter((file) => !own.includes(file)), repositoryRoot };
+}
 
 /**
  * The name one reported file goes by in the run's report, or null when the
@@ -72,19 +70,22 @@ function merged(parts: readonly (TestReportSummary | null)[]): TestReportSummary
   return present.length === parts.length ? mergeSummaries(present) : null;
 }
 
+/** One runner's report as it counts for the run, and the reported names of the results removed from it. */
+export type OwnResults = Readonly<{ report: TestReportSummary | null; removed: readonly string[] }>;
+
 /**
  * One runner's report as it counts for the run: its own files under their
  * repository paths, two entries of one file summed, and none of another
- * toolchain's. A report without per-file results credits no file, and is
- * returned as it is.
+ * toolchain's (`removed`). A report without per-file results credits no file,
+ * and is returned as it is.
  */
-export function ownResults(summary: TestReportSummary, runner: RunnerFiles): TestReportSummary | null {
-  if (summary.files.kind !== "recorded") return summary;
-  const own = summary.files.results.flatMap((result) => {
-    const file = vouchedName(result.file, runner);
-    return file === null ? [] : [{ ...result, file }];
-  });
-  return own.length === 0 ? summaryOf(summary.source, []) : merged(own.map((result) => summaryOf(summary.source, [result])));
+export function ownResults(summary: TestReportSummary, runner: RunnerFiles): OwnResults {
+  if (summary.files.kind !== "recorded") return { report: summary, removed: [] };
+  const named = summary.files.results.map((result) => ({ result, file: vouchedName(result.file, runner) }));
+  const own = named.flatMap(({ result, file }) => (file === null ? [] : [{ ...result, file }]));
+  const removed = [...new Set(named.flatMap(({ result, file }) => (file === null ? [result.file] : [])))];
+  const report = own.length === 0 ? summaryOf(summary.source, []) : merged(own.map((result) => summaryOf(summary.source, [result])));
+  return { report, removed };
 }
 
 /** A summary under the JUnit rule, in which a file that failed to load is one failing testcase. */
@@ -104,3 +105,35 @@ export function joinedReport(parts: NonEmpty<TestReportSummary | null>): TestRep
   const oneFormat = parts.every((part) => part?.source === first?.source);
   return merged(oneFormat ? parts : parts.map((part) => (part === null ? null : asJunit(part))));
 }
+
+/** One finished runner of a run: its exit, and what its report says, null when it left none that can be read. */
+export type RanPart = ToolchainRun & Readonly<{ exit: number; report: TestReportSummary | null }>;
+
+/** The results one runner reported for test files other toolchains own, by the names it gave them. */
+export type RemovedResults = Readonly<{ reportedBy: ToolchainOwner; files: NonEmpty<string> }>;
+
+/** What the parts of one run say together: the first exit that is not zero, the joined report, and what was removed from it. */
+export type RunVerdict = Readonly<{ exit: number; report: TestReportSummary | null; removed: readonly RemovedResults[] }>;
+
+/** The one verdict of a run's parts. The only runner of a manifest owns every file, so its report is kept exactly as it is. */
+export function runVerdict(parts: NonEmpty<RanPart>, run: RunFiles): RunVerdict {
+  const vouched = mapNonEmpty(parts, (part) => {
+    const kept = part.report === null || run.runners.toolchainRunners === undefined
+      ? { report: part.report, removed: [] }
+      : ownResults(part.report, runnerFilesOf(part, run));
+    return { owner: part.owner, ...kept };
+  });
+  return Object.freeze({
+    exit: parts.find(({ exit }) => exit !== 0)?.exit ?? 0,
+    report: joinedReport(mapNonEmpty(vouched, ({ report }) => report)),
+    removed: vouched.flatMap(({ owner, removed }) => {
+      const files = nonEmpty(removed);
+      return files === null ? [] : [{ reportedBy: owner, files }];
+    }),
+  });
+}
+
+/** What the operator is told of removed results. */
+export const removedResultsNotice = ({ reportedBy, files }: RemovedResults): string =>
+  `${describeOwner(reportedBy)} also reported ${files.join(", ")}, which another toolchain's runner owns; ` +
+  `${files.length === 1 ? "that result was" : "those results were"} removed and ${files.length === 1 ? "proves" : "prove"} nothing`;

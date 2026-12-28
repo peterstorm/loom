@@ -23,6 +23,7 @@ import {
 import { defaultVerificationManifest, freezeVerificationManifest, preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { parseAuthoredTaskRoster, populateTaskGraph, type AuthoredTask } from "../../src/core/task-graph-population";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
+import { mixedManifest } from "../fixtures/second-toolchain";
 import { indexedSpec } from "../fixtures/spec-index-fixture";
 
 const REQUIRED = { regression: { kind: "required" as const }, newTests: { kind: "required" as const } };
@@ -37,6 +38,17 @@ describe("rosterScopeProblems", () => {
     expect(taskTestFileProblem(scoped("T1", ["src/a.ts"]), under(manifest)))
       .toMatchObject({ kind: "no-test-file", taskId: "T1", testFiles: { suffixes: expect.arrayContaining([".test.ts"]) } });
     expect(taskTestFileProblem(scoped("T1", ["src/a.ts", "src/a.test.ts"]), under(manifest))).toBeNull();
+  });
+
+  it("counts a toolchain's own test file, and names its suffixes when there is none (ADR-0207)", () => {
+    const manifest = mixedManifest();
+    expect(taskTestFileProblem(scoped("T1", ["scripts/a.ts", "scripts/a.test.ts"]), under(manifest))).toBeNull();
+    // The same name outside the directory is no test of this repository.
+    const problem = taskTestFileProblem(scoped("T1", ["web/a.ts", "web/a.test.ts"]), under(manifest));
+    expect(problem).toEqual({ kind: "no-test-file", taskId: "T1", testFiles: {
+      suffixes: ["Test.java"], toolchains: [{ directory: "scripts", suffixes: [".test.ts"] }],
+    } });
+    expect(problem === null ? "" : renderTaskScopeProblem(problem)).toContain("Test.java; beneath scripts: .test.ts");
   });
 
   it("asks nothing of a Task that owes no I6: waived new tests, a contract writer, or a pre-I6 graph", () => {

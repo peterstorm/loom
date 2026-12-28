@@ -243,9 +243,20 @@ describe("planStopChecks", () => {
       const mixed = planStopChecks(graph, "T1", changed(support), reachedBy(SCRIPT_TEST, JAVA_TEST));
       expect(affectedOf(mixed)).toMatchObject({ kind: "on", files: [JAVA_TEST] });
       expect(mixed).toMatchObject({ affected: { otherToolchain: [SCRIPT_TEST] } });
-      expect(affectedOf(planStopChecks(graph, "T1", changed(support), reachedBy(SCRIPT_TEST)))).toMatchObject({
-        kind: "on", files: [support], support: [{ path: support, reach: { kind: "unresolved", reason: "only another toolchain's tests reach it" } }],
+    });
+
+    it("gives the runner nothing for a test support file only another toolchain's tests reach", () => {
+      const support = "src/test/java/a/Rows.java";
+      const reached: AttemptTree = { reach: () => ({ kind: "reached", tests: nonEmptyOf([value(parseReviewPath(SCRIPT_TEST, "test"))]) }), exists: () => false };
+      expect(affectedOf(planStopChecks(graph, "T1", changed(support), reached)))
+        .toEqual({ kind: "off", reason: { kind: "other-toolchain", files: [SCRIPT_TEST] } });
+      const beside = planStopChecks(graph, "T1", changed(JAVA, support), reached);
+      expect(affectedOf(beside)).toMatchObject({
+        kind: "on", files: [JAVA], changed: [JAVA], support: [{ path: support, reach: { kind: "other-toolchain", tests: [SCRIPT_TEST] } }],
       });
+      expect(beside).toMatchObject({ affected: { otherToolchain: [SCRIPT_TEST] } });
+      const rendered = renderStopChecksPlan(graph, "T1", changed(JAVA, support), reached);
+      expect(JSON.stringify(rendered)).toContain(`${support} — only another toolchain's tests reach it: not run`);
     });
   });
 

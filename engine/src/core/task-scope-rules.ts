@@ -20,7 +20,7 @@
 import { retainedFiles } from "./declared-deletions";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract";
 import { frozenRedThenGreenEra, redThenGreenOwing, redThenGreenScope, type TaskFileScope } from "./proof-obligations";
-import { isTestFile, type TestFileRule } from "./test-file-classification";
+import { isTestFile, testFileRuleOf, type TestFileRule } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { VerificationPolicy } from "./verification-policy";
 
@@ -56,7 +56,9 @@ const owesRedThenGreen = (task: ScopedTask, { manifest, contracts }: ScopeAuthor
  */
 export function frozenNonTestFiles(manifest: FrozenVerificationManifest | undefined, files: readonly string[]): readonly string[] {
   const era = frozenRedThenGreenEra(manifest);
-  return era.kind === "owed-if-new-tests" ? files.filter((file) => !isTestFile(file, era.testFiles)) : [];
+  if (era.kind === "not-owed") return [];
+  const rule = testFileRuleOf(era.testFiles);
+  return files.filter((file) => !isTestFile(file, rule));
 }
 
 /** The refusal of a Task that owes I6 but keeps no declared file the frozen classification calls a test, or null. */
@@ -66,7 +68,7 @@ export function taskTestFileProblem(task: ScopedTask, authority: ScopeAuthority)
   const kept = retainedFiles(task.fileList, task.deleted);
   return frozenNonTestFiles(authority.manifest, kept).length < kept.length
     ? null
-    : Object.freeze({ kind: "no-test-file", taskId: task.id, testFiles: era.testFiles });
+    : Object.freeze({ kind: "no-test-file", taskId: task.id, testFiles: testFileRuleOf(era.testFiles) });
 }
 
 /**
@@ -87,7 +89,7 @@ export function rosterScopeProblems(tasks: readonly ScopedTask[], authority: Sco
 }
 
 /** The suffixes that name a test file, then those of each toolchain's directory (ADR-0207). */
-export const describeTestFileRule = ({ suffixes, toolchains = [] }: TestFileRule): string =>
+export const describeTestFileRule = ({ suffixes, toolchains }: TestFileRule): string =>
   [suffixes.join(", "), ...toolchains.map((toolchain) => `beneath ${toolchain.directory}: ${toolchain.suffixes.join(", ")}`)].join("; ");
 
 /** One problem as an operator reads it, with the fix. */

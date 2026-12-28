@@ -3,10 +3,9 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { nonEmpty } from "../../src/core/orchestration-contract";
-import { frozenRedThenGreenEra } from "../../src/core/proof-obligations";
 import { frozenNonTestFiles, renderTaskScopeProblem } from "../../src/core/task-scope-rules";
-import { isTestFile, testFileClassOf } from "../../src/core/test-file-classification";
-import { owningDirectory, runnableRunners, runnerOf, toolchainRuns } from "../../src/core/toolchains";
+import { isTestFile, testFileClassOf, testFileRuleOf } from "../../src/core/test-file-classification";
+import { describeOwner, ownedBy, ownerOf, runnableRunners, runnerOf, toolchainRuns } from "../../src/core/toolchains";
 import { parseFrozenVerificationManifest } from "../../src/core/verification-manifest";
 import { canonicalizeManifestSource, frozenReportPaths, manifestExecutables, manifestReportPaths } from "../../src/core/verification-manifest-install";
 import { present } from "../fixtures/parse-result";
@@ -20,18 +19,17 @@ const refusal = (overrides: Readonly<Record<string, unknown>>): readonly string[
   return frozen.ok ? [] : frozen.error.errors;
 };
 
-const testFilesOf = (manifest = mixedManifest()) => {
-  const era = frozenRedThenGreenEra(manifest);
-  if (era.kind === "not-owed") throw new Error("the fixture freezes a classification");
-  return era.testFiles;
-};
+const testFilesOf = (manifest = mixedManifest()) => manifest.testFiles;
+
+/** The manifest as a State File holds it. */
+const storedForm = (manifest = mixedManifest()): Record<string, unknown> => JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
 
 describe("the toolchains key", () => {
   it("freezes each toolchain, and reads its own frozen form back", () => {
     const manifest = mixedManifest();
     expect(manifest.toolchainRunners).toEqual([{ directory: "scripts", runner: BUN }]);
     expect(testFilesOf(manifest).toolchains).toEqual([{ directory: "scripts", suffixes: [".test.ts"] }]);
-    expect(parseFrozenVerificationManifest(JSON.parse(JSON.stringify(manifest)))).toEqual({ ok: true, value: manifest });
+    expect(parseFrozenVerificationManifest(storedForm(manifest))).toEqual({ ok: true, value: manifest });
   });
 
   it("freezes the Java test source root for a toolchain that alone names Java tests", () => {
@@ -39,7 +37,7 @@ describe("the toolchains key", () => {
     const manifest = mixedManifest({ testFileSuffixes: undefined, affectedRunner: BUN, toolchains: [backend] });
     expect(testFilesOf(manifest)).toMatchObject({ source: "engine-default", supportRoots: [{ kind: "java-test-source" }] });
     expect(testFileClassOf("backend/src/test/java/a/Fixture.java", testFilesOf(manifest))).toBe("test-support");
-    expect(parseFrozenVerificationManifest(JSON.parse(JSON.stringify(manifest)))).toEqual({ ok: true, value: manifest });
+    expect(parseFrozenVerificationManifest(storedForm(manifest))).toEqual({ ok: true, value: manifest });
   });
 
   it("adds nothing to a manifest that declares none", () => {
@@ -54,14 +52,19 @@ describe("the toolchains key", () => {
       mixedManifest({ toolchains: [{ ...SCRIPTS, directory: "tools" }] }),
       mixedManifest({ toolchains: [{ ...SCRIPTS, testFileSuffixes: [".spec.ts"] }] }),
       mixedManifest({ toolchains: [{ ...SCRIPTS, affectedRunner: runnerWriting("bun", "other.xml") }] }),
-    ].map((manifest) => {
-      const { source: _source, manifestDigest: _digest, ...authority } = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
-      return JSON.stringify(authority);
-    });
+    ].map(({ manifestDigest }) => manifestDigest);
     expect(new Set(digests).size).toBe(4);
-    const stored = JSON.parse(JSON.stringify(mixedManifest())) as Record<string, unknown>;
-    const swapped = parseFrozenVerificationManifest({ ...stored, toolchainRunners: [{ directory: "scripts", runner: runnerWriting("bun", "other.xml") }] });
-    expect(swapped).toMatchObject({ ok: false, error: { errors: [expect.stringContaining("manifestDigest does not match")] } });
+  });
+
+  it.each([
+    ["runner", { directory: "scripts", suffixes: [".test.ts"], runner: runnerWriting("bun", "other.xml") }],
+    ["suffixes", { directory: "scripts", suffixes: [".spec.ts"], runner: BUN }],
+    ["directory", { directory: "tools", suffixes: [".test.ts"], runner: BUN }],
+  ])("refuses a stored toolchain whose %s was changed after the freeze", (_field, { directory, suffixes, runner }) => {
+    const testFiles = { ...testFilesOf(), toolchains: [{ directory, suffixes }] };
+    // The source digest covers the operator's bytes, not this: only the manifest digest can tell.
+    expect(parseFrozenVerificationManifest({ ...storedForm(), testFiles, toolchainRunners: [{ directory, runner }] }))
+      .toMatchObject({ ok: false, error: { errors: [expect.stringContaining("manifestDigest does not match")] } });
   });
 
   it.each([
@@ -73,7 +76,8 @@ describe("the toolchains key", () => {
     ["a runner without {files}", { toolchains: [{ ...SCRIPTS, affectedRunner: { ...BUN, args: ["test"] } }] }, "toolchains[0].affectedRunner.args must contain exactly one"],
     ["a runner that cannot reach its directory", { toolchains: [{ ...SCRIPTS, affectedRunner: { ...BUN, cwd: "web" } }] }, "toolchains[0].affectedRunner.cwd web does not hold scripts"],
     ["one directory twice", { toolchains: [SCRIPTS, { ...SCRIPTS, affectedRunner: runnerWriting("bun", "b.xml") }] }, "scripts and scripts overlap"],
-    ["a directory inside another", { toolchains: [{ ...SCRIPTS, directory: "scripts/web", affectedRunner: runnerWriting("bun", "b.xml") }, SCRIPTS] }, "scripts/web and scripts overlap"],
+    ["a directory inside a later one", { toolchains: [{ ...SCRIPTS, directory: "scripts/web", affectedRunner: runnerWriting("bun", "b.xml") }, SCRIPTS] }, "scripts/web and scripts overlap"],
+    ["a directory inside an earlier one", { toolchains: [SCRIPTS, { ...SCRIPTS, directory: "scripts/web", affectedRunner: runnerWriting("bun", "b.xml") }] }, "scripts and scripts/web overlap"],
     ["no affectedRunner for the other files", { affectedRunner: undefined }, "verificationManifest.toolchains needs an affectedRunner"],
     ["the primary runner's report path", { toolchains: [{ ...SCRIPTS, affectedRunner: { ...BUN, report: MAVEN.report } }] }, "maven.xml is also another runner's report path"],
     ["the acceptance runner's report path", { acceptanceRunner: runnerWriting("mvn", "bun.xml") }, "bun.xml is also another runner's report path"],
@@ -89,7 +93,7 @@ describe("the toolchains key", () => {
   });
 
   it("refuses a frozen form whose runners and suffixes name different directories", () => {
-    const stored = JSON.parse(JSON.stringify(mixedManifest())) as Record<string, unknown>;
+    const stored = storedForm();
     const elsewhere = { ...stored, toolchainRunners: [{ directory: "web", runner: BUN }] };
     const { toolchainRunners: _runners, ...without } = stored;
     for (const raw of [elsewhere, without]) {
@@ -124,29 +128,39 @@ describe("who owns a file", () => {
     ["scripts-old/a.test.ts", "implementation"],
   ])("classes %s as %s", (path, expected) => {
     expect(testFileClassOf(path, testFilesOf(manifest))).toBe(expected);
-    expect(isTestFile(path, testFilesOf(manifest))).toBe(expected === "test");
+    expect(isTestFile(path, testFileRuleOf(testFilesOf(manifest)))).toBe(expected === "test");
   });
 
   it("refuses a test file no toolchain owns, and says each toolchain's suffixes", () => {
     expect(frozenNonTestFiles(manifest, [JAVA_TEST, SCRIPT_TEST, "web/a.test.ts"])).toEqual(["web/a.test.ts"]);
-    expect(renderTaskScopeProblem({ kind: "no-test-file", taskId: "T1", testFiles: testFilesOf(manifest) }))
-      .toContain("frozen suffixes: Test.java; beneath scripts: .test.ts;");
-    expect(renderTaskScopeProblem({ kind: "no-test-file", taskId: "T1", testFiles: testFilesOf(mixedManifest({ toolchains: undefined })) }))
+    const refused = (frozen: ReturnType<typeof mixedManifest>) =>
+      renderTaskScopeProblem({ kind: "no-test-file", taskId: "T1", testFiles: testFileRuleOf(testFilesOf(frozen)) });
+    expect(refused(manifest)).toContain("frozen suffixes: Test.java; beneath scripts: .test.ts;");
+    expect(refused(mixedManifest({ toolchains: undefined })))
       .toContain("(frozen suffixes: Test.java; a file in deleted_files is not one)");
   });
 
   it("gives a file its directory's runner, source files included, and every other file the affectedRunner", () => {
     expect(runnerOf(manifest, "scripts/loom-maven-tests.ts")).toEqual(BUN);
     expect(runnerOf(manifest, "scripts-old/a.ts")).toEqual(MAVEN);
-    expect(owningDirectory(manifest, SCRIPT_TEST)).toBe("scripts");
-    expect(owningDirectory(manifest, JAVA_TEST)).toBeNull();
+    expect(ownerOf(manifest, SCRIPT_TEST)).toBe("scripts");
+    expect(ownerOf(manifest, JAVA_TEST)).toBeNull();
     expect(runnerOf(undefined, JAVA_TEST)).toBeUndefined();
   });
 
-  it("splits files into one run per owning runner, losing and repeating none", () => {
+  it("names an owner's files in their order, and its runner in words", () => {
+    const files = ["scripts/b.test.ts", JAVA_TEST, SCRIPT_TEST];
+    const scripts = ownerOf(manifest, SCRIPT_TEST);
+    expect(ownedBy(manifest, scripts, files)).toEqual(["scripts/b.test.ts", SCRIPT_TEST]);
+    expect(ownedBy(manifest, null, files)).toEqual([JAVA_TEST]);
+    expect(ownedBy(undefined, null, files)).toEqual(files);
+    expect([describeOwner(scripts), describeOwner(null)]).toEqual(["the runner of the toolchain `scripts`", "the affectedRunner"]);
+  });
+
+  it("splits files into one run per owner, losing and repeating none", () => {
     expect(toolchainRuns(runners, [SCRIPT_TEST, JAVA_TEST, "scripts/b.test.ts"])).toEqual([
-      { runner: BUN, files: [SCRIPT_TEST, "scripts/b.test.ts"] },
-      { runner: MAVEN, files: [JAVA_TEST] },
+      { owner: "scripts", runner: BUN, files: [SCRIPT_TEST, "scripts/b.test.ts"] },
+      { owner: null, runner: MAVEN, files: [JAVA_TEST] },
     ]);
     const path = fc.tuple(fc.constantFrom("scripts/", "scripts-old/", "src/", ""), fc.stringMatching(/^[a-z]{1,8}$/)).map(([directory, name]) => `${directory}${name}.test.ts`);
     fc.assert(fc.property(fc.uniqueArray(path, { minLength: 1 }), (paths) => {
@@ -154,8 +168,10 @@ describe("who owns a file", () => {
       if (files === null) return;
       const runs = toolchainRuns(runners, files);
       expect(runs.flatMap((run) => run.files).sort()).toEqual([...paths].sort());
-      expect(new Set(runs.map(({ runner }) => runner.executable)).size).toBe(runs.length);
-      for (const run of runs) for (const file of run.files) expect(run.runner.executable === "bun").toBe(file.startsWith("scripts/"));
+      expect(new Set(runs.map(({ owner }) => owner)).size).toBe(runs.length);
+      for (const run of runs) for (const file of run.files) {
+        expect([run.owner, run.runner.executable]).toEqual(file.startsWith("scripts/") ? ["scripts", "bun"] : [null, "mvn"]);
+      }
     }));
   });
 });

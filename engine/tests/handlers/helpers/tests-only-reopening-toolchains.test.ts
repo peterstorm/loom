@@ -6,15 +6,13 @@
  * every transport settles through. Only the runner lock is a fake.
  */
 
-import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createImplementationAttemptAuthority } from "../../../src/core/implementation-completion";
 import { resolveTestEvidence } from "../../../src/core/implementation-evidence";
 import { authorizeImplementationSpawn, createImplementationAttemptContext } from "../../../src/core/implementation-retry";
 import { engineRunTestEvidence, POPULATION_ADOPTION } from "../../../src/core/test-evidence-authority";
-import { registerTaskExecutionBaseline } from "../../../src/core/validate-task-execution";
 import type { StoredVerificationPolicy } from "../../../src/core/verification-policy";
 import { settleExactImplementation } from "../../../src/handlers/helpers/exact-implementation-settlement";
 import { createRunTestsHandler, PRODUCTION_RUN_TESTS_PORTS } from "../../../src/handlers/helpers/run-tests";
@@ -28,11 +26,13 @@ import { testEvidencePolicyAt } from "../../../src/utils/test-evidence-policy-at
 import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { claudeCall } from "../../fixtures/claude-tool-call";
+import { writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { settlementPortsOver } from "../../fixtures/declared-files-changed-ports";
 import { settlementFacts } from "../../fixtures/distill-settlement";
+import { committedRepository, headOf, write } from "../../fixtures/git-repository";
 import { i6PlanTask } from "../../fixtures/i6-plan-task";
 import { value } from "../../fixtures/parse-result";
-import { byId, reopeningGraph, reopeningOperations, reopenRequest, roundTrip, satisfiedUnder } from "../../fixtures/scoped-reopening";
+import { byId, registeredAttempt, reopeningGraph, reopeningOperations, reopenRequest, roundTrip, satisfiedUnder } from "../../fixtures/scoped-reopening";
 import { mixedManifest, runnerWriting, SCRIPTS } from "../../fixtures/second-toolchain";
 
 const [JAVA, JAVA_TEST] = ["src/main/java/a/Alert.java", "src/test/java/a/AlertTest.java"];
@@ -84,44 +84,26 @@ function reopenedGraph(files: readonly string[], policy: StoredVerificationPolic
 function attempted(files: readonly string[], policy: StoredVerificationPolicy) {
   const root = canonicalTempDir("loom-reopened-toolchains-");
   roots.push(root);
-  const write = (path: string, text: string): void => {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  };
-  const git = (...args: readonly string[]) => execFileSync("git", [...args], { cwd: root, encoding: "utf8" });
-  git("init", "--quiet");
-  git("config", "user.email", "loom@example.test");
-  git("config", "user.name", "Loom Test");
-  write(".gitignore", ".claude/\n.loom/\n");
-  write("java-runner.mjs", runnerScript(".java", "java.xml"));
-  write("script-runner.mjs", runnerScript(".test.ts", "scripts.xml"));
-  for (const file of files) write(file, "before\n");
-  git("add", ".");
-  git("commit", "--quiet", "-m", "seed");
+  committedRepository(root, {
+    ".gitignore": ".claude/\n.loom/\n",
+    "java-runner.mjs": runnerScript(".java", "java.xml"),
+    "script-runner.mjs": runnerScript(".test.ts", "scripts.xml"),
+    ...Object.fromEntries(files.map((file) => [file, "before\n"])),
+  });
 
   const declared = captureDeclaredArtifactBaseline(root, [...files]);
   const dirty = captureRepositoryChangeBaseline(root);
   const authority = value(createImplementationAttemptAuthority({
-    taskId: "T1", wave: 1, semanticAttempt: 1, reservationId: "reopened-toolchains", headSha: git("rev-parse", "HEAD").trim(),
+    taskId: "T1", wave: 1, semanticAttempt: 1, reservationId: "reopened-toolchains", headSha: headOf(root),
     reservedAt: "2026-12-28T00:00:01.000Z", taskScopeBaseline: declared, dirtySetBaseline: dirty,
   }));
   const prompt = "Task ID: T1";
   const admission = authorizeImplementationSpawn({ id: "T1" }, prompt, undefined);
   if (!admission.ok) throw new Error(admission.error);
-  const active_implementation_context = createImplementationAttemptContext({ authority, prompt, admission });
-  const reopened = reopenedGraph(files, policy);
-  const state: TaskGraph = {
-    ...reopened,
-    executing_tasks: ["T1"],
-    tasks: reopened.tasks.map((task) => ({
-      ...registerTaskExecutionBaseline(task, authority.headSha, declared, declared, dirty),
-      active_implementation_attempt: authority, active_implementation_context, reserved_at: authority.reservedAt,
-      implementation_retry_protocol: 2, implementation_retry_history_start: 0,
-    })),
-  };
-  write(".claude/state/active_task_graph.json", JSON.stringify(state));
-  process.env.LOOM_STATE_PATH = join(root, ".claude/state/active_task_graph.json");
-  return { root, write, state, authority };
+  const context = createImplementationAttemptContext({ authority, prompt, admission });
+  const state = registeredAttempt(reopenedGraph(files, policy), authority, declared, { dirty, context });
+  process.env.LOOM_STATE_PATH = writeStateFile(root, JSON.stringify(state));
+  return { root, state, authority };
 }
 type Attempt = ReturnType<typeof attempted>;
 
@@ -170,7 +152,7 @@ describe("a tests-only reopening of a Task of a second toolchain (loom#322)", ()
     ["a mixed Task, its test files owed a pass", MIXED, [JAVA_TEST, SCRIPT_TEST], WAIVED],
   ])("settles %s on one engine run, and ends the scope", async (_name, files, tests, policy) => {
     const attempt = attempted(files, policy);
-    attempt.write(SCRIPT_TEST, "kills the mutant\n");
+    write(attempt.root, SCRIPT_TEST, "kills the mutant\n");
     const { transition, state } = settled(attempt, [SCRIPT_TEST], [wrote(SCRIPT_TEST), ...await engineRun(attempt, tests)]);
     expect(transition.kind).toBe("implemented");
     expect(byId(state, "T1").reopen_scope).toBeUndefined();
@@ -179,7 +161,7 @@ describe("a tests-only reopening of a Task of a second toolchain (loom#322)", ()
 
   it("is not settled by one toolchain's run: a mixed Task needs every runner's report", async () => {
     const attempt = attempted(MIXED, WAIVED);
-    attempt.write(SCRIPT_TEST, "kills the mutant\n");
+    write(attempt.root, SCRIPT_TEST, "kills the mutant\n");
     for (const test of [JAVA_TEST, SCRIPT_TEST]) {
       expect(settled(attempt, [SCRIPT_TEST], [wrote(SCRIPT_TEST), ...await engineRun(attempt, [test])]).transition).toMatchObject({
         kind: "retry-required", receipt: { failureKinds: ["proof:test-files-pass-unproven:test-file-not-collected"] },
@@ -189,13 +171,13 @@ describe("a tests-only reopening of a Task of a second toolchain (loom#322)", ()
 
   it("fails on the second toolchain's failing test, and on a write to its source", async () => {
     const failing = attempted(MIXED, WAIVED);
-    failing.write(SCRIPT_TEST, "FAIL\n");
+    write(failing.root, SCRIPT_TEST, "FAIL\n");
     expect(settled(failing, [SCRIPT_TEST], [wrote(SCRIPT_TEST), ...await engineRun(failing, [JAVA_TEST, SCRIPT_TEST])]).transition).toMatchObject({
       kind: "retry-required", receipt: { failureKinds: ["proof:test-files-pass-unproven:test-file-failed"] },
     });
     const writing = attempted(MIXED, REQUIRED);
-    writing.write(SCRIPT_TEST, "kills the mutant\n");
-    writing.write(SCRIPT, "changed\n");
+    write(writing.root, SCRIPT_TEST, "kills the mutant\n");
+    write(writing.root, SCRIPT, "changed\n");
     const events = [wrote(SCRIPT), wrote(SCRIPT_TEST), ...await engineRun(writing, [JAVA_TEST, SCRIPT_TEST])];
     expect(settled(writing, [SCRIPT, SCRIPT_TEST], events).transition).toMatchObject({
       kind: "retry-required", receipt: { failureKinds: ["proof:implementation-files-changed"] },

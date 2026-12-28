@@ -32,7 +32,7 @@ import {
   type ReviewChangeSide,
   type ReviewedScopeClass,
 } from "./review-change";
-import { ENGINE_DEFAULT_TEST_FILES, type TestFileRule } from "./test-file-classification";
+import { ENGINE_DEFAULT_TEST_FILES, testFileRuleOf, type TestFileRule } from "./test-file-classification";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from "./context-packets";
 import { parseWaveReviewerProtocolDescriptor, waveRequestProtocol, type ReviewerProtocolDescriptor } from "./reviewer-contract";
 import {
@@ -152,7 +152,7 @@ export const issuedTaskReviewScope = ({ declaredFiles, modifiedFiles }: Readonly
  */
 function reviewTestFiles(graph: Pick<TaskGraph, "verification_manifest">): TestFileRule {
   const era = frozenRedThenGreenEra(graph.verification_manifest);
-  return era.kind === "owed-if-new-tests" ? era.testFiles : ENGINE_DEFAULT_TEST_FILES;
+  return testFileRuleOf(era.kind === "owed-if-new-tests" ? era.testFiles : ENGINE_DEFAULT_TEST_FILES);
 }
 
 /**

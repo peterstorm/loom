@@ -130,7 +130,8 @@ export type AffectedOffReason =
    *  `affectedRunner.cwd`; it is null when the epoch had no changed file at all. */
   | Readonly<{ kind: "no-changed-files"; outsideCwd: NonEmpty<ChangedFilePath> | null }>
   /** The changed files give the affected runner nothing to run, and another
-   *  toolchain's runner owns these (ADR-0207). This check does not ask that runner. */
+   *  toolchain's runner owns these (ADR-0207): changed files, and tests that
+   *  reach a changed Test Support File. This check does not ask that runner. */
   | Readonly<{ kind: "other-toolchain"; files: NonEmpty<ChangedFilePath> }>
   /** Every changed file beneath the cwd is a Test Support File no test
    *  reaches (ADR-0111): there is nothing to run. */
@@ -143,9 +144,15 @@ export type AffectedOffReason =
   /** The runner-command builder refused these files; `errors` holds its refusal text. */
   | Readonly<{ kind: "command-refused"; errors: NonEmpty<string> }>;
 
-/** One changed Test Support File beneath the runner cwd and what the stop
- *  resolved for it (`SupportFileReach`). */
-export type TestSupportSelection = Readonly<{ path: ChangedFilePath; reach: SupportFileReach }>;
+/** A Test Support File's reach among the tests the affected runner owns: what
+ *  the stop resolved for it, or `other-toolchain` when it is known and every
+ *  test that reaches it is another toolchain's (ADR-0207). */
+export type OwnedReach =
+  | SupportFileReach
+  | Readonly<{ kind: "other-toolchain"; tests: NonEmpty<ChangedFilePath> }>;
+
+/** One changed Test Support File beneath the runner cwd and its reach. */
+export type TestSupportSelection = Readonly<{ path: ChangedFilePath; reach: OwnedReach }>;
 
 /** One changed file beneath the runner cwd: an ordinary changed file, or a
  *  Test Support File with its reach (ADR-0111). */
@@ -193,13 +200,14 @@ const testsBeneath = (cwd: string, tests: readonly ChangedFilePath[]): readonly 
   tests.filter((test) => beneathCwd(cwd, test));
 
 /** What the runner gets for one Test Support File (ADR-0111): its reaching
- *  tests beneath the cwd when it is reached, nothing when no test reaches it,
- *  and itself when its reach is unresolved. */
+ *  tests beneath the cwd when it is reached, nothing when no test reaches it or
+ *  only another toolchain's do, and itself when its reach is unresolved. */
 function testSupportRunnerFiles(cwd: string, { path, reach }: TestSupportSelection): readonly ChangedFilePath[] {
   switch (reach.kind) {
     case "reached":
       return testsBeneath(cwd, reach.tests);
     case "unreached":
+    case "other-toolchain":
       return [];
     case "unresolved":
       return [path];
@@ -611,6 +619,8 @@ export const renderTestSupportSelection = ({ path, reach }: TestSupportSelection
       return `${path} — run through the tests that reach it: ${reach.tests.join(", ")}`;
     case "unreached":
       return `${path} — no test reaches it: not run`;
+    case "other-toolchain":
+      return `${path} — only another toolchain's tests reach it: not run`;
     case "unresolved":
       return `${path} — its reach could not be resolved (${reach.reason}): run as itself`;
     default: {

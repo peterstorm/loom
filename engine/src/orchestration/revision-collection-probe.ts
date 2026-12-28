@@ -21,8 +21,8 @@ import { observeRevisionCollection, readLoadRun, stubsToStage, type ControlRun, 
 import { renderSkeletonProblem } from "../core/skeleton/problems";
 import type { GeneratedSkeleton } from "../core/skeleton/types";
 import { controlFiles, readCollectionRun } from "../core/test-collection";
-import { ENGINE_DEFAULT_TEST_FILES, isTestFile } from "../core/test-file-classification";
-import { owningDirectory } from "../core/toolchains";
+import { ENGINE_DEFAULT_TEST_FILES, isTestFile, testFileRuleOf } from "../core/test-file-classification";
+import { ownedBy, ownerOf } from "../core/toolchains";
 import { acceptanceRunnerCheck, type AcceptanceRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
@@ -125,13 +125,10 @@ function stubbedTry(
 function controlsOf(graph: TaskGraph, runner: AcceptanceRunner, beside: string, listed: readonly string[]): readonly string[] {
   const manifest = graph.verification_manifest;
   const era = frozenRedThenGreenEra(manifest);
-  const testFiles = era.kind === "not-owed" ? ENGINE_DEFAULT_TEST_FILES : era.testFiles;
-  const directory = owningDirectory(manifest, beside);
+  const rule = testFileRuleOf(era.kind === "not-owed" ? ENGINE_DEFAULT_TEST_FILES : era.testFiles);
   const frozen = (graph.acceptance_contracts ?? []).flatMap(({ acceptance }) => acceptance.map(({ path }) => path));
-  return controlFiles(
-    listed.filter((file) => beneathCwd(runner.cwd, file) && isTestFile(file, testFiles) && owningDirectory(manifest, file) === directory),
-    frozen,
-  );
+  const ownTests = ownedBy(manifest, ownerOf(manifest, beside), listed).filter((file) => beneathCwd(runner.cwd, file) && isTestFile(file, rule));
+  return controlFiles(ownTests, frozen);
 }
 
 /** The production probe. */

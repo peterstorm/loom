@@ -143,6 +143,32 @@ export type DeclaredToolchain = Readonly<{
 /** The frozen runner of one toolchain's directory. Its suffixes are the frozen classification's. */
 export type ToolchainRunner = Readonly<{ directory: SupportRootPrefix; runner: AffectedRunner }>;
 
+/** One toolchain whole, as a freeze seals it: `toolchainRunners` and `testFiles.toolchains` are both written from it. */
+type FrozenToolchain = ToolchainRunner & ToolchainTestFiles;
+
+/** The `affectedRunner` and the toolchains beside it, which cannot stand without it (ADR-0207). */
+type RunnerPair<Toolchain> =
+  | Readonly<{ affectedRunner: AffectedRunner | null; toolchains: null }>
+  | Readonly<{ affectedRunner: AffectedRunner; toolchains: NonEmpty<Toolchain> }>;
+
+/** `RunnerPair` as an operator declares it: a key only for what is declared. */
+type DeclaredRunnerKeys =
+  | Readonly<{ affectedRunner?: AffectedRunner; toolchains?: never }>
+  | Readonly<{
+      affectedRunner: AffectedRunner;
+      /** The other toolchains of the repository, each owning one directory (ADR-0207). */
+      toolchains: NonEmpty<DeclaredToolchain>;
+    }>;
+
+/** `RunnerPair` as a frozen manifest stores it. */
+type FrozenRunnerKeys =
+  | Readonly<{ affectedRunner?: AffectedRunner; toolchainRunners?: never }>
+  | Readonly<{
+      affectedRunner: AffectedRunner;
+      /** What runs each directory's files of `testFiles.toolchains`, in the same order (ADR-0207). `toolchains.ts` reads it. */
+      toolchainRunners: NonEmpty<ToolchainRunner>;
+    }>;
+
 type VerificationManifestBase = Readonly<{
   kind: typeof VERIFICATION_MANIFEST_KIND;
   checks: readonly VerificationManifestCheck[];
@@ -166,12 +192,9 @@ export type VerificationManifest =
       taskMutationCheck?: never;
       attemptWorktrees?: never;
     }>
-  | VerificationManifestBase & Readonly<{
+  | VerificationManifestBase & DeclaredRunnerKeys & Readonly<{
       schemaVersion: typeof VERIFICATION_MANIFEST_RUNNER_SCHEMA_VERSION;
       acceptanceRunner?: AcceptanceRunner;
-      affectedRunner?: AffectedRunner;
-      /** The other toolchains of the repository, each owning one directory (ADR-0207). */
-      toolchains?: NonEmpty<DeclaredToolchain>;
       testFileSuffixes?: NonEmpty<string>;
       /** Repository-relative directories whose files are Test Support Files (ADR-0152). */
       testSupportRoots?: NonEmpty<SupportRootPrefix>;
@@ -228,13 +251,10 @@ export type FrozenVerificationManifest =
       taskMutationCheck?: never;
       attemptWorktrees?: never;
     }>
-  | FrozenVerificationManifestBase & Readonly<{
+  | FrozenVerificationManifestBase & FrozenRunnerKeys & Readonly<{
       source: OperatorFileSource;
       projectChecks: readonly ProjectWaveCompletionCheck[];
       acceptanceRunner?: AcceptanceRunner;
-      affectedRunner?: AffectedRunner;
-      /** What runs each directory's files of `testFiles.toolchains`, in the same order (ADR-0207). `toolchains.ts` reads it. */
-      toolchainRunners?: NonEmpty<ToolchainRunner>;
       testFiles?: FrozenTestFiles;
       distillPass?: DistillPassSetting;
       taskMutationCheck?: TaskMutationCheckSetting;
@@ -727,8 +747,31 @@ const parseToolchainTestFiles = (raw: unknown, path: string): Parsed<NonEmpty<To
   });
 
 /** A manifest that names other toolchains must say what runs every other file (ADR-0207). */
-const primaryRunnerMissing = (toolchains: unknown, affected: AffectedRunner | null, path: string): readonly string[] =>
-  toolchains !== null && affected === null ? [`${path} needs an affectedRunner for the files outside its directories`] : [];
+function parseRunnerPair<Toolchain>(
+  affectedRunner: AffectedRunner | null,
+  toolchains: NonEmpty<Toolchain> | null,
+  path: string,
+): Parsed<RunnerPair<Toolchain>> {
+  if (toolchains === null) return success(freeze({ affectedRunner, toolchains }));
+  return affectedRunner === null
+    ? failure([`${path} needs an affectedRunner for the files outside its directories`])
+    : success(freeze({ affectedRunner, toolchains }));
+}
+
+/** The `affectedRunner` key, left out when none was declared. */
+const affectedRunnerKey = (affectedRunner: AffectedRunner | null): Readonly<{ affectedRunner?: AffectedRunner }> =>
+  affectedRunner === null ? {} : { affectedRunner };
+
+const declaredRunnerKeys = (pair: RunnerPair<DeclaredToolchain>): DeclaredRunnerKeys =>
+  pair.toolchains === null ? affectedRunnerKey(pair.affectedRunner) : pair;
+
+const frozenRunnerKeys = (pair: RunnerPair<FrozenToolchain>): FrozenRunnerKeys =>
+  pair.toolchains === null
+    ? affectedRunnerKey(pair.affectedRunner)
+    : {
+        affectedRunner: pair.affectedRunner,
+        toolchainRunners: mapNonEmpty(pair.toolchains, ({ directory, runner }) => freeze({ directory, runner })),
+      };
 
 /** One frozen support root: exactly one `TestSupportRoot` arm. */
 function parseFrozenSupportRoot(raw: unknown, path: string): ElementResult<TestSupportRoot> {
@@ -835,20 +878,26 @@ function parseFrozenTestFiles(raw: unknown, path: string): Parsed<FrozenTestFile
     ...errorsOf(suffixes, roots, toolchains),
   ];
   return errors.length === 0 && suffixes.ok
-    ? success(testFilesOf(source as FrozenTestFiles["source"], suffixes.value, valueOrNull(roots), valueOrNull(toolchains)))
+    ? success(storedTestFiles(ownTestFilesOf(source as FrozenTestFiles["source"], suffixes.value, valueOrNull(roots)), valueOrNull(toolchains)))
     : failure(errors);
 }
 
-/** A classification with its support roots and its toolchains only when there
- *  are any, so one without them keeps the exact form it had before each existed. */
-const testFilesOf = (
+/** A classification without its toolchains, which a freeze seals from their own one list. */
+type OwnTestFiles = FrozenTestFiles & Readonly<{ toolchains?: never }>;
+
+/** A classification with its support roots only when there are any, so one
+ *  without them keeps the exact form it had before they existed. */
+const ownTestFilesOf = (
   source: FrozenTestFiles["source"],
   suffixes: NonEmpty<string>,
   supportRoots: NonEmpty<TestSupportRoot> | null,
-  toolchains: NonEmpty<ToolchainTestFiles> | null,
-): FrozenTestFiles => freeze({
-  source, suffixes, ...(supportRoots === null ? {} : { supportRoots }), ...(toolchains === null ? {} : { toolchains }),
-});
+): OwnTestFiles => freeze({ source, suffixes, ...(supportRoots === null ? {} : { supportRoots }) });
+
+/** The stored classification: `own`, and each toolchain's suffixes when there are toolchains. */
+const storedTestFiles = (own: OwnTestFiles, toolchains: NonEmpty<ToolchainTestFiles> | null): FrozenTestFiles =>
+  toolchains === null
+    ? own
+    : freeze({ ...own, toolchains: mapNonEmpty(toolchains, ({ directory, suffixes }) => freeze({ directory, suffixes })) });
 
 const isEngineDefaultSuffixes = (suffixes: readonly string[]): boolean =>
   suffixes.length === DEFAULT_TEST_FILE_SUFFIXES.length &&
@@ -861,13 +910,12 @@ const NOT_ENGINE_DEFAULT_TEST_FILES =
 const engineDefaultTestFilesErrors = (testFiles: FrozenTestFiles | null): readonly string[] =>
   testFiles?.source === "engine-default" && !isEngineDefaultSuffixes(testFiles.suffixes) ? [NOT_ENGINE_DEFAULT_TEST_FILES] : [];
 
-/** The canonical classification: an `engine-default` label always means the
- *  shared engine default's suffixes, never the suffixes a stored form carried;
- *  the support roots and toolchains an operator file froze beside them stay. */
-const canonicalTestFiles = (testFiles: FrozenTestFiles | null): FrozenTestFiles | null =>
-  testFiles?.source === "engine-default"
-    ? testFilesOf("engine-default", ENGINE_DEFAULT_TEST_FILES.suffixes, testFiles.supportRoots ?? null, testFiles.toolchains ?? null)
-    : testFiles;
+/** The canonical classification without its toolchains: an `engine-default`
+ *  label always means the shared engine default's suffixes, never the suffixes
+ *  a stored form carried; the support roots an operator file froze beside them stay. */
+function canonicalTestFiles({ source, suffixes, supportRoots }: FrozenTestFiles): OwnTestFiles {
+  return ownTestFilesOf(source, source === "engine-default" ? ENGINE_DEFAULT_TEST_FILES.suffixes : suffixes, supportRoots ?? null);
+}
 
 function parseChecks(raw: unknown, path: string, optionalKeys: readonly "unaffectedBy"[]): Parsed<readonly VerificationManifestCheck[]> {
   const collected = collectDenseArray(raw, path, (value, elementPath) => toElementResult(parseCheck(value, elementPath, optionalKeys)));
@@ -927,9 +975,15 @@ function parseSourceOptionalFields(record: UnknownRecord, declared: readonly str
   });
 }
 
-/** The declared toolchains as what runs each directory; null when none is declared. */
-const declaredRunners = (toolchains: NonEmpty<DeclaredToolchain> | null): NonEmpty<ToolchainRunner> | null =>
-  toolchains === null ? null : mapNonEmpty(toolchains, ({ directory, affectedRunner }) => freeze({ directory, runner: affectedRunner }));
+/** A declared toolchain as a freeze seals it. */
+const frozenToolchain = ({ directory, testFileSuffixes, affectedRunner }: DeclaredToolchain): FrozenToolchain =>
+  freeze({ directory, suffixes: testFileSuffixes, runner: affectedRunner });
+
+/** The runners an operator file freezes. */
+const sealedRunners = (manifest: VerificationManifest): RunnerPair<FrozenToolchain> =>
+  manifest.toolchains === undefined
+    ? { affectedRunner: manifest.affectedRunner ?? null, toolchains: null }
+    : { affectedRunner: manifest.affectedRunner, toolchains: mapNonEmpty(manifest.toolchains, frozenToolchain) };
 
 function parseDocument(raw: unknown): Parsed<VerificationManifest> {
   // A non-record falls through to exactRecord, which names the shape error.
@@ -953,21 +1007,21 @@ function parseDocument(raw: unknown): Parsed<VerificationManifest> {
   const { acceptance, affected, toolchains, suffixes, supportRoots, distillPass, taskMutationCheck, attemptWorktrees } = optional;
   errors.push(...errorsOf(checks, acceptance, affected, toolchains, suffixes, supportRoots, distillPass, taskMutationCheck, attemptWorktrees));
   if (!checks.ok || errors.length > 0) return failure(errors);
-  const runners = { acceptance: valueOrNull(acceptance), affected: valueOrNull(affected), toolchains: declaredRunners(valueOrNull(toolchains)) ?? [] };
+  const runners = parseRunnerPair(valueOrNull(affected), valueOrNull(toolchains), "verificationManifest.toolchains");
+  const reporting = { acceptance: valueOrNull(acceptance), affected: valueOrNull(affected), toolchains: (valueOrNull(toolchains) ?? []).map(frozenToolchain) };
   const conflicts = [
-    ...primaryRunnerMissing(toolchains, runners.affected, "verificationManifest.toolchains"),
+    ...errorsOf(runners),
     ...sharedCheckReports(checks.value, "verificationManifest"),
-    ...reportConflicts(runners, checks.value.map(({ report }) => report), "verificationManifest"),
+    ...reportConflicts(reporting, checks.value.map(({ report }) => report), "verificationManifest"),
   ];
-  if (conflicts.length > 0) return failure(conflicts);
+  if (!runners.ok || conflicts.length > 0) return failure(conflicts);
   const manifest: VerificationManifest = runnerSchema
     ? freeze({
         schemaVersion: VERIFICATION_MANIFEST_RUNNER_SCHEMA_VERSION,
         kind: VERIFICATION_MANIFEST_KIND,
         checks: checks.value,
         ...(acceptance?.ok === true ? { acceptanceRunner: acceptance.value } : {}),
-        ...(affected?.ok === true ? { affectedRunner: affected.value } : {}),
-        ...(toolchains?.ok === true ? { toolchains: toolchains.value } : {}),
+        ...declaredRunnerKeys(runners.value),
         ...(suffixes?.ok === true ? { testFileSuffixes: suffixes.value } : {}),
         ...(supportRoots?.ok === true ? { testSupportRoots: supportRoots.value } : {}),
         ...(distillPass?.ok === true ? { distillPass: distillPass.value } : {}),
@@ -1018,11 +1072,9 @@ function testFilesAuthorityJson({ source, suffixes, supportRoots, toolchains }: 
 }
 
 /** The optional frozen fields; null is absent, so a pre-feature form keeps its digest. */
-type FrozenOptionalFields = Readonly<{
+type FrozenOptionalFields = RunnerPair<FrozenToolchain> & Readonly<{
   acceptanceRunner: AcceptanceRunner | null;
-  affectedRunner: AffectedRunner | null;
-  toolchainRunners: NonEmpty<ToolchainRunner> | null;
-  testFiles: FrozenTestFiles | null;
+  testFiles: OwnTestFiles | null;
   distillPass: DistillPassSetting | null;
   taskMutationCheck: TaskMutationCheckSetting | null;
   attemptWorktrees: AttemptWorktreesSetting | null;
@@ -1030,13 +1082,13 @@ type FrozenOptionalFields = Readonly<{
 
 /** What the engine default seals beside its classification: no runner and no declared switch. */
 const NOTHING_DECLARED = {
-  acceptanceRunner: null, affectedRunner: null, toolchainRunners: null, distillPass: null, taskMutationCheck: null, attemptWorktrees: null,
+  acceptanceRunner: null, affectedRunner: null, toolchains: null, distillPass: null, taskMutationCheck: null, attemptWorktrees: null,
 } as const;
 
 function manifestAuthorityJson(
   source: VerificationManifestSource,
   checks: readonly ProjectWaveCompletionCheck[],
-  { acceptanceRunner, affectedRunner, toolchainRunners, testFiles, distillPass, taskMutationCheck, attemptWorktrees }: FrozenOptionalFields,
+  { acceptanceRunner, affectedRunner, toolchains, testFiles, distillPass, taskMutationCheck, attemptWorktrees }: FrozenOptionalFields,
 ): JsonValue {
   const projectChecks: readonly JsonValue[] = checks.map((check): JsonValue => ({
     kind: check.kind,
@@ -1058,10 +1110,10 @@ function manifestAuthorityJson(
     projectChecks,
     ...(acceptanceRunner === null ? {} : { acceptanceRunner: runnerAuthorityJson(acceptanceRunner) }),
     ...(affectedRunner === null ? {} : { affectedRunner: runnerAuthorityJson(affectedRunner) }),
-    ...(toolchainRunners === null ? {} : {
-      toolchainRunners: toolchainRunners.map(({ directory, runner }) => ({ directory, runner: runnerAuthorityJson(runner) })),
+    ...(toolchains === null ? {} : {
+      toolchainRunners: toolchains.map(({ directory, runner }) => ({ directory, runner: runnerAuthorityJson(runner) })),
     }),
-    ...(testFiles === null ? {} : { testFiles: testFilesAuthorityJson(testFiles) }),
+    ...(testFiles === null ? {} : { testFiles: testFilesAuthorityJson(storedTestFiles(testFiles, toolchains)) }),
     ...(distillPass === null ? {} : { distillPass }),
     ...(taskMutationCheck === null ? {} : { taskMutationCheck }),
     ...(attemptWorktrees === null ? {} : { attemptWorktrees: { use: attemptWorktrees.use, ignoredFiles: attemptWorktrees.ignoredFiles } }),
@@ -1096,19 +1148,17 @@ function engineDefaultManifest(testFiles: EngineDefaultTestFiles | null): Engine
 }
 
 function operatorFileManifest(authority: OperatorFileAuthority): OperatorFileFrozenManifest {
-  const { source, acceptanceRunner, affectedRunner, toolchainRunners, testFiles, distillPass, taskMutationCheck, attemptWorktrees } = authority;
+  const { source, acceptanceRunner, toolchains, testFiles, distillPass, taskMutationCheck, attemptWorktrees } = authority;
   const projectChecks = freezeArray([...authority.checks].sort((left, right) => compareStrings(left.checkId, right.checkId)));
-  const optional = { acceptanceRunner, affectedRunner, toolchainRunners, testFiles, distillPass, taskMutationCheck, attemptWorktrees };
   return freeze({
     schemaVersion: VERIFICATION_MANIFEST_SCHEMA_VERSION,
     kind: "frozen-verification-manifest",
     source,
-    manifestDigest: digestJson(manifestAuthorityJson(source, projectChecks, optional)),
+    manifestDigest: digestJson(manifestAuthorityJson(source, projectChecks, authority)),
     projectChecks,
     ...(acceptanceRunner === null ? {} : { acceptanceRunner }),
-    ...(affectedRunner === null ? {} : { affectedRunner }),
-    ...(toolchainRunners === null ? {} : { toolchainRunners }),
-    ...(testFiles === null ? {} : { testFiles }),
+    ...frozenRunnerKeys(authority),
+    ...(testFiles === null ? {} : { testFiles: storedTestFiles(testFiles, toolchains) }),
     ...(distillPass === null ? {} : { distillPass }),
     ...(taskMutationCheck === null ? {} : { taskMutationCheck }),
     ...(attemptWorktrees === null ? {} : { attemptWorktrees }),
@@ -1122,13 +1172,13 @@ function frozenManifest(authority: FrozenAuthority): FrozenVerificationManifest 
 /** The authority a freezer seals: the classification is always present. */
 type I6EraAuthority =
   | Readonly<{ kind: "engine-default"; testFiles: EngineDefaultTestFiles }>
-  | OperatorFileAuthority & Readonly<{ testFiles: FrozenTestFiles }>;
+  | OperatorFileAuthority & Readonly<{ testFiles: OwnTestFiles }>;
 
 /** Seal an authority that carries its classification, keeping it on the result's type. */
 function i6EraManifest(authority: I6EraAuthority): I6EraVerificationManifest {
   return authority.kind === "engine-default"
     ? freeze({ ...engineDefaultManifest(authority.testFiles), testFiles: authority.testFiles })
-    : freeze({ ...operatorFileManifest(authority), testFiles: authority.testFiles });
+    : freeze({ ...operatorFileManifest(authority), testFiles: storedTestFiles(authority.testFiles, authority.toolchains) });
 }
 
 const ENGINE_DEFAULT_MANIFEST = i6EraManifest({ kind: "engine-default", testFiles: ENGINE_DEFAULT_TEST_FILES });
@@ -1161,20 +1211,18 @@ function rawByteDigest(bytes: Uint8Array): ArtifactDigest {
 }
 
 /**
- * The classification an operator file freezes: its suffixes or the engine
- * default's, each toolchain's own, the Java test source root beside a `.java`
- * suffix of any of them, then its declared `testSupportRoots` in declared
- * order (ADR-0152, ADR-0207).
+ * The classification an operator file freezes, without its toolchains: its
+ * suffixes or the engine default's, the Java test source root beside a `.java`
+ * suffix of them or of a toolchain, then its declared `testSupportRoots` in
+ * declared order (ADR-0152, ADR-0207).
  */
-function frozenOperatorTestFiles(manifest: VerificationManifest): FrozenTestFiles {
+function frozenOperatorTestFiles(manifest: VerificationManifest): OwnTestFiles {
   const suffixes = manifest.testFileSuffixes ?? ENGINE_DEFAULT_TEST_FILES.suffixes;
-  const toolchains = manifest.toolchains === undefined
-    ? null
-    : mapNonEmpty(manifest.toolchains, ({ directory, testFileSuffixes }) => freeze({ directory, suffixes: testFileSuffixes }));
+  const toolchains = (manifest.toolchains ?? []).map(frozenToolchain);
   const declaredRoots = (manifest.testSupportRoots ?? []).map((prefix): TestSupportRoot => freeze({ kind: "path-prefix" as const, prefix }));
-  const derived = namesJavaTestFiles({ suffixes, toolchains: toolchains ?? [] }) ? [JAVA_TEST_SOURCE_ROOT] : [];
+  const derived = namesJavaTestFiles({ suffixes, toolchains }) ? [JAVA_TEST_SOURCE_ROOT] : [];
   const source = manifest.testFileSuffixes === undefined ? "engine-default" : "operator-manifest";
-  return testFilesOf(source, suffixes, nonEmpty([...derived, ...declaredRoots]), toolchains);
+  return ownTestFilesOf(source, suffixes, nonEmpty([...derived, ...declaredRoots]));
 }
 
 /** Decode, parse, and freeze exact operator-file bytes into protected authority. */
@@ -1203,8 +1251,7 @@ export function freezeVerificationManifest(rawBytes: unknown): Parsed<I6EraVerif
       source,
       checks: parsed.value.checks.map(projectCheck),
       acceptanceRunner: parsed.value.acceptanceRunner ?? null,
-      affectedRunner: parsed.value.affectedRunner ?? null,
-      toolchainRunners: declaredRunners(parsed.value.toolchains ?? null),
+      ...sealedRunners(parsed.value),
       testFiles: frozenOperatorTestFiles(parsed.value),
       distillPass: parsed.value.distillPass ?? null,
       taskMutationCheck: parsed.value.taskMutationCheck ?? null,
@@ -1312,35 +1359,44 @@ function parseFrozenFields(record: UnknownRecord, declared: readonly string[]): 
   });
 }
 
+/** The two stored lists as the one they were written from, or null when they do not name the same directories in one order. */
+function joinedToolchains(runners: readonly ToolchainRunner[], testFiles: readonly ToolchainTestFiles[]): readonly FrozenToolchain[] | null {
+  const joined = runners.flatMap(({ directory, runner }, index) => {
+    const named = testFiles[index];
+    return named?.directory === directory ? [freeze({ directory, suffixes: named.suffixes, runner })] : [];
+  });
+  return joined.length === runners.length && joined.length === testFiles.length ? joined : null;
+}
+
 /**
- * What a frozen form's toolchains must hold together (ADR-0207): its runners
- * and its classification name the same directories in one order, an
- * `affectedRunner` stands beside them, and an engine default has none.
+ * A frozen form's runners (ADR-0207): its `toolchainRunners` and its
+ * classification name the same directories, an `affectedRunner` stands beside
+ * them, and an engine default has none.
  */
-function frozenToolchainErrors({ source, affected, toolchainRunners, testFiles }: FrozenFields): readonly string[] {
+function parseFrozenRunners({ source, affected, toolchainRunners, testFiles }: FrozenFields): Parsed<RunnerPair<FrozenToolchain>> {
   const path = "frozenVerificationManifest.toolchainRunners";
   const runners = valueOrNull(toolchainRunners);
-  const suffixes = valueOrNull(testFiles)?.toolchains ?? null;
-  const directories = (toolchains: readonly Readonly<{ directory: string }>[] | null): string =>
-    (toolchains ?? []).map(({ directory }) => directory).join("\n");
-  return [
-    ...(directories(runners) === directories(suffixes) ? [] : [`${path} and testFiles.toolchains must name the same directories`]),
-    ...primaryRunnerMissing(runners, valueOrNull(affected), path),
+  const joined = joinedToolchains(runners ?? [], valueOrNull(testFiles)?.toolchains ?? []);
+  const pair = parseRunnerPair(valueOrNull(affected), nonEmpty(joined ?? []), path);
+  const errors = [
+    ...(joined === null ? [`${path} and testFiles.toolchains must name the same directories`] : []),
+    ...errorsOf(pair),
     ...(runners !== null && source.ok && source.value.kind === "engine-default"
       ? ["frozenVerificationManifest engine-default source cannot carry toolchains"]
       : []),
   ];
+  return errors.length === 0 ? pair : failure(errors);
 }
 
 /** Cross-field refusals, in their reporting order: report conflicts, toolchains, engine-default authority, digest shape. */
-function frozenFieldErrors(fields: FrozenFields): string[] {
+function frozenFieldErrors(fields: FrozenFields, runnerPair: Parsed<RunnerPair<FrozenToolchain>>): string[] {
   const { source, checks, declaredDigest, acceptance, affected, toolchainRunners, testFiles, distillPass, taskMutationCheck, attemptWorktrees } = fields;
   const errors = [...errorsOf(source, checks, acceptance, affected, toolchainRunners, testFiles, distillPass, taskMutationCheck, attemptWorktrees)];
   if (checks.ok) {
     const runners = { acceptance: valueOrNull(acceptance), affected: valueOrNull(affected), toolchains: valueOrNull(toolchainRunners) ?? [] };
     errors.push(...reportConflicts(runners, checks.value.map(({ reportPolicy }) => reportPolicy), "frozenVerificationManifest"));
   }
-  errors.push(...frozenToolchainErrors(fields));
+  errors.push(...errorsOf(runnerPair));
   const engineDefault = source.ok && source.value.kind === "engine-default";
   if (engineDefault && acceptance !== null) {
     errors.push("frozenVerificationManifest engine-default source cannot authorize an acceptance runner");
@@ -1374,23 +1430,23 @@ function frozenFieldErrors(fields: FrozenFields): string[] {
 function canonicalFrozenManifest(
   source: VerificationManifestSource,
   checks: readonly ProjectWaveCompletionCheck[],
+  runners: RunnerPair<FrozenToolchain>,
   fields: FrozenFields,
 ): FrozenVerificationManifest {
-  const frozenTestFiles = canonicalTestFiles(valueOrNull(fields.testFiles));
+  const testFiles = valueOrNull(fields.testFiles);
   return source.kind === "engine-default"
     ? frozenManifest({
         kind: "engine-default",
         // frozenFieldErrors refused an operator-manifest classification under this source.
-        testFiles: frozenTestFiles === null ? null : ENGINE_DEFAULT_TEST_FILES,
+        testFiles: testFiles === null ? null : ENGINE_DEFAULT_TEST_FILES,
       })
     : frozenManifest({
         kind: "operator-file",
         source,
         checks,
         acceptanceRunner: valueOrNull(fields.acceptance),
-        affectedRunner: valueOrNull(fields.affected),
-        toolchainRunners: valueOrNull(fields.toolchainRunners),
-        testFiles: frozenTestFiles,
+        ...runners,
+        testFiles: testFiles === null ? null : canonicalTestFiles(testFiles),
         distillPass: valueOrNull(fields.distillPass),
         taskMutationCheck: valueOrNull(fields.taskMutationCheck),
         attemptWorktrees: valueOrNull(fields.attemptWorktrees),
@@ -1413,9 +1469,10 @@ export function parseFrozenVerificationManifest(raw: unknown): Parsed<FrozenVeri
     if (!record.ok) return record;
     const fields = parseFrozenFields(record.value, declared);
     const { source, checks, declaredDigest } = fields;
-    const errors = [...frozenTagErrors(record.value), ...frozenFieldErrors(fields)];
-    if (errors.length > 0 || !source.ok || !checks.ok || !declaredDigest.ok) return failure(errors);
-    const canonical = canonicalFrozenManifest(source.value, checks.value, fields);
+    const runners = parseFrozenRunners(fields);
+    const errors = [...frozenTagErrors(record.value), ...frozenFieldErrors(fields, runners)];
+    if (errors.length > 0 || !source.ok || !checks.ok || !declaredDigest.ok || !runners.ok) return failure(errors);
+    const canonical = canonicalFrozenManifest(source.value, checks.value, runners.value, fields);
     const refusals = [
       ...engineDefaultTestFilesErrors(valueOrNull(fields.testFiles)),
       ...(canonical.manifestDigest === declaredDigest.value

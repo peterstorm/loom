@@ -25,7 +25,7 @@ import { javaReachedDue } from "./owner-verification/java-reach";
 import { javaFileIdentityOf, type JavaFamilyPath, type JavaFileIdentity } from "./owner-verification/language";
 import { frozenRedThenGreenEra } from "./proof-obligations";
 import type { ReviewPath } from "./review-packet";
-import { isTestFile, namesJavaTestFiles, type FrozenTestFiles } from "./test-file-classification";
+import { isTestFile, namesJavaTestFiles, testFileRuleOf, type FrozenTestFiles } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 
 /** A changed Test Support File: its repository-relative path, as the changed files name it, and its Java identity. */
@@ -71,12 +71,12 @@ export const NO_TEST_SUPPORT_REACH: TestSupportReach = () => NOT_RESOLVED;
 export function javaTestClassification(manifest: FrozenVerificationManifest | undefined): FrozenTestFiles | null {
   const era = frozenRedThenGreenEra(manifest);
   if (era.kind === "not-owed") return null;
-  return namesJavaTestFiles(era.testFiles) ? era.testFiles : null;
+  return namesJavaTestFiles(testFileRuleOf(era.testFiles)) ? era.testFiles : null;
 }
 
 /** `path` as a Test Support File, or null when it is a test file, not Java under a test source root, or no classification speaks for Java. */
 export function testSupportFileOf(classification: FrozenTestFiles | null, path: ReviewPath): TestSupportFile | null {
-  if (classification === null || isTestFile(path, classification)) return null;
+  if (classification === null || isTestFile(path, testFileRuleOf(classification))) return null;
   const identity = javaFileIdentityOf(path);
   return identity === null || identity.root.sourceRoot !== "test" ? null : Object.freeze({ path, identity });
 }
@@ -148,6 +148,7 @@ export function resolveTestSupportReach(query: TestSupportQuery, trees: Readonly
 
 /** The tests reaching one support file: a breadth-first walk backwards over the tree's "names" edges. */
 function reachWithin(classification: FrozenTestFiles, file: TestSupportFile, nodes: readonly TreeNode[]): SupportFileReach {
+  const rule = testFileRuleOf(classification);
   const reached = new Set<string>([file.path]);
   const tests: ReviewPath[] = [];
   let frontier: readonly JavaFamilyPath[] = [file];
@@ -160,7 +161,7 @@ function reachWithin(classification: FrozenTestFiles, file: TestSupportFile, nod
     });
     for (const { path } of next) {
       reached.add(path);
-      if (isTestFile(path, classification)) tests.push(path);
+      if (isTestFile(path, rule)) tests.push(path);
     }
     frontier = next.map(({ family }) => family);
   }

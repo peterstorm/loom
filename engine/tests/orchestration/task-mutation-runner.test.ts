@@ -11,7 +11,7 @@
  */
 
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { emptyAcceptanceExpectation } from "../../src/core/acceptance-contract";
@@ -523,6 +523,28 @@ function mutateChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutati
 /** The changed tests asked first, by the fixture's own runner unless another is named. */
 const quickFirst = (quickLimitMs: number, fileRunner: FileRunner = ledgerRunner()): MutationOrder => ({ kind: "quick-tests-first", fileRunner, quickLimitMs, togetherMs: 60_000 });
 
+/** A comment only the tools file holds, so a mutant says which file it changes. */
+const AUDITED = "// audited";
+
+/** The ledger repository with `tools/` as a second toolchain, its tests strong and its runner working in `cwd`, and the change over both. */
+function toolsBeside(tests: "weak" | "strong", cwd: "." | "tools") {
+  const at = taskMutationRepo({ tests });
+  const [impl, test, report] = ["tools/audit.mjs", "tools/audit.test.mjs", ".loom/completion-reports/tools.junit.xml"];
+  at.write(impl, `${GUARDED_IMPL}${AUDITED}\n`);
+  at.write(test, ledgerTestText("strong").replace("./ledger.mjs", "./audit.mjs"));
+  const fromCwd = (path: string): string => posix.relative(cwd, path);
+  at.write("tools/runner.mjs", readFileSync(join(at.root, LEDGER.runner), "utf8").replace(LEDGER.report, fromCwd(report)));
+  const affectedRunner = {
+    executable: "node", args: [fromCwd("tools/runner.mjs"), "{files}"], cwd, timeoutMs: 20_000, report: { kind: "required-file" as const, path: report },
+  };
+  const { toolchainRunners } = mutationManifest({ toolchains: [{ directory: "tools", testFileSuffixes: [".test.mjs"], affectedRunner }] });
+  const toolchained: Partial<ChangedLineMutation> = {
+    runners: { affectedRunner: ledgerRunner(), toolchainRunners }, mutable: [LEDGER.impl, impl], tests: [LEDGER.test, test],
+    mutantCap: MUTANT_CAP_PER_CHANGE, longestRunMs: null, order: quickFirst(20_000),
+  };
+  return { at, impl, test, toolchained };
+}
+
 describe("helper mutation-check over a real repository", () => {
   it("names the guard a weak test leaves standing, with the test that kills it, and records the survivors", async () => {
     const at = taskMutationRepo({ tests: "weak" });
@@ -635,22 +657,16 @@ describe("helper mutation-check over a real repository", () => {
   });
 
   it("loom#322: runs each file's mutants with the runner that owns it, over that toolchain's tests, within that runner's own limit", async () => {
-    const at = taskMutationRepo({ tests: "weak" });
-    const [impl, test, report] = ["tools/audit.mjs", "tools/audit.test.mjs", ".loom/completion-reports/tools.junit.xml"];
-    at.write(impl, GUARDED_IMPL);
-    at.write(test, ledgerTestText("strong").replace("./ledger.mjs", "./audit.mjs"));
-    at.write("tools/runner.mjs", readFileSync(join(at.root, LEDGER.runner), "utf8").replace(LEDGER.report, report));
-    const toolsRunner = ledgerRunner({ args: ["tools/runner.mjs", "{files}"], timeoutMs: 20_000, report: { kind: "required-file", path: report } });
-    const { toolchainRunners } = mutationManifest({ toolchains: [{ directory: "tools", testFileSuffixes: [".test.mjs"], affectedRunner: toolsRunner }] });
+    const { at, impl, test, toolchained } = toolsBeside("weak", ".");
     const launched = new Set<string>();
-    const tests = [LEDGER.test, test];
-    const result = await mutateChange(at, {
-      runners: { affectedRunner: ledgerRunner(), toolchainRunners }, mutable: [LEDGER.impl, impl], tests,
-      mutantCap: MUTANT_CAP_PER_CHANGE, longestRunMs: null, order: quickFirst(20_000),
-    }, (workspace, command, variant) => {
+    const overTools = new Set<string>();
+    const result = await mutateChange(at, toolchained, (workspace, command, variant) => {
       if (variant.kind === "baseline") launched.add([...command.args, command.timeoutMs].join(" "));
+      else if (variant.text.includes(AUDITED)) overTools.add(command.args[0] ?? "");
       return runOnce(workspace, command, variant);
     });
+    // No quick test of the primary runner is asked about a mutant of the tools file.
+    expect(overTools).toEqual(new Set(["tools/runner.mjs"]));
     // The strong tests kill every mutant of the tools file; only the ledger's weak test lets one live.
     expect(result.kind === "survivors" && new Set(result.survivors.map(({ path }) => path))).toEqual(new Set([LEDGER.impl]));
     // The quick trial asks the primary runner's own test alone.
@@ -659,6 +675,18 @@ describe("helper mutation-check over a real repository", () => {
       `${LEDGER.runner} ${LEDGER.impl} ${LEDGER.test} 30000`,
       `tools/runner.mjs ${impl} ${test} 20000`,
     ]));
+  });
+
+  it("loom#322: judges the mutants of a toolchain whose runner works in its own directory", async () => {
+    const { at, impl, toolchained } = toolsBeside("strong", "tools");
+    const launched = new Set<string>();
+    const result = await mutateChange(at, { ...toolchained, mutable: [impl], order: { kind: "affected-only" } }, (workspace, command, variant) => {
+      launched.add([command.cwd, ...command.args].join(" "));
+      return runOnce(workspace, command, variant);
+    });
+    expect(result.kind).toBe("clean");
+    expect(taskMutationMutants(result)).toBeGreaterThan(0);
+    expect(launched).toEqual(new Set(["tools runner.mjs audit.mjs audit.test.mjs"]));
   });
 
   it("is unavailable, naming the files, when the runner cannot be authorized to run over them", async () => {

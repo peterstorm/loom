@@ -3,11 +3,12 @@
  * loom#322: Maven is the primary toolchain, `scripts` the second one.
  */
 
-import { freezeVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
+import { freezeVerificationManifest, type I6EraVerificationManifest } from "../../src/core/verification-manifest";
+import type { AffectedRunnerDeclaration } from "./task-mutation";
 
 const REPORTS = ".loom/completion-reports";
 
-export const runnerWriting = (executable: string, report: string, cwd = ".") => ({
+export const runnerWriting = (executable: string, report: string, cwd = "."): AffectedRunnerDeclaration => ({
   executable, args: ["test", "{files}"], cwd, timeoutMs: 60_000, report: { kind: "required-file", path: `${REPORTS}/${report}` },
 });
 
@@ -27,7 +28,7 @@ export const mixedSource = (overrides: Readonly<Record<string, unknown>> = {}) =
 
 export const freezeSource = (source: unknown) => freezeVerificationManifest(new TextEncoder().encode(JSON.stringify(source)));
 
-export function mixedManifest(overrides: Readonly<Record<string, unknown>> = {}): FrozenVerificationManifest {
+export function mixedManifest(overrides: Readonly<Record<string, unknown>> = {}): I6EraVerificationManifest {
   const frozen = freezeSource(mixedSource(overrides));
   if (!frozen.ok) throw new Error(frozen.error.errors.join("; "));
   return frozen.value;

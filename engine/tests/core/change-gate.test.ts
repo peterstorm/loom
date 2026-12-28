@@ -186,6 +186,8 @@ describe("a change that holds files of another toolchain (loom#322)", () => {
 
   it("never hands them to the affected runner", () => {
     expect(both).toMatchObject({ affecting: [JAVA], mutable: [JAVA], tests: [], code: [JAVA, SCRIPT] });
+    // A directory that only begins with the toolchain's name is the affected runner's.
+    expect(scopeOf("scripts-old/find.ts", SCRIPT)).toMatchObject({ affecting: ["scripts-old/find.ts"], mutable: ["scripts-old/find.ts"] });
     expect(changeScopeOf([gone("src/main/java/a/B.java")], ["src/test/java/a/ATest.java", SCRIPT_TEST], mixedManifest()).affecting).toEqual(["src/test/java/a/ATest.java"]);
   });
 

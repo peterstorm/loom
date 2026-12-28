@@ -18,10 +18,12 @@ import {
 import { productionModelBindingDeps } from "../../../src/handlers/helpers/validate-model-bindings";
 import { decomposeReplyOf } from "../../../src/core/decompose-capture";
 import type { JsonValue } from "../../../src/core/review-packet";
-import { ENGINE_DEFAULT_TEST_FILES } from "../../../src/core/test-file-classification";
+import { testFileRuleOf } from "../../../src/core/test-file-classification";
 import { repositoryDisk, type RepositoryDisk } from "../../../src/utils/repository-files";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { DEFAULT_TEST_FILE_RULE } from "../../fixtures/classified-files";
 import { MISSING_DEPENDS_ON, NO_OBLIGATIONS, singleTaskPayload } from "../../fixtures/decompose-capture";
+import { mixedManifest } from "../../fixtures/second-toolchain";
 
 let dirs: string[] = [];
 
@@ -50,7 +52,7 @@ function repository(planText: string, files: Readonly<Record<string, string>> = 
   writeFileSync(plan, planText);
   const authority: AdmissionAuthority = {
     plan: recorded(plan),
-    testFiles: ENGINE_DEFAULT_TEST_FILES,
+    testFiles: DEFAULT_TEST_FILE_RULE,
     projectRoot: root,
     bindingDeps: productionModelBindingDeps,
   };
@@ -205,6 +207,27 @@ describe("admitDecomposition", () => {
     expect(admission).toMatchObject({ kind: "admitted", decompose: { tasks: [{ reshaped_types: [entry] }] } });
     const waived = { ...entry, waivers: [{ path: "tests/helpers/review.ts", reason: "the dependency has a default there" }] };
     expect(admit(singleTaskPayload(plan, { ...reshaping, reshaped_types: [waived] }), authority).kind).toBe("admitted");
+  });
+
+  it("pins and waives by each toolchain's own suffixes beneath its directory (ADR-0207)", () => {
+    const { plan, authority } = repository(MODEL_FREE, {
+      "scripts/find.ts": "export const find = 1;\n",
+      "scripts/find.test.ts": "import { find } from \"./find\";\nfind;\n",
+      // No suffix of this repository calls it a test, so it pins nothing and waives nothing.
+      "web/find.test.ts": "import { find } from \"../scripts/find\";\nfind;\n",
+    });
+    const mixed = { ...authority, testFiles: testFileRuleOf(mixedManifest().testFiles) };
+    const declaring = (...pinning_waivers: readonly JsonValue[]) =>
+      admit(singleTaskPayload(plan, { depends_on: [], file_list: ["scripts/find.ts"], pinning_waivers }), mixed);
+    const waiver = (test: string) => ({ path: "scripts/find.ts", test, reason: "the search keeps its answer" });
+
+    expect(declaring()).toEqual({ kind: "refused", defects: [
+      expect.stringMatching(/^Task T1 declares 'scripts\/find\.ts', which scripts\/find\.test\.ts references, but no such test/u),
+    ] });
+    expect(declaring(waiver("scripts/find.test.ts")).kind).toBe("admitted");
+    expect(declaring(waiver("web/find.test.ts"))).toMatchObject({ kind: "refused", defects: expect.arrayContaining([
+      expect.stringContaining("'web/find.test.ts' is not a test file"),
+    ]) });
   });
 
   it("reads no source file for a roster that removes and reshapes nothing", () => {
@@ -414,7 +437,7 @@ describe("a plan with a ## Pipeline issues its codegen and node obligations (loo
     ].join("\n"));
     const authority: AdmissionAuthority = {
       plan: recorded(plan),
-      testFiles: ENGINE_DEFAULT_TEST_FILES,
+      testFiles: DEFAULT_TEST_FILE_RULE,
       projectRoot: root,
       bindingDeps: productionModelBindingDeps,
     };

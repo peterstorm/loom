@@ -118,7 +118,7 @@ describe("verificationRuns — each owed obligation's run, decided once", () => 
     expect(planned.ok).toBe(true);
     if (!planned.ok) return;
     expect(planned.value.runs).toEqual([
-      { kind: "mutate", obligation: ADMISSION, runner: RUNNER },
+      { kind: "mutate", obligation: ADMISSION, owner: null, runner: RUNNER },
       { kind: "exempt", obligation: FEES },
     ]);
     expect(planned.value.verifying).toEqual([ADMISSION]);
@@ -150,7 +150,7 @@ describe("verificationRuns — each owed obligation's run, decided once", () => 
     const manifest = mixedManifest({ toolchains: [{ ...SCRIPTS, affectedRunner: { ...BUN, timeoutMs: 90_000 } }] });
     const scripted = ownerObligation({ ...ADMISSION, invariant: "INV-3", matrixTest: "scripts/rules.matrix.test.ts" });
     const planned = verificationRuns(owedOf(ADMISSION, scripted), manifest);
-    expect(planned.ok && planned.value.runs.map((run) => run.kind === "mutate" && run.runner.executable)).toEqual(["mvn", "bun"]);
+    expect(planned.ok && planned.value.runs.map((run) => run.kind === "mutate" && [run.owner, run.runner.executable])).toEqual([[null, "mvn"], ["scripts", "bun"]]);
     expect(planned.ok && planned.value.perRunMs).toBe(90_000);
   });
 });

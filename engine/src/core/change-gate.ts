@@ -26,7 +26,7 @@ import {
 } from "./task-mutation-check";
 import { taskRecordDigest, type ObservedTaskFile, type TaskRecordDigest } from "./task-record";
 import { ENGINE_DEFAULT_TEST_FILES, testFileClassOf } from "./test-file-classification";
-import { owningDirectory } from "./toolchains";
+import { ownerOf } from "./toolchains";
 import type { TypeCheckOutcome, TypeDiagnostic } from "./type-diagnostics";
 import {
   taskMutationCheckSetting,
@@ -141,7 +141,7 @@ export function changeScopeOf(
   const inStanding = (standing: ChangedPath["standing"]) => changed.filter((file) => file.standing === standing).map(({ path }) => path);
   const present = inStanding("file");
   const gone = inStanding("gone");
-  const isElsewhere = (path: string): boolean => owningDirectory(manifest ?? undefined, path) !== null;
+  const isElsewhere = (path: string): boolean => ownerOf(manifest ?? undefined, path) !== null;
   const beneathRunner = (path: string): boolean => runner !== undefined && beneath(runner.cwd, path) && !isElsewhere(path);
   const presentElsewhere = present.filter(isElsewhere);
   const reachable = present.filter(beneathRunner);

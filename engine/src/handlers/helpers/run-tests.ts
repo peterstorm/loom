@@ -73,8 +73,8 @@ import {
   type LeftReport,
 } from "../../core/engine-test-run";
 import type { CompletionReportOutcome } from "../../core/completion-suite";
-import { readTestReportText, type TestReportRead, type TestReportSummary } from "../../core/structured-test-report";
-import { joinedReport, ownResults, runnerFilesOf } from "../../core/toolchain-reports";
+import { readTestReportText, type TestReportRead } from "../../core/structured-test-report";
+import { removedResultsNotice, runVerdict, type RanPart, type RemovedResults, type RunFiles } from "../../core/toolchain-reports";
 import { toolchainRuns, type RunnableRunners, type ToolchainRun } from "../../core/toolchains";
 import { armObservationOf, armsTheRunPassed, baselineArmObservation, baselineArmOf, baselineArmPlan } from "../../core/baseline-arm";
 import { unobservedArm, type ArmObservation, type TestcaseComparison } from "../../core/testcase-comparison";
@@ -255,14 +255,12 @@ function runnerOutput(run: CompletionCheckRunnerResult): string {
 type RunnerPart = ToolchainRun & Readonly<{ command: StopCheckCommand }>;
 
 /**
- * One runner's part, finished. `report` is what it says of the files the
- * runner may vouch for, `current` is the read of the report the runner wrote
- * (null when it wrote none), and `reportNotice` is what the operator is told
- * when no summary comes from it (`engineRunReportNotice`), null when one does.
+ * One runner's part, finished. `current` is the read of the report the runner
+ * wrote (null when it wrote none), and `reportNotice` is what the operator is
+ * told when no summary comes from it (`engineRunReportNotice`), null when one
+ * does.
  */
-type FinishedPart = ToolchainRun & Readonly<{
-  exit: number;
-  report: TestReportSummary | null;
+type FinishedPart = RanPart & Readonly<{
   current: TestReportRead | null;
   reportNotice: string | null;
 }>;
@@ -271,15 +269,11 @@ type FinishedPart = ToolchainRun & Readonly<{
 type FinishedRun = Readonly<{
   receipt: Omit<EngineTestRunReceipt, "testcases">;
   parts: NonEmpty<FinishedPart>;
+  removed: readonly RemovedResults[];
 }>;
 
-/** What every part of a run shares: where it runs, the runners, and every test file the graph or the caller names. */
-type RunContext = Readonly<{
-  root: AttemptRepositoryRoot;
-  manifest: FrozenVerificationManifest;
-  runners: RunnableRunners;
-  testFiles: readonly string[];
-}>;
+/** What every part of a run shares: where it runs, the manifest, and what its reports are read against. */
+type RunContext = RunFiles & Readonly<{ repositoryRoot: AttemptRepositoryRoot; manifest: FrozenVerificationManifest }>;
 
 /** The bytes of `artifacts` now, or why they could not be read. */
 function captured(
@@ -339,8 +333,8 @@ function leftReport(root: AttemptRepositoryRoot, report: CompletionReportOutcome
 /** One finished part of the run, or why it proves nothing. */
 function finishedPart(
   run: CompletionCheckRunnerResult,
-  { runner, files }: ToolchainRun,
-  { root, runners, testFiles }: RunContext,
+  { owner, runner, files }: ToolchainRun,
+  { repositoryRoot }: RunContext,
   ports: RunTestsPorts,
 ): DomainResult<FinishedPart, string> {
   if (!run.ok) return failure(`the runner did not complete: ${run.error.message}`);
@@ -349,19 +343,16 @@ function finishedPart(
   if (outcome.timedOut) return failure("the runner timed out; a partial run proves nothing");
   if (outcome.signal !== null) return failure(`the runner was killed by ${outcome.signal}; a partial run proves nothing`);
   if (outcome.exitCode === null) return failure("the runner's exit is unknown");
-  const observed = leftReport(root, outcome.report, ports);
+  const observed = leftReport(repositoryRoot, outcome.report, ports);
   if (!observed.ok) return observed;
   const left = observed.value;
   const report = readEngineRunReport(files, outcome.exitCode, left);
-  // The only runner owns every file, so its report is kept exactly as it was written.
-  const vouched = report.summary === null || runners.toolchainRunners === undefined
-    ? report.summary
-    : ownResults(report.summary, runnerFilesOf(runners, runner, testFiles, root));
   return success(Object.freeze({
+    owner,
     runner,
     files,
     exit: outcome.exitCode,
-    report: vouched,
+    report: report.summary,
     current: left.kind === "text" ? readTestReportText(left.text) : null,
     reportNotice: engineRunReportNotice(report),
   }));
@@ -375,6 +366,13 @@ function runnerParts(runners: RunnableRunners, files: NonEmpty<string>): Readonl
   return errors.length > 0 || parts === null ? refuse(errors.join("; ")) : { ok: true, parts };
 }
 
+/** One part as the operator reads it: its runner and its files. */
+const partName = ({ runner, files }: ToolchainRun): string => `${runner.executable} over ${files.join(", ")}`;
+
+/** `message` with the part it is about, wherever the manifest declares more than one runner. */
+const ofPart = (part: ToolchainRun, { runners }: RunContext, message: string): string =>
+  runners.toolchainRunners === undefined ? message : `${partName(part)}: ${message}`;
+
 /**
  * Run every part in turn, stopping at the first that did not finish: the run
  * then proves nothing. The caller holds the runner lock, and each report is
@@ -385,14 +383,12 @@ async function runParts(
   context: RunContext,
   ports: RunTestsPorts,
 ): Promise<Readonly<{ ok: true; finished: NonEmpty<FinishedPart> }> | Refusal> {
-  const several = parts.length > 1;
   const runPart = async (part: RunnerPart): Promise<DomainResult<FinishedPart, string>> => {
-    const name = `${part.runner.executable} over ${part.files.join(", ")}`;
-    const run = await ports.runCheck(part.command, context.root);
-    if (several) ports.writeDiagnostic(`run-tests: ${name}\n`);
+    const run = await ports.runCheck(part.command, context.repositoryRoot);
+    if (parts.length > 1) ports.writeDiagnostic(`run-tests: ${partName(part)}\n`);
     ports.writeDiagnostic(runnerOutput(run));
     const outcome = finishedPart(run, part, context, ports);
-    return outcome.ok || !several ? outcome : failure(`${name}: ${outcome.error}`);
+    return outcome.ok ? outcome : failure(ofPart(part, context, outcome.error));
   };
   const [first, ...rest] = parts;
   const lead = await runPart(first);
@@ -406,19 +402,21 @@ async function runParts(
   return { ok: true, finished: nonEmptyOf(lead.value, ...others) };
 }
 
-/** The parts as the one run the receipt states: the first exit that is not zero, and every runner's report joined. */
-const finishedRun = (parts: NonEmpty<FinishedPart>, files: NonEmpty<string>, { root, manifest }: RunContext, scope: RunScope): FinishedRun =>
-  Object.freeze({
-    receipt: Object.freeze({
-      repositoryRoot: root,
-      manifestDigest: manifest.manifestDigest,
-      files,
-      exit: parts.find(({ exit }) => exit !== 0)?.exit ?? 0,
-      report: joinedReport(mapNonEmpty(parts, ({ report }) => report)),
-      scope,
-    }),
+/** The parts as the one run the receipt states (`runVerdict`). */
+function finishedRun(parts: NonEmpty<FinishedPart>, files: NonEmpty<string>, context: RunContext, scope: RunScope): FinishedRun {
+  const { exit, report, removed } = runVerdict(parts, context);
+  return Object.freeze({
+    receipt: Object.freeze({ repositoryRoot: context.repositoryRoot, manifestDigest: context.manifest.manifestDigest, files, exit, report, scope }),
     parts,
+    removed,
   });
+}
+
+/** What the operator is told of the reports: each that gave no summary, then the results removed from the rest. */
+const reportNotices = ({ parts, removed }: FinishedRun, context: RunContext): readonly string[] => [
+  ...parts.flatMap((part) => (part.reportNotice === null ? [] : [ofPart(part, context, part.reportNotice)])),
+  ...removed.map(removedResultsNotice),
+];
 
 const armText = (arm: ArmObservation): string =>
   arm.kind === "observed" ? `${arm.testcases.length} testcases` : arm.reason;
@@ -547,7 +545,7 @@ function loadGraph(): Readonly<{ ok: true; graph: TaskGraph; statePath: string }
   }
 }
 
-/** Every test file the graph's Tasks declare or the caller names, once. */
+/** Every test file the graph's Tasks declare or have modified, or the caller names, once. */
 function knownTestFiles(manifest: FrozenVerificationManifest, graph: TaskGraph, named: readonly string[]): readonly string[] {
   const declared = [...new Set([...named, ...graph.tasks.flatMap(({ file_list, files_modified }) => [...(file_list ?? []), ...(files_modified ?? [])])])];
   const others = new Set(frozenNonTestFiles(manifest, declared));
@@ -571,7 +569,8 @@ export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_RUN_TEST
     if (!planned.ok) return { kind: "error", message: planned.message };
     const root = ports.callerRoot(loaded.statePath);
     if (!root.ok) return { kind: "error", message: `run-tests: ${root.reason}` };
-    const context: RunContext = { root: root.root, manifest, runners, testFiles: knownTestFiles(manifest, loaded.graph, parsed.files) };
+    const knownTests = knownTestFiles(manifest, loaded.graph, parsed.files);
+    const context: RunContext = { repositoryRoot: root.root, manifest, runners, knownTests };
 
     const lock = await acquireWithin(root.root, ports);
     if (lock.kind === "held") return { kind: "error", message: `run-tests: the runner lock stayed held: ${lock.reason}` };
@@ -585,7 +584,7 @@ export function createRunTestsHandler(ports: RunTestsPorts = PRODUCTION_RUN_TEST
     })();
     if (!ran.ok) return { kind: "error", message: ran.message };
     const finished = finishedRun(ran.finished, parsed.files, context, scope);
-    for (const { reportNotice } of finished.parts) if (reportNotice !== null) ports.writeDiagnostic(`run-tests: ${reportNotice}\n`);
+    for (const notice of reportNotices(finished, context)) ports.writeDiagnostic(`run-tests: ${notice}\n`);
     for (const notice of runScopeNotices(loaded.graph.tasks, scope)) ports.writeDiagnostic(notice);
     // The baseline arms run outside the lock: each writes its report in its own worktree.
     const testcases = nonEmpty(await baselineComparisons(loaded.graph, finished, root.root, ports));

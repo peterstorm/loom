@@ -1,8 +1,9 @@
 /**
- * Whether the project's `affectedRunner` collects the test files a Task
- * declares (ADR-0175, loom#367). In a TaskGraph that froze an affected runner
- * only engine runs prove anything, so a test file that runner never collects
- * can never be shown red or green, whatever its Task does.
+ * Whether the runner that owns each test file a Task declares collects it
+ * (ADR-0175, loom#367): the project's `affectedRunner`, or its toolchain's
+ * (ADR-0207). In a TaskGraph that froze an affected runner only engine runs
+ * prove anything, so a test file its runner never collects can never be shown
+ * red or green, whatever its Task does.
  *
  * That is fatal only to a Task whose Proof needs each of its test files to
  * run (`mustRunEachTest`). Another Task may declare such a file with reason,
@@ -44,9 +45,9 @@ import { readTestReport, reportedTestFiles } from "./structured-test-report";
 import { declaredTaskFiles, type DeclaredTaskFilesSource } from "./task-artifact-expectation";
 import type { ScopeAuthority } from "./task-scope-rules";
 import { engineRunnable } from "./test-evidence-authority";
-import { classifyDeclaredTaskFiles, isTestFile, type FrozenTestFiles } from "./test-file-classification";
-import type { RunnableRunners } from "./toolchains";
-import type { AffectedRunner, FrozenVerificationManifest } from "./verification-manifest";
+import { classifyDeclaredTaskFiles, isTestFile, testFileRuleOf, type FrozenTestFiles, type TestFileRule } from "./test-file-classification";
+import { describeOwner, ownerOf, type RunnableRunners, type ToolchainOwner } from "./toolchains";
+import type { FrozenVerificationManifest } from "./verification-manifest";
 import { requiresRegression, taskVerificationPolicy, type TaskVerificationPolicySource } from "./verification-policy";
 import type { TaskGraph, TaskStatus } from "../types";
 
@@ -88,11 +89,18 @@ export type CollectingTask = TaskVerificationPolicySource & DeclaredTaskFilesSou
 type Configurer = Readonly<{ taskId: string; wave: number; file: string }>;
 
 /**
- * One test file a Task declares and does not delete: `mustRun` when the Task
- * cannot settle unless a run shows it, and the first Task by Wave that may
- * change what the runner collects of it.
+ * One test file a Task declares and does not delete: the owner whose runner is
+ * asked about it, `mustRun` when the Task cannot settle unless a run shows it,
+ * and the first Task by Wave that may change what the runner collects of it.
  */
-export type DeclaredTest = Readonly<{ taskId: string; wave: number; file: string; mustRun: boolean; configurer: Configurer | null }>;
+export type DeclaredTest = Readonly<{
+  taskId: string;
+  wave: number;
+  file: string;
+  owner: ToolchainOwner;
+  mustRun: boolean;
+  configurer: Configurer | null;
+}>;
 
 /**
  * Whether the Task's Proof needs a run of each test file it declares, by the
@@ -130,7 +138,7 @@ export function mayConfigureCollection(file: string, test: string): boolean {
 const changesAreIn = ({ status }: CollectingTask): boolean => status === "implemented" || status === "completed";
 
 /** The first file, by Wave, that a Task whose changes are not in yet declares and that may configure the collection of `test`. A test file configures nothing. */
-function firstConfigurer(tasks: readonly CollectingTask[], test: string, testFiles: FrozenTestFiles): Configurer | null {
+function firstConfigurer(tasks: readonly CollectingTask[], test: string, testFiles: TestFileRule): Configurer | null {
   const configurers = tasks.filter((task) => !changesAreIn(task)).flatMap(({ id, wave, file_list = [] }) =>
     file_list
       .filter((file) => !isTestFile(file, testFiles) && mayConfigureCollection(file, test))
@@ -142,13 +150,17 @@ function firstConfigurer(tasks: readonly CollectingTask[], test: string, testFil
  * Every test file the Tasks declare, under the frozen classification: no
  * Declared Deletion, and no entry that is not a repository path (ADR-0142).
  */
-export const declaredTests = (tasks: readonly CollectingTask[], { testFiles, scope }: CollectingRunner): readonly DeclaredTest[] =>
-  tasks.flatMap((task) => {
+export function declaredTests(tasks: readonly CollectingTask[], { runners, testFiles, scope }: CollectingRunner): readonly DeclaredTest[] {
+  const rule = testFileRuleOf(testFiles);
+  return tasks.flatMap((task) => {
     const mustRun = mustRunEachTest(task, scope);
     return classifyDeclaredTaskFiles(task, testFiles).testFiles
       .filter((file) => parseFileListEntry(file).ok)
-      .map((file) => ({ taskId: task.id, wave: task.wave, file, mustRun, configurer: firstConfigurer(tasks, file, testFiles) }));
+      .map((file) => ({
+        taskId: task.id, wave: task.wave, file, owner: ownerOf(runners, file), mustRun, configurer: firstConfigurer(tasks, file, rule),
+      }));
   });
+}
 
 /** The configuration change that comes by the test's own Wave, or null. */
 const configuredInTime = ({ wave, configurer }: DeclaredTest): Configurer | null =>
@@ -204,34 +216,32 @@ export function readCollectionRun(run: MatrixTestRun, files: readonly string[]):
 
 /**
  * What the probe learned of the asked files: which are uncollected for
- * certain, and either that the runner collects all the others or why it could
- * not be told of them. `untold` names the files it could not be told of when
- * another toolchain's runner did tell of some (ADR-0207); without it, they are
- * every asked file that is not uncollected.
+ * certain, and either that every other one is collected, or which of them the
+ * runner could not be told of (`untold`) and why.
  */
 export type CollectionObservation =
   | Readonly<{ kind: "observed"; asked: readonly string[]; uncollected: readonly string[] }>
-  | Readonly<{ kind: "undetermined"; asked: readonly string[]; uncollected: readonly string[]; untold?: readonly string[]; reason: string }>;
+  | Readonly<{ kind: "undetermined"; asked: readonly string[]; uncollected: readonly string[]; untold: readonly string[]; reason: string }>;
 
 const untoldFiles = (observation: CollectionObservation): readonly string[] =>
-  observation.kind === "observed" ? [] : observation.untold ?? observation.asked.filter((file) => !observation.uncollected.includes(file));
+  observation.kind === "observed" ? [] : observation.untold;
 
-/** What one toolchain's runner told of the asked files it owns. */
-export type RunnerObservation = Readonly<{ runner: AffectedRunner; observation: CollectionObservation }>;
+/** What one owner's runner told of the asked files it owns. */
+export type OwnerObservation = Readonly<{ owner: ToolchainOwner; observation: CollectionObservation }>;
 
-/** The observations of every runner asked, as one about all of `asked`. */
-export function joinObservations(asked: readonly string[], parts: readonly RunnerObservation[]): CollectionObservation {
+/** The observations of every runner asked, as one about all of `asked`. Beside another runner's, a reason says whose it is. */
+export function joinObservations(asked: readonly string[], parts: readonly OwnerObservation[]): CollectionObservation {
   const uncollected = parts.flatMap(({ observation }) => observation.uncollected);
-  const reasons = parts.flatMap(({ runner, observation }) => {
+  const reasons = parts.flatMap(({ owner, observation }) => {
     if (observation.kind === "observed") return [];
-    return parts.length === 1 ? [observation.reason] : [`${runner.executable} in ${runner.cwd}: ${observation.reason}`];
+    return parts.length === 1 ? [observation.reason] : [`${describeOwner(owner)}: ${observation.reason}`];
   });
   if (reasons.length === 0) return Object.freeze({ kind: "observed", asked, uncollected });
-  const untold = parts.length === 1 ? {} : { untold: parts.flatMap(({ observation }) => untoldFiles(observation)) };
-  return Object.freeze({ kind: "undetermined", asked, uncollected, ...untold, reason: reasons.join("; ") });
+  const untold = parts.flatMap(({ observation }) => untoldFiles(observation));
+  return Object.freeze({ kind: "undetermined", asked, uncollected, untold, reason: reasons.join("; ") });
 }
 
-/** One run of the affected runner over `files`, each unloadable in the isolated copy. */
+/** One run of one runner over `files`, each unloadable in the isolated copy. */
 export type RunUnloadable = (files: NonEmpty<string>) => Promise<CollectionRun>;
 
 /** Ask the runner about `asked`, with `controls` (existing test files) to show it works when it collects none of them. */
@@ -240,7 +250,7 @@ export async function observeCollection(
   controls: readonly string[],
   run: RunUnloadable,
 ): Promise<CollectionObservation> {
-  const undetermined = (reason: string): CollectionObservation => Object.freeze({ kind: "undetermined", asked, uncollected: [], reason });
+  const undetermined = (reason: string): CollectionObservation => Object.freeze({ kind: "undetermined", asked, uncollected: [], untold: asked, reason });
   let left = nonEmpty(asked);
   let collectedOne = false;
   while (left !== null) {
@@ -282,21 +292,28 @@ const quoted = (paths: readonly string[]): string => [...new Set(paths)].map((pa
 const refusalOf = (refusal: string): CollectionJudgement => ({ refusals: [refusal], notices: [] });
 const noticeOf = (notice: string): CollectionJudgement => ({ refusals: [], notices: [notice] });
 
+/** The distinct owners of `tests` as one subject, with the verb that agrees with it. */
+function ownersAnd(tests: readonly DeclaredTest[], one: string, several: string): string {
+  const owners = [...new Set(tests.map(({ owner }) => describeOwner(owner)))];
+  return `${owners.join(" and ")} ${owners.length === 1 ? one : several}`;
+}
+
 function judgeUncollected(test: DeclaredTest): CollectionJudgement {
-  const { taskId, wave, file, mustRun, configurer: late } = test;
+  const { taskId, wave, file, owner, mustRun, configurer: late } = test;
   const inTime = configuredInTime(test);
   if (inTime !== null) {
-    return noticeOf(`the affectedRunner does not collect \`${file}\` (Task ${taskId}, Wave ${wave}) today. Task ${inTime.taskId} changes ` +
+    return noticeOf(`${describeOwner(owner)} does not collect \`${file}\` (Task ${taskId}, Wave ${wave}) today. Task ${inTime.taskId} changes ` +
       `\`${inTime.file}\` in Wave ${inTime.wave}, so make sure that change has the runner collect it`);
   }
   if (!mustRun) {
-    return noticeOf(`the affectedRunner does not collect \`${file}\` (Task ${taskId}, Wave ${wave}). The Task can settle without it, ` +
+    return noticeOf(`${describeOwner(owner)} does not collect \`${file}\` (Task ${taskId}, Wave ${wave}). The Task can settle without it, ` +
       "so no engine run will show whether it passes");
   }
   const remedy = late === null
     ? `Declare the test where the runner collects it, or have a Task of Wave ${wave} or earlier declare and change the runner's configuration`
     : `Task ${late.taskId} changes \`${late.file}\` only in Wave ${late.wave}: move that change to Wave ${wave} or earlier, or declare the test where the runner collects it now`;
-  return refusalOf(`Task ${taskId} (Wave ${wave}) declares the test file \`${file}\`, which the project's affectedRunner does not collect, ` +
+  const runner = owner === null ? "the project's affectedRunner" : describeOwner(owner);
+  return refusalOf(`Task ${taskId} (Wave ${wave}) declares the test file \`${file}\`, which ${runner} does not collect, ` +
     `so no engine run could ever prove the Task. ${remedy}`);
 }
 
@@ -329,19 +346,20 @@ export function judgePlanEditCollection(before: TaskGraph, after: TaskGraph, obs
 /** Judge `tests` against what was observed. A test the probe did not ask about is refused: the roster changed meanwhile. */
 export function judgeCollection(tests: NonEmpty<DeclaredTest>, observation: CollectionObservation): CollectionJudgement {
   const { asked, uncollected } = observation;
-  const unasked = tests.filter(({ file }) => !asked.includes(file)).map(({ file }) => file);
+  const filesOf = (named: readonly DeclaredTest[]): string => quoted(named.map(({ file }) => file));
+  const unasked = tests.filter(({ file }) => !asked.includes(file));
   if (unasked.length > 0) {
-    return refusalOf(`the TaskGraph changed while the affectedRunner was asked about its test files, so ${quoted(unasked)} went unasked. Run the command again`);
+    return refusalOf(`the TaskGraph changed while ${ownersAnd(unasked, "was", "were")} asked about its test files, so ${filesOf(unasked)} went unasked. Run the command again`);
   }
   const judged = tests.filter(({ file }) => uncollected.includes(file)).map(judgeUncollected);
   const untoldOf = untoldFiles(observation);
-  const untold = tests.filter(({ file }) => untoldOf.includes(file)).map(({ file }) => file);
+  const untold = tests.filter(({ file }) => untoldOf.includes(file));
   return {
     refusals: judged.flatMap(({ refusals }) => refusals),
     notices: [
       ...judged.flatMap(({ notices }) => notices),
       ...(observation.kind === "undetermined" && untold.length > 0
-        ? [`Loom could not tell whether the affectedRunner collects ${quoted(untold)}: ${observation.reason}`]
+        ? [`Loom could not tell whether ${ownersAnd(untold, "collects", "collect")} ${filesOf(untold)}: ${observation.reason}`]
         : []),
     ],
   };

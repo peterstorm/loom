@@ -31,7 +31,7 @@ import {
   type DomainResult,
   type NonEmpty,
 } from "../orchestration-contract/identity";
-import { runnerOf, type DeclaredRunners } from "../toolchains";
+import { ownerOf, runnerOf, type DeclaredRunners, type ToolchainOwner } from "../toolchains";
 import type { AffectedRunner } from "../verification-manifest";
 import { verifyOwed } from "./obligations";
 import type { MutationOwed, OwnerInfrastructureFailure, OwnerObligation, OwnerVerificationObservation } from "./types";
@@ -88,9 +88,9 @@ export function ownerObservationDecision({ integrity, owed, authority }: OwnerOb
   return freeze({ kind: "must-run", owed: verification });
 }
 
-/** One owed obligation's run: coverage always, and mutation through the frozen runner unless exempt. */
+/** One owed obligation's run: coverage always, and mutation through the frozen runner of the matrix test's `owner` unless exempt. */
 export type ObligationRun =
-  | Readonly<{ kind: "mutate"; obligation: OwnerObligation; runner: AffectedRunner }>
+  | Readonly<{ kind: "mutate"; obligation: OwnerObligation; owner: ToolchainOwner; runner: AffectedRunner }>
   | Readonly<{ kind: "exempt"; obligation: OwnerObligation }>;
 
 /**
@@ -103,7 +103,7 @@ export type ObligationRun =
 export function obligationRunOf(obligation: OwnerObligation, runners: DeclaredRunners): ObligationRun {
   const runner = runnerOf(runners, obligation.matrixTest);
   return runner !== undefined && verifyOwed([obligation]).length > 0
-    ? freeze({ kind: "mutate", obligation, runner })
+    ? freeze({ kind: "mutate", obligation, owner: ownerOf(runners, obligation.matrixTest), runner })
     : freeze({ kind: "exempt", obligation });
 }
 

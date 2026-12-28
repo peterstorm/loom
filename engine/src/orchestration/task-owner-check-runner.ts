@@ -5,7 +5,7 @@
  * Gate's own (`verifyObligations` in `owner-verification-runner.ts`):
  * coverage over the paths the duty says are due at this stop, then the gate's
  * mutation plan over the owner's Wave base, in one isolated worktree, through
- * the frozen `affectedRunner` over the matrix test.
+ * the frozen runner that owns the matrix test, over that test.
  *
  * What differs from the gate is only the deadline: a mutant's run launches
  * only while the time left before `TASK_RECORD_CHECK_DEADLINE_MS` holds its
