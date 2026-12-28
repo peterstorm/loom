@@ -7,8 +7,6 @@
 
 import { randomUUID } from "node:crypto";
 import type { CliWorkerResult } from "../engine/src/core/worker-result";
-import { recordBackendOutage } from "../engine/src/utils/backend-observation";
-import { describeCause } from "../engine/src/utils/describe-cause";
 import { runCliWorker, type CliWorkerRequest } from "./cli-worker";
 import type { ExtensionUiRequest, ExtensionUiResponse } from "./interactive-rpc";
 import type { QuestionDialogs } from "./user-questions";
@@ -24,18 +22,5 @@ const dialogsOver = (relay: DialogRelay, signal: AbortSignal): QuestionDialogs =
   });
 };
 
-/**
- * Runs the interview, and records an outage it met in `agentDir`, as the launcher
- * does for its own children: the Agent's next start then goes to another backend.
- */
-export async function runCliInterview(request: Omit<CliWorkerRequest, "dialogs">, relay: DialogRelay, agentDir: string): Promise<CliWorkerResult> {
-  const result = await runCliWorker({ ...request, dialogs: (signal) => dialogsOver(relay, signal) });
-  if (result.outage === null) return result;
-  try {
-    recordBackendOutage(agentDir, result.backend, result.outage);
-  } catch (cause) {
-    // The interview counts all the same; the next start may only meet the outage again.
-    process.stderr.write(`loom(pi): the outage of ${result.backend} could not be recorded: ${describeCause(cause)}\n`);
-  }
-  return result;
-}
+export const runCliInterview = (request: Omit<CliWorkerRequest, "dialogs">, relay: DialogRelay): Promise<CliWorkerResult> =>
+  runCliWorker({ ...request, dialogs: (signal) => dialogsOver(relay, signal) });

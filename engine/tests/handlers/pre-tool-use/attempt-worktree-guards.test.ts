@@ -294,6 +294,7 @@ describe("shouldBlockDirectEdit with an attempt's worktree", () => {
   it.each([
     ["the worktree itself", TREE.worktree],
     ["its .git file", "/repo/.claude/worktrees/a/.git"],
+    ["it in other letters, which some disks take for the same", "/repo/.claude/worktrees/a/.GIT"],
     ["a sibling's worktree", "/repo/.claude/worktrees/ab/src/x.ts"],
     ["the Git directory that keeps its lock", "/repo/.git/worktrees/a/locked"],
     ["a protected directory outside the repository", "/loom/machines/x.json"],

@@ -7,18 +7,20 @@
  * outages the subagent launcher recorded for it, and what the operator chose
  * for this session with `/backends` (`core/session-backends.ts`). The launcher
  * reads the same facts from the same places, so Loom and the launcher pick the
- * same backend. This module parses the launcher's outage file, which is wire data, and
- * says what it holds after an interview met an outage, which Loom starts itself.
+ * same backend. This module parses the launcher's outage file, which is wire data. Only the
+ * launcher writes it, also for a child that Loom started itself (ADR-0211).
  */
 
+import { modelName, type ModelRef } from "./model-reference";
 import { NO_SESSION_BACKENDS, type SessionBackends } from "./session-backends";
 
-/** Why a provider is being skipped, and the instant (epoch milliseconds) it is tried again. */
+/** Why a backend is being skipped, and the instant (epoch milliseconds) it is tried again. */
 export type BackendOutage = Readonly<{ reason: string; until: number }>;
 
 /** What the shell observed about backends. A provider missing from `logins` was not checked, and is not used. */
 export type BackendObservation = Readonly<{
   logins: Readonly<Record<string, boolean>>;
+  /** By provider, or by the model's full name for an outage of that model alone. */
   outages: Readonly<Record<string, BackendOutage>>;
   session: SessionBackends;
 }>;
@@ -29,6 +31,10 @@ export const NO_BACKEND_OBSERVATION: BackendObservation = Object.freeze({
   outages: Object.freeze({}),
   session: NO_SESSION_BACKENDS,
 });
+
+/** The outage that keeps `model` from taking work, its provider's or its own; undefined when there is none. */
+export const outageOf = (outages: Readonly<Record<string, BackendOutage>>, model: ModelRef): BackendOutage | undefined =>
+  [model.provider, modelName(model)].filter((key) => Object.hasOwn(outages, key)).map((key) => outages[key])[0];
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -66,16 +72,8 @@ function parseOutage(raw: unknown, now: number): BackendOutage | null {
 export function parseBackendOutages(raw: string | null, now: number): Readonly<Record<string, BackendOutage>> {
   const file = raw === null ? null : exactRecord(parsedJson(raw), ["schemaVersion", "outages"]);
   if (file === null || file.schemaVersion !== 1 || !isRecord(file.outages)) return Object.freeze({});
-  return Object.freeze(Object.fromEntries(Object.entries(file.outages).flatMap(([provider, value]) => {
+  return Object.freeze(Object.fromEntries(Object.entries(file.outages).flatMap(([backend, value]) => {
     const outage = parseOutage(value, now);
-    return provider === "" || outage === null ? [] : [[provider, outage]];
+    return backend === "" || outage === null ? [] : [[backend, outage]];
   })));
-}
-
-/** The outage file with one more outage in it. A provider keeps the outage that ends last, as in the launcher, so a short one never cuts a long one short. */
-export function backendOutagesWith(raw: string | null, provider: string, outage: BackendOutage, now: number): string {
-  const outages = parseBackendOutages(raw, now);
-  const known = Object.hasOwn(outages, provider) ? outages[provider] : undefined;
-  const kept = known !== undefined && known.until >= outage.until ? known : { reason: outage.reason, until: outage.until };
-  return `${JSON.stringify({ schemaVersion: 1, outages: { ...outages, [provider]: kept } }, null, 2)}\n`;
 }

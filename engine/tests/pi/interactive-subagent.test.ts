@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { expectedPiAgentDefinition } from "../../src/utils/render-pi-agent";
 import { LOCAL_PI_MODEL_ARGUMENT } from "../fixtures/local-pi-binding";
 import type { ExtensionUiResponse } from "../../../pi/interactive-rpc";
+import type { ChildEnd } from "../../../pi/child-end-report";
 import {
   registerInteractiveSubagentTool,
   relayExtensionUiRequest,
@@ -14,8 +15,10 @@ import {
 
 const ROOT = join(import.meta.dirname, "../../..");
 const temporaries: string[] = [];
+const children: ChildProcess[] = [];
 
 afterEach(() => {
+  for (const child of children.splice(0)) child.kill("SIGKILL");
   for (const path of temporaries.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
@@ -246,8 +249,9 @@ setInterval(() => {}, 1000);
     ]);
   }, 15_000);
 
-  it("cancels an open relay when the RPC child exits", async () => {
+  it("cancels an open relay when the RPC child exits, and reports that end with the model it ran on", async () => {
     const piAgentDir = prepareAgentDir();
+    const ends: unknown[] = [];
     const crashScript = String.raw`
 process.stdin.once("data", () => {
   process.stdout.write(JSON.stringify({type:"extension_ui_request",id:"open",method:"input",title:"Open"}) + "\n");
@@ -267,6 +271,7 @@ process.stdin.once("data", () => {
           resolveResponse({ type: "extension_ui_response", id: request.id, cancelled: true });
         }, { once: true });
       }),
+      onEnd: (end) => ends.push(end),
     }, {
       spawnChild: () => spawn(process.execPath, ["-e", crashScript], {
         cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"],
@@ -275,6 +280,47 @@ process.stdin.once("data", () => {
 
     expect(relayWasCancelled).toBe(true);
     expect(result).toMatchObject({ exitCode: 7, stopReason: "error" });
+    // Loom's own words for it are left out: the launcher reads what the child said.
+    const [provider, model] = LOCAL_PI_MODEL_ARGUMENT.replace(/:[^:]*$/u, "").split("/");
+    expect(ends).toEqual([{ provider, model, exitCode: 7, stderr: result.stderr, messages: result.messages }]);
+  });
+
+  describe("the report of how a Pi child ended", () => {
+    const ending = async (script: string, dependencies: Parameters<typeof runInteractiveSubagent>[1] = {}, stopAtFirstWord = false) => {
+      const ends: ChildEnd[] = [];
+      const stop = new AbortController();
+      await runInteractiveSubagent({
+        agent: "arch-interviewer-agent", task: "interview", cwd: ROOT, packageRoot: ROOT, piAgentDir: prepareAgentDir(), signal: stop.signal,
+        relay: async () => null, onEnd: (end) => ends.push(end), onUpdate: () => { if (stopAtFirstWord) stop.abort(); },
+      }, {
+        ...dependencies,
+        spawnChild: () => {
+          const child = spawn(process.execPath, ["-e", script], { cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+          children.push(child);
+          return child;
+        },
+      });
+      return ends;
+    };
+    const send = (frame: object) => `process.stdout.write(${JSON.stringify(`${JSON.stringify(frame)}\n`)});`;
+    const FAILED = send({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "fetch failed" } });
+    const WAITS = "setInterval(() => {}, 1000);";
+
+    it("holds the error a child gave up on", async () => {
+      expect(await ending(`${FAILED}${send({ type: "agent_settled" })}${WAITS}`)).toMatchObject([{ messages: [{ errorMessage: "fetch failed" }] }]);
+    });
+
+    it("is none for a child that Loom ended while Pi may still have retried", async () => {
+      expect(await ending(`${FAILED}${WAITS}`, {}, true)).toEqual([]);
+      expect(await ending(`${FAILED}${WAITS}`, { runtimeLimitMs: 1_000 })).toEqual([]);
+    });
+
+    it("holds the login that Pi lacks, which it says in its answer to the prompt", async () => {
+      const error = "No API key found for openrouter.";
+      const ends = await ending(`${send({ type: "response", command: "prompt", success: false, error })}${WAITS}`);
+      expect(ends).toMatchObject([{ messages: [], exitCode: 1 }]);
+      expect(ends[0]!.stderr.split("\n")).toContain(error);
+    });
   });
 
   it("relays every supported parent dialog with method-correct responses", async () => {
@@ -382,7 +428,7 @@ setInterval(() => {}, 1000);
 
   it("ends a child that will not end itself when the session shuts down, and waits for nothing it left running", async () => {
     const piAgentDir = prepareAgentDir();
-    const stubborn = `process.on("SIGTERM", () => {}); require("node:child_process").spawn("sleep", ["12"], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "q", method: "input", title: "Open" }) + "\\n"); setInterval(() => {}, 1000)`;
+    const stubborn = `process.on("SIGTERM", () => {}); require("node:child_process").spawn("sleep", ["12"], { stdio: ["ignore", "inherit", "inherit"], detached: true }); process.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "q", method: "input", title: "Open" }) + "\\n"); setInterval(() => {}, 1000)`;
     let shutDown: (() => Promise<void>) | undefined;
     let execute: ((...args: unknown[]) => Promise<{ details: unknown }>) | undefined;
     let child: ReturnType<typeof spawn> | undefined;
@@ -407,6 +453,23 @@ setInterval(() => {}, 1000);
     await shutDown!();
     expect(child!.signalCode).toBe("SIGKILL");
     expect(performance.now() - began).toBeLessThan(6_000);
+  });
+
+  it("counts no time in which it waits for the user against its limit, and ends a child that takes longer by itself", async () => {
+    const run = (answerAfterMs: number, script: string) => runInteractiveSubagent({
+      agent: "arch-interviewer-agent", task: "interview", cwd: ROOT, packageRoot: ROOT, piAgentDir: prepareAgentDir(),
+      relay: async (request) => { await new Promise((next) => setTimeout(next, answerAfterMs)); return { type: "extension_ui_response", id: request.id, value: "Typed" }; },
+    }, {
+      runtimeLimitMs: 1_500,
+      spawnChild: () => {
+        const child = spawn(process.execPath, ["-e", script], { cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+        children.push(child);
+        return child;
+      },
+    });
+    const [waited, slow] = await Promise.all([run(2_500, fakeRpcChildScript), run(0, "setInterval(() => {}, 1000)")]);
+    expect(waited).toMatchObject({ exitCode: 0, stopReason: "stop" });
+    expect(slow).toMatchObject({ exitCode: 1, stopReason: "error", errorMessage: "the interview took longer than 1.5 seconds beside the time it waited for you" });
   });
 
   it("fails instead of falling back to PATH when the active Pi entry point disappears", async () => {

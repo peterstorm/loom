@@ -13,7 +13,7 @@ const PLENTY = report({ remaining_fraction: 0.87, reset_time: "2026-12-28T12:00:
 describe("why an agy run failed", () => {
   it("is the quota when the report says it is used up, until the last spent window resets", () => {
     const spent = report({ remaining_fraction: 0, reset_time: "2026-12-25T12:00:00Z" }, { remaining_fraction: 0.001, reset_time: "2026-12-26T12:00:00Z" }, { remaining_fraction: 1 });
-    expect(agyOutage("anything", spent, NOW)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z") });
+    expect(agyOutage("anything", spent, NOW)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z"), scope: "model" });
     expect(agyOutage("anything", report({ remaining_fraction: 0 }), NOW)?.until).toBeGreaterThan(NOW);
   });
 
@@ -46,7 +46,7 @@ describe("why an agy run failed", () => {
     expect(outage("neon")).toBeNull();
     const spent = (name: string, reset_time: string) => ({ name, buckets: [{ remaining_fraction: 0, reset_time }] });
     const allSpent = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [spent("One", "2026-12-27T12:00:00Z"), spent("Two", "2026-12-26T12:00:00Z")] } } });
-    expect(outage("neon", allSpent)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z") });
+    expect(outage("neon", allSpent)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z"), scope: "model" });
   });
 
   it("is the login when the run or the report says so", () => {
