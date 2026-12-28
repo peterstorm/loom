@@ -85,9 +85,9 @@ export async function driveWaveRefutation(
   const recovered = durableRefutationRequests(handle, preparation.inputs, resolver, "wave-refutation");
   if (recovered.kind === "corrupt") return settled(waveBlocked(handle, recovered.message));
   if (recovered.kind === "absent") {
-    // Panel verdicts are the explicit extraction-only publication route:
-    // the refutation batch carries no reviewer emission authority, so the
-    // shared core renders every task with the caller's instruction verbatim.
+    // The panel supplies no reviewer emission authority. Each verifier's own
+    // request claims its verdict contract, and the render names the tool where
+    // the route offers one (ADR-0212).
     const published = await publishLegacyInitialBatch(handle, preparation.inputs, preparation.packets, "wave-refutation");
     return settled(published.ok ? { ok: true, action: published.action } : failed(published.message));
   }

@@ -35,13 +35,14 @@ Two parts of the engine stood in the way.
   the render and for capture, and the claim is made from the issued request alone. The route rules are the reviewers':
   the tool is issued only under a Pi parent, on the qualified route, when the child launches there. A verifier under
   Claude Code, or on another route, keeps the final-message contract.
-- `selectCanonicalPayload` is the one selection, for every kind. The panel's own is deleted. So the verdict path gains
-  `refused-call-no-fallback`: a refused call without a final message is refused at capture with both causes.
+- `selectCanonicalPayload` is the one selection, for every kind. The panel's own is deleted.
 - Pi hands the runtime what it observed, calls and final message, as Claude Code does. The runtime selects, and writes
-  the attempt's `capture-sources` record before the accepted bytes.
+  a `capture-sources` record before the accepted bytes. The record is named by the request and by those bytes: when
+  storing them fails and another child answers the attempt, what the first one left behind neither blocks nor describes
+  the new answer.
 - The source is a required argument of `submitRefutationVerdict`. A drive reads it from the record, and replay reads the
   same record, so both write the same event. Without a record the answer was extracted, which is true of every run
-  before this one. A damaged record, or one of other bytes, stops the drive and costs no attempt.
+  before this one. A damaged record stops the drive and costs no attempt.
 - Pi dispatches a request that has the tool only when its task is the engine's own render, as it always did for one
   without. Admission reads a task's markers and its descriptor, not its words, so a changed instruction or a damaged
   panel view would have reached a verifier with the tool, and did reach such a reviewer.
@@ -51,10 +52,13 @@ Two parts of the engine stood in the way.
 ## Consequences
 
 **Positive:**
-- Each accepted verdict names the call that delivered it, and each Pi reviewer's payload now has its source record.
-- A refused verdict's retry is told about the refused call too, not only about the message.
+- Each verdict a tool delivered names the call, and so does the source record of each Pi reviewer's payload. An attempt
+  that was never offered the tool gets no record.
 
 **Negative:**
+- A tool call that fails in the child ends the attempt even when a good final message follows it, as it does for
+  reviewers (ADR-0018, ADR-0019), although the instructions send the child to the final message then. The retry is told
+  that the call failed, not what was wrong with its arguments.
 - A verifier that calls the tool twice loses the attempt, where two JSON objects in a message lost it before.
 - The launcher can no longer hand a verifier that was issued the tool to `agy` or `claude` when the local route fails while
   it works; that launch fails, as a reviewer's does

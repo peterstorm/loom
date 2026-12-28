@@ -30,13 +30,15 @@ import { CONTEXT_PACKET_MAX_BYTES } from '../../../orchestration/stored-context-
 import type { ReviewerProtocolDescriptor } from '../../../core/reviewer-contract';
 import { priorFindingIds } from '../../../core/review-output';
 import {
+  issuedRefutationVerdictClaim,
+  issuedReviewerPayloadClaim,
   projectEmissionTaskText,
   qualifyIssuedSpawnEmissionRoute,
   type EmissionTaskTextProjection,
   type IssuedProducerClaim,
   type IssuedSpawnEmissionRoute,
 } from '../../../core/issued-emission-capability';
-import { emissionProducerOf, issuedProducerClaim } from '../../../core/request-emission-route';
+import { emissionProducerOf } from '../../../core/request-emission-route';
 import {
   archivedReviewerInstructionPaths,
   contextPacketReaderPath,
@@ -226,7 +228,7 @@ function observeReviewerDelivery(
     }
   }
   const delivery = observeDeliveryInputs(handle, authority, program);
-  const claim = issuedProducerClaim("reviewer-payload", emissionAuthority ?? program, authority);
+  const claim = issuedReviewerPayloadClaim(emissionAuthority ?? program, authority);
   return Object.freeze({ projection: observeEmissionProjection(authority, claim, baseInstruction), delivery });
 }
 
@@ -342,9 +344,8 @@ type IssuedRequestRender = Readonly<{
 /** One request's render, on the run it was issued in. */
 type IssuedTaskRenderInput = Readonly<{ handle: RunDirHandle }> & IssuedRequestRender;
 
-/** The extraction-only render the curated public surface admits: the emission
- *  authority is unrepresentable, so a parent caller cannot select or supply the
- *  route (the descriptor decision stays inside the programs volume —
+/** The render the curated public surface admits: the emission authority is
+ *  unrepresentable, so a parent caller cannot select or supply the route (the descriptor decision stays inside the programs volume —
  *  FR-001/FR-020). */
 type ExtractionOnlyRenderInput = Omit<IssuedTaskRenderInput, "emissionAuthority">;
 type ExtractionOnlyRequestRender = Omit<IssuedRequestRender, "emissionAuthority">;
@@ -390,8 +391,8 @@ function observeChild(
     case "reviewer-payload":
       return observeReviewerDelivery(handle, authority, instruction, emissionAuthority, eligibleReviewProgram(program));
     case "refutation-verdict": {
-      const claim = issuedProducerClaim(producer, eligibleReviewProgram(program), authority);
-      return Object.freeze({ projection: observeEmissionProjection(authority, claim, instruction), delivery: null });
+      eligibleReviewProgram(program);
+      return Object.freeze({ projection: observeEmissionProjection(authority, issuedRefutationVerdictClaim(authority), instruction), delivery: null });
     }
     default: {
       const unreachable: never = producer;
@@ -453,8 +454,8 @@ function observeTaskBinding(handle: RunDirHandle, authority: AgentRequestAuthori
  * review request" from one site and "emit only the required reviewer result"
  * from another, and only one appended the Task binding, so a re-emitted request
  * lost the binding its capture matcher requires. `emissionAuthority` is null
- * for the archived extraction-only route, matching the publication core's
- * convention.
+ * where the caller supplies none: the claim then comes from the run's
+ * registration, or for a verifier from the request itself.
  *
  * Composition order: the render's facts, then the binding line, then the
  * attempt-2 appendix. The appendix is last because it is the retry's own tail,
@@ -543,8 +544,9 @@ export function renderIssuedRequestHeads(
 }
 
 /**
- * The extraction-only render: an emission-eligible request derives its issued
- * claim from the durable registration alone, and an ineligible one carries no
+ * The render without a supplied emission authority: an eligible request's claim
+ * comes from the durable registration or the request alone, and its task names
+ * the tool where the route offers one; an ineligible one carries no
  * descriptor at all. Production callers: Pi's dispatch check
  * (pi/review-run-authority.ts, through `renderIssuedRequestHead`) and the
  * engine's ineligible spec-check-retry and security-verifier paths
@@ -555,7 +557,7 @@ export function renderExtractionOnlyTask({ handle, ...request }: ExtractionOnlyR
   return renderExtractionOnlyBatch(handle, [request])[0];
 }
 
-/** The extraction-only render of one batch of a run's requests, under one read of its program. */
+/** That render of one batch of a run's requests, under one read of its program. */
 export function renderExtractionOnlyBatch(
   handle: RunDirHandle,
   requests: readonly ExtractionOnlyRequestRender[],

@@ -1,7 +1,7 @@
 import { selectCanonicalPayload, type IngestionSelection } from "../../src/core/emission-ingestion";
 import { observeEmissionCalls } from "../../src/core/emission-observation";
 import type { IssuedEmissionBinding } from "../../src/core/emission-tool";
-import type { CaptureObservation } from "../../src/orchestration/harness-capture-runtime";
+import { finalMessageCandidates, type CaptureObservation } from "../../src/orchestration/harness-capture-runtime";
 import { piEmissionCaptureObservation } from "../../../pi/review-capture";
 
 /**
@@ -15,6 +15,6 @@ export function piCaptureSelection(
 ): IngestionSelection | Exclude<CaptureObservation, { kind: "emission-observed" }> {
   const observed = piEmissionCaptureObservation(messages, issued);
   return observed.kind === "emission-observed"
-    ? selectCanonicalPayload(issued, observeEmissionCalls(observed.frames), observed.candidates)
+    ? selectCanonicalPayload(issued, observeEmissionCalls(observed.frames), finalMessageCandidates(observed.finalMessage))
     : observed;
 }

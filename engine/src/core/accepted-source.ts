@@ -111,12 +111,18 @@ export function parseAcceptedSource(raw: unknown): DomainResult<AcceptedSource, 
   }));
 }
 
-/** The run-directory artifact that records one attempt's accepted source. */
-export const captureSourcePath = (requestId: string): string => `capture-sources/${requestId}.json`;
+/**
+ * The run-directory artifact that records where `payloadDigest`, bytes of one
+ * attempt, came from. It is written before those bytes are stored, so a store
+ * that fails leaves it behind. Named by the bytes, such a record says nothing
+ * of what a later child of the attempt answers, and stands in no one's way.
+ */
+export const captureSourcePath = (requestId: string, payloadDigest: string): string =>
+  `capture-sources/${requestId}/${payloadDigest}.json`;
 
 /** What the record binds its source to: the attempt, the harness that captured
  *  it, and the accepted bytes. */
-type CaptureSourceSubject = Readonly<{
+export type CaptureSourceSubject = Readonly<{
   request: Pick<AgentRequestAuthority, "requestId" | "slotId" | "attempt">;
   payload: Readonly<{ digest: string; byteLength: number }>;
 }>;

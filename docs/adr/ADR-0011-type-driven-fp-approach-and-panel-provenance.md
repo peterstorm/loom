@@ -97,8 +97,8 @@ shapes:
   `EmissionToolCapability` (`providedEmissionCapability` /
   `notProvidedEmissionCapability`).
 - **Selection.** `engine/src/core/emission-ingestion.ts` holds the pure
-  `selectCanonicalPayload` and selectVerdictSource, returning
-  `IngestionSelection` / VerdictSourceSelection with provenance. The module
+  `selectCanonicalPayload`, returning `IngestionSelection` with provenance
+  (verdicts had a selection of their own until ADR-0212). The module
   imports neither `panel-program.ts` nor I/O adapters.
 - **Admission.** The parent-side expected-capability decision is consumed in
   `engine/src/core/spawn-admission.ts`, the existing pure seam, as its last

@@ -67,7 +67,7 @@ The text all seven reviewers share lives in `references/reviewer-wire/`: `wire-c
 
 ### Emission on Pi
 
-On the qualified Pi route, a reviewer, judge or refutation verifier is issued an emission tool and returns its payload by calling it once; the final message is the fallback. Every other route, and Claude Code, uses the final message only. The engine's parser decides acceptance on both paths.
+On the qualified Pi route, a reviewer or refutation verifier is issued an emission tool and returns its payload by calling it once; the final message is the fallback. Every other route, and Claude Code, uses the final message only. The engine's parser decides acceptance on both paths.
 
 - How emission works and how the payload source is selected: [Pi adapter](pi-adapter.md#emission).
 - Which routes qualify: [Model profiles and calibration](model-profiles-and-calibration.md#emission-routes-and-qualification).

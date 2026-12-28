@@ -76,11 +76,11 @@ export type AttemptClassification = Readonly<{
 }>;
 
 /** Which source an accepted payload came from; the fallback flag exists only on extraction. */
-type AcceptedSource =
+type PilotSource =
   | Readonly<{ source: "emission-tool"; fallbackOverRefusal: false }>
   | Readonly<{ source: "extraction"; fallbackOverRefusal: boolean }>;
 
-type Accepted<S extends AcceptedSource> = Readonly<{ kind: "accepted"; selection: S; bytes: Uint8Array }>;
+type Accepted<S extends PilotSource> = Readonly<{ kind: "accepted"; selection: S; bytes: Uint8Array }>;
 type Rejected<C extends RejectionCause> = Readonly<{ kind: "rejected"; cause: C }>;
 
 /** Final-message extraction: accepted from the extraction source, or an extraction failure. */
@@ -88,11 +88,11 @@ type ExtractionDecision<F extends boolean> =
   | Accepted<Readonly<{ source: "extraction"; fallbackOverRefusal: F }>>
   | Rejected<Extract<RejectionCause, { kind: "extraction-failure" }>>;
 
-type PayloadDecision = Accepted<AcceptedSource> | Rejected<RejectionCause>;
+type PayloadDecision = Accepted<PilotSource> | Rejected<RejectionCause>;
 
 const EMISSION_TOOL = Object.freeze({ source: "emission-tool" as const, fallbackOverRefusal: false as const });
 
-function accepted<S extends AcceptedSource>(selection: S, bytes: ArrayLike<number>): Accepted<S> {
+function accepted<S extends PilotSource>(selection: S, bytes: ArrayLike<number>): Accepted<S> {
   return Object.freeze({ kind: "accepted" as const, selection, bytes: Uint8Array.from(bytes) });
 }
 
@@ -146,7 +146,7 @@ type PayloadRefused = Extract<RejectionCause, { kind: "payload-refused" }>;
  * are not valid JSON`) whatever it read; an extraction-source decision handed
  * it the FINAL MESSAGE, and the detail says so. Free text: no reader parses it.
  */
-function payloadRefused(cell: CellKey, source: AcceptedSource["source"], refusal: Readonly<{ code: string; message: string }>): PayloadRefused {
+function payloadRefused(cell: CellKey, source: PilotSource["source"], refusal: Readonly<{ code: string; message: string }>): PayloadRefused {
   const detail = source === "extraction"
     ? `${refusal.code}: the final message was refused by the frozen ${cell} emission-tool parser: ${refusal.message}`
     : `${refusal.code}: ${refusal.message}`;
@@ -161,7 +161,7 @@ function payloadRefused(cell: CellKey, source: AcceptedSource["source"], refusal
  * the payload digest and the blinded packet never reveal the arm through the
  * shape of the model's own JSON text.
  */
-function ingest<S extends AcceptedSource>(
+function ingest<S extends PilotSource>(
   cell: CellKey,
   decision: Accepted<S>,
 ): Result<Readonly<{ outcome: Readonly<{ kind: "accepted" } & S & { payloadDigest: string }>; payload: unknown }>, PayloadRefused> {
@@ -191,7 +191,7 @@ function providerFailure(records: readonly PiMessage[]): InfrastructureFailure |
 /** A settled attempt's outcome: the frozen parser's accepted payload, the
  *  selection's or the parser's rejection, or — for an attempt with no
  *  accepted payload whose last turn failed at the provider — that failure. */
-type SettledOutcome<S extends AcceptedSource, C extends RejectionCause> =
+type SettledOutcome<S extends PilotSource, C extends RejectionCause> =
   | Readonly<{ kind: "accepted" } & S & { payloadDigest: string }>
   | Readonly<{ kind: "rejected"; cause: C | PayloadRefused }>
   | InfrastructureFailure;
@@ -207,7 +207,7 @@ type SettledOutcome<S extends AcceptedSource, C extends RejectionCause> =
  * counting it as one would charge a route outage to the arm under test and
  * spend the attempt-2 retry on a route that is down.
  */
-function settle<S extends AcceptedSource, C extends RejectionCause>(
+function settle<S extends PilotSource, C extends RejectionCause>(
   cell: CellKey,
   decision: Accepted<S> | Rejected<C>,
   records: readonly PiMessage[],

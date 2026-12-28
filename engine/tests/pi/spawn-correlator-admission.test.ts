@@ -92,11 +92,13 @@ const verifierRequest = (): AgentRequestAuthority => catalogAuthority({
 });
 
 /** One verifier issued with the emission tool, and the environment its spawn is recorded in. */
-async function enabledVerifier() {
-  const request = verifierRequest();
+async function enabledVerifier(retried?: Readonly<{ diagnostic: string }>) {
+  const request = { ...verifierRequest(), attempt: retried === undefined ? 1 as const : 2 as const };
   const { runsRoot, handle } = await stagedRun(request);
+  if (retried !== undefined) await appendRefutationRejection(handle, request, retried.diagnostic);
   const env = { ...PI_PARENT, [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) };
-  const issued = withEnvOverlaySync(env, () => renderExtractionOnlyTask({ handle, authority: request }).task);
+  const issued = withEnvOverlaySync(env, () => renderExtractionOnlyTask({ handle, authority: request,
+    ...(retried === undefined ? {} : { appendix: { kind: "refutation-retry" as const, ...retried } }) }).task);
   const binding = mintEmissionBinding({ requestId: request.requestId, kind: "refutation-verdict", version: "v1" });
   const admitted = (dispatched: string): AdmittedSpawnItem => ({
     item: { agent: "review-verifier-agent", task: dispatched },
@@ -140,6 +142,14 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
 
     expect(handle.readHarnessCorrelator("pi", piSpawnRosterId("call-rewritten", 0, "review-verifier-agent")))
       .toEqual({ ok: true, value: null });
+  });
+
+  it("dispatches an emission-enabled retry with the words its journaled rejection produces, and refuses other ones", async () => {
+    const diagnostic = "emission tool call call-1 was observed incomplete";
+    const { issued, spawn } = await enabledVerifier({ diagnostic });
+    expect(issued).toContain(diagnostic);
+    await expect(spawn("call-rewritten-tail", issued.replace(diagnostic, "nothing was wrong"))).rejects.toThrow(/is not the one the request licenses/);
+    expect(await spawn("call-retry")).toBe(issued);
   });
 
   it("records a child admitted without the emission tool as not-enabled", async () => {

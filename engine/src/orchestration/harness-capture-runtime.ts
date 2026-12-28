@@ -95,6 +95,15 @@ export type TerminalCaptureRefusal = Readonly<{
   message: string;
 }>;
 
+/** The final-payload candidates an adapter read, or why it could read none:
+ *  every refusal then names that problem beside its own. */
+export type FinalMessageObservation =
+  | Readonly<{ kind: "read"; candidates: readonly FinalPayloadCandidate[] }>
+  | Readonly<{ kind: "unreadable"; problem: string }>;
+
+export const finalMessageCandidates = (observed: FinalMessageObservation): readonly FinalPayloadCandidate[] =>
+  observed.kind === "read" ? observed.candidates : [];
+
 export type CaptureObservation =
   | Readonly<{ kind: "candidates"; candidates: readonly FinalPayloadCandidate[] }>
   | Readonly<{
@@ -104,34 +113,29 @@ export type CaptureObservation =
        *  `observeEmissionCalls` before the selection (AD-8). Zero frames is
        *  the ordinary no-tool observation, not a special case. */
       frames: readonly EmissionCallFrame[];
-      /** The unchanged final-payload candidates the extraction arms fold. */
-      candidates: readonly FinalPayloadCandidate[];
+      /** What the extraction arms fold. The frames are scanned on their own, so
+       *  one proved call wins over a final message that cannot be read. */
+      finalMessage: FinalMessageObservation;
       /** Why the adapter's transcript walk cannot prove it saw every call (an
        *  unclassifiable line, an orphan tool result), or `null` for a complete
        *  walk. Kept apart from `frames` because it is evidence about the
        *  transcript, not an observed call: emission authority folds it as one
        *  more incomplete frame, extraction-only authority refuses naming it. */
       walkIncompleteness: string | null;
-      /** Why the adapter could read no final-payload candidates (`candidates` is
-       *  then empty), or `null`. The frames are scanned on their own, so one
-       *  proved call still wins; every refusal names this problem beside its own. */
-      candidatesProblem: string | null;
     }>
   | Readonly<{ kind: "unavailable"; reason: string; message: string }>
   | TerminalCaptureRefusal;
 
 export const captureEmissionObservation = (
   frames: readonly EmissionCallFrame[],
-  candidates: readonly FinalPayloadCandidate[],
+  finalMessage: readonly FinalPayloadCandidate[] | Extract<FinalMessageObservation, { kind: "unreadable" }>,
   walkIncompleteness: string | null = null,
-  candidatesProblem: string | null = null,
 ): CaptureObservation =>
   Object.freeze({
     kind: "emission-observed" as const,
     frames: Object.freeze([...frames]),
-    candidates: Object.freeze([...candidates]),
+    finalMessage: Object.freeze("kind" in finalMessage ? finalMessage : { kind: "read" as const, candidates: Object.freeze([...finalMessage]) }),
     walkIncompleteness,
-    candidatesProblem,
   });
 
 export type CaptureOutcome =
@@ -549,8 +553,8 @@ type CaptureHarnessInput = Readonly<{
  * purpose can skip a write-ahead step.
  */
 type CapturePersistence = Readonly<{
-  /** A purpose-specific refusal over the observed candidates, decided before
-   *  any selection or transcript work; null admits them. */
+  /** A purpose-specific refusal over the payloads that may be stored, decided
+   *  before any transcript work; null admits them. */
   refuseCandidates: (candidates: readonly FinalPayloadCandidate[]) => Readonly<{ reason: string; message: string }> | null;
   /** The already-captured set `bindCapture` refuses duplicates against. */
   duplicateGuard: (captured: ReadonlySet<CaptureKey>) => ReadonlySet<CaptureKey>;
@@ -784,8 +788,6 @@ async function captureCorrelatedResult(args: CaptureHarnessInput, correlated: Co
   }
   const plan = readRunCapturePlan(handle, request, args.observeToolOutputs);
   if (!plan.ok) return retriableFailure("registration", plan.error);
-  const refused = plan.value.purpose.refuseCandidates(observation.candidates);
-  if (refused !== null) return reject(refused.reason, refused.message);
   // The canonical selection seam (T7, AD-8/AD-9): an adapter that observed the
   // transcript through the emission vocabulary hands over BOTH projections —
   // assistant emission-tool-call frames and the unchanged final-payload
@@ -796,6 +798,8 @@ async function captureCorrelatedResult(args: CaptureHarnessInput, correlated: Co
   if (observation.kind === "emission-observed") {
     return captureSelectedEmission(handle, request, identity, issued, args.harness, admittedEmission, observation, plan.value, reject);
   }
+  const refused = plan.value.purpose.refuseCandidates(observation.candidates);
+  if (refused !== null) return reject(refused.reason, refused.message);
   const payload = parseFinalPayload(observation.candidates);
   if (!payload.ok) return reject(payload.error.reason, payload.error.message);
   return bindAndPersistCapture(handle, request, identity, issued, payload.value, plan.value, UNSELECTED_SOURCE);
@@ -876,14 +880,17 @@ async function captureSelectedEmission(
   plan: RunCapturePlan,
   terminalize: (reason: string, message: string) => Promise<CaptureOutcome>,
 ): Promise<CaptureOutcome> {
-  const { candidatesProblem } = observation;
-  const reject = (reason: string, message: string): Promise<CaptureOutcome> => terminalize(reason, candidatesProblem === null
+  const { finalMessage } = observation;
+  const candidates = finalMessageCandidates(finalMessage);
+  const reject = (reason: string, message: string): Promise<CaptureOutcome> => terminalize(reason, finalMessage.kind === "read"
     ? message
-    : `${message}; the independent transcript scan also refused: ${candidatesProblem}`);
+    : `${message}; the independent transcript scan also refused: ${finalMessage.problem}`);
   const authority = captureEmissionAuthority(plan.reviewerProtocol, request, harness, admittedEmission);
   if (authority.kind === "unavailable") return retriableFailure("emission-authority", authority.message);
   const walk = observation.walkIncompleteness;
   if (authority.kind !== "emission") {
+    const refused = plan.purpose.refuseCandidates(candidates);
+    if (refused !== null) return reject(refused.reason, refused.message);
     if (observation.frames.length > 0 || walk !== null) {
       const authorityClass = authority.kind === "extraction-only" ? "extraction-only" : "non-producer";
       const detail = authority.kind === "extraction-only"
@@ -897,22 +904,21 @@ async function captureSelectedEmission(
           "extraction-only authority cannot be upgraded by an emission call the transcript walk may have lost";
       return reject("unexpected-emission-call", walk === null ? cause : `${cause}; ${walk}`);
     }
-    const payload = parseFinalPayload(observation.candidates);
+    const payload = parseFinalPayload(candidates);
     if (!payload.ok) return reject(payload.error.reason, payload.error.message);
     return bindAndPersistCapture(handle, request, identity, issued, payload.value, plan, UNSELECTED_SOURCE);
   }
   const frames: readonly EmissionCallFrame[] = walk === null
     ? observation.frames
     : [...observation.frames, Object.freeze({ kind: "incomplete" as const, toolCallId: null, reason: walk })];
-  const selection = selectCanonicalPayload(authority.binding, observeEmissionCalls(frames), observation.candidates);
+  const selection = selectCanonicalPayload(authority.binding, observeEmissionCalls(frames), candidates);
+  // The purpose's payload rules hold for what was selected: the tool's bytes, or the final message.
+  const refused = plan.purpose.refuseCandidates(selection.kind === "emission-tool-arguments" ? [selection.payload] : candidates);
+  if (refused !== null) return reject(refused.reason, refused.message);
   switch (selection.kind) {
-    case "emission-tool-arguments": {
-      // The purpose's candidate rules hold for the bytes the tool delivered too.
-      const refused = plan.purpose.refuseCandidates([selection.payload]);
-      return refused === null
-        ? bindAndPersistCapture(handle, request, identity, issued, selection.payload, plan, selectedSource(acceptedSourceOf(authority.binding, selection)))
-        : reject(refused.reason, refused.message);
-    }
+    case "emission-tool-arguments":
+      return bindAndPersistCapture(handle, request, identity, issued, selection.payload, plan,
+        selectedSource(acceptedSourceOf(authority.binding, selection)));
     case "final-message-extraction":
       if (!selection.fallback.ok) return reject(selection.fallback.error.reason, selection.fallback.error.message);
       return bindAndPersistCapture(handle, request, identity, issued, selection.fallback.value, plan,

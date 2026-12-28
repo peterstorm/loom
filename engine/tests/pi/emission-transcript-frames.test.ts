@@ -292,7 +292,7 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
     // transcript, so the observation carries its problem and no candidate, and
     // the capture runtime names that problem beside the selection's refusal.
     const observed = piEmissionCaptureObservation(messages, issued);
-    expect(observed).toMatchObject({ kind: "emission-observed", frames: [], candidates: [], candidatesProblem: expect.stringMatching(/./) });
+    expect(observed).toMatchObject({ kind: "emission-observed", frames: [], finalMessage: { kind: "unreadable", problem: expect.stringMatching(/./) } });
     expect(piCaptureSelection(messages, issued)).toMatchObject({
       kind: "final-message-extraction", fallback: { ok: false, error: { reason: "no-final-payload" } },
     });

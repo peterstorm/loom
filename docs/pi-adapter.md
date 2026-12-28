@@ -161,7 +161,7 @@ On the qualified Pi route, a reviewer request of a standalone review or a Wave G
 
 The rendered instructions name the tool as the primary final action and final-message extraction as the fallback. The agent calls the tool once. A successful call returns a minimal terminating acknowledgment, so no further assistant message or model turn is needed.
 
-The engine parser stays authoritative on every route. On the qualified route the provider accepts the schema but does not enforce it, so tool arguments pass the same engine admission a final message would. Which source becomes the payload is decided by one rule, applied once when the answer is captured. The attempt's `artifacts/capture-sources/<request-id>.json` records which one it was, and the panel copies it onto the verdict's event:
+The engine parser stays authoritative on every route. On the qualified route the provider accepts the schema but does not enforce it, so tool arguments pass the same engine admission a final message would. Which source becomes the payload is decided by one rule, applied once when the answer is captured. The attempt's `artifacts/capture-sources/<request-id>/<payload digest>.json` records which one it was, and the panel copies it onto the verdict's event:
 
 | Observed | Result |
 |---|---|

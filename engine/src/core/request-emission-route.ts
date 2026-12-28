@@ -4,14 +4,16 @@
  * spawn-task program, whose route renders the descriptor and tool-primary
  * instruction, and the capture runtime, which selects against the same binding.
  * Each shell keeps only its read of the durable registration. Which requests
- * owe an emission-tool payload, and under which contract, is decided here once,
- * so the two sides cannot disagree about it; the route itself is
- * `issued-emission-capability`'s.
+ * owe an emission-tool payload, and under which contract, is decided here once
+ * for both; the route itself is `issued-emission-capability`'s. Pi's spawn
+ * admission classifies the reserved request itself (`pi/review-run-authority.ts`)
+ * and refuses a task whose descriptor is not the one its own claim makes.
  *
  * Pure: no I/O, no ambient reads.
  */
 
 import { match } from "ts-pattern";
+import type { PayloadProducerKindName } from "./agent-catalog-projections";
 import { STANDALONE_REVIEWER_ROLES } from "./standalone-review-scope";
 import { parseReviewerProtocolDescriptorFor } from "./reviewer-contract";
 import { parseStandaloneReviewerProtocolV3 } from "./standalone-lineage-contract";
@@ -32,7 +34,7 @@ import {
 export type IssuedReviewerProtocol = Parameters<typeof issuedReviewerPayloadClaim>[0];
 
 /** The producer kinds an issued request can owe. */
-export type EmissionProducer = "reviewer-payload" | "refutation-verdict";
+export type EmissionProducer = Exclude<PayloadProducerKindName, "judge-verdict">;
 
 /**
  * Which payload an issued request's child owes through an emission tool, or

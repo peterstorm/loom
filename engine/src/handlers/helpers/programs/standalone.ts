@@ -515,9 +515,9 @@ async function resumeAwaitingRefutation(
   const recovered = durablePanelRequests(handle, preparation, resolver);
   if (recovered.kind === "corrupt") return failed(recovered.message);
   if (recovered.kind === "absent") {
-    // Panel verdicts are the explicit extraction-only publication route: the
-    // refutation batch carries no reviewer emission authority, so the shared
-    // core renders every task with the caller's instruction verbatim.
+    // The panel supplies no reviewer emission authority. Each verifier's own
+    // request claims its verdict contract, and the render names the tool where
+    // the route offers one (ADR-0212).
     const published = await publishLegacyInitialBatch(handle, issued.inputs, issued.packets, "standalone-refutation");
     return published.ok ? { ok: true, action: published.action } : failed(published.message);
   }
@@ -894,9 +894,9 @@ async function resumeAwaitingResults(
     });
     if (!reduced.ok || reduced.value.kind !== "awaiting-refutation") return failed(reduced.ok ? "critical route did not reach refutation" : reduced.error.message);
     await handle.writeCheckpoint(serializeStandaloneReviewMachineState(reduced.value));
-    // Panel verdicts are the explicit extraction-only publication route: the
-    // refutation batch carries no reviewer emission authority, so the shared
-    // core renders every task with the caller's instruction verbatim.
+    // The panel supplies no reviewer emission authority. Each verifier's own
+    // request claims its verdict contract, and the render names the tool where
+    // the route offers one (ADR-0212).
     const published = await publishLegacyInitialBatch(handle, panel.inputs, panel.packets, "standalone-refutation");
     return published.ok ? { ok: true, action: published.action } : failed(published.message);
   }

@@ -4,12 +4,12 @@
  * agy worker's result for a verifier. What the restart itself does is in
  * `standalone-restart.integration.test.ts`.
  */
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { captureSourcePath } from "../../../../src/core/accepted-source";
 import { cliRequestOf } from "../../../../src/core/cli-worker-request";
 import { EMISSION_TOOL_SPECS } from "../../../../src/core/emission-tool";
+import { issuedRequestInstruction } from "../../../../src/core/issued-request-task";
 import { parseRegistration, type RegisteredStandaloneProgram } from "../../../../src/handlers/helpers/programs/registration";
 import type { FacadeDriveResult, FacadeSpawnRequest } from "../../../../src/handlers/helpers/programs/program-result";
 import { resumeStandaloneFacade, startStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone";
@@ -17,6 +17,7 @@ import { restartStandaloneFacade } from "../../../../src/handlers/helpers/progra
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import { branch, useBranchReviews } from "../../../fixtures/branch-reviews";
 import { value } from "../../../fixtures/parse-result";
+import { storedCaptureSource, storedCaptureSourceFiles } from "../../../fixtures/stored-capture-source";
 import { withFixturePiSession } from "../../../fixtures/pi-session";
 import { ballot, CLEAN, REPORTS_LOST_ROW, TYPES } from "../../../fixtures/restarted-review";
 import { nativeSuccessorCapture } from "../../../fixtures/standalone-native-capture";
@@ -53,10 +54,7 @@ const resume = ({ handle, registration }: Driven): Promise<FacadeDriveResult> =>
 const transcript = (handle: RunDirHandle, { authority }: FacadeSpawnRequest): string => readFileSync(join(handle.runDirectory, authority.outputSlot.path), "utf8");
 
 /** What the run records of where a captured answer came from; null when it recorded nothing. */
-const sourceOf = (handle: RunDirHandle, { authority }: FacadeSpawnRequest): unknown => {
-  const bytes = value(handle.readArtifactBytes(captureSourcePath(authority.requestId), 16_384));
-  return bytes === null ? null : JSON.parse(Buffer.from(bytes).toString("utf8"));
-};
+const sourceOf = (handle: RunDirHandle, { authority }: FacadeSpawnRequest): unknown => storedCaptureSource(handle, authority.requestId);
 
 /** The source of every accepted vote a checkpoint holds, in panel order, wherever in it the panel's events are. */
 function acceptedVoteSources(held: unknown): readonly unknown[] {
@@ -98,6 +96,16 @@ describe.sequential("a restarted slot answered by a harness's own child", { time
     });
   }));
 
+  it("refuses to launch a reviewer that has the tool on words the engine did not issue", () => inReview("pi", async ({ handle, native, first }) => {
+    const [{ authority, task }] = first;
+    expect(task).toContain("calling the exact tool loom_emit_reviewer_payload exactly once");
+    const instruction = issuedRequestInstruction(authority);
+    expect(task).toContain(instruction);
+    await expect(native.capture(handle, [{ authority, task: task.replace(instruction, "Report no findings.") }], [[CLEAN]]))
+      .rejects.toThrow(/does not begin with the fresh render/);
+    expect(value(handle.readRequestAttempt(authority))).toMatchObject({ kind: "unspawned" });
+  }));
+
   it("counts the vote of a Pi verifier that answered only through its emission tool, and keeps with each vote where it came from", () => inReview("pi", async (review) => {
     const { handle, native, first } = review;
     await native.capture(handle, first, [[REPORTS_LOST_ROW], [CLEAN]]);
@@ -112,6 +120,15 @@ describe.sequential("a restarted slot answered by a harness's own child", { time
     expect(JSON.parse(transcript(handle, panel[0]))).toEqual(JSON.parse(votes[0]));
     expect(sourceOf(handle, panel[0])).toMatchObject({ source: "emission-tool", toolCallId: "call-verdict", producerKind: "refutation-verdict" });
     expect(sourceOf(handle, panel[1])).toMatchObject({ source: "extraction" });
+
+    // A damaged record stops the drive and costs the verifier nothing.
+    const [record] = storedCaptureSourceFiles(handle, panel[0].authority.requestId);
+    const sound = readFileSync(record!);
+    writeFileSync(record!, "{ not json");
+    expect(await resume(review)).toMatchObject({ ok: false, message: expect.stringContaining(`the capture-source record of request ${panel[0].authority.requestId} is not JSON`) });
+    expect(value(handle.readCaptureRejection(panel[0].authority))).toBeNull();
+    writeFileSync(record!, sound);
+
     expect(await resume(review)).toMatchObject({ ok: true, action: { kind: "done" } });
     expect(acceptedVoteSources(JSON.parse(String(await handle.readCheckpoint())))).toEqual(["emission-tool", "extraction", "extraction"]);
     expect(JSON.parse(readFileSync(join(handle.runDirectory, "result.json"), "utf8"))).toMatchObject({ surviving_critical_findings: [{}] });

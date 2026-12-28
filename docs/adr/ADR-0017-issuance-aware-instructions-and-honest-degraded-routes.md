@@ -3,6 +3,8 @@
 ## Status
 Accepted. Amended by ADR-0099: the task identity read from the `LOOM_REQUEST_ID` / `LOOM_CONTEXT_DIGEST`
 markers is `parseIssuedTaskIdentity` (`core/spawn-task-text.ts`), the one reader every harness uses.
+Amended by [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) (2026-12-28): a Refutation Panel verifier is projected with a
+descriptor too.
 
 ## Context
 Grammar-constrained decoding adds an optional emission path: a producer Agent
@@ -123,8 +125,8 @@ Instruction and descriptor projection:
 - reviewerEmissionProjection in `engine/src/handlers/helpers/programs/spawn-task.ts` was the shell (split
   into an observation shell and a pure text core on 2026-10-07, `a6d767cc`).
   - It gates eligibility with `emissionProducerOf` (reviewerEmissionEligible before ADR-0212): reviewer roles on
-    `standalone-review` or `wave-gate` only. Spec-check slots, panel verdicts and
-    implementation spawns are projected with no descriptor and their instruction
+    `standalone-review` or `wave-gate`, and since ADR-0212 the verifiers of a `refutation-panel`. Spec-check slots
+    and implementation spawns are projected with no descriptor and their instruction
     verbatim.
   - It binds any supplied emission authority to the request's own program.
   - It joins that authority against the durable program registration's protocol

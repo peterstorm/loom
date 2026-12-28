@@ -82,8 +82,8 @@ describe("the capture-source record", () => {
   const stored = (source: AcceptedSource, harness: "pi" | "claude" = "pi"): Record<string, unknown> =>
     JSON.parse(canonicalJson(captureSourceRecord(subject, harness, source)));
 
-  it("keeps the flat form runs already hold on disk", () => {
-    expect(captureSourcePath(request.requestId)).toBe("capture-sources/request:source-1.json");
+  it("is one flat record, named by its request and the bytes it describes", () => {
+    expect(captureSourcePath(request.requestId, payload.digest)).toBe(`capture-sources/request:source-1/${payload.digest}.json`);
     expect(stored(emissionSource("call-1"), "claude")).toEqual({
       schemaVersion: 1, kind: "capture-source", requestId: request.requestId, slotId: request.slotId, attempt: 1, harness: "claude",
       payloadDigest: payload.digest, payloadByteLength: 14, ...emissionSource("call-1"),

@@ -72,7 +72,7 @@ Two functions share this decision and differ only in how they build output:
   - `duplicate-emission-call`: the observed `calls`.
   - `refused-call-no-fallback`: both causes, as one rejection.
   - `observation-refused`.
-- **selectVerdictSource(`expected: IssuedEmissionBindingOf<"judge-verdict" | "refutation-verdict">, observation, existingRawJson)`** returns VerdictSourceSelection, which has the five arms of `IngestionSelection` other than `refused-call-no-fallback`, with these payloads:
+- **selectVerdictSource** (deleted by ADR-0212) took the issued judge or refutation binding, the observation and the caller's existing raw JSON. It returned VerdictSourceSelection, which had the five arms of `IngestionSelection` other than `refused-call-no-fallback`, with these payloads:
   - On the emission arm, the payload is `rawJson` serialized from the admitted arguments.
   - On the extraction arms, the payload is the caller's existing `rawJson`, byte-verbatim.
   - There is no `refused-call-no-fallback` arm. The kernel cannot see whether verdict extraction is usable, because that is decided at the submission seam, so a single refused call always lands on `extraction-over-refused-call` with the refusal retained, and the submission seam holds both causes if it rejects.

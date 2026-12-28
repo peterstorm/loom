@@ -182,7 +182,7 @@ export function piEmissionCaptureObservation(messages: unknown, issued: IssuedEm
   const candidates = piResultFinalPayloadCandidates(messages, "standalone-successor");
   return candidates.ok
     ? captureEmissionObservation(frames.value, candidates.value)
-    : captureEmissionObservation(frames.value, [], null, candidates.errors.join("; "));
+    : captureEmissionObservation(frames.value, { kind: "unreadable", problem: candidates.errors.join("; ") });
 }
 
 const archivedReviewerCaptureObservation = (messages: unknown): CaptureObservation => {
