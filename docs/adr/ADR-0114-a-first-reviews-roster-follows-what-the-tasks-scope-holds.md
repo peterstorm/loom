@@ -26,7 +26,7 @@ The other reviewers did not come back empty in that Wave. `type-design-analyzer`
 
 **One file classifier.** `reviewedFileClass(path, testFileSuffixes)` in `engine/src/core/review-change.ts` is the only rule for what a reviewed file is:
 
-- a test file under the graph's frozen Test-File Classification (`reviewTestFileSuffixes`, engine default when none is frozen) is `test`;
+- a test file under the graph's frozen Test-File Classification (`reviewTestFiles`, engine default when none is frozen) is `test`;
 - otherwise a `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc` or `.txt` file is `doc`;
 - everything else is `source`: code, config and build files, binaries, and anything unrecognised.
 
@@ -82,6 +82,6 @@ The review of this change (run rf-285-2, all advisories accepted) tightened how 
 - **One role table.** The rosters are no longer listed by hand. `agent-catalog-projections.ts` holds one ordered role table: each role is issued always, or for one roster reason (`test-coverage` or `architecture-lens`). Each of the four named rosters, the `WaveReviewRoster` type and the closed set `parseWaveReviewRoster` reads back is that table filtered by a combination of reasons. A roster cannot drift from the table, and a new reason is one table row plus one arm of the reason switch. The closed set is no longer exported, so tests assert through the parser.
 - **A named test-coverage reason.** `WaveReviewRosterReasons.testCoverage` is a `TestCoverageReason` or null, not a boolean. `scope-holds-behaviour` is the scope rule. `pre-rule-run-issued-with-it` is the compatibility reading for a run installed before this rule.
 - **The pre-rule reading parses.** The installed run's `narrowing.from`, or else its `expected_agents`, is parsed into a derived roster and asked `carriesTestCoverage`, beside `carriesArchitectureLens`. Both are read off the role table, so no role name is compared as a string. A recorded roster that is no derived roster gives no pre-rule reason. Such a run is refused for its roster, as it was before.
-- **One owner of the frozen suffixes.** `reviewTestFileSuffixes` is private to `wave-review-authority.ts`. Its only readers are `reviewedScopeClassOf(graph, task)`, used by the roster derivation, and `reviewChangeOf(graph, before, after)`, used by ADR-0094 narrowing. No caller can class a Wave Task's files by other suffixes.
+- **One owner of the frozen suffixes.** `reviewTestFiles` is private to `wave-review-authority.ts`. Its only readers are `reviewedScopeClassOf(graph, task)`, used by the roster derivation, and `reviewChangeOf(graph, before, after)`, used by ADR-0094 narrowing. No caller can class a Wave Task's files by other suffixes.
 - **A named scope record.** `reviewedScopeClass` takes `{ paths, testFileSuffixes }`, so the two string lists cannot be swapped.
 - **The count with the lens.** A Task under the architecture lens is issued `architecture-tech-lead` in addition to its roster: six reviewers, or five when its files are all documents.

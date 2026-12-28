@@ -20,24 +20,20 @@
  *   recorded unobserved, with why on stderr.
  */
 
-import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseEngineTestRunReceipt } from "../../../src/core/engine-test-run";
 import { REPORT_REMEDY } from "../../../src/core/missing-report";
 import { isRecord } from "../../../src/core/plain-record";
-import type { StopCheckCommand } from "../../../src/core/affected-stop-check-types";
-import { createRunTestsHandler, PRODUCTION_RUN_TESTS_PORTS, RUNNER_LOCK_WAIT_MS, type RunTestsPorts } from "../../../src/handlers/helpers/run-tests";
-import type { CompletionCheckRunnerResult } from "../../../src/orchestration/completion-check-runner";
-import type { HookResult } from "../../../src/types";
+import { PRODUCTION_RUN_TESTS_PORTS, RUNNER_LOCK_WAIT_MS, type RunTestsPorts } from "../../../src/handlers/helpers/run-tests";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { stateFileJson, task, writeStateFile } from "../../fixtures/contract-status-fixtures";
+import { owingNewTests, runTestsHelper, START_SHA, type FakeRun } from "../../fixtures/run-tests-helper";
 import { AFFECTED_REPORT, affectedArgv, argvOf, observedRun, parsedRun } from "../../fixtures/stop-check-runners";
 import { junitReport, mutationManifest, type MutationManifestOverrides } from "../../fixtures/task-mutation";
-import { executingGraphFixture, graphFixture, pendingTaskProof, taskFixture } from "../../fixtures/task-lifecycle";
-import { redThenGreenEra } from "../../../src/core/proof-obligations";
+import { executingGraphFixture, graphFixture, taskFixture } from "../../fixtures/task-lifecycle";
 import type { MatrixTestRun } from "../../../src/core/owner-verification/types";
 import { parseRunRoot } from "../../../src/core/report-run-root";
 import { copyFileSync, readFileSync, unlinkSync } from "node:fs";
@@ -89,62 +85,17 @@ function ownsNoNewTests(frozen: ReturnType<typeof mutationManifest>): unknown {
   return { ...raw, verification_manifest: frozen };
 }
 
-const START_SHA = "b".repeat(40);
-
 /** One executing Task that declares the test file, owes new tests and records a start_sha. */
-function owesNewTests(frozen: ReturnType<typeof mutationManifest>): unknown {
-  const { proof: _waived, ...declared } = task("T1", 1, [IMPL, TEST]);
-  const owing = taskFixture({ ...declared, new_tests_required: true, start_sha: START_SHA });
-  const graph = executingGraphFixture({ ...graphFixture([owing]), spec_trace_version: 2 }, ["T1"]);
-  // The fixture graph freezes the pre-I6 manifest; under this one the Proof is the one its red-then-green era derives.
-  const proof = pendingTaskProof([IMPL, TEST], true, redThenGreenEra(frozen));
-  return { ...graph, tasks: graph.tasks.map((stored) => ({ ...stored, proof })), verification_manifest: frozen };
-}
-
-type Ran = Readonly<{ result: HookResult; stdout: string; stderr: string; launches: readonly StopCheckCommand[]; released: number }>;
-
-type FakeRun = Readonly<{ bytes: Uint8Array | null; ending?: Parameters<typeof observedRun>[2] }>;
+const owesNewTests = (frozen: ReturnType<typeof mutationManifest>): unknown => owingNewTests(frozen, [IMPL, TEST]);
 
 const RED = junitReport([{ file: TEST, name: "debits", outcome: "failed" }]);
 
-async function helper(
+const helper = (
   at: Workspace,
   args: readonly string[] = ["--files", TEST],
   run: FakeRun = { bytes: RED, ending: { ending: { exitCode: 1, timedOut: false, signal: null }, stdoutTail: "1 failing" } },
   overrides: Partial<RunTestsPorts> = {},
-): Promise<Ran> {
-  process.env.LOOM_STATE_PATH = at.statePath;
-  const stdout: string[] = [];
-  const stderr: string[] = [];
-  const launches: StopCheckCommand[] = [];
-  const reports = new Map<string, Uint8Array>();
-  let released = 0;
-  const handler = createRunTestsHandler({
-    write: (text) => { stdout.push(text); },
-    writeDiagnostic: (text) => { stderr.push(text); },
-    callerRoot: () => ({ ok: true, root: attemptRootAt(at.root) }),
-    acquireRunner: () => ({ kind: "acquired", release: () => { released++; return null; } }),
-    runCheck: async (command): Promise<CompletionCheckRunnerResult> => {
-      launches.push(command);
-      if (run.bytes !== null) reports.set(join(at.root, AFFECTED_REPORT), run.bytes);
-      return observedRun(command, run.bytes, run.ending);
-    },
-    readReport: (path) => {
-      const bytes = reports.get(path);
-      if (bytes === undefined) throw new Error(`no report at ${path}`);
-      return bytes;
-    },
-    sleep: async () => undefined,
-    now: () => 0,
-    fileAtRevision: () => { throw new Error("no baseline arm was planned"); },
-    currentText: () => { throw new Error("no baseline arm was planned"); },
-    runBaselineArm: async () => { throw new Error("no baseline arm was planned"); },
-    // The workspace is real, so the scope is captured as production captures it.
-    captureScope: PRODUCTION_RUN_TESTS_PORTS.captureScope,
-    ...overrides,
-  });
-  return { result: await handler("", [...args]), stdout: stdout.join(""), stderr: stderr.join(""), launches, released };
-}
+) => runTestsHelper(at, args, () => run, overrides);
 
 describe("helper run-tests: what it refuses", () => {
   it.each<[string, readonly string[], RegExp]>([

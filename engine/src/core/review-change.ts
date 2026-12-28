@@ -34,6 +34,7 @@ import {
   type FileChangeClass,
   type ReviewFileContent,
 } from "./reviewed-file";
+import type { TestFileRule } from "./test-file-classification";
 
 /** The kinds of change one reviewed file can show, in report order. */
 export const CHANGE_CLASSES = Object.freeze([...NARROWING_CHANGE_CLASSES, "code"] as const satisfies readonly FileChangeClass[]);
@@ -89,13 +90,12 @@ export type ReviewChange =
  */
 export type ReviewedScopeClass = "documents" | "behaviour";
 
-/** A reviewed scope to class: its paths, and the frozen test-file suffixes its
- *  files are classed by. Named, so the two string lists cannot be swapped. */
-export type ReviewedScope = Readonly<{ paths: readonly string[]; testFileSuffixes: readonly string[] }>;
+/** A reviewed scope to class: its paths, and the frozen rule that says which of them are tests. */
+export type ReviewedScope = Readonly<{ paths: readonly string[]; testFiles: TestFileRule }>;
 
 /** The class of a reviewed scope (see `ReviewedScopeClass`). */
-export function reviewedScopeClass({ paths, testFileSuffixes }: ReviewedScope): ReviewedScopeClass {
-  return isNonEmpty(paths) && paths.every((path) => reviewedFileClass(path, testFileSuffixes) === "doc")
+export function reviewedScopeClass({ paths, testFiles }: ReviewedScope): ReviewedScopeClass {
+  return isNonEmpty(paths) && paths.every((path) => reviewedFileClass(path, testFiles) === "doc")
     ? "documents"
     : "behaviour";
 }
@@ -105,9 +105,9 @@ function fileChangeClass(
   path: string,
   before: ReviewFileContent,
   after: ReviewFileContent,
-  testFileSuffixes: readonly string[],
+  testFiles: TestFileRule,
 ): ChangeClass | null {
-  return fingerprintChangeClass(path, commentFingerprint(path, before), commentFingerprint(path, after), testFileSuffixes);
+  return fingerprintChangeClass(path, commentFingerprint(path, before), commentFingerprint(path, after), testFiles);
 }
 
 const sameContext = (before: ReviewContextFacts, after: ReviewContextFacts): boolean =>
@@ -126,7 +126,7 @@ const pathsOf = (files: readonly ReviewedFile[]): readonly string[] => files.map
 export function classifyReviewChange(
   before: ReviewChangeSide,
   after: ReviewChangeSide,
-  testFileSuffixes: readonly string[],
+  testFiles: TestFileRule,
 ): ReviewChange {
   const paths = pathsOf(after.files);
   if (!canonicalStructuralEquals(pathsOf(before.files), paths) || new Set(paths).size !== paths.length) {
@@ -136,7 +136,7 @@ export function classifyReviewChange(
   const found = new Set<ChangeClass>();
   for (const { path, content } of after.files) {
     const previous = before.files.find((file) => file.path === path);
-    const changed = previous === undefined ? "code" : fileChangeClass(path, previous.content, content, testFileSuffixes);
+    const changed = previous === undefined ? "code" : fileChangeClass(path, previous.content, content, testFiles);
     if (changed !== null) found.add(changed);
   }
   const classes = CHANGE_CLASSES.filter((changeClass) => found.has(changeClass));

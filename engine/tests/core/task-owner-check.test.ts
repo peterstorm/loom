@@ -160,11 +160,11 @@ describe("taskOwnerCheckDuty — who owes the check, and over what", () => {
 
   it("carries the frozen runner when an owed obligation needs mutation, and none when every one is exempt", () => {
     const duty = owed(FAMILY, "T1");
-    expect(duty.mutation === "owed" && duty.runner).toEqual(mutationManifest().affectedRunner);
+    expect(duty.mutation === "owed" && duty.runners).toEqual({ affectedRunner: mutationManifest().affectedRunner });
     const exempt = ownerObligation({ ...ADMISSION, mutation: { kind: "exempt", reason: "the rule is a lookup table no mutant can change" } });
     const exemptOnly = owed({ ...graphOf([T1]), owner_obligations: [exempt], verification_manifest: mutationManifest({ affectedRunner: undefined }) }, "T1");
     expect(exemptOnly.mutation).toBe("exempt-only");
-    expect("runner" in exemptOnly).toBe(false);
+    expect("runners" in exemptOnly).toBe(false);
   });
 
   it("owes no duty it could not run: an obligation needing mutation with no runner frozen is off, never a runner-less duty", () => {

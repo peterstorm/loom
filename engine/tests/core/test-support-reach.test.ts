@@ -24,7 +24,8 @@ import {
   type TestSupportQuery,
 } from "../../src/core/test-support-reach";
 import { freezeVerificationManifest, type FrozenVerificationManifest } from "../../src/core/verification-manifest";
-import { value } from "../fixtures/parse-result";
+import { present, value } from "../fixtures/parse-result";
+import { BUN, MAVEN, mixedManifest } from "../fixtures/second-toolchain";
 
 function frozen(suffixes: readonly string[] | null): FrozenVerificationManifest {
   const document = { kind: "loom-verification-manifest", schemaVersion: 2, checks: [], ...(suffixes === null ? {} : { testFileSuffixes: suffixes }) };
@@ -95,6 +96,16 @@ describe("resolveTestSupportReach", () => {
     expect(reach(path(NOC_STUB))).toEqual({ kind: "reached", tests: [HARNESS_TEST] });
     // A static import reaches too, and the tests are sorted.
     expect(reach(path(TIMINGS))).toEqual({ kind: "reached", tests: [HARNESS_TEST, ROUTING_IT] });
+  });
+
+  it("reads each test by the suffixes of its own directory, when a toolchain alone names Java tests (ADR-0207)", () => {
+    const manifest = mixedManifest({
+      testFileSuffixes: [".test.ts"], affectedRunner: BUN, toolchains: [{ directory: "svc", testFileSuffixes: ["Test.java"], affectedRunner: MAVEN }],
+    });
+    const found = present("the changed fixture", testSupportQuery(manifest, paths(TIMINGS, HARNESS_TEST)) ?? undefined);
+    expect(found.support.map((file) => file.path)).toEqual([TIMINGS]);
+    // `AlertRoutingIT` names it too, but `IT.java` is no suffix of this toolchain.
+    expect(resolveTestSupportReach(found, trees(tree()))(path(TIMINGS))).toEqual({ kind: "reached", tests: [HARNESS_TEST] });
   });
 
   it("a support file no test reaches is unreached: it is not run at all", () => {

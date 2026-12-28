@@ -207,7 +207,7 @@ describe("add-task with only test files", () => {
   });
 
   it("is not refused for want of an engine runner: it owes no I6", () => {
-    const runnerless = { ...i6RunnerManifest(), affectedRunner: undefined };
+    const runnerless = { ...i6RunnerManifest(), affectedRunner: undefined, toolchainRunners: undefined };
     const policy = value(parseVerificationPolicy({ regression: { kind: "required" }, new_tests: { kind: "required" } }));
     const roster = (fileList: readonly string[]) => [{ ...changedTask(fileList), id: "T2", policy }];
     expect(rosterScopeProblems(roster(TEST_FILES), { manifest: runnerless, contracts: [] })).toEqual([]);

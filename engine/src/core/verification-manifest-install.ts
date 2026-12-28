@@ -130,6 +130,7 @@ export function manifestReportPaths(manifest: CanonicalManifest): readonly strin
     ...value.checks.map((check) => check.report),
     ...(value.acceptanceRunner === undefined ? [] : [value.acceptanceRunner.report]),
     ...(value.affectedRunner === undefined ? [] : [value.affectedRunner.report]),
+    ...(value.toolchains ?? []).map(({ affectedRunner }) => affectedRunner.report),
   ]);
 }
 
@@ -138,6 +139,7 @@ export const frozenReportPaths = (manifest: FrozenVerificationManifest): readonl
   ...manifest.projectChecks.map((check) => check.reportPolicy),
   ...(manifest.acceptanceRunner === undefined ? [] : [manifest.acceptanceRunner.report]),
   ...(manifest.affectedRunner === undefined ? [] : [manifest.affectedRunner.report]),
+  ...(manifest.toolchainRunners ?? []).map(({ runner }) => runner.report),
 ]);
 
 /**
@@ -180,6 +182,7 @@ export function manifestExecutables(manifest: CanonicalManifest, pathDirectories
   const declared: readonly Readonly<{ label: string; executable: string; cwd: string }>[] = [
     ...value.checks.map((check) => ({ label: check.id, executable: check.executable, cwd: check.cwd })),
     ...(value.affectedRunner === undefined ? [] : [{ label: "affectedRunner", ...value.affectedRunner }]),
+    ...(value.toolchains ?? []).map(({ directory, affectedRunner }) => ({ label: `toolchains ${directory}`, ...affectedRunner })),
     ...(value.acceptanceRunner === undefined ? [] : [{ label: "acceptanceRunner", ...value.acceptanceRunner }]),
   ];
   const joined = (left: string, right: string): string => (left === "." || left === "" ? right : `${left.replace(/\/+$/u, "")}/${right}`);

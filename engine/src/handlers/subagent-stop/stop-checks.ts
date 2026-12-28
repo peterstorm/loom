@@ -47,6 +47,7 @@ import {
   AFFECTED_UNREACHED_SUPPORT_PREFIX,
   AFFECTED_STOP_CHECK_MAX_BLOCKS,
   affectedRunnerFiles,
+  renderOtherToolchainFile,
   SETTLEMENT_RESERVE_MS,
   STOP_CHECK_NAMES,
   STOP_HOOK_BUDGET_MS,
@@ -323,6 +324,7 @@ function affectedArm(taskId: string, plan: AffectedPlan, observation: AffectedOb
     .with({ kind: "no-changed-files" }, ({ outsideCwd }) => affectedNote(taskId, "no-changed-files", outsideCwd === null
       ? null
       : outsideCwd.map((file) => `${AFFECTED_OUTSIDE_CWD_PREFIX}: ${file}`).join("; ")))
+    .with({ kind: "other-toolchain" }, ({ files }) => affectedNote(taskId, "other-toolchain", files.map(renderOtherToolchainFile).join("; ")))
     .with({ kind: "only-unreached-test-support" }, ({ files }) =>
       affectedNote(taskId, "only-unreached-test-support", files.map((file) => `${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${file}`).join("; ")))
     .with({ kind: "test-support-tests-outside-cwd" }, ({ files, unreached }) => affectedNote(taskId, "test-support-tests-outside-cwd", [
@@ -454,6 +456,18 @@ async function runAcceptance(taskId: string, plan: OnAcceptance, root: AttemptRe
   if (verdict.kind === "unobservable") return note(verdict.reason);
   const output = runnerOutput(run);
   return Object.freeze({ kind: "failing", part: (remaining) => renderStopCheckBlock(verdict.testcases, output, remaining), standing: STILL_FAILED });
+}
+
+/** A pass as it counts for the whole attempt: while the run said nothing about files another toolchain owns, the check stays open (ADR-0207). */
+function countingOtherToolchain(taskId: string, { otherToolchain }: OnAffected, result: CheckResult): CheckResult {
+  if (result.kind !== "passed" || otherToolchain.length === 0) return result;
+  const detail = otherToolchain.map(renderOtherToolchainFile).join("; ");
+  const note = affectedNoteText(taskId, "other-toolchain", detail);
+  return Object.freeze({
+    kind: "undecided",
+    reason: affectedReason("other-toolchain", detail),
+    note: result.note === null ? note : `${result.note}\n${note}`,
+  });
 }
 
 /** What the affected judge and renderer read from the TaskGraph for one Task. */
@@ -737,7 +751,7 @@ async function runAffectedWithinBudget(
     expectation: graphAcceptanceExpectation(graph, wave),
     stubbed: engineStubbedContracts(graph),
   });
-  return runAffected(input.taskId, plan, context, root, ports);
+  return countingOtherToolchain(input.taskId, plan, await runAffected(input.taskId, plan, context, root, ports));
 }
 
 /**

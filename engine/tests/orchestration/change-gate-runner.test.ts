@@ -5,11 +5,12 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { ChangeScope } from "../../src/core/change-gate";
+import { changeScopeOf, type ChangeScope } from "../../src/core/change-gate";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { runChangeGateSteps, type ChangeGatePorts } from "../../src/orchestration/change-gate-runner";
 import type { ChangedLineMutation } from "../../src/orchestration/task-mutation-runner";
 import { RUN_ROOT } from "../fixtures/mocha-report";
+import { mixedManifest } from "../fixtures/second-toolchain";
 import { junitReport, talliedResult } from "../fixtures/task-mutation";
 import { ledgerRunner } from "../fixtures/task-mutation-repo";
 
@@ -18,7 +19,8 @@ const { cwd: _cwd, ...fileRunner } = runner;
 const CHANGED = ["engine/src/ledger.ts", "engine/tests/changed.test.ts"];
 const SCOPE: ChangeScope = {
   present: CHANGED, compiled: CHANGED, unplaced: [], code: ["engine/src/ledger.ts"], tests: ["engine/tests/changed.test.ts"],
-  mutable: ["engine/src/ledger.ts"], affecting: CHANGED, runner: { kind: "declared", runner, fileRunner, mutation: "on" },
+  mutable: ["engine/src/ledger.ts"], affecting: CHANGED, runner: { kind: "declared", runners: { affectedRunner: runner }, fileRunner, mutation: "on" },
+  otherToolchains: { affecting: [], mutable: [], tests: [] },
 };
 const PASSED = { kind: "passed", detail: "" } as const;
 const passing = (...files: readonly string[]): MatrixTestRun => ({
@@ -26,8 +28,8 @@ const passing = (...files: readonly string[]): MatrixTestRun => ({
   report: { kind: "produced", bytes: junitReport(files.map((file) => ({ file, name: "works", outcome: "passed" }))), runRoot: RUN_ROOT },
 });
 
-/** Run the steps over `SCOPE` when the affected tests end as `run`; the verdicts, and what the mutation step was asked. */
-async function gate(run: MatrixTestRun) {
+/** Run the steps over `scope` when the affected tests end as `run`; the verdicts, and what the mutation step was asked. */
+async function gate(run: MatrixTestRun, scope: ChangeScope = SCOPE) {
   const asked: ChangedLineMutation[] = [];
   const ports: ChangeGatePorts = {
     lint: () => PASSED, typecheck: async () => PASSED, runTests: async () => run, now: () => 0,
@@ -39,7 +41,7 @@ async function gate(run: MatrixTestRun) {
       };
     },
   };
-  const [, , , mutation] = await runChangeGateSteps({ root: RUN_ROOT, base: "0".repeat(40), mode: "change", scope: SCOPE }, ports);
+  const [, , , mutation] = await runChangeGateSteps({ root: RUN_ROOT, base: "0".repeat(40), mode: "change", scope }, ports);
   return { asked, mutation: mutation.verdict };
 }
 
@@ -58,6 +60,14 @@ describe("the Change Gate's mutation step", () => {
   it("names in its verdict the test that killed a mutant alone", async () => {
     expect((await gate(passing("tests/ledger.test.ts"))).mutation)
       .toMatchObject({ kind: "passed", detail: expect.stringContaining("engine/tests/ledger.test.ts (engine/src/ledger.ts:2:3)") });
+  });
+
+  it("hands on every declared runner, and still names that test when another toolchain's file leaves the step undecided", async () => {
+    const source = "scripts/find.ts";
+    const scope = changeScopeOf([{ path: "src/main/java/a/A.java", standing: "file" }, { path: source, standing: "file" }], [], mixedManifest());
+    const { asked, mutation } = await gate(passing("src/test/java/a/ATest.java"), scope);
+    expect(asked).toMatchObject([{ mutable: ["src/main/java/a/A.java"], runners: { affectedRunner: { executable: "mvn" }, toolchainRunners: [{ runner: { executable: "bun" } }] } }]);
+    expect(mutation).toMatchObject({ kind: "undecided", reason: expect.stringMatching(/engine\/tests\/ledger\.test\.ts \(engine\/src\/ledger\.ts:2:3\).*another toolchain owns scripts\/find\.ts$/) });
   });
 
   it("asks nothing when the affected tests gave no answer", async () => {

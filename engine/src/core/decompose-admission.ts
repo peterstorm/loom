@@ -33,6 +33,7 @@ import {
   type RemovalTaskView,
 } from "./removals";
 import { askedTogether, type RepositoryQuestion } from "./repository-view";
+import type { TestFileRule } from "./test-file-classification";
 import { renderReshapeProblem, reshapeProblems, type ReshapeTaskView } from "./type-reshapes";
 
 /** What the shell observed of the plan, and froze, for one parsed decomposition. */
@@ -41,8 +42,8 @@ export type AdmissionEvidence = Readonly<{
   bindingErrors: readonly string[];
   /** The decisions and pipeline nodes the plan issues. */
   issued: IssuedPlanObligations;
-  /** The frozen manifest's suffixes, which say what a test file is. */
-  testFileSuffixes: readonly string[];
+  /** The frozen manifest's rule for what a test file is. */
+  testFiles: TestFileRule;
 }>;
 
 export type DecompositionVerdict =
@@ -75,14 +76,14 @@ const reshapeView = (task: DecomposeTask): ReshapeTaskView =>
  */
 export function decideDecomposition(
   { tasks }: DecomposeInput,
-  { bindingErrors, issued, testFileSuffixes }: AdmissionEvidence,
+  { bindingErrors, issued, testFiles }: AdmissionEvidence,
 ): RepositoryQuestion<DecompositionVerdict> {
   const pinned = tasks.map(pinningView);
   const removing = tasks.map(removalView);
   const reshaping = tasks.map(reshapeView);
   const changeScope = readScopeWith(removalReadScope(removing), reshaping.flatMap(({ reshapes }) => reshapes.map(({ path }) => path)));
   const asked = askedTogether(
-    pinningQuestion(declaredNonTestPaths(pinned, testFileSuffixes), testFileSuffixes),
+    pinningQuestion(declaredNonTestPaths(pinned, testFiles), testFiles),
     removalQuestion(changeScope),
   );
   return {
