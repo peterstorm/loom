@@ -18,7 +18,9 @@ import {
   type WaveSpecCheckDocumentsAuthority,
 } from "../types";
 import { waveSpecCheckDocumentsMatch } from "./wave-review-authority";
-import { SPEC_CHECK_MARKERS, SPEC_CHECK_VERDICT_WORDS, SPEC_FINDING_PREFIXES } from "./spec-check-footer";
+import {
+  SPEC_CHECK_MARKERS, SPEC_CHECK_VERDICT_WORDS, SPEC_FINDING_PREFIXES, SPEC_FINDING_SEVERITIES, type SpecFindingSeverity,
+} from "./spec-check-footer";
 
 export interface ParsedSpecCheckOutput {
   readonly critical: readonly string[];
@@ -46,8 +48,6 @@ export type SpecCheckParseResult =
   | Readonly<{ ok: true; value: SpecCheck }>
   | Readonly<{ ok: false; errors: readonly string[] }>;
 
-const SPEC_FINDING_TARGETS = ["critical", "high", "medium"] as const;
-
 const VERDICT_WORD = Object.values(SPEC_CHECK_VERDICT_WORDS).join("|");
 
 function allMatches(input: string, regex: RegExp): readonly RegExpMatchArray[] {
@@ -71,14 +71,10 @@ function scalarMarker(input: string, name: string, value: string): ScalarMarker 
 }
 
 /** Collect the itemized finding lines from the authoritative footer block. */
-function footerFindings(searchBlock: string): Readonly<{
-  critical: readonly string[];
-  high: readonly string[];
-  medium: readonly string[];
-}> {
-  const findings = { critical: [] as string[], high: [] as string[], medium: [] as string[] };
+function footerFindings(searchBlock: string): Readonly<Record<SpecFindingSeverity, readonly string[]>> {
+  const findings: Record<SpecFindingSeverity, string[]> = { critical: [], high: [], medium: [] };
   for (const line of searchBlock.split("\n")) {
-    const target = SPEC_FINDING_TARGETS.find((severity) => line.startsWith(SPEC_FINDING_PREFIXES[severity]));
+    const target = SPEC_FINDING_SEVERITIES.find((severity) => line.startsWith(SPEC_FINDING_PREFIXES[severity]));
     if (target === undefined) continue;
     const claim = line.slice(SPEC_FINDING_PREFIXES[target].length).trim();
     if (claim !== "" && !isNoFindingSentinel(claim)) findings[target].push(claim);

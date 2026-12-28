@@ -9,7 +9,7 @@
  * holds.
  *
  * - `issued`: an engine-issued request states the format in its instruction,
- *   from the first attempt; `issuedRequestInstruction` reads it here.
+ *   on both attempts; `issuedRequestInstruction` reads it here.
  * - `spawned`: the parent writes the prompt, and the spawn boundary appends
  *   the format (`withAnswerFormat`).
  * - `carried`: the text the role already receives from the engine states it, so
@@ -29,7 +29,7 @@ import { DECOMPOSE_FIELDS, DECOMPOSE_TASK_FIELDS } from "./decompose-payload";
 import { parseAgentName, type LoomAgentName } from "./model-profiles";
 import { INTERVIEW_DIGEST_FORMAT, judgeVerdictV1Schema } from "./panel-contract";
 import { refutationVerdictV1Schema } from "./review-panel";
-import { CRITIC_RESULT_SHAPE, HUNTER_RESULT_SHAPE } from "./security-coverage";
+import { CRITIC_RESULT_SHAPE, HUNTER_RESULT_SHAPE, HUNTER_UNIT_RULES } from "./security-coverage";
 import { VERIFICATION_RESULT_SHAPE } from "./security-verification";
 import { SPEC_CHECK_FOOTER_FORMAT } from "./spec-check-footer";
 import { SPEC_TRACE_VERSION } from "./spec-trace";
@@ -77,7 +77,7 @@ const DECOMPOSE_ANSWER_FORMAT = [
 const HUNTER_ANSWER_FORMAT = jsonAnswer(
   "final message",
   HUNTER_RESULT_SHAPE,
-  "A trace runs entrypoint, propagation, sink; a source check has a null artifact, a local check names its receipt.",
+  `${HUNTER_UNIT_RULES}\nA trace runs entrypoint, propagation, sink; a source check has a null artifact, a local check names its receipt.`,
 );
 
 const CRITIC_ANSWER_FORMAT = jsonAnswer(

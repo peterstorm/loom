@@ -28,15 +28,13 @@ import { projectEmissionTaskText, type IssuedSpawnEmissionRoute } from "../../sr
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import { emissionProducerOf } from "../../src/core/request-emission-route";
 import { emissionRouteFor, EXTRACTION_ROUTE, JUDGE_V1, REFUTATION_V1, REVIEWER_V2 } from "../fixtures/issued-emission";
+import { formatOf } from "../fixtures/stated-format";
+import { assignUnits, HUNTER_UNIT_RULES, parseUnitResults, recordUnitResult, seedCoverageUnit, TERMINAL_DISPOSITIONS } from "../../src/core/security-coverage";
+import { aSeed, aUnitResult, HUNTER_AGENT, ok } from "../security/fixtures";
 import { governedExamples, readGovernedDocs } from "../support/doc-wire-examples";
 import { documentedValue, WIRE_SHAPES } from "../support/doc-wire-shapes";
 import type { WireShapeId } from "../support/doc-wire-shape-ids";
 
-const formatOf = (agent: LoomAgentName): string => {
-  const answer = ANSWER_FORMATS[agent];
-  if (answer.kind !== "issued" && answer.kind !== "spawned") throw new Error(`${agent} states no format`);
-  return answer.format;
-};
 const statedBy = (kind: "issued" | "spawned"): readonly LoomAgentName[] =>
   AGENT_POLICIES.map(({ agent }) => agent).filter((agent) => ANSWER_FORMATS[agent].kind === kind);
 
@@ -119,6 +117,48 @@ describe("a stated format is the one its parser admits", () => {
     expect(formatOf("security-critic-agent")).toContain('"lifecycle"?');
   });
 
+  describe("the hunter's unit rules are the ones that settle a unit", () => {
+    const unit = ok(seedCoverageUnit(aSeed()));
+    const { ledger } = ok(assignUnits([unit], [{ coverageId: unit.coverage_id, agentId: HUNTER_AGENT }]));
+    const settles = (overrides: Record<string, unknown>): boolean => {
+      const [result] = ok(parseUnitResults([aUnitResult(overrides)]));
+      if (result === undefined) throw new Error("expected one unit result");
+      return recordUnitResult(ledger, result).ok;
+    };
+    const LISTS = { fingerprints: ["a:1"], unresolved: ["the sink is generated"] } as const;
+    const lengths = [true, false].flatMap((fingerprints) => [true, false].map((unresolved) => ({ fingerprints, unresolved })));
+
+    it.each(TERMINAL_DISPOSITIONS)("%s: states what each list must hold", (status) => {
+      const admitted = lengths.filter(({ fingerprints, unresolved }) => settles({
+        status, fingerprints: fingerprints ? LISTS.fingerprints : [], unresolved: unresolved ? LISTS.unresolved : [],
+      }));
+      const amount = (list: keyof typeof LISTS): string => {
+        const filled = new Set(admitted.map((lists) => lists[list]));
+        if (filled.size === 2) return "any";
+        return filled.has(true) ? "one or more" : "no";
+      };
+      expect(admitted.length).toBeGreaterThan(0);
+      expect(HUNTER_UNIT_RULES).toMatch(new RegExp(`(^|; )${status}: ${amount("fingerprints")} fingerprints, ${amount("unresolved")} unresolved[;.]`, "m"));
+    });
+
+    it("asks every status for checks and for exactly the paths they review", () => {
+      const [check] = aUnitResult().checks as readonly Record<string, unknown>[];
+      const settled = { covered: {}, candidate: { fingerprints: LISTS.fingerprints }, blocked: { unresolved: LISTS.unresolved } };
+      for (const status of TERMINAL_DISPOSITIONS) {
+        const lists = { status, ...settled[status] };
+        expect(settles(lists), status).toBe(true);
+        expect(settles({ ...lists, reviewedPaths: [], checks: [] }), status).toBe(false);
+        expect(settles({ ...lists, reviewedPaths: ["src/api/login.ts", "src/unchecked.ts"] }), status).toBe(false);
+        expect(settles({ ...lists, checks: [{ ...check, reviewed_paths: ["src/api/login.ts", "src/unnamed.ts"] }] }), status).toBe(false);
+      }
+      expect(HUNTER_UNIT_RULES).toContain("one or more reviewedPaths and one or more checks, and reviewedPaths is exactly the paths its checks review.");
+    });
+
+    it("is told to the hunter", () => {
+      expect(formatOf("security-hunter-agent")).toContain(`\n${HUNTER_UNIT_RULES}\n`);
+    });
+  });
+
   it.each([
     ["visible text", visibleTextSchema, "string", ["seen"], ["", 1, null]],
     ["a source path", sourcePathSchema, "string", ["src/a.ts"], ["/etc/a", 1, null]],
@@ -154,30 +194,31 @@ describe("a stated format is the one its parser admits", () => {
     expect(formatOf("decompose-agent")).toContain(`every Task has exactly these keys: ${DECOMPOSE_TASK_FIELDS.join(", ")}.\n`);
   });
 
+  /** The lines the digest format states, and the choices one of them lists. */
+  const interviewLines = formatOf("arch-interviewer-agent").split("\n").filter((line) => line.startsWith("**"));
+  const choicesOf = (line: string): readonly string[] => (/<([^>]*)>/.exec(line)?.[1] ?? "").split(" | ");
+  /** The digest with each line's first choice, but `value` on the `changed` line. */
+  const digest = (changed: string | null, value = ""): string => interviewLines.map((line) => {
+    const [label = ""] = line.split(" <");
+    return `${label} ${line === changed ? value : choicesOf(line)[0]}`;
+  }).join("\n");
+
   it("lists for each interview field the vocabulary its parser enforces, and none for free text", () => {
-    const lines = formatOf("arch-interviewer-agent").split("\n").filter((line) => line.startsWith("**"));
-    const digest = (changed: string, value: string): string => lines.map((line) => {
-      const [label = ""] = line.split(" <");
-      const [first = ""] = (/<([^>]*)>/.exec(line)?.[1] ?? "").split(" | ");
-      return `${label} ${line === changed ? value : first}`;
-    }).join("\n");
-    for (const line of lines) {
-      const choices = (/<([^>]*)>/.exec(line)?.[1] ?? "").split(" | ");
+    for (const line of interviewLines) {
+      const choices = choicesOf(line);
       for (const choice of choices) expect(parseInterviewDigest(digest(line, choice)).ok, `${line}: ${choice}`).toBe(true);
       expect(parseInterviewDigest(digest(line, "zzz")).ok, line).toBe(choices[0] === "text");
     }
-    expect(lines.filter((line) => !line.includes("<text>"))).toHaveLength(4);
-    const boundary = lines.find((line) => line.startsWith("**Sensitive boundaries:**")) ?? "";
+    expect(interviewLines.filter((line) => !line.includes("<text>"))).toHaveLength(4);
+    const boundary = interviewLines.find((line) => line.startsWith("**Sensitive boundaries:**")) ?? "";
     expect(parseInterviewDigest(digest(boundary, "zzz"))).toEqual({
       ok: false, errors: ["Sensitive boundaries must begin with 'flagged' or 'none'"],
     });
   });
 
   it("states interview lines that, once filled in, are a digest", () => {
-    const lines = formatOf("arch-interviewer-agent").split("\n").filter((line) => line.startsWith("**"));
-    expect(lines).toHaveLength(14);
-    const filled = lines.map((line) => line.replace(/<([^>]*)>/, (_match, choice: string) => choice.split(" | ")[0] ?? "")).join("\n");
-    expect(parseInterviewDigest(filled)).toMatchObject({
+    expect(interviewLines).toHaveLength(14);
+    expect(parseInterviewDigest(digest(null))).toMatchObject({
       ok: true, value: { primaryAxis: "simplicity", testabilityBar: "pure functional core", codebaseMaturity: "greenfield" },
     });
   });
@@ -242,8 +283,10 @@ describe("an issued request states its format from the first attempt", () => {
   it("reads the role's entry whatever the program, so a role declared issued is always told", () => {
     for (const role of statedBy("issued")) {
       for (const program of ["wave-gate", "standalone-review", "refutation-panel", "security-verification", "architecture-panel"] as const) {
-        const instruction = issuedRequestInstruction(agentRequestAuthority("run.answer-formats", { program, role, attempt: 1 }));
-        expect(instruction.endsWith(`\n${formatOf(role)}`), `${program}/${role}`).toBe(true);
+        for (const attempt of [1, 2] as const) {
+          const instruction = issuedRequestInstruction(agentRequestAuthority("run.answer-formats", { program, role, attempt }));
+          expect(instruction.endsWith(`\n${formatOf(role)}`), `${program}/${role}/${attempt}`).toBe(true);
+        }
       }
     }
   });

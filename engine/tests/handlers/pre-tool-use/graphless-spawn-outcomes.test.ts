@@ -4,9 +4,10 @@
  *
  * Before the format was stated, a graphless spawn that carried no spawn marker
  * reached no gate at all: the shim exited 0 and said nothing. That outcome is
- * the baseline of every row here, and the one difference allowed is the prompt
- * of a Loom role the parent briefs itself. A payload that mentions a marker
- * keeps the whole gate, as before.
+ * the baseline of every row here, and two differences are allowed: the prompt
+ * of a Loom role the parent briefs itself, and a note to the operator when a
+ * payload that names such a role cannot be read. A payload that mentions a
+ * marker keeps the whole gate, as before.
  */
 import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
@@ -15,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ANSWER_FORMATS, withAnswerFormat } from "../../../src/core/answer-formats";
 import { AGENT_POLICIES } from "../../../src/core/model-profiles";
+import { FAIL_CLOSED_ROUTES, KNOWN_HANDLERS } from "../../../src/handler-routes";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
@@ -37,7 +39,7 @@ const run = (command: string, args: readonly string[], input: string) => {
   return { status, stdout, stderr };
 };
 const shim = (stdin: string) => run("bash", [join(PACKAGE_ROOT, "hooks", "scripts", "validate-task-execution.sh")], stdin);
-/** The whole gate, which main's shim hands a payload that mentions a marker. */
+/** The whole gate, which the shim hands a payload that mentions a marker. */
 const wholeGate = (stdin: string) => run("bun", [join(PACKAGE_ROOT, "engine", "src", "cli.ts"), "pre-tool-use", "validate-task-execution"], stdin);
 
 type ToolInput = Readonly<Record<string, unknown>>;
@@ -89,6 +91,11 @@ describe("every other graphless spawn is left exactly as it was", () => {
     const { status, stdout, stderr } = shim("{ security-hunter-agent");
     expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
     expect(JSON.parse(stdout)).toEqual({ systemMessage: expect.stringMatching(/^state-answer-format: .*no answer format was added/) });
+  });
+
+  it("blocks nothing when the route itself crashes: it is a known handler and not fail-closed", () => {
+    expect(KNOWN_HANDLERS["pre-tool-use"]?.has("state-answer-format")).toBe(true);
+    expect(FAIL_CLOSED_ROUTES.has("pre-tool-use/state-answer-format")).toBe(false);
   });
 });
 

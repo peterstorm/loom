@@ -118,6 +118,11 @@ const INTERVIEW_FIELDS = [
 
 type InterviewField = (typeof INTERVIEW_FIELDS)[number][0];
 
+const INTERVIEW_LABELS = Object.freeze(Object.fromEntries(INTERVIEW_FIELDS)) as Readonly<Record<InterviewField, string>>;
+
+/** A field's label without its markup, as a refusal names it. */
+const fieldName = (field: InterviewField): string => INTERVIEW_LABELS[field].slice("**".length, -":**".length);
+
 /** The vocabulary of each field that has one: the one mapping, which the parser
  *  holds a value to and the stated format lists. */
 const INTERVIEW_CHOICES = Object.freeze({
@@ -183,7 +188,6 @@ function readInterviewFields(markdown: string): {
 /** A closed-vocabulary field's value, lower-cased; a value outside the field's
  *  own vocabulary (`INTERVIEW_CHOICES`) records its error. */
 function closedVocabularyValue(
-  label: string,
   field: ChoiceField,
   values: Readonly<Partial<Record<InterviewField, string>>>,
   errors: string[],
@@ -191,7 +195,7 @@ function closedVocabularyValue(
   const allowed: readonly string[] = INTERVIEW_CHOICES[field];
   const raw = values[field];
   const value = raw?.toLowerCase();
-  if (raw !== undefined && value && !allowed.includes(value)) errors.push(enumError(label, raw, allowed));
+  if (raw !== undefined && value && !allowed.includes(value)) errors.push(enumError(fieldName(field), raw, allowed));
   return value;
 }
 
@@ -199,9 +203,9 @@ function closedVocabularyValue(
 export function parseInterviewDigest(markdown: string): ParseResult<InterviewDigest> {
   const { values, errors } = readInterviewFields(markdown);
 
-  const primaryAxis = closedVocabularyValue("Primary axis", "primaryAxis", values, errors);
-  const testabilityBar = closedVocabularyValue("Testability bar", "testabilityBar", values, errors);
-  const codebaseMaturity = closedVocabularyValue("Codebase maturity", "codebaseMaturity", values, errors);
+  const primaryAxis = closedVocabularyValue("primaryAxis", values, errors);
+  const testabilityBar = closedVocabularyValue("testabilityBar", values, errors);
+  const codebaseMaturity = closedVocabularyValue("codebaseMaturity", values, errors);
 
   const sensitiveBoundaries = values.sensitiveBoundaries;
   const sensitiveStatus = sensitiveBoundaries?.match(SENSITIVE_BOUNDARY_PREFIX)?.[1]?.toLowerCase();

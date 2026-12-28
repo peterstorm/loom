@@ -42,8 +42,8 @@ is wrong ([ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-acc
 - `core/answer-formats.ts` holds `ANSWER_FORMATS`, a record over the Agent Catalog. Each role says where its format is
   stated: `issued`, `spawned`, `carried` (a packet or an implementation brief has it), `document`, or `unparsed`. A new
   role does not compile without an entry, and a test refuses a kind of role that is parsed and says nothing.
-- **An `issued` format is part of the request's instruction**, on the first attempt too. The instruction reads it from
-  the role's entry, so a role declared `issued` is always told. A spec-check retry states it in its appendix, once.
+- **An `issued` format is part of the request's instruction**, on both attempts. The instruction reads it from the
+  role's entry, so a role declared `issued` is always told.
 - **A format never demands the final message where the request may name a tool.** A refutation verifier and an
   architecture judge are told what their "answer" is. The shape is the same on both routes, because the tool and the
   parser use one schema, and the request's last lines say whether to call the tool. So one text serves every route.
@@ -52,8 +52,9 @@ is wrong ([ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-acc
   has the format is left alone.
 - **The text is built from what the parser runs.** `answerShape` writes a zod schema in a short notation, and a field it
   cannot describe is an error. The spec-check footer, the digest labels and the Task keys come from the constants their
-  parsers read. Rules a type cannot say, such as "highest score first", are one sentence beside the shape. A field that
-  only a hand-written check reads has its form written beside that check, and tests hold the two together.
+  parsers read. Rules a type cannot say, such as "highest score first", or which lists each
+  status of a hunter's unit needs, are a sentence or two beside the shape. A field that only a hand-written check reads
+  has its form written beside that check, and tests hold the two together.
 - **A reviewer's request does not change.** Its packet already states the format.
 - **Without a TaskGraph, stating a format enforces nothing.** A security audit has no TaskGraph, so its hunters and
   critic would otherwise not be told. The hook script of `validate-task-execution` sends such a spawn to a route of its

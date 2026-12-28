@@ -83,14 +83,12 @@ const SPEC_CHECK_ROLE = "spec-check-invoker" as const;
  * The instruction an issued request's child reads: what its program asks, then
  * the format of the answer when the role's entry in `ANSWER_FORMATS` says the
  * request states it (ADR-0214). That record is the one authority, so a role
- * declared `issued` is told in whatever program asks it. A spec-check retry
- * alone leaves the format to its appendix, which closes on it.
+ * declared `issued` is told on both attempts, in whatever program asks it.
  */
 export function issuedRequestInstruction(authority: AgentRequestAuthority): string {
   const asked = programInstruction(authority);
   const answer = ANSWER_FORMATS[authority.role];
-  const statedHere = answer.kind === "issued" && licensedAppendixKind(authority) !== "spec-check-retry";
-  return statedHere ? `${asked}\n${answer.format}` : asked;
+  return answer.kind === "issued" ? `${asked}\n${answer.format}` : asked;
 }
 
 /**

@@ -91,7 +91,8 @@ export type SpawnPreparation =
     }>
   | Readonly<{ kind: "crashed"; guard: SpawnPreparationGuard; cause: unknown }>;
 
-/** The batch's marker kinds, in expansion order. */
+/** The batch's rewrite stages, in order: the two marker kinds, then the answer
+ *  format of a role whose prompt the parent wrote. */
 const markerExpanders = (
   ports: SpawnPreparationPorts,
   graph: SpawnBatchGraphAuthority,

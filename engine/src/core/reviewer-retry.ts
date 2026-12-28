@@ -14,7 +14,6 @@ import { canonicalRecord, type DomainResult } from "./orchestration-contract";
 import type { PersistentRefutationPanelEvent } from "./persistent-panel";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "./issued-emission-capability";
 import { VERIFICATION_RESULT_KIND } from "./security-verification";
-import { SPEC_CHECK_FOOTER_FORMAT } from "./spec-check-footer";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
 import { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
 import { escapedPrefix } from "./json-escaped-bytes";
@@ -301,12 +300,12 @@ const boundedWaveReviewerReason = boundedJsonReason(WAVE_REVIEWER_RETRY_REASON_B
 
 /** The attempt-2 instruction a rejected spec-check sees. Like the reviewer
  *  retry, it names the exact complaint: without it the final attempt is a
- *  blind repeat that reproduces the same defect. It closes on the footer
- *  format the first attempt was given. */
+ *  blind repeat that reproduces the same defect. The footer format is in the
+ *  request's instruction, as on the first attempt, so the reason comes last. */
 export function specCheckRetryAppendixFrame(): DiagnosticFrame {
   return Object.freeze({
     before: WAVE_RETRY_PREAMBLE,
-    after: `\n\n${SPEC_CHECK_FOOTER_FORMAT}`,
+    after: "",
     encode: boundedRetryReason,
   });
 }

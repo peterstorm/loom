@@ -231,6 +231,13 @@ const settledEvidence = {
   },
 } as const;
 
+/** What `settledEvidence` and `checkPathOwnership` ask of a hunter's unit result
+ *  and its shape cannot say, in the result's own keys (ADR-0214). */
+export const HUNTER_UNIT_RULES = [
+  "Every unit has one or more reviewedPaths and one or more checks, and reviewedPaths is exactly the paths its checks review.",
+  "covered: no fingerprints, no unresolved; candidate: one or more fingerprints, any unresolved; blocked: no fingerprints, one or more unresolved.",
+].join("\n");
+
 /** A unit nobody holds: no owner, no evidence; a gap names why it is not hunted. */
 const unhunted = <const Status extends "planned" | "not_applicable" | "out_of_scope" | "deferred">(status: Status) => ({
   status: z.literal(status),

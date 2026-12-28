@@ -1,12 +1,14 @@
 #!/bin/bash
 # Skip if no active loom task graph — drain stdin to avoid pipe hang.
-# A spawn marker is the one exception. An implementation brief marker cannot
+# There are two exceptions: a spawn marker, and a role whose answer format the
+# spawn states (the second paragraph). An implementation brief marker cannot
 # expand without a TaskGraph; a review request marker (loom#258) expands from
 # its run, and a standalone review spawns it with no TaskGraph at all. Either
 # way a spawn that went ahead unexpanded would hand the child the bare one-line
 # marker instead of its text. This shim does not judge a marker: any payload
 # that mentions one goes to the engine, whose marker parsers decide, expands
 # it (rewriting the call) or blocks.
+#
 # A role whose prompt the parent writes, and whose answer the engine parses, is
 # told its answer format there too (ADR-0214): a security audit spawns its
 # hunters and critic with no TaskGraph. Such a payload goes to another route,

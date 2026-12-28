@@ -20,7 +20,6 @@ import {
   waveReviewerRetryAppendixFrame,
 } from "../../src/core/reviewer-retry";
 import { appendixText } from "../../src/core/issued-request-task";
-import { SPEC_CHECK_FOOTER_FORMAT } from "../../src/core/spec-check-footer";
 import { emissionToolPrimaryInstruction } from "../../src/core/issued-emission-capability";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import { emissionRouteFor, EXTRACTION_ROUTE, REFUTATION_V1, REVIEWER_V2 } from "../fixtures/issued-emission";
@@ -98,11 +97,9 @@ describe("waveRetryDiagnostic ↔ parseWaveRetryDiagnosticSection", () => {
 });
 
 describe("specCheckRetryAppendixFrame", () => {
-  it("frames every reason between the shared preamble and the spec-check footer contract", () => {
+  it("is the shared preamble and the reason on one line: the footer format is the instruction's", () => {
     fc.assert(fc.property(fc.string({ maxLength: 200 }), (reason) => {
-      const diagnostic = frameText(specCheckRetryAppendixFrame(), reason);
-      expect(diagnostic.startsWith(WAVE_RETRY_PREAMBLE)).toBe(true);
-      expect(diagnostic.endsWith(`\n\n${SPEC_CHECK_FOOTER_FORMAT}`)).toBe(true);
+      expect(frameText(specCheckRetryAppendixFrame(), reason)).toBe(`${WAVE_RETRY_PREAMBLE}${JSON.stringify(reason)}`);
     }));
   });
 });

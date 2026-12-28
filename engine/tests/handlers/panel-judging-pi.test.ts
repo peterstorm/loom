@@ -5,7 +5,6 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expandAnswerFormats } from "../../../pi/answer-format-expansion";
-import { ANSWER_FORMATS } from "../../src/core/answer-formats";
 import { parseEmissionDescriptor } from "../../src/core/issued-emission-capability";
 import { selectPiSpawnMode } from "../../src/core/pi-spawn-input";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
@@ -13,6 +12,7 @@ import { judgeVerdict, openPanelProject, PANEL_CRITERIA, verdictFile, type Panel
 import { value } from "../fixtures/parse-result";
 import { disposeFixturePiSessions, withFixturePiSession } from "../fixtures/pi-session";
 import { nativeSuccessorCapture, type ScriptedAnswer } from "../fixtures/standalone-native-capture";
+import { formatOf } from "../fixtures/stated-format";
 import { storedCaptureSource } from "../fixtures/stored-capture-source";
 
 let project: PanelProject["project"];
@@ -75,13 +75,11 @@ describe("judges under a Pi parent", { timeout: 60_000 }, () => {
   }));
 
   it("issues each judge the fresh render Pi compares it with, its format stated once and nothing for the spawn to add", () => inPi(async (drive) => {
-    const format = ANSWER_FORMATS["arch-judge-agent"];
-    if (format.kind !== "issued") throw new Error("a judge is told in its request");
     const requests = await drive.start();
     expect(requests).toHaveLength(PANEL_CRITERIA.length);
     for (const { authority, task } of requests) {
       expect(task).toBe(drive.freshRender(authority));
-      expect(task.split(format.format)).toHaveLength(2);
+      expect(task.split(formatOf("arch-judge-agent"))).toHaveLength(2);
       const mode = selectPiSpawnMode({ agent: authority.role, task });
       if (mode === null) throw new Error("the spawn selects no mode");
       expect(expandAnswerFormats(mode)).toEqual({ ok: true, rewrites: [] });

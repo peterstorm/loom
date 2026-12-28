@@ -16,7 +16,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ANSWER_FORMATS, withAnswerFormat } from "../../../src/core/answer-formats";
+import { withAnswerFormat } from "../../../src/core/answer-formats";
 import type { AgentRequestAuthority, RequestId } from "../../../src/core/orchestration-contract";
 import { expectedSpawnModel } from "../../../src/core/model-profiles";
 import {
@@ -61,6 +61,7 @@ import { catalogAuthority } from "../../fixtures/reviewer-request";
 import { EMPTY_TREE, parentAnnouncement } from "../../fixtures/facade-parent";
 import { stageReviewRequestRun, wiredSpawnVetoRoutes, writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
 import { whileOrchestrating } from "../../fixtures/orchestration-armed";
+import { formatOf } from "../../fixtures/stated-format";
 import {
   issueWaveBatchFixture,
   packetOf,
@@ -566,19 +567,13 @@ describe("Claude PostToolUse correlates a marker spawn with the request it names
  * printed a request before the engine that states it was adopted.
  */
 describe("a request printed before the engine stated its format", () => {
-  const format = (): string => {
-    const answer = ANSWER_FORMATS[VERIFIER];
-    if (answer.kind !== "issued") throw new Error("the verifier's format is issued");
-    return answer.format;
-  };
-
   it("expands its marker to the text of the engine that runs now: same request, same packet, format included", async () => {
     const request = verifier();
     const staged = await boundRun("adopted-marker", request);
     const result = await createValidateTaskExecutionHandler([])(stdinOf(renderReviewRequestMarker(request.requestId)), []);
     if (result.kind !== "pre-tool-use-rewrite") throw new Error(`expected a rewrite, got ${result.kind}`);
     const prompt = String(result.updatedInput.prompt);
-    expect(prompt).toContain(format());
+    expect(prompt).toContain(formatOf(VERIFIER));
     expect(prompt).toContain(`LOOM_REQUEST_ID: ${request.requestId}`);
     expect(prompt).toContain(`LOOM_CONTEXT_DIGEST: ${request.contextDigest}`);
     expect(prompt).toBe(issuedText(staged, request));
@@ -587,7 +582,7 @@ describe("a request printed before the engine stated its format", () => {
   it("spawns a full text printed earlier as it was given, and still correlates its child", async () => {
     const request = verifier();
     const staged = await boundRun("adopted-text", request);
-    const earlier = issuedText(staged, request).replace(`\n${format()}`, "");
+    const earlier = issuedText(staged, request).replace(`\n${formatOf(VERIFIER)}`, "");
     expect(earlier).not.toBe(issuedText(staged, request));
     expect(await createValidateTaskExecutionHandler([])(stdinOf(earlier), [])).toEqual({ kind: "allow" });
     expect(await recordClaudeSpawnCorrelation({

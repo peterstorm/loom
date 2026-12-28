@@ -20,8 +20,14 @@ export const SPEC_CHECK_MARKERS = Object.freeze({
   override: "SPEC_CHECK_OVERRIDE",
 } as const);
 
+/** Every severity a finding line can have, in the order the parser tries them. */
+export const SPEC_FINDING_SEVERITIES = ["critical", "high", "medium"] as const;
+export type SpecFindingSeverity = (typeof SPEC_FINDING_SEVERITIES)[number];
+
 /** The finding-line prefix of each severity. */
-export const SPEC_FINDING_PREFIXES = Object.freeze({ critical: "CRITICAL:", high: "HIGH:", medium: "MEDIUM:" } as const);
+export const SPEC_FINDING_PREFIXES = Object.freeze({
+  critical: "CRITICAL:", high: "HIGH:", medium: "MEDIUM:",
+} as const satisfies Record<SpecFindingSeverity, string>);
 
 /** The verdict word an agent writes, by whether it reported a CRITICAL finding. */
 export const SPEC_CHECK_VERDICT_WORDS = Object.freeze({ clean: "PASSED", critical: "BLOCKED" } as const);
