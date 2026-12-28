@@ -8,14 +8,17 @@ import {
 import { artifactDigestOfBytes, sha256Bytes } from "../../src/core/digest";
 import { frozenSourceFile } from "../../src/core/frozen-source-file";
 import { parseArtifactByteLength, parseRequestId } from "../../src/core/orchestration-contract";
-import { admitStandaloneSuccessorPacketSize, standaloneSuccessorPackets, successorSourceSnapshot } from "../../src/handlers/helpers/programs/standalone-successor-source";
-import { renderStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
+import {
+  admitStandaloneSuccessorPacketSize, standaloneSuccessorPackets, SUCCESSOR_SOURCE_FILE_BYTES, successorSourceSnapshot,
+} from "../../src/handlers/helpers/programs/standalone-successor-source";
+import { renderStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION, type SuccessorFrozenFile } from "../../src/core/standalone-frozen-source";
 import { prepareStandaloneLineageSource, prepareStandaloneSuccessor } from "../../src/core/standalone-review";
 import { standaloneFixture } from "../fixtures/standalone-remediation-authority";
 import type { RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { publishStandalonePanelView, wrapStandalonePanelLine } from "../../src/orchestration/standalone-panel-context";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { value } from "../fixtures/parse-result";
+import { successorFrozenFile as successorFile } from "../fixtures/successor-frozen-file";
 describe("immutable successor section serialization", () => {
   it("conserves exact canonical JSON bytes across repeated packets and round trips", () => {
     fc.assert(fc.property(fc.string(), text => {
@@ -88,6 +91,50 @@ describe("immutable successor section serialization", () => {
     ]) {
       expect(successorSourceSnapshot(forged, scope)).toEqual({ ok: false, message: "frozen successor source section identity differs from its exact bytes" });
     }
+  });
+
+  const HEAD = "a".repeat(40);
+  const snapshotOf = (text: string, scope: readonly string[]) =>
+    successorSourceSnapshot(value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, text)), scope);
+
+  it("reads the snapshot of every file a successor's section holds, in its order", () => {
+    const one = Buffer.from("one\n");
+    const files = [successorFile("b.sh", one, "100755"), successorFile("a.ts", new Uint8Array()), successorFile("c.ts", null)];
+    for (const head of [HEAD, "b".repeat(64)]) {
+      expect(snapshotOf(renderSuccessorFrozenSource(head, files), ["b.sh", "a.ts", "c.ts"])).toEqual({ ok: true, value: [
+        { kind: "present", path: "b.sh", digest: sha256Bytes(one), mode: "100755" },
+        { kind: "present", path: "a.ts", digest: sha256Bytes(new Uint8Array()), mode: "100644" },
+        { kind: "absent", path: "c.ts" },
+      ] });
+    }
+  });
+
+  it.each<[string, string, readonly string[], string]>([
+    ["an independent review's source", renderStandaloneFrozenSource(HEAD, [frozenSourceFile("a.ts", null)]), ["a.ts"],
+      "frozen successor source is not a successor's: version 2 with an exact head revision"],
+    ["a head that is no exact revision", renderSuccessorFrozenSource(`${HEAD}b`, [successorFile("a.ts", null)]), ["a.ts"],
+      "frozen successor source is not a successor's: version 2 with an exact head revision"],
+    ["the selected files in another order", renderSuccessorFrozenSource(HEAD, [successorFile("b.ts", null), successorFile("a.ts", null)]), ["a.ts", "b.ts"],
+      "frozen successor source scope differs"],
+    ["fewer files than were selected", renderSuccessorFrozenSource(HEAD, [successorFile("a.ts", null)]), ["a.ts", "b.ts"],
+      "frozen successor source scope differs"],
+    ["a file its digest does not name", renderSuccessorFrozenSource(HEAD, [{ ...successorFile("a.ts", Buffer.from("x")), digest: "f".repeat(64) } as SuccessorFrozenFile]), ["a.ts"],
+      "standalone-frozen-source file 0 content differs from its digest or length"],
+    ["text that is not JSON", "{", ["a.ts"],
+      "Reviewer payload must be exactly one strict JSON object. Parse error: CloseBraceExpected at position 1 (line 1, column 2)"],
+    ["a path no selection can name", renderSuccessorFrozenSource(HEAD, [successorFile("../a.ts", null)]), ["../a.ts"],
+      "frozen successor source has invalid paths"],
+  ])("refuses a successor section that holds %s", (_name, text, scope, message) => {
+    expect(snapshotOf(text, scope)).toEqual({ ok: false, message });
+  });
+
+  it("admits files at exactly the byte budgets, and none a byte over either", () => {
+    const paths = ["a", "b", "c", "d"];
+    const full = paths.map((path) => successorFile(path, Buffer.alloc(SUCCESSOR_SOURCE_FILE_BYTES)));
+    const over = { ok: false, message: "frozen successor source exceeds its byte budget" };
+    expect(snapshotOf(renderSuccessorFrozenSource(HEAD, full), paths).ok).toBe(true);
+    expect(snapshotOf(renderSuccessorFrozenSource(HEAD, [...full, successorFile("e", Buffer.from("x"))]), [...paths, "e"])).toEqual(over);
+    expect(snapshotOf(renderSuccessorFrozenSource(HEAD, [successorFile("a", Buffer.alloc(SUCCESSOR_SOURCE_FILE_BYTES + 1))]), ["a"])).toEqual(over);
   });
 
   it("shows a panel the frozen source of its own packet and of its predecessor's, wherever each packet holds it", async () => {

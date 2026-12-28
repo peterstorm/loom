@@ -17,7 +17,7 @@ import { captureKey } from "../../../../src/core/harness-capture";
 import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../../../../src/core/model-profiles";
 import { parseRequestId, type AgentRequestAuthority, type DomainResult } from "../../../../src/core/orchestration-contract";
 import { EMISSION_DESCRIPTOR_MARKER, parseEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
-import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_IMPACT_RUBRIC_V1, reviewerPayloadSchemaV6For, standaloneRequestProtocol } from "../../../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_IMPACT_RUBRIC_V1, reviewerPayloadSchemaV6For, standaloneRequestProtocol, type StandaloneReviewerProtocolDescriptor } from "../../../../src/core/reviewer-contract";
 import { prepareStandaloneReview } from "../../../../src/core/standalone-review-preparation";
 import { serializeStandaloneReviewAuthority } from "../../../../src/core/standalone-review-records";
 import { STANDALONE_REVIEWER_ROLES } from "../../../../src/core/standalone-review-scope";
@@ -75,31 +75,32 @@ function project() {
 }
 
 type Action = Readonly<{ kind: string; requests?: readonly Readonly<{ authority: AgentRequestAuthority; task: string }>[] }>;
+/** One façade command in its own process, whether it succeeds or not. */
+const cliResult = (root: string, args: readonly string[], stdin = "", parent: FacadeParent = "pi") =>
+  collectedChild("bun", [cli, "helper", "orchestration", ...args], { cwd: root, env: facadeParentEnvironment(parent, root) }, stdin);
 /** Child-only real runtime admission. No parent environment or live worktree mutation.
  *  A Pi parent's requests are returned as its children receive them: the
  *  printed review request markers expanded from the run (loom#258). */
 async function runCli(root: string, args: readonly string[], stdin = "", parent: FacadeParent = "pi"): Promise<Action> {
-  const result = await collectedChild("bun", [cli, "helper", "orchestration", ...args], {
-    cwd: root,
-    env: facadeParentEnvironment(parent, root),
-  }, stdin);
+  const result = await cliResult(root, args, stdin, parent);
   expect(result.status, result.stderr).toBe(0);
   if (result.status !== 0) throw new Error(result.stderr);
   return parent === "pi" ? piDispatchedCliOutput(freshPiSession(root), args, result.stdout) as Promise<Action> : JSON.parse(result.stdout) as Action;
 }
-/** Manual submission from a non-capturing harness: a read-coverage attempt also hands over
+/** The manual submission of `request` from a non-capturing harness: a read-coverage attempt also hands over
  *  the reader pages its reviewer received (`--tool-outputs`, ADR-0022) — here every page. */
-async function submit(root: string, handle: RunDirHandle, request: AgentRequestAuthority, raw: string): Promise<Action> {
+function submitArgs(root: string, handle: RunDirHandle, request: AgentRequestAuthority): readonly string[] {
   const pages = frozenDiffReaderPages(handle, request);
   const toolOutputs = join(root, `tool-outputs-${request.requestId.slice(-12)}.json`);
   if (pages.length > 0) writeFileSync(toolOutputs, JSON.stringify(pages));
-  return (await runCli(root, ["submit", "--runs-root", handle.identity.runsRoot, "--run", handle.runId,
+  return ["submit", "--runs-root", handle.identity.runsRoot, "--run", handle.runId,
     "--request", request.requestId, "--slot", request.slotId, "--attempt", String(request.attempt),
-    ...(pages.length > 0 ? ["--tool-outputs", toolOutputs] : [])], raw));
+    ...(pages.length > 0 ? ["--tool-outputs", toolOutputs] : [])];
 }
-async function resume(root: string, handle: RunDirHandle): Promise<Action> {
-  return (await runCli(root, ["resume", "--runs-root", handle.identity.runsRoot, "--run", handle.runId]));
-}
+const submit = (root: string, handle: RunDirHandle, request: AgentRequestAuthority, raw: string): Promise<Action> =>
+  runCli(root, submitArgs(root, handle, request), raw);
+const resumeArgs = (handle: RunDirHandle): readonly string[] => ["resume", "--runs-root", handle.identity.runsRoot, "--run", handle.runId];
+const resume = (root: string, handle: RunDirHandle): Promise<Action> => runCli(root, resumeArgs(handle));
 function registered(handle: RunDirHandle) {
   return value(parseRegistration(value(handle.readProgramRegistration())));
 }
@@ -173,27 +174,34 @@ async function legacyPrefix(p: Project): Promise<{ handle: RunDirHandle; initial
   return { handle, initial: published.action as Action };
 }
 
-/** A run as the engine registered it while fresh reviews issued v2 with read coverage (ADR-0022), before ADR-0182. */
-async function v2RegisteredPrefix(p: Project, section: ByteSection = frozenScope(p).section): Promise<{ handle: RunDirHandle; initial: Action }> {
-  const handle = value(createRunDirectory(p.runsRoot, "run.v2-registered"));
+/** A run registered under `reviewerProtocol` with read coverage (ADR-0022), its packets published over `section`. `issue` publishes its first batch. */
+async function registeredPrefix(p: Project, reviewerProtocol: StandaloneReviewerProtocolDescriptor, section: ByteSection) {
+  const handle = value(createRunDirectory(p.runsRoot, `run.v${reviewerProtocol.version}-registered`));
   const { files, head } = frozenScope(p);
   const diff = freezeDiff({ baseRevision: head, headRevision: head, files: files.map((file) => {
     if (file.kind !== "text") throw new Error("the fixture project freezes text files only");
     return { path: file.path, base: { kind: "text", text: git(p.root, ["show", `HEAD:${file.path}`]) + "\n" }, head: { kind: "text", text: file.content } };
   }) });
   const packets = rosterPackets(p, handle, [section, value(encodeByteSection(STANDALONE_FROZEN_DIFF_SECTION, JSON.stringify(diff)))],
-    (parts) => buildReviewerContextPacket(parts, standaloneRequestProtocol(REVIEWER_PROTOCOL_V2)));
+    (parts) => buildReviewerContextPacket(parts, standaloneRequestProtocol(reviewerProtocol)));
   const prepared = preparedRoster(p, handle, head, packets);
-  const registration = value(parseRegistration({ schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V2, readCoverage: STANDALONE_READ_COVERAGE_V1,
+  const registration = value(parseRegistration({ schemaVersion: 2, reviewerProtocol, readCoverage: STANDALONE_READ_COVERAGE_V1,
     kind: "standalone-review", input: registeredInput(p),
-    authority: JSON.parse(serializeStandaloneReviewAuthority({ ...prepared.authority, schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V2 })) }));
+    authority: JSON.parse(serializeStandaloneReviewAuthority({ ...prepared.authority, schemaVersion: 2, reviewerProtocol })) }));
   value(await handle.registerProgram(registration));
   for (const packet of packets) value(await handle.publishContext(packet));
-  const published = await withFixturePiSession(p.root, () => publishReviewInitialBatch(handle, prepared.initialRequests.map((authority) => ({ authority,
+  const issue = () => withFixturePiSession(p.root, () => publishReviewInitialBatch(handle, prepared.initialRequests.map((authority) => ({ authority,
     context: { digest: authority.contextDigest, slot: { kind: "fixed-artifact-slot", path: `contexts/${authority.contextDigest}.json` } } })),
     attemptOne(packets), "standalone-review", registration));
+  return { handle, authority: value(parsedAuthority(registration)).registered, issue };
+}
+
+/** A run as the engine registered it while fresh reviews issued v2 with read coverage, before ADR-0182. */
+async function v2RegisteredPrefix(p: Project, section: ByteSection = frozenScope(p).section): Promise<{ handle: RunDirHandle; initial: Action }> {
+  const { handle, authority, issue } = await registeredPrefix(p, REVIEWER_PROTOCOL_V2, section);
+  const published = await issue();
   if (!published.ok) throw new Error(published.message);
-  await checkpointAwaiting(handle, value(parsedAuthority(registration)).registered);
+  await checkpointAwaiting(handle, authority);
   return { handle, initial: published.action as Action };
 }
 
@@ -418,6 +426,32 @@ describe("standalone registered protocol delivery and publication", () => {
     expect(result.reviewer_evidence).toHaveLength(7);
     expect(JSON.stringify(result)).toContain('"protocolVersion":2');
     expect(JSON.stringify(result)).not.toContain('"protocolVersion":6');
+  }, 60_000);
+
+  it("stops a v6 run whose packet it cannot read, naming the packet, costs the reviewer no attempt and keeps its answer (ADR-0206)", async () => {
+    const p = project();
+    const unreadable = value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, "{}"));
+    const { handle, authority, issue } = await registeredPrefix(p, REVIEWER_PROTOCOL_V6, unreadable);
+    // The batch is stored before its task text is rendered, and only the rendering refuses, so the run stands as issued.
+    await expect(issue()).rejects.toThrow("no readable frozen source");
+    await checkpointAwaiting(handle, authority);
+    const issued = value(handle.readIssuedRequests());
+    const first = issued[0]!;
+    const checkpoint = await handle.readCheckpoint();
+    const reason = "the reviewer packet carries no readable frozen source to check citations against: standalone-frozen-source has an invalid schema " +
+      `(request ${first.requestId}, role ${first.role}, Context Packet ${first.contextDigest})`;
+
+    // The submission stores the answer before it is judged, and a later resume finds it again.
+    for (const [args, stdin] of [[submitArgs(p.root, handle, first), currentEmpty], [resumeArgs(handle), ""]] as const) {
+      const stopped = await cliResult(p.root, args, stdin);
+      expect(stopped.status, stopped.stdout).not.toBe(0);
+      expect(stopped.stderr).toContain(reason);
+      expect(Buffer.from(value(handle.readTranscriptBytes(first))).toString()).toBe(currentEmpty);
+      expect(value(handle.readIssuedRequests())).toEqual(issued);
+      expect(await handle.readCheckpoint()).toBe(checkpoint);
+      expect(JSON.stringify(await handle.readEvents())).not.toContain("standalone-result-rejected");
+    }
+    expect(issued.map(({ attempt }) => attempt)).toEqual(STANDALONE_REVIEWER_ROLES.map(() => 1));
   }, 60_000);
 
   it("freezes a file that starts with a byte order mark as itself: its unchanged first line is no change, and its source attests", async () => {

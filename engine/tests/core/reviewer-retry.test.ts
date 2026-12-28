@@ -208,9 +208,17 @@ describe("standaloneRetryAppendixFrame", () => {
       expect(found).toEqual(stated);
     });
 
-    it("v6 differs from v2 only by the citation rule, a paragraph of its own before the closing action (ADR-0182)", () => {
-      const [cited, uncited] = ([6, 2] as const).map((version) => frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, version), "bad citation"));
-      expect(cited).toBe(uncited!.replace(RULES.finalAttempt, `${RULES.citations}\n\n${RULES.finalAttempt}`));
+    it("v2 goes from the shared rules straight to the closing action, one blank line between them", () => {
+      const shared = frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 2), "bad payload");
+      expect(shared.endsWith(`or emit an honest null location — never an unfrozen path.\n\n${RULES.finalAttempt}`)).toBe(true);
+    });
+
+    it.each([
+      [6, "the citation rule (ADR-0182)", RULES.citations],
+      [3, "the successor rules (issue #185)", `${RULES.successorEnvelope}\n${RULES.successorRoster}`],
+    ] as const)("v%i differs from v2 only by %s, a paragraph of its own before the closing action", (version, _rule, added) => {
+      const [own, shared] = ([version, 2] as const).map((of) => frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, of), "bad payload"));
+      expect(own).toBe(shared!.replace(RULES.finalAttempt, `${added}\n\n${RULES.finalAttempt}`));
     });
   });
 

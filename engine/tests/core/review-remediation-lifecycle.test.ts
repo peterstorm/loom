@@ -1,6 +1,7 @@
 import { satisfiedProof } from "../fixtures/task-lifecycle";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
+import { z } from "zod/v4";
 import { readFileSync } from "node:fs";
 import {
   REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, WAVE_REVIEWER_PROTOCOL_V5,
@@ -277,7 +278,13 @@ describe("what a stored Review Run must be before anything reads it", () => {
 });
 
 describe("a v5 run recorded before v6 existed", () => {
-  const recorded = JSON.parse(readFileSync(new URL("../fixtures/reviewer-protocol-v5/settlement.json", import.meta.url), "utf8"));
+  const fields = z.record(z.string(), z.unknown());
+  const recorded = z.object({
+    issued: z.looseObject({ review_run: fields }),
+    evidence: z.tuple([z.unknown(), z.unknown()]),
+    // Named, so a recording that lost one of them cannot pass by having less to compare.
+    settled: z.looseObject({ findings: z.array(fields).min(1), resolved_findings: z.array(fields).min(1), accepted_review_authority: fields, review_status: z.string() }),
+  }).parse(JSON.parse(readFileSync(new URL("../fixtures/reviewer-protocol-v5/settlement.json", import.meta.url), "utf8")));
   /** The recorded Task holding `evidence`, loaded as a stored State File. */
   const loaded = (state: object, evidence?: readonly unknown[]): Task => {
     const raw = JSON.parse(JSON.stringify(graph(reviewedTask())));

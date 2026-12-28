@@ -729,6 +729,10 @@ describe("registered Wave reviewer protocol", () => {
     const body = { prior_findings: priorIds.map((finding_id) => ({ finding_id, verdict: "resolved_by_remediation", reason: "the issued bytes fix it" })), findings: [] };
     const retry = (await submit(p, handle, first!.authority, waveReviewerPayload({ version: 6, place: IN_SCOPE, body }))).requests![0]!;
     expect(retry.authority.attempt).toBe(2);
+    // The retry is issued under v5 as well, in its packet and in its task text.
+    expect(value(handle.readContext(retry.authority.contextDigest))).toMatchObject({ reviewerProtocol: WAVE_REVIEWER_PROTOCOL_V5 });
+    expect(retry.task).toContain(waveV5PayloadLines(priorIds));
+    expect(retry.task).not.toContain("counterEvidence");
     await submit(p, handle, retry.authority, waveReviewerPayload({ version: 5, body }));
     const settled = graph(p).tasks[0]!;
     expect(settled.findings).toEqual([]);
@@ -764,15 +768,19 @@ describe("registered Wave reviewer protocol", () => {
     expect(retry.task).not.toContain(`Omitted: ${cited}`);
     expect(graph(p).tasks[0]!.review_run!.evidence.some(({ agent }) => agent === first!.authority.role)).toBe(false);
 
-    const corrected = waveReviewerPayload({ version: 6, place: IN_SCOPE, body: { prior_findings: [fixed(cited), fixed(omitted)], findings: [] } });
+    // A fix shown only by what the frozen file no longer has retires a Finding as well as one shown at a line.
+    const removed = { kind: "removed-code", file: "src/x.ts", text: "export const vulnerable = true;" } as const;
+    const corrected = waveReviewerPayload({ version: 6, place: IN_SCOPE, body: {
+      prior_findings: [{ ...fixed(cited), fixedAt: [removed] }, fixed(omitted)], findings: [] } });
     expect((await submit(p, handle, retry.authority, corrected)).kind).toBe("done");
     const settled = graph(p).tasks[0]!;
     expect(settled.findings).toEqual([]);
-    expect(settled.resolved_findings?.map(({ finding }) => finding.id)).toEqual([cited, omitted]);
-    for (const { resolution } of settled.resolved_findings ?? []) {
-      expect(resolution).toMatchObject({ ledger: "cited",
-        assessments: BASE_WAVE_REVIEW_AGENTS.map((agent) => ({ agent, verdict: "resolved_by_remediation", fixedAt: [IN_SCOPE] })) });
-    }
+    const cites = (own: object) => BASE_WAVE_REVIEW_AGENTS.map((agent) =>
+      ({ agent, verdict: "resolved_by_remediation", fixedAt: [agent === first!.authority.role ? own : IN_SCOPE] }));
+    expect(settled.resolved_findings).toMatchObject([
+      { finding: { id: cited }, resolution: { ledger: "cited", assessments: cites(removed) } },
+      { finding: { id: omitted }, resolution: { ledger: "cited", assessments: cites(IN_SCOPE) } },
+    ]);
   }, 60_000);
 
   it("ADR-0182: a final attempt whose citation still does not hold is never admitted: the slot is exhausted and its Finding stays open", async () => {
