@@ -13,7 +13,7 @@ import {
 import { SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { pathExistsFailClosed, taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
-import { realArtifactProbe } from "../../orchestration/artifact-probe";
+import { artifactProbeOf } from "../../orchestration/artifact-probe";
 import { spawnVetoRoute } from "./spawn-markers";
 import type { SpawnVetoEntry } from "./spawn-veto-entry";
 
@@ -34,15 +34,16 @@ import type { SpawnVetoEntry } from "./spawn-veto-entry";
  * twice. A present-but-unreadable graph raises out of `load()`, and
  * `pre-tool-use/validate-phase-order` is a FAIL_CLOSED_ROUTE, so the crash
  * exits 2 (block).
+ *
+ * The caller names the graph, and the artifacts it records are read in its
+ * project: a Pi batch may target another repository than the one the process
+ * runs in (loom#484).
  */
-export const realPhaseOrderDeps: PhaseOrderDeps = {
-  loadState: (): TaskGraph | null => {
-    const statePath = taskGraphPath();
-    if (!pathExistsFailClosed(statePath)) return null;
-    return new StateManager(statePath).load();
-  },
-  artifacts: realArtifactProbe,
-};
+export const phaseOrderDepsAt = (statePath: string): PhaseOrderDeps => ({
+  loadState: (): TaskGraph | null =>
+    pathExistsFailClosed(statePath) ? new StateManager(statePath).load() : null,
+  artifacts: artifactProbeOf(statePath),
+});
 
 // Malformed hook input on a spawn-gate route: fail CLOSED. Returning
 // allow here would exit 0 and let a Task spawn out of phase order.
@@ -54,7 +55,7 @@ const handler = failClosedGuard("validate-phase-order", (input) => {
   return validatePhaseOrder({
     agentType: (input.tool_input?.subagent_type as string) ?? (input.tool_input?.agent as string) ?? "",
     prompt: (input.tool_input?.prompt as string) ?? (input.tool_input?.task as string) ?? "",
-  }, realPhaseOrderDeps);
+  }, phaseOrderDepsAt(taskGraphPath()));
 });
 
 /** This veto, as `SPAWN_VETOES` composes it: a spawn marker is judged as the text it expands to. */

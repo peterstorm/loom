@@ -11,7 +11,8 @@ import { observeSettledConformance } from '../../../orchestration/settled-confor
 import { openRunDirectory, parseRunDirectoryReference, type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { admitWaveGateRegistration, successionPredecessorOf } from '../../../core/wave-gate-registration';
 import { observeWavePlan } from '../../../orchestration/wave-spec-check-documents';
-import { observeTaskGraphProjectBoundary, TASK_GRAPH_PATH } from '../../../config';
+import { observeGraphProject, type GraphProject } from '../../../orchestration/graph-project';
+import { TASK_GRAPH_PATH } from '../../../config';
 import { parseActiveWaveGateRegistration, registerActiveWaveGate, StateManager } from '../../../state-manager';
 import { settledConformanceProblem } from '../../../core/settled-claimants';
 import { deriveWaveStartReadiness } from '../../../core/wave-gate-checks';
@@ -31,6 +32,7 @@ import {
   type TaskRosterChoice,
 } from '../../../core/wave-review-roles';
 import type { RetiredWaveReviewRun, Task, TaskGraph, WaveSpecCheckDocumentAuthority } from '../../../types';
+import type { ResolvedBaseDirectory } from '../../../utils/no-follow-fs';
 import { observeReviewedWorkspace } from '../reviewed-workspace';
 import { loadBasisPackets } from '../comment-scope-observation';
 import { runFullTierWaveLint } from '../lint-wave-gate';
@@ -97,6 +99,7 @@ function successorCarryOf(
   taskIds: readonly string[],
   runsRoot: string,
   plan: WaveSpecCheckDocumentAuthority,
+  root: ResolvedBaseDirectory,
   options: WaveGateStartOptions,
 ): SuccessorCarryPlan {
   const predecessor = options.freshReview ? null : successionPredecessorOf(graph, wave);
@@ -108,7 +111,7 @@ function successorCarryOf(
     protocol: REVIEWER_PROTOCOL_V6,
     predecessor,
     previous: loadPredecessorRegistration(runsRoot, predecessor),
-    workspaces: observeReviewedWorkspace(reviewed),
+    workspaces: observeReviewedWorkspace(reviewed, root),
     plan,
   });
 }
@@ -125,6 +128,7 @@ function reviewRolesOf(
   runsRoot: string,
   succession: WaveGateSuccessionAudit | undefined,
   plan: WaveSpecCheckDocumentAuthority,
+  root: ResolvedBaseDirectory,
   options: WaveGateStartOptions,
 ): ReviewRolesPlan {
   const carried = new Set((succession?.carry.carried ?? []).map(({ taskId }) => taskId));
@@ -143,25 +147,57 @@ function reviewRolesOf(
   }
   return planReviewRoles({
     graph, taskIds, carried, freshReview: options.freshReview, bases, plan,
-    workspaces: observeReviewedWorkspace(reviewed.filter(({ id }) => bases.has(id))),
+    workspaces: observeReviewedWorkspace(reviewed.filter(({ id }) => bases.has(id)), root),
   });
 }
 
 /**
- * What the gate's own completion would refuse in the repository's code, judged
- * before a Run Directory is claimed: full-tier lint of this Wave's files, then
- * the runtime-seam check over the current bytes (ADR-0140), then the files of
- * completed Waves against the contracts revised since (ADR-0197). On a pass,
- * the seam deferrals the completion would record.
+ * What a start reviews, frozen into the registration it will publish: the
+ * accepted reviews it carries and the roster of each Task it does not, both
+ * decided against the plan and the files `project` holds now. Refused when the
+ * plan cannot be read.
  */
-function preflightCode(graph: TaskGraph, wave: number, waveTasks: readonly Task[]): DomainResult<readonly string[], string> {
-  const lint = runFullTierWaveLint(waveTasks);
+function planStartReviews(
+  graph: TaskGraph,
+  { wave, taskIds, authorityDigest }: Readonly<{ wave: number; taskIds: readonly string[]; authorityDigest: string }>,
+  runsRoot: string,
+  project: GraphProject,
+  options: WaveGateStartOptions,
+): DomainResult<Pick<PreparedWaveGateStart, "registration" | "notCarried" | "rosters">, string> {
+  const plan = observeWavePlan(graph.plan_file, project);
+  if (!plan.ok) return plan;
+  const { succession, notCarried } = successorCarryOf(graph, wave, taskIds, runsRoot, plan.value, project.root, options);
+  const rosters = reviewRolesOf(graph, taskIds, runsRoot, succession, plan.value, project.root, options);
+  const narrowedReviews = narrowedReviewsOf(rosters);
+  const fresh = {
+    schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V6, kind: "wave-gate", input: Object.freeze({ wave }),
+    taskIds, authorityDigest,
+  } as const;
+  const originated: RegisteredWaveGateProgram = succession === undefined ? fresh : { ...fresh, succession };
+  const registration = Object.freeze(narrowedReviews === undefined ? originated : { ...originated, narrowedReviews });
+  return { ok: true, value: { registration, notCarried, rosters } };
+}
+
+/**
+ * What the gate's own completion would refuse in the code of the graph's
+ * project at `root`, judged before a Run Directory is claimed: full-tier lint
+ * of this Wave's files, then the runtime-seam check over the current bytes
+ * (ADR-0140), then the files of completed Waves against the contracts revised
+ * since (ADR-0197). On a pass, the seam deferrals the completion would record.
+ */
+function preflightCode(
+  graph: TaskGraph,
+  wave: number,
+  waveTasks: readonly Task[],
+  root: ResolvedBaseDirectory,
+): DomainResult<readonly string[], string> {
+  const lint = runFullTierWaveLint(waveTasks, root);
   if (lint.kind !== "allow") {
     return { ok: false, error: `wave ${wave} fails full-tier lint before its Wave Gate can start: ${"message" in lint ? lint.message : lint.kind}` };
   }
-  const seams = preflightWaveGateRuntimeSeams(graph, wave, process.cwd());
+  const seams = preflightWaveGateRuntimeSeams(graph, wave, root);
   if (seams.kind === "refused") return { ok: false, error: seams.message };
-  const settled = settledConformanceProblem(observeSettledConformance(process.cwd(), graph));
+  const settled = settledConformanceProblem(observeSettledConformance(root, graph));
   return settled === null ? { ok: true, value: seams.deferrals } : { ok: false, error: `wave ${wave} cannot start its Wave Gate: ${settled}` };
 }
 
@@ -172,7 +208,8 @@ function preflightCode(graph: TaskGraph, wave: number, waveTasks: readonly Task[
  * the locked install would refuse (an active gate already owning the Wave, a
  * completed Wave, a mismatched abandoned successor), unmet start prerequisites
  * (executing Tasks, implementation proof, test evidence, new tests), a graph
- * without a frozen Verification Manifest, full-tier lint, a runtime-seam
+ * without a frozen Verification Manifest, a graph whose project cannot be
+ * known (every file below is read there, loom#484), full-tier lint, a runtime-seam
  * check the gate's completion would refuse (ADR-0140), settled code that
  * breaks a contract revised since (ADR-0197), and a plan that cannot be read,
  * which its carry, its rosters and its packets all need. Every one of these
@@ -215,23 +252,15 @@ export function prepareWaveGateFacadeStart(
     }
     const manifested = parseManifestedTaskGraph(graph);
     if (!manifested.ok) return { ok: false, message: manifested.error };
-    const code = preflightCode(graph, wave, waveTasks);
+    const project = observeGraphProject(TASK_GRAPH_PATH);
+    if (!project.ok) return { ok: false, message: `wave ${wave} cannot start its Wave Gate: ${project.error}` };
+    const code = preflightCode(graph, wave, waveTasks, project.value.root);
     if (!code.ok) return { ok: false, message: code.error };
-    const plan = observeWavePlan(graph.plan_file, observeTaskGraphProjectBoundary(TASK_GRAPH_PATH));
-    if (!plan.ok) return { ok: false, message: `wave ${wave} cannot start its Wave Gate: ${plan.error}` };
-    const { succession, notCarried } = successorCarryOf(graph, wave, taskIds, destination.value.runsRoot, plan.value, options);
-    const rosters = reviewRolesOf(graph, taskIds, destination.value.runsRoot, succession, plan.value, options);
-    const narrowedReviews = narrowedReviewsOf(rosters);
-    const fresh = {
-      schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V6, kind: "wave-gate", input: Object.freeze({ wave }),
-      taskIds, authorityDigest,
-    } as const;
-    const originated: RegisteredWaveGateProgram = succession === undefined ? fresh : { ...fresh, succession };
+    const reviews = planStartReviews(graph, { wave, taskIds, authorityDigest }, destination.value.runsRoot, project.value, options);
+    if (!reviews.ok) return { ok: false, message: `wave ${wave} cannot start its Wave Gate: ${reviews.error}` };
     const prepared: PreparedWaveGateStart = Object.freeze({
       runId: destination.value.runId,
-      registration: Object.freeze(narrowedReviews === undefined ? originated : { ...originated, narrowedReviews }),
-      notCarried,
-      rosters,
+      ...reviews.value,
       seamDeferrals: code.value,
     });
     preparedWaveGateStarts.add(prepared);

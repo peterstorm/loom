@@ -15,7 +15,8 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { withAnswerFormat } from "../../../src/core/answer-formats";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRequestAuthority, RequestId } from "../../../src/core/orchestration-contract";
 import { expectedSpawnModel } from "../../../src/core/model-profiles";
 import {
@@ -59,7 +60,7 @@ import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { catalogAuthority } from "../../fixtures/reviewer-request";
 import { EMPTY_TREE, parentAnnouncement } from "../../fixtures/facade-parent";
 import { stageReviewRequestRun, wiredSpawnVetoRoutes, writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
-import { whileOrchestrating } from "../../fixtures/orchestration-armed";
+import { formatOf } from "../../fixtures/stated-format";
 import {
   issueWaveBatchFixture,
   packetOf,
@@ -67,6 +68,9 @@ import {
   reviewGraphFixture,
   waveRegistrationFixture,
 } from "../../fixtures/wave-review-issuance";
+
+// The skill veto is armed only while a graph exists where the engine looked at import.
+await vi.hoisted(async () => (await import("../../fixtures/own-task-graph")).ownTaskGraph());
 
 const SESSION = "5f0c3a1e-2b4d-4c6e-8f10-123456789abc";
 const RUN = "run.claude-review-request";
@@ -382,7 +386,7 @@ describe("every spawn veto's hook route judges the expanded review request", () 
       activeGraph();
       const { run, authority } = await publishedWaveRequest("expandable", "spec-check-invoker", null);
       await bind(run, [authority.requestId], WAVE_RUN);
-      expect(await whileOrchestrating(handler)(stdinOf(renderReviewRequestMarker(authority.requestId), "spec-check-invoker"), [])).not.toMatchObject({ kind: "block" });
+      expect(await handler(stdinOf(renderReviewRequestMarker(authority.requestId), "spec-check-invoker"), [])).not.toMatchObject({ kind: "block" });
     },
   );
 
@@ -391,7 +395,7 @@ describe("every spawn veto's hook route judges the expanded review request", () 
     const { run, authority } = await publishedWaveRequest("skill", "spec-check-invoker", null);
     await bind(run, [authority.requestId], WAVE_RUN);
     expect(authority.requiredSkill).toBe("spec-check");
-    const skill = whileOrchestrating(VETO_ROUTES.find(([name]) => name === "validate-agent-skill")![1]);
+    const skill = VETO_ROUTES.find(([name]) => name === "validate-agent-skill")![1];
     expect(await skill(stdinOf(renderReviewRequestMarker(authority.requestId), "spec-check-invoker"), [])).toEqual({ kind: "allow" });
     // Control: a one-line prompt that is not a marker names no Skill and is refused.
     expect(await skill(stdinOf(`Check the Wave against ${authority.requestId}`, "spec-check-invoker"), [])).toMatchObject({
@@ -417,7 +421,7 @@ describe("expandSpawnMarkers: one composition for both markers", () => {
     };
     const expansion = await expandSpawnMarkers(input(renderReviewRequestMarker(verifier().requestId)), expanders);
     expect(order).toEqual([`review:${renderReviewRequestMarker(verifier().requestId)}`, "brief:T2"]);
-    expect(expansion).toMatchObject({ kind: "expanded", input: { tool_input: { prompt: "the brief" } } });
+    expect(expansion).toMatchObject({ kind: "rewritten", input: { tool_input: { prompt: "the brief" } } });
   });
 
   it("stops at a review request refusal: the brief expander is never reached", async () => {
@@ -452,12 +456,12 @@ describe("expandSpawnMarkers: one composition for both markers", () => {
     expect(describeReviewRequestRefusal(refusal)).toContain(`it was issued to ${VERIFIER}, but the spawn names no agent`);
   });
 
-  it("reports no marker, and renders nothing, for an ordinary prompt", async () => {
+  it("leaves an ordinary prompt unchanged, and renders nothing", async () => {
     const expanders: SpawnMarkerExpanders = {
       reviewRequest: async (): Promise<ReviewRequestExpansion> => ({ kind: "none" }),
       brief: () => { throw new Error("must not render"); },
     };
-    expect(await expandSpawnMarkers(input("Verify the findings."), expanders)).toEqual({ kind: "no-marker" });
+    expect(await expandSpawnMarkers(input("Verify the findings."), expanders)).toEqual({ kind: "unchanged" });
   });
 
   it("expands to the call with only its prompt replaced, every other field kept", async () => {
@@ -465,7 +469,7 @@ describe("expandSpawnMarkers: one composition for both markers", () => {
     const staged = await boundRun("payload", request);
     const original = input(renderReviewRequestMarker(request.requestId));
     const expansion = await expandSpawnMarkers(original);
-    expect(expansion).toEqual({ kind: "expanded", input: { ...original, tool_input: { ...original.tool_input, prompt: issuedText(staged, request) } } });
+    expect(expansion).toEqual({ kind: "rewritten", input: { ...original, tool_input: { ...original.tool_input, prompt: issuedText(staged, request) } } });
     expect(Object.isFrozen(expansion)).toBe(true);
   });
 });
@@ -561,6 +565,55 @@ describe("Claude PostToolUse correlates a marker spawn with the request it names
 });
 
 /**
+ * ADR-0214: the engine states the answer format in the request. A run may have
+ * printed a request before the engine that states it was adopted.
+ */
+describe("a request printed before the engine stated its format", () => {
+  it("expands its marker to the text of the engine that runs now: same request, same packet, format included", async () => {
+    const request = verifier();
+    const staged = await boundRun("adopted-marker", request);
+    const result = await createValidateTaskExecutionHandler([])(stdinOf(renderReviewRequestMarker(request.requestId)), []);
+    if (result.kind !== "pre-tool-use-rewrite") throw new Error(`expected a rewrite, got ${result.kind}`);
+    const prompt = String(result.updatedInput.prompt);
+    expect(prompt).toContain(formatOf(VERIFIER));
+    expect(prompt).toContain(`LOOM_REQUEST_ID: ${request.requestId}`);
+    expect(prompt).toContain(`LOOM_CONTEXT_DIGEST: ${request.contextDigest}`);
+    expect(prompt).toBe(issuedText(staged, request));
+  });
+
+  it("spawns a full text printed earlier as it was given, and still correlates its child", async () => {
+    const request = verifier();
+    const staged = await boundRun("adopted-text", request);
+    const earlier = issuedText(staged, request).replace(`\n${formatOf(VERIFIER)}`, "");
+    expect(earlier).not.toBe(issuedText(staged, request));
+    expect(await createValidateTaskExecutionHandler([])(stdinOf(earlier), [])).toEqual({ kind: "allow" });
+    expect(await recordClaudeSpawnCorrelation({
+      session_id: SESSION, tool_name: "Agent",
+      tool_input: { subagent_type: `loom:${VERIFIER}`, prompt: earlier }, tool_response: { status: "async_launched", agentId: "agent-earlier" },
+    }, bindingDirectory)).toEqual({ kind: "allow" });
+    expect(staged.handle.readHarnessCorrelator("claude", "agent-earlier")).toMatchObject({ ok: true, value: { requestId: request.requestId } });
+  });
+});
+
+describe("a role the parent spawns itself is told its answer format", () => {
+  it("rewrites the call with the format appended, whatever TaskGraph there is", async () => {
+    const { seen, veto } = recordingVeto();
+    const told = withAnswerFormat("security-hunter-agent", "Hunt this unit.");
+    expect(told).not.toBe("Hunt this unit.");
+    const result = await createValidateTaskExecutionHandler([veto])(stdinOf("Hunt this unit.", "security-hunter-agent"), []);
+    expect(result).toEqual(preToolUseRewriteResult({ ...spawnInput(told, "security-hunter-agent").tool_input }));
+    expect(seen.map(promptOf)).toEqual([told]);
+  });
+
+  it("leaves the call as sent when it already states the format, or carries no prompt", async () => {
+    const told = withAnswerFormat("security-critic-agent", "Judge.");
+    expect(await expandSpawnMarkers(spawnInput(told, "security-critic-agent"))).toEqual({ kind: "unchanged" });
+    const { prompt: _omitted, ...toolInput } = spawnInput("", "security-critic-agent").tool_input;
+    expect(await expandSpawnMarkers({ session_id: SESSION, tool_name: "Agent", tool_input: toolInput })).toEqual({ kind: "unchanged" });
+  });
+});
+
+/**
  * End to end on Claude Code: the façade prints the marker to an announced
  * Claude Code parent and publishes its session binding; the real
  * `validate-task-execution` hook expands the marker the orchestrator sends and
@@ -617,19 +670,23 @@ describe("validate-task-execution.sh without a TaskGraph", () => {
   const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
   const SHIM = join(PACKAGE_ROOT, "hooks", "scripts", "validate-task-execution.sh");
 
+  const runShim = (name: string, stdin: string) => {
+    const project = join(base, name);
+    mkdirSync(project, { recursive: true });
+    return spawnSync("bash", [SHIM], {
+      input: stdin,
+      encoding: "utf-8",
+      cwd: project,
+      env: {
+        PATH: process.env.PATH, HOME: process.env.HOME, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_ROOT: PACKAGE_ROOT,
+        LOOM_STATE_PATH: join(project, ".claude", "state", "active_task_graph.json"), LOOM_SUBAGENT_DIR: bindingDirectory,
+      },
+    });
+  };
+
   it("hands a review request marker to the engine, which refuses one it cannot expand", () => {
-    const project = join(base, "shim-project");
-    mkdirSync(project);
     for (const stdin of [stdinOf(renderReviewRequestMarker("request:elsewhere:1" as RequestId)), JSON.stringify(spawnInput(` ${renderReviewRequestMarker("request:elsewhere:1" as RequestId)}`), null, 2)]) {
-      const result = spawnSync("bash", [SHIM], {
-        input: stdin,
-        encoding: "utf-8",
-        cwd: project,
-        env: {
-          PATH: process.env.PATH, HOME: process.env.HOME, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_ROOT: PACKAGE_ROOT,
-          LOOM_STATE_PATH: join(project, ".claude", "state", "active_task_graph.json"), LOOM_SUBAGENT_DIR: bindingDirectory,
-        },
-      });
+      const result = runShim("shim-project", stdin);
       expect(result.status, result.stderr).toBe(2);
       expect(result.stderr).toContain("review request request:elsewhere:1 refused: unknown request");
     }

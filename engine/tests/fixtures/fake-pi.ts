@@ -16,13 +16,18 @@ export class FakePi {
     this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
   }
 
-  registerCommand(): void {}
+  readonly commands = new Map<string, { handler: (args: string, context: Record<string, unknown>) => Promise<void> }>();
+
+  registerCommand(name: string, command: { handler: (args: string, context: Record<string, unknown>) => Promise<void> }): void {
+    this.commands.set(name, command);
+  }
 
   registerTool(): void {}
 
+  /** Pi gives every handler the session's directory: this process's, unless `context` names another. */
   async emit(event: string, payload: Record<string, unknown>, context: Record<string, unknown>): Promise<unknown[]> {
     const results: unknown[] = [];
-    for (const handler of this.handlers.get(event) ?? []) results.push(await handler(payload, context));
+    for (const handler of this.handlers.get(event) ?? []) results.push(await handler(payload, { cwd: process.cwd(), ...context }));
     return results;
   }
 }

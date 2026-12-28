@@ -8,6 +8,7 @@ import type { HookHandler } from "../../types";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { amendSpecTrace, type SpecTraceAmendmentOutcome } from "../../core/spec-trace-amendment";
+import { observeGraphProject } from "../../orchestration/graph-project";
 import { observeSpecIndex } from "../../orchestration/spec-index-observation";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
@@ -41,10 +42,13 @@ export function createAmendSpecTraceHandler(subagentActive: SubagentActivity = g
     const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
     if (refusal !== null) return { kind: "error", message: refusal };
 
+    const project = observeGraphProject(statePath);
+    if (!project.ok) return { kind: "error", message: project.error };
+
     try {
       // Observed before the lock, like population: the locked transform reads no
       // mutable source bytes, and the core refuses if spec_file moved meanwhile.
-      const specIndex = observeSpecIndex(manager.load().spec_file);
+      const specIndex = observeSpecIndex(manager.load().spec_file, project.value);
       const outcome = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         const amended = amendSpecTrace(locked, input, specIndex);

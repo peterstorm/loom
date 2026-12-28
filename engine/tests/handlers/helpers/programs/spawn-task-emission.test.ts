@@ -143,6 +143,8 @@ describe("a refutation verifier's emission tool (ADR-0212)", () => {
       expect(route).toEqual({ kind: "emission", binding, contextDigest: CONTEXT_DIGEST });
       expect(task).toContain(renderEmissionDescriptor(binding, CONTEXT_DIGEST));
       expect(task).toContain(reviewerEmissionToolContract(binding.toolName));
+      expect(task).toContain(issuedRequestInstruction(verifier));
+      expect(task).not.toMatch(/your final message (?:is|must be)/i);
     }
   });
 

@@ -15,7 +15,7 @@ import {
   type AdmissionAuthority,
   type PlanObservation,
 } from "../../../src/handlers/helpers/decompose-admission";
-import { productionModelBindingDeps } from "../../../src/handlers/helpers/validate-model-bindings";
+import { modelBindingDepsAt } from "../../../src/handlers/helpers/validate-model-bindings";
 import { decomposeReplyOf } from "../../../src/core/decompose-capture";
 import type { JsonValue } from "../../../src/core/review-packet";
 import { testFileRuleOf } from "../../../src/core/test-file-classification";
@@ -34,7 +34,7 @@ afterEach(() => {
 
 /** The run's recorded plan, read as admission's callers read it; throws when it cannot be. */
 function recorded(plan: string): PlanObservation {
-  const observed = observeRecordedPlan({ plan_file: plan, phase_artifacts: {} }, productionModelBindingDeps.readPlan);
+  const observed = observeRecordedPlan({ plan_file: plan, phase_artifacts: {} }, modelBindingDepsAt(dirname(plan)).readPlan);
   if (observed.kind === "unavailable") throw new Error(observed.cause);
   return observed;
 }
@@ -54,7 +54,7 @@ function repository(planText: string, files: Readonly<Record<string, string>> = 
     plan: recorded(plan),
     testFiles: DEFAULT_TEST_FILE_RULE,
     projectRoot: root,
-    bindingDeps: productionModelBindingDeps,
+    bindingDeps: modelBindingDepsAt(root),
   };
   return { root, plan, authority };
 }
@@ -404,16 +404,17 @@ describe("one repository observation per admission (loom#349)", () => {
 
 describe("observeRecordedPlan", () => {
   it("reads the recorded plan once, with the digest of its bytes", () => {
-    const { plan } = repository(MODEL_FREE);
-    expect(observeRecordedPlan({ plan_file: plan, phase_artifacts: {} }, productionModelBindingDeps.readPlan))
+    const { root, plan } = repository(MODEL_FREE);
+    expect(observeRecordedPlan({ plan_file: plan, phase_artifacts: {} }, modelBindingDepsAt(root).readPlan))
       .toMatchObject({ kind: "recorded", path: plan, sha256: expect.stringMatching(/^[0-9a-f]{64}$/u) });
   });
 
   it("falls back to the recorded architecture artifact, and says when the run records no plan", () => {
-    const { plan } = repository(MODEL_FREE);
-    expect(observeRecordedPlan({ plan_file: null, phase_artifacts: { architecture: plan } }, productionModelBindingDeps.readPlan))
+    const { root, plan } = repository(MODEL_FREE);
+    const { readPlan } = modelBindingDepsAt(root);
+    expect(observeRecordedPlan({ plan_file: null, phase_artifacts: { architecture: plan } }, readPlan))
       .toMatchObject({ kind: "recorded", path: plan });
-    expect(observeRecordedPlan({ plan_file: null, phase_artifacts: {} }, productionModelBindingDeps.readPlan)).toEqual({ kind: "unrecorded" });
+    expect(observeRecordedPlan({ plan_file: null, phase_artifacts: {} }, readPlan)).toEqual({ kind: "unrecorded" });
   });
 
   it("reports a recorded plan it cannot read as unavailable: the engine's failure, never a defect the agent could fix", () => {
@@ -439,7 +440,7 @@ describe("a plan with a ## Pipeline issues its codegen and node obligations (loo
       plan: recorded(plan),
       testFiles: DEFAULT_TEST_FILE_RULE,
       projectRoot: root,
-      bindingDeps: productionModelBindingDeps,
+      bindingDeps: modelBindingDepsAt(root),
     };
     return { plan, authority };
   }

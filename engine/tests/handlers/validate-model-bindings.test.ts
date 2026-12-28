@@ -1,6 +1,6 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
 import handler from "../../src/handlers/helpers/validate-task-graph";
@@ -14,7 +14,6 @@ import {
   checkPlanDeclarations,
   checkPlanModelBindings,
   modelBindingDepsAt,
-  productionModelBindingDeps,
   type ModelBindingDeps,
   type PlanBindingDeps,
 } from "../../src/handlers/helpers/validate-model-bindings";
@@ -39,6 +38,7 @@ function expectError(r: { ok: true } | { ok: false; errors: readonly string[] },
 const NO_MODELS: PlanModels = { lifecycles: [], pipeline: null, invariants: [], contracts: [], strays: [] };
 
 const NO_FILES: PlanBindingDeps = {
+  baseDir: "/the/base",
   readFile: (path) => ({ ok: false, error: `ENOENT: ${path}` }),
   readPlan: (path) => ({ ok: false, error: `ENOENT: ${path}` }),
   pathPresence: () => ({ kind: "absent" }),
@@ -46,6 +46,7 @@ const NO_FILES: PlanBindingDeps = {
 
 function depsWith(files: Record<string, string>): PlanBindingDeps {
   return {
+    baseDir: "/the/base",
     readFile: (path) => path in files
       ? { ok: true, content: files[path]! }
       : { ok: false, error: `ENOENT: ${path}` },
@@ -772,7 +773,10 @@ describe("checkPlanDeclarations: what the end of the architecture phase refuses 
   });
 
   it("refuses a plan it cannot read", () => {
-    expect(checkPlanDeclarations("gone.md", NO_FILES)).toEqual([expect.stringContaining("cannot read plan_file 'gone.md': ENOENT")]);
+    expect(checkPlanDeclarations("gone.md", NO_FILES)).toEqual([
+      "cannot read plan_file 'gone.md': ENOENT: gone.md — executable-model bindings cannot be verified " +
+        "(fix the path; a relative one is read under /the/base)",
+    ]);
   });
 });
 
@@ -784,12 +788,12 @@ describe("the filesystem adapter of the binding check", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  // One adapter, two bases: the project that owns the TaskGraph, and the directory a helper runs in.
-  it.each<readonly [string, () => PlanBindingDeps, (name: string) => string]>([
-    ["against its base", () => modelBindingDepsAt(root), (name) => name],
-    ["as given", () => productionModelBindingDeps, (name) => join(root, name)],
-  ])("reads a declared path %s: its text, its bytes, its presence, and why it could not", (_name, depsOf, at) => {
-    const deps = depsOf();
+  it.each<readonly [string, () => string, (name: string) => string]>([
+    ["against its base", () => root, (name) => name],
+    ["as named when it is absolute", () => "/nowhere", (name) => join(root, name)],
+  ])("reads a declared path %s: its text, its bytes, its presence, and why it could not", (_name, baseDir, at) => {
+    const deps = modelBindingDepsAt(baseDir());
+    expect(deps.baseDir).toBe(baseDir());
     expect(deps.readFile(at("plan.md"))).toEqual({ ok: true, content: "# Plán\n" });
     const plan = deps.readPlan(at("plan.md"));
     expect(plan.ok && Buffer.from(plan.bytes).toString("utf-8")).toBe("# Plán\n");
@@ -810,7 +814,9 @@ describe("validate-task-graph handler integration (plan file on disk)", () => {
     return dir;
   }
 
+  const originalCwd = process.cwd();
   afterEach(() => {
+    process.chdir(originalCwd);
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
     dirs = [];
     vi.restoreAllMocks();
@@ -844,6 +850,14 @@ describe("validate-task-graph handler integration (plan file on disk)", () => {
     const result = await handler(graphJson(planFile, ["src/other.ts"]), ["-"]);
     expect(result.kind).toBe("error");
     if (result.kind === "error") expect(result.message).toContain("LC-1");
+  });
+
+  it("reads a relative plan_file in the directory it is run in: the JSON given names no project", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "plan.md"), "# Plan\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** `src/order-machine.ts`\n");
+    process.chdir(dir);
+    expect((await handler(graphJson("plan.md", ["src/order-machine.ts"]), ["-"])).kind).toBe("passthrough");
+    expect(await handler(graphJson("plan.md", ["src/other.ts"]), ["-"])).toMatchObject({ kind: "error", message: expect.stringContaining("LC-1") });
   });
 
   it("FAILS CLOSED with the filesystem cause when plan_file does not exist", async () => {
@@ -928,12 +942,14 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
     });
   }
 
-  function writeState(dir: string, planFile: string | null): string {
-    const statePath = join(dir, "active_task_graph.json");
+  /** The graph at its canonical place: outside a repository, only that says whose manifest applies. */
+  function writeState(dir: string, planFile: string | null, phaseArtifacts: Readonly<Record<string, string>> = {}): string {
+    const statePath = join(dir, ".claude", "state", "active_task_graph.json");
+    mkdirSync(dirname(statePath), { recursive: true });
     writeFileSync(statePath, JSON.stringify({
       current_phase: "execute",
       verification_manifest: preI6DefaultVerificationManifest(),
-      phase_artifacts: {},
+      phase_artifacts: phaseArtifacts,
       skipped_phases: [],
       spec_file: null,
       plan_file: planFile,
@@ -1006,17 +1022,7 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
     writeFileSync(realPlan, "# Plan\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** `src/order-machine.ts`\n");
     const decoyPlan = join(dir, "decoy.md");
     writeFileSync(decoyPlan, "# Plan\n\nNo models.\n");
-    const statePath = join(dir, "active_task_graph.json");
-    writeFileSync(statePath, JSON.stringify({
-      current_phase: "execute",
-      verification_manifest: preI6DefaultVerificationManifest(),
-      phase_artifacts: { architecture: realPlan },
-      skipped_phases: [],
-      spec_file: null,
-      plan_file: null,
-      tasks: [],
-      wave_gates: {},
-    }));
+    const statePath = writeState(dir, null, { architecture: realPlan });
     const populateWithCapture = pointStateAt(statePath);
     // payload re-points at the decoy AND omits the machine file — must be blocked
     const result = await populateWithCapture(decomposeJson(decoyPlan, ["src/other.ts"]), []);

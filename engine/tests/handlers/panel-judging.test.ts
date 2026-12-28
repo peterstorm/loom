@@ -67,6 +67,7 @@ describe("judges under a Claude Code parent", () => {
     for (const [index, request] of requests.entries()) {
       const task = await childTask(request);
       expect(task).toContain("rank every candidate in it by the one criterion its brief names");
+      expect(task).toContain("\nYour answer is exactly one JSON object of this shape");
       expect(task).not.toContain(EMISSION_DESCRIPTOR_MARKER);
       const { fixedContext } = packetOf(task);
       expect(fixedContext.map(({ label }) => label)).toEqual(["panel-judge-brief", ...PANEL_CANDIDATES]);
@@ -108,6 +109,7 @@ describe("judges under a Claude Code parent", () => {
     expect(retry.requests?.[0]).toMatchObject({ authority: { attempt: 2, slotId: first!.authority.slotId } });
     const { task } = retry.requests![0]!;
     expect(task).toContain("Your previous attempt was rejected:");
+    expect(task).toContain("\nYour answer is exactly one JSON object of this shape");
     expect(task).toContain(PANEL_CANDIDATES[0]);
     expect(task).toContain("criterion ranking every candidate you were given exactly once.");
     await answer(retry.requests![0]!, "still no JSON");

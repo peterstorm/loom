@@ -414,7 +414,7 @@ describe("real pi agent loop — terminating execute and the in-child validation
     expect(bypassAcknowledgment.terminate).toBe(true);
   });
 
-  it("an engine-refined refusal that threw is terminal even with usable final text — one re-prompt, the retained diagnostic, and the final text never resurrects the attempt (AD-8/FR-006)", async () => {
+  it("an engine-refined refusal that threw leaves the final text as the answer — one re-prompt, the refusal retained, no retry consumed (FR-006)", async () => {
     const cell = REVIEWER_V2_CELL; // the prose-bearing cell the disagreement is defined for
     const issued = mintedBindingFor(REVIEWER_V2_CELL, "req-emission-invalid-plus-final");
     const observed: unknown[] = [];
@@ -446,15 +446,12 @@ describe("real pi agent loop — terminating execute and the in-child validation
     if (admission.kind !== "refused") throw new Error("fixture must be engine-refused");
     expect(result.content[0]!.text).toContain(admission.message);
 
-    // The production capture over the settled transcript: the thrown refusal
-    // is an INCOMPLETE observation (its finalized result is the error the
-    // shell threw) — never reclassified as absence and never reclassified as
-    // extraction, EVEN with usable final text. The attempt terminal-refuses
-    // with the retained diagnostic; the attempt budget, not the fallback,
-    // owns the recovery (FR-006's boundary).
+    // The production capture over the settled transcript: the child did what
+    // its instruction says after a refusal, so its final message is the answer.
     expect(piCaptureSelection(messages, issued)).toMatchObject({
-      kind: "observation-refused",
-      refusal: { code: "unusable-observation", message: expect.stringMatching(/call-ws.*failed/) },
+      kind: "extraction-over-refused-call",
+      fallback: { ok: true, value: { text: JSON.stringify(settledPayload, null, 2) } },
+      emissionRefusal: { code: "failed-call", message: expect.stringContaining(`${admission.code}: ${admission.message}`) },
     });
   });
 
@@ -483,22 +480,19 @@ describe("real pi agent loop — terminating execute and the in-child validation
     expect(ends[0]!.isError).toBe(true);
     expect(ends[1]!.isError).toBe(false);
 
-    // The transcript scan: the thrown first call is an INCOMPLETE frame (its
-    // finalized result is the error the shell threw), never reclassified as
-    // absence; the corrected sibling is a complete frame beside it.
+    // The transcript scan: the thrown first call is a failed one, never
+    // reclassified as absence; the corrected sibling is complete beside it.
     const scanned = piEmissionCallFrames(messages, issued);
     if (!scanned.ok) throw new Error(`transcript scan refused: ${scanned.errors.join("; ")}`);
     expect(scanned.value).toHaveLength(2);
-    expect(scanned.value[0]).toMatchObject({ kind: "incomplete", toolCallId: "call-refused" });
+    expect(scanned.value[0]).toMatchObject({ kind: "failed", call: { toolCallId: "call-refused" } });
     expect(scanned.value[1]).toMatchObject({ kind: "complete" });
-    const observation = observeEmissionCalls(scanned.value);
-    expect(observation.kind).toBe("unusable");
-    if (observation.kind === "unusable") expect(observation.reason).toContain("call-refused");
+    expect(observeEmissionCalls(scanned.value).kind).toBe("multiple-calls");
 
     // The production capture terminalises the attempt: the corrected sibling
     // cannot rescue it, and the corrected payload is never selected.
     expect(piCaptureSelection(messages, issued))
-      .toMatchObject({ kind: "observation-refused", refusal: { code: "unusable-observation" } });
+      .toMatchObject({ kind: "duplicate-emission-call", calls: [{ toolCallId: "call-refused" }, { toolCallId: "call-corrected" }] });
   });
 
   it("a mixed batch does NOT terminate — one non-terminating result forces the follow-up turn (AD-3)", async () => {

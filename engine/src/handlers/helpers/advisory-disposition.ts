@@ -16,21 +16,23 @@ import {
   type DispositionOutcome,
 } from "../../core/advisory-disposition-record";
 import type { ReviewedWorkspaceObservation } from "../../core/reviewed-workspace";
+import { requireGraphProject } from "../../orchestration/graph-project";
 import { StateManager } from "../../state-manager";
 import type { HookResult, Task } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { observeReviewedWorkspace } from "./reviewed-workspace";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
 const OPERATION = "advisory disposition";
 
-/** Reads the reviewed workspace of each Task it is given; production reads the repository. */
-export type ReviewedWorkspaceObserver = (tasks: readonly Task[]) => readonly ReviewedWorkspaceObservation[];
+/** Reads the reviewed workspace of each Task it is given, under the root of the graph's project. */
+export type ReviewedWorkspaceObserver = (tasks: readonly Task[], root: ResolvedBaseDirectory) => readonly ReviewedWorkspaceObservation[];
 
-/** The operation over an injected subagent probe and workspace observer; production uses the ledger and the repository. */
+/** The operation over an injected subagent probe and workspace observer; production uses the ledger and the project's files. */
 export function createAdvisoryDispositionOperation(
   subagentActive: SubagentActivity = graphSubagentActivity,
-  observe: ReviewedWorkspaceObserver = (tasks) => observeReviewedWorkspace(tasks),
+  observe: ReviewedWorkspaceObserver = observeReviewedWorkspace,
 ): (stdin: string) => Promise<HookResult> {
   return async (stdin) => {
     const request = parseDispositionInput(stdin);
@@ -43,7 +45,7 @@ export function createAdvisoryDispositionOperation(
     let outcome: DispositionOutcome;
     try {
       const graph = manager.load();
-      const workspaces = observe(dispositionWorkspaceTasks(graph, request.value));
+      const workspaces = observe(dispositionWorkspaceTasks(graph, request.value), requireGraphProject(statePath).root);
       outcome = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         const decided = recordAdvisoryDispositions(locked, request.value, workspaces);

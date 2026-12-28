@@ -7,7 +7,6 @@ import {
 } from "../../core/reviewed-workspace";
 import { taskReviewScope } from "../../core/wave-review-authority";
 import { canonicalRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
-import { repositoryRootOrWorkingDirectory } from "../../utils/git";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { worktreeLeafBytes, worktreeVisibleLeaves } from "../../utils/git-leaves";
 
@@ -43,13 +42,15 @@ function reviewedArtifacts(root: ResolvedBaseDirectory, taskId: string, path: st
 /** I/O adapter for the functional reviewed-workspace core. It reads exact
  * declared bytes, including already-dirty and untracked files, and expands a
  * declared directory into its Git-visible leaf files; Git HEAD is not
- * consulted because it is not the reviewed workspace. The root is resolved
- * once, by the caller (ADR-0116), and a declared path is re-spelled onto it
- * before it is compared with it, so a Task that names a file through a symlink
- * to the repository names that file ("Comparing supplied paths"). */
+ * consulted because it is not the reviewed workspace. `root` is the root of the
+ * project of the graph that holds `tasks` (`observeGraphProject`). It has no
+ * default: the process's own repository can hold other bytes at the same paths
+ * (loom#484). A declared path is re-spelled onto it before it is compared with
+ * it, so a Task that names a file through a symlink to the repository names
+ * that file (ADR-0116, "Comparing supplied paths"). */
 export function observeReviewedWorkspace(
   tasks: readonly Task[],
-  root: ResolvedBaseDirectory = repositoryRootOrWorkingDirectory(),
+  root: ResolvedBaseDirectory,
 ): readonly ReviewedWorkspaceObservation[] {
   return tasks.map((task) => {
     const scope = canonicalRepositoryPaths(root, taskReviewScope(task), `Task ${task.id} review scope`);

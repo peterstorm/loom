@@ -35,6 +35,7 @@
  */
 
 import { z } from "zod/v4";
+import { answerShape, wireForm } from "./answer-shape";
 import { compareStrings } from "./ordering";
 import { catalogProfileOfAgent } from "./model-profiles";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
@@ -229,6 +230,13 @@ const settledEvidence = {
     unresolved: unresolvedFacts("blocked"),
   },
 } as const;
+
+/** What `settledEvidence` and `checkPathOwnership` ask of a hunter's unit result
+ *  and its shape cannot say, in the result's own keys (ADR-0214). */
+export const HUNTER_UNIT_RULES = [
+  "Every unit has one or more reviewedPaths and one or more checks, and reviewedPaths is exactly the paths its checks review.",
+  "covered: no fingerprints, no unresolved; candidate: one or more fingerprints, any unresolved; blocked: no fingerprints, one or more unresolved.",
+].join("\n");
 
 /** A unit nobody holds: no owner, no evidence; a gap names why it is not hunted. */
 const unhunted = <const Status extends "planned" | "not_applicable" | "out_of_scope" | "deferred">(status: Status) => ({
@@ -837,8 +845,8 @@ export function assignUnits(
  *  hunter never wrote. The entries of each list are judged when the unit is
  *  settled, by the ledger's own unit schema. */
 const unitResultShape = z.strictObject({
-  coverageId: z.custom<string>((value) => isVisibleText(value), expecting("expected the canonical coverage ID")),
-  agentId: z.custom<SecurityAgentId>(isSecurityAgentId, expecting("expected a catalog agent id")),
+  coverageId: wireForm("string", z.custom<string>((value) => isVisibleText(value), expecting("expected the canonical coverage ID"))),
+  agentId: wireForm("string", z.custom<SecurityAgentId>(isSecurityAgentId, expecting("expected a catalog agent id"))),
   wave: positiveIntegerSchema,
   status: z.enum(TERMINAL_DISPOSITIONS, expecting("expected covered, candidate or blocked")),
   reviewedPaths: stringListSchema,
@@ -955,6 +963,8 @@ const coverageCriticShape = z.strictObject({
 });
 
 export const CRITIC_KEYS: readonly string[] = coverageCriticShape.keyof().options;
+/** The critic's document as its spawn states it (ADR-0214). */
+export const CRITIC_RESULT_SHAPE: string = answerShape(coverageCriticShape);
 
 const coverageCriticSchema = coverageCriticShape.transform(({ schemaVersion: _version, kind: _kind, ...critic }) => critic);
 export type CoverageCriticResult = z.output<typeof coverageCriticSchema>;
@@ -1504,6 +1514,8 @@ const hunterResultShape = z.strictObject(
 /** The keys a hunter result may carry. Exported so the docs test pins the
  *  hunter doc's block to THIS list. */
 export const HUNTER_RESULT_KEYS: readonly string[] = hunterResultShape.keyof().options;
+/** The hunter result as its spawn states it (ADR-0214). */
+export const HUNTER_RESULT_SHAPE: string = answerShape(hunterResultShape);
 
 /**
  * What `submit` reads: `{ schemaVersion: 1, kind: "security-hunter-result",

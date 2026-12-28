@@ -32,6 +32,7 @@ import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { collectingAllBut, collectionUndetermined } from "../fixtures/test-collection";
 import { artifactDigestOfBytes, sha256Hex } from "../../src/core/digest";
 import { parseArtifactDigest, parseOrchestrationRunId, type ArtifactDigest } from "../../src/core/orchestration-contract/identity";
+import { graphBindingDeps, type GraphBindingDeps, type PlanBindingDeps } from "../../src/handlers/helpers/validate-model-bindings";
 import {
   PLAN_DESIGN_REVIEW_REQUIRED,
   PLAN_DESIGN_REVIEW_SKIPPED,
@@ -450,11 +451,12 @@ describe("populate-task-graph — protected verification manifest authority", ()
 
   it("records self-hosted when the repository holds the engine package, a pin otherwise (loom#198, Cause 4)", () => {
     const revision = `sha256:${"e".repeat(64)}`;
-    expect(observeEngineRevision({ kind: "repository", root: fakeResolvedBase("/work/loom") }, { packageRoot: "/work/loom", revision }))
+    expect(observeEngineRevision({ kind: "git-repository", root: fakeResolvedBase("/work/loom") },{ packageRoot: "/work/loom", revision }))
       .toEqual({ kind: "observed", pin: { schemaVersion: 1, kind: "self-hosted" } });
-    expect(observeEngineRevision({ kind: "repository", root: fakeResolvedBase("/work/flexii") }, { packageRoot: "/plugins/loom", revision }))
+    expect(observeEngineRevision({ kind: "git-repository", root: fakeResolvedBase("/work/flexii") },{ packageRoot: "/plugins/loom", revision }))
       .toEqual({ kind: "observed", pin: { schemaVersion: 1, kind: "pinned", revision, adoptions: [] } });
-    expect(observeEngineRevision({ kind: "not-a-repository", cause: "fixture" }, { packageRoot: "/plugins/loom", revision }))
+    // Outside a repository even the engine's own directory is no checkout a Wave could change.
+    expect(observeEngineRevision({ kind: "state-layout", root: fakeResolvedBase("/plugins/loom") }, { packageRoot: "/plugins/loom", revision }))
       .toEqual({ kind: "observed", pin: { schemaVersion: 1, kind: "pinned", revision, adoptions: [] } });
   });
 
@@ -534,7 +536,7 @@ describe("populate-task-graph — protected verification manifest authority", ()
         writeFileSync(git, "#!/bin/sh\necho relative/root\n");
         chmodSync(git, 0o755);
       },
-      diagnostic: "invalid repository root",
+      diagnostic: "is outside observed project root",
     },
     {
       label: "signal termination",
@@ -560,7 +562,7 @@ describe("populate-task-graph — protected verification manifest authority", ()
 
     expect(result.kind).toBe("error");
     if (result.kind === "error") {
-      expect(result.message).toContain("cannot resolve Git repository root");
+      expect(result.message).toContain(`Decompose admission unavailable: the project of the TaskGraph ${statePath} cannot be determined: `);
       expect(result.message).toContain(diagnostic);
     }
     expect(stateBytes(statePath)).toBe(before);
@@ -973,12 +975,15 @@ describe("populate-task-graph — asks the plan design gate on first population 
 
   describe("reads the plan once, through its injected read", () => {
     const REVIEWED = "# Plan\n\nThe reviewed bytes.\n";
+    /** Production's reads of the graph's project, but for the plan's own. */
+    const readingPlan = (readPlan: PlanBindingDeps["readPlan"]): GraphBindingDeps => (project) =>
+      ({ ...graphBindingDeps(project), readPlan });
     /** A plan read that serves `plan` whatever the file holds, recording each path it was asked for. */
     const servingPlan = (plan: string | Uint8Array, reads: string[]) =>
-      createPopulateTaskGraphHandler((path) => {
+      createPopulateTaskGraphHandler(readingPlan((path) => {
         reads.push(path);
         return { ok: true, bytes: typeof plan === "string" ? Buffer.from(plan) : plan };
-      });
+      }));
 
     it("gates on the digest of the raw bytes, so a plan that is not UTF-8 matches a review of exactly those bytes", async () => {
       // Decoding replaces the 0xff byte, so a digest of the decoded text would not match the review.
@@ -1041,7 +1046,7 @@ describe("populate-task-graph — asks the plan design gate on first population 
       const dir = tempDir();
       const plan = modelFreePlan(dir);
       writeState(dir, plan, [], { current_phase: "decompose" });
-      const unreadable = createPopulateTaskGraphHandler(() => ({ ok: false, error: "EACCES: permission denied" }));
+      const unreadable = createPopulateTaskGraphHandler(readingPlan(() => ({ ok: false, error: "EACCES: permission denied" })));
 
       expect(await unreadable(decomposeJson(plan), [])).toEqual({
         kind: "error",

@@ -91,13 +91,34 @@ the subagent directory once, and everything below it is held to the strict rule 
     (`runtime` or `spawn`), or a refusal (`diverged`, `unresolvable-cwd`, `git-unobservable`). `prepareSpawnBatch`
     blocks every refusal by its reason and matches the observed graph exhaustively, so a new variant cannot fall
     through as the runtime graph. Items that name one repository through different spellings observe one graph.
+  - A Pi session's own graph is `sessionTaskGraphPath(ctx.cwd)` (loom#573): the declared graph of the session's
+    directory, a refusal thrown as `taskGraphPath()` throws it. Pi can open a session of one project while its
+    process runs in another, so nothing in `pi/` asks `taskGraphPath()`. The direct-edit check, the state-file
+    guard, the resume text and `/loom-status` read it. A batch observed as `runtime` registers there, its rollback
+    goes there, and `StateManager.fromLocalSession` falls back to it when the session has no pointer. Claude Code
+    keeps `taskGraphPath()`: each of its hooks is a new process, started in the session's current directory.
 - `resolveRepositoryRoot` (`engine/src/utils/git.ts`) returns a `ResolvedBaseDirectory`. It resolves
   `CLAUDE_PROJECT_DIR` through the same parse, and parses Git's own `--show-toplevel` answer through it too. Before,
   its roots reached `inspectRepositoryPath` unresolved, and its canonical-root re-check refused a symlinked project
   directory at every reviewed-workspace and lint-wave-gate read. A root that cannot be resolved is named on stderr and
-  answers none, as a failed `git rev-parse` already did. `repositoryContext` and the TaskGraph populator parse Git's
-  answer the same way, so their roots are `ResolvedBaseDirectory` too, and `CanonicalRepositoryRoot`
-  (`workspace-digest`) is a `ResolvedBaseDirectory` whose spelling was already canonical.
+  answers none, as a failed `git rev-parse` already did. `repositoryContext` parses Git's answer the same way, so its
+  root is a `ResolvedBaseDirectory` too, and `CanonicalRepositoryRoot` (`workspace-digest`) is a
+  `ResolvedBaseDirectory` whose spelling was already canonical.
+- **A graph's project is observed once, from its State File** (loom#484). `observeGraphProject(statePath)`
+  (`engine/src/orchestration/graph-project.ts`) answers the resolved root or a refusal that names the graph and the
+  cause, and `locateInProject` places a recorded path in it. Population, `validate-task-graph --decompose-payload`,
+  the decompose stop, `repair-task-graph`, `accept-plan-design-review`, `amend-spec`, `amend-spec-trace`, the
+  implementation brief, `loom status` and the Wave Gate take plan, spec, verification manifest, proof boundary and
+  Task files from that one value. Neither the process's directory nor `CLAUDE_PROJECT_DIR` is asked, so one decision
+  cannot pair two repositories. Outside any repository the project is the directory the State File's place names.
+  For the Wave Gate that is every entry point: the start (lint, runtime seams, settled code, carry and rosters), the
+  review requests and their installation, readiness before and under the lock, the final lint, the restart, a completed
+  Wave's reopening, an advisory's disposition and `lint-wave-gate`. `gateObserversIn` builds the plan, Lifecycle and
+  reviewed-bytes readers of both the gate and `loom status`. An unknown project refuses each of them by name.
+  `observeReviewedWorkspace` and `runFullTierWaveLint` require the resolved root: a default would let a gate resumed
+  from another checkout compare the accepted reviews with that checkout's bytes and complete over an unreviewed edit.
+  Because the manifest names commands Loom runs, population takes one there only from a canonical place
+  (`<root>/.claude/state` or `<root>/.pi/state`) and refuses any other, wherever it runs.
 - **Resolved once, typed.** Every reader that compares a repository path with its root takes the brand:
   `inspectRepositoryPath`, `canonicalRepositoryPaths`, `repositoryChangedPaths` and the repository change baseline,
   `resolveLintTargets`, `observeReviewedWorkspace`, the declared-artifact snapshot, the runtime baseline restore and
@@ -128,6 +149,7 @@ Every path that reaches a TaskGraph locator, `StateManager`, or a strict root ch
 | `locateRuntimeTaskGraph` → `taskGraphPath()`, `TASK_GRAPH_PATH`, every helper's `statePath` | `process.cwd()` | physical already; now through `locateDeclaredTaskGraph`, and a removed cwd is a named refusal |
 | `registerTaskExecutionBatch`, `rollbackTaskExecutionRegistration` | spawn's declared cwd (Pi `piSpawnCwd`) | fixed: one typed channel in `spawnTaskGraph` |
 | `observeSpawnBatchGraph` (Pi) | each item's cwd, the batch cwd, `ctx.cwd` | fixed: through `locateDeclaredTaskGraph`; every refusal refuses the batch |
+| `sessionTaskGraphPath` → Pi's tool-call guards, resume text, `/loom-status`, `StateManager.fromLocalSession` | `ctx.cwd` (the process's directory until loom#573) | fixed: through `locateDeclaredTaskGraph` |
 | `renderTaskImplementationBrief`, Pi write grant `taskGraphPath`, Pi pointer binding | the observed graph path | fixed transitively: the observation is canonical |
 | `issuePiWriteGrant`, `consumePiWriteGrant` | spawn cwd, child `ctx.cwd`, the stored grant cwd | already resolved; now through `resolveDeclaredWorkingDirectory`, scope dirs normalize against it, and the stored cwd is re-minted at consume |
 | `resolveRepositoryRoot` → `repositoryRoot()`, `inspectRepositoryPath` | `CLAUDE_PROJECT_DIR`, `git rev-parse` | fixed: resolved through the shared parse, returned branded |
@@ -188,8 +210,8 @@ ADR changed them, and every caller that compares a Task-, Agent- or transcript-s
 | Site | Base | Supplied path | Verdict |
 | --- | --- | --- | --- |
 | grandfathered model rescue (`validate-agent-model`, `anchoredRunDirectory`) | `resolveRepositoryRoot` | the spawn's `LOOM_CONTEXT_PATH` marker | fixed: through `anchorMarkerPathOnBase`, so it is re-spelled onto the root, then anchored, and the anchored Run Directory must be reached through no symlink below the root. Before, a symlinked run or layout directory carried the rescue's reads to a forged authority outside the repository. A probe failure is named in the refusal. The reads of `requests/*.json` are unchanged. |
-| `resolveLintTargets` (`lint-wave-gate`) | `repositoryRoot()` | a Task's `files_modified`, a file or a declared directory | fixed: through `canonicalRepositoryPaths` against the resolved root; a directory is listed under its re-spelled path |
-| `observeReviewedWorkspace` (`reviewed-workspace`) | `repositoryRoot()` | a Task's `file_list` and `files_modified` | fixed: the same |
+| `resolveLintTargets` (`lint-wave-gate`) | the State File's project, resolved (`repositoryRoot()` until loom#484); a settlement's own attempt root | a Task's `files_modified`, a file or a declared directory | fixed: through `canonicalRepositoryPaths` against the resolved root; a directory is listed under its re-spelled path |
+| `observeReviewedWorkspace` (`reviewed-workspace`) | the State File's project, resolved (`repositoryRoot()` until loom#484) | a Task's `file_list` and `files_modified` | fixed: the same |
 | `prepareTaskReviewPacket` (`review-packet`) | `repoRoot()`, now a `ResolvedBaseDirectory` | a Task's `file_list` and `files_modified` | fixed: through `canonicalRepositoryPaths` |
 | `recoverPacketEvidence` (`reconcile-implementation-proof`) | the State File's project boundary, resolved | a Task's `file_list` | fixed: the same |
 | `updateTaskStatus` settlement (`update-task-status`) | the State File's project boundary, resolved | the transcript's `files_modified` | fixed: the same; see "Settlement" |
@@ -198,7 +220,11 @@ ADR changed them, and every caller that compares a Task-, Agent- or transcript-s
 | Pi `readImplementationModifiedPaths` (`subagent-result`) | `RepositoryProbe.root()`, typed `ResolvedBaseDirectory` and resolved in `subagent-stop` | the Pi transcript's write targets | fixed: the same |
 | `epochChangedFiles` (`stop-checks`, Claude and Pi stop shells) | the stop's `CanonicalRepositoryRoot`, already resolved | the ledger epoch's `FileWrite` paths | fixed: a pure join over two injected ports. `spellWrite` (in production `spellSuppliedOnBase` over the physical prefixes) spells each write on the root before `changedFilesAtStop` compares lexically, and `pathExists` answers stop-time existence. Before, a write through a symlink to the root dropped out of the changed files, so the affected check saw fewer files than were written. A write that cannot be spelled is decided by its probe's `reaches`: `nothing` (a symlink loop) names no repository file, so it is external evidence, set aside like any write outside the root; `unknown` (EACCES, EIO) may name the root, so the epoch is `unavailable`, a note, never an empty set. The epoch never resolves the root: one that cannot be resolved is the stop shell's `repositoryRoot` port answering no root, noted as `repository-unavailable`. |
 | `repositoryChangedPaths` (`repository-change-baseline`) | the root, resolved | Git's own repository-relative answers | through `canonicalRepositoryPaths`; nothing is probed |
-| `currentPlan` (`accept-plan-design-review`) | `resolve(".")` | the State File's plan path | unchanged: it must parse as the Standalone Review's scope parses the same path, so re-spelling one side alone would split them |
+| `currentPlan` (`accept-plan-design-review`) | the State File's project boundary, resolved (`resolve(".")` until loom#484) | the State File's plan path | compared as recorded: it must parse as the Standalone Review's scope parses the same path, so re-spelling one side alone would split them |
+| `graphBindingDeps` (`populate-task-graph`, `validate-task-graph --decompose-payload`, the decompose stop, `repair-task-graph`) | the State File's project boundary, resolved (the process's directory until loom#484) | the recorded plan path and the files the plan names | read only, never compared; an unknown boundary refuses by name. `validate-task-graph` on JSON it is given reads them in its own directory: that JSON names no project |
+| `observeSpecIndex` (population, `amend-spec`, `amend-spec-trace`), `gateObserversIn` (the Wave Gate, `loom status`) | the State File's project, resolved (the process's directory until loom#484) | the recorded spec and plan paths, the plan's machine files; the reviewed files go through `observeReviewedWorkspace` | read only; the spec keeps its recorded spelling as its identity |
+| `renderTaskImplementationBrief` | the State File's project, resolved (the same project before loom#484, resolved again at each read) | the recorded spec and plan paths | read only; it places the spec first, so the brief's Spec Index is identified by its absolute path |
+| `observePopulationManifest`, the proof boundary, the declared-tests scan (population, `validate-task-graph --decompose-payload`, the decompose stop) | the State File's project, resolved (`CLAUDE_PROJECT_DIR` or the process's repository until loom#484) | none: fixed paths and Git's own answers | safe |
 | `runDirectoryRelativePath` (`remediation-candidate`), `documentPathWithinProject` (`wave-spec-check-documents`) | the canonical root, the project boundary | engine-issued Run Directories, engine-recorded spec documents | unchanged: the engine spells these itself |
 | Pi write grant `scopeClearOfGuarded`, `scopeIsCwdOrAncestor` | the resolved spawn cwd | guarded dirs as configured (`LOOM_STATE_PATH`, `LOOM_SUBAGENT_DIR`, `LOOM_MACHINES_DIR`, the cwd-relative state dirs) | fixed: the scope and each guarded dir are compared as written and at their real location. One resolver owns a directory's real location for both checks (`directoryRealLocation`, over `resolveNamedBaseDirectory`, the resolver the grant's cwd is minted with): an existing directory is its resolved base, and an absent one is its nearest existing ancestor's real location with the absent remainder kept as written. A guarded dir configured through a symlink, or a scope dir that is itself a symlink into guarded state, refuses the grant. A directory that exists but whose real location cannot be established (permission denied, a loop, a dangling symlink) refuses the scoped grant at issue, naming it, rather than comparing the written spelling alone. Before, both overlaps were missed at issue. |
 | Pi `grantWriteScope` cwd check | the grant's cwd, a `ResolvedBaseDirectory` | the tool's `ctx.cwd` | fixed: resolved by the same resolver (`resolveDeclaredWorkingDirectory`), not by `canonicalWritePath`'s `realpathSync`, which need not agree with `realpathSync.native` on a case-insensitive file system. No grant cwd, an unresolvable tool cwd and a mismatch are three distinct unresolved reasons. The scope dirs here keep `canonicalWritePath`, because their partner is a write target the guard canonicalises the same way. |

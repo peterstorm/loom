@@ -73,6 +73,7 @@ const errorsOf = (text: string): readonly string[] => {
 const checked = (text: string) =>
   checkPlanModelBindings(PLAN_FILE, [], {
     ...DEPS,
+    baseDir: "/the/base",
     readPlan: (path) => path === PLAN_FILE ? { ok: true, bytes: Buffer.from(text) } : { ok: false, error: "ENOENT" },
   });
 

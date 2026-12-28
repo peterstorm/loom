@@ -19,6 +19,7 @@ import {
   settleSpecCheck,
   type SpecCheckManualOverride,
 } from "../../core/spec-check";
+import { SPEC_CHECK_MARKERS } from "../../core/spec-check-footer";
 import { manualOverrideFloor } from "../../core/requirement-coverage";
 import { StateManager } from "../../state-manager";
 
@@ -42,12 +43,12 @@ const overrideError = (override: Exclude<SpecCheckManualOverride, { kind: "allow
       "corrected findings and resume that Run Directory with `helper orchestration resume`, or start a fresh /wave-gate run")
     .with({ kind: "repeated-markers" }, ({ markers }) => `the footer holds ${markers.join(", ")} more than once`)
     .with({ kind: "requires-wave" }, () =>
-      "name the Wave this evidence is for with one 'SPEC_CHECK_WAVE: <n>' line; none is assumed")
+      `name the Wave this evidence is for with one '${SPEC_CHECK_MARKERS.wave}: <n>' line; none is assumed`)
     .with({ kind: "other-wave" }, ({ wave, current }) =>
-      `SPEC_CHECK_WAVE names Wave ${wave}, but the run's current Wave is ${current ?? "not set"}`)
+      `${SPEC_CHECK_MARKERS.wave} names Wave ${wave}, but the run's current Wave is ${current ?? "not set"}`)
     .with({ kind: "requires-reason" }, () =>
       "a manual spec-check write is an operator override, which must be attributable — add a " +
-      "'SPEC_CHECK_OVERRIDE: <reason>' line before the terminal verdict")
+      `'${SPEC_CHECK_MARKERS.override}: <reason>' line before the terminal verdict`)
     .exhaustive();
   return `store-spec-check: ${why}. spec_check NOT updated`;
 };
@@ -60,10 +61,10 @@ export async function runStoreSpecCheck(
 ): Promise<HookResult> {
   const parsed = parseSpecCheckOutput(stdin);
   if (parsed.criticalCount === null) {
-    return { kind: "error", message: "SPEC_CHECK_CRITICAL_COUNT marker required" };
+    return { kind: "error", message: `${SPEC_CHECK_MARKERS.criticalCount} marker required` };
   }
   if (parsed.verdict === null) {
-    return { kind: "error", message: "SPEC_CHECK_VERDICT marker required" };
+    return { kind: "error", message: `${SPEC_CHECK_MARKERS.verdict} marker required` };
   }
 
   const outcome = await manager.updateAndReturn<ManualStoreOutcome>((state) => {

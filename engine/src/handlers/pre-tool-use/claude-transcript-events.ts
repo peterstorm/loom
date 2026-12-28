@@ -34,6 +34,8 @@ const toolUseEvent = (block: Record<string, unknown>, messageId: string): Transc
             limit: Math.min(READ_TOOL_MAX_LINES, positiveInt(input["limit"], READ_TOOL_MAX_LINES)),
           };
     case "Write":
+    case "Edit":
+    case "MultiEdit":
       return path === "" ? { kind: "other-call", callId, messageId } : { kind: "write", callId, messageId, path };
     case "Skill":
       return skill === "" ? { kind: "other-call", callId, messageId } : { kind: "skill", callId, messageId, name: stripNamespace(skill) };
@@ -57,6 +59,25 @@ const assistantEvents = (entry: Record<string, unknown>): readonly TranscriptEve
   return content.filter(isRecord).flatMap((block) => assistantBlockEvents(block, messageId));
 };
 
+/**
+ * How many lines a `Read` returned when it stopped before the end of the file: at
+ * its `limit`, or at Claude Code's own token limit. The counts sit beside the
+ * message, in the entry of the one result it carries.
+ */
+const returnedLines = (entry: Record<string, unknown>): number | null => {
+  const toolUseResult = entry["toolUseResult"];
+  const file = isRecord(toolUseResult) ? toolUseResult["file"] : undefined;
+  if (!isRecord(file)) return null;
+  const { startLine, numLines, totalLines } = file;
+  if (typeof startLine !== "number" || typeof numLines !== "number" || typeof totalLines !== "number") return null;
+  return startLine + numLines <= totalLines ? numLines : null;
+};
+
+const toolResultEvent = (block: Record<string, unknown>, returned: number | null): TranscriptEvent => {
+  const callId = asString(block["tool_use_id"]);
+  return block["is_error"] === true ? { kind: "result", callId, ok: false } : { kind: "result", callId, ok: true, returnedLines: returned };
+};
+
 const userEvents = (entry: Record<string, unknown>): readonly TranscriptEvent[] => {
   const message = isRecord(entry["message"]) ? entry["message"] : {};
   const content = message["content"];
@@ -65,9 +86,7 @@ const userEvents = (entry: Record<string, unknown>): readonly TranscriptEvent[] 
     return command?.[1] === undefined ? [] : [{ kind: "skill-command", name: stripNamespace(command[1]) }];
   }
   return (Array.isArray(content) ? content : []).filter(isRecord).flatMap((block): readonly TranscriptEvent[] =>
-    block["type"] === "tool_result"
-      ? [{ kind: "result", callId: asString(block["tool_use_id"]), ok: block["is_error"] !== true }]
-      : [],
+    block["type"] === "tool_result" ? [toolResultEvent(block, returnedLines(entry))] : [],
   );
 };
 

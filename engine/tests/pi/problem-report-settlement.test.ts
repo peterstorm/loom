@@ -99,7 +99,7 @@ async function settle(attempt: ArmedClaudeImplementation, { result, second = fal
       toolName: "subagent", toolCallId: CALL, input: {}, content: [], isError: false,
       details: { mode: second ? "parallel" : "single", results },
     } as unknown as ToolResultEvent,
-    { sessionManager: { getSessionId: () => attempt.sessionId } },
+    { cwd: process.cwd(), sessionManager: { getSessionId: () => attempt.sessionId } },
     { parentSessions, emissionLaunchBridge: refusal === undefined ? inertEmissionLaunchBridge : { ...inertEmissionLaunchBridge, settleToolCall: () => refusal }, reviewWitnesses: createTrustedReviewWitnesses(), durableClaimReleases: piDurableClaimReleasePorts },
   );
   return { graph: protectedGraphFixture(JSON.parse(readFileSync(attempt.statePath, "utf8"))), told: `${stderr.join("")}${JSON.stringify(response ?? "")}` };

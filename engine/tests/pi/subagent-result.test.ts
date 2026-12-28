@@ -326,6 +326,9 @@ describe("applyDecomposePiResult captures the decompose agent's result (ADR-0129
     const plan = join(root, "plan.md");
     writeFileSync(plan, "# Plan\n\nNo models.\n");
     const payload = singleTaskPayload(plan, typeof fields === "string" ? {} : fields);
+    const statePath = join(root, ".claude", "state", "active_task_graph.json");
+    // The fake store holds the graph, but its project is asked of Git from the directory it would be in.
+    mkdirSync(dirname(statePath), { recursive: true });
     try {
       const store = fakeStore(graph({ current_phase: phase, current_wave: undefined, plan_file: plan, tasks: [] }));
       const applied = await applyDecomposePiResult({
@@ -336,7 +339,7 @@ describe("applyDecomposePiResult captures the decompose agent's result (ADR-0129
         now: NOW,
         phaseArtifactBaseDir: root,
         agentId: decomposeAgentId("pi:call-1:0"),
-        statePath: join(root, ".claude", "state", "active_task_graph.json"),
+        statePath,
       });
       return { applied, graph: store.current(), payload };
     } finally {

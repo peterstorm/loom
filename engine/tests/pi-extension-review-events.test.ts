@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveBaseDirectory } from "../src/utils/no-follow-fs";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 import { standalonePayload } from "./fixtures/cited-review";
 import { withEnvOverlay } from "./fixtures/env-overlay";
@@ -56,6 +57,9 @@ import { RETIRED_LOCAL_PI_BINDING } from "./fixtures/local-pi-binding";
 
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
 
+/** A context as Pi hands it over: it names the session's directory, this process's unless the test says otherwise. */
+const inSession = (context: Record<string, unknown>): Record<string, unknown> => ({ cwd: process.cwd(), ...context });
+
 class FakePi {
   readonly handlers = new Map<string, Handler[]>();
   readonly commands = new Map<string, { handler: Handler }>();
@@ -66,7 +70,7 @@ class FakePi {
   }
 
   registerCommand(name: string, command: { handler: Handler }): void {
-    this.commands.set(name, command);
+    this.commands.set(name, { handler: (args, context) => command.handler(args, inSession(context)) });
   }
 
   registerTool(tool: Record<string, unknown> & { name: string }): void {
@@ -75,7 +79,7 @@ class FakePi {
 
   async emit(event: string, payload: Record<string, unknown>, context: Record<string, unknown>): Promise<unknown[]> {
     const results: unknown[] = [];
-    for (const handler of this.handlers.get(event) ?? []) results.push(await handler(payload, context));
+    for (const handler of this.handlers.get(event) ?? []) results.push(await handler(payload, inSession(context)));
     return results;
   }
 }
@@ -580,7 +584,7 @@ async function waveCaptureRequests(
     authorityDigest: waveGateAuthorityDigest(1, ["T1", "T2"], graph) };
   const registered = await handle.registerProgram(registration);
   if (!registered.ok) throw new Error(registered.error.message);
-  const batch = waveRequests(handle, registration, graph, 1, { kind: "git-repository", root: repository });
+  const batch = waveRequests(handle, registration, graph, 1, { kind: "git-repository", root: resolveBaseDirectory(repository) });
   const reviewers = batch.subjects.flatMap((subject, index): readonly ContextPacket[] => {
     if (subject.role !== "code-reviewer") return [];
     const source = batch.packets[index];

@@ -816,7 +816,7 @@ function refusedVerdictMessage(source: AcceptedSource, detail: string): string {
   const refusal = source.emissionRefusal;
   return refusal === undefined
     ? detail
-    : `emission arguments were refused [${refusal.code}]: ${refusal.message}; authoritative verdict parse was refused: ${detail}`;
+    : `the emission call was refused [${refusal.code}]: ${refusal.message}; authoritative verdict parse was refused: ${detail}`;
 }
 
 export function submitRefutationVerdict(

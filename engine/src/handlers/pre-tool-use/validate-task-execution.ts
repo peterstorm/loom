@@ -9,8 +9,13 @@
  * (`spawn-markers.ts`: a review request, then an implementation brief) is
  * replaced by its expanded text, which the duplicate-spawn check, the vetoes
  * and the reservation judged, so the child receives exactly the bytes every
- * gate judged. An implementation agent whose attempt works in a worktree of its
- * own (ADR-0167) is started in one, which Claude Code makes.
+ * gate judged. So is a prompt the parent wrote, once its role's answer format is
+ * added to it (ADR-0214). An implementation agent whose attempt works in a
+ * worktree of its own (ADR-0167) is started in one, which Claude Code makes.
+ *
+ * Its shim (`validate-task-execution.sh`) runs this gate under a TaskGraph, or
+ * for a payload that mentions a marker. Any other spawn is judged by no gate:
+ * `state-answer-format` adds the format there and enforces nothing.
  *
  * Before any veto or reservation it refuses a duplicate spawn (loom#258): a
  * prompt naming an issued request that already has a live, captured or
@@ -70,8 +75,8 @@ export function createValidateTaskExecutionHandler(
 
     const expansion = await expandSpawnMarkers(input, expanders);
     if (expansion.kind === "refused") return { kind: "block", message: `validate-task-execution: ${expansion.message}` };
-    const expanded = expansion.kind === "expanded" ? expansion.input : null;
-    const toolInput = (expanded ?? input).tool_input;
+    const rewritten = expansion.kind === "rewritten" ? expansion.input : null;
+    const toolInput = (rewritten ?? input).tool_input;
 
     // A refusal and an unanswerable question block alike: either way the spawn
     // may be a second child of an attempt that already has one.
@@ -79,7 +84,7 @@ export function createValidateTaskExecutionHandler(
     const refusal = duplicate.ok ? duplicate.value : duplicate.message;
     if (refusal !== null) return { kind: "block", message: `validate-task-execution: BLOCKED: ${refusal}` };
 
-    const veto = await firstSpawnVeto(spawnVetoPayloads(stdin, expanded), vetoes);
+    const veto = await firstSpawnVeto(spawnVetoPayloads(stdin, rewritten), vetoes);
     if (veto !== null) return veto;
 
     const registered = await registerTaskExecutionBatch([classifyTaskExecutionSpawn({
@@ -92,7 +97,7 @@ export function createValidateTaskExecutionHandler(
       const fault = reportedFault(input.session_id, registered.authorities, containmentFault);
       return preToolUseRewriteResult({ ...toolInput, ...IN_OWN_WORKTREE }, fault === null ? undefined : unconfinedNotice(fault));
     }
-    return expanded === null ? { kind: "allow" } : preToolUseRewriteResult(toolInput);
+    return rewritten === null ? { kind: "allow" } : preToolUseRewriteResult(toolInput);
   });
 }
 

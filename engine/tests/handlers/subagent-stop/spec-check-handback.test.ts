@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { specCheckFooter } from "../../fixtures/spec-check-footer";
 import { join } from "node:path";
@@ -89,6 +89,14 @@ describe("readSpecCheckReport — one settled, bounded read, every outcome a val
       ...handbackTurn(REPORT),
     ]);
     expect(await readSpecCheckReport(path)).toEqual({ kind: "delivered", text: REPORT });
+  });
+
+  it("waits for a critical count that reaches the file after the hook fired", async () => {
+    const says = (text: string) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+    const path = transcript([says("SPEC_CHECK_WAVE: 8")]);
+    const reading = readSpecCheckReport(path);
+    appendFileSync(path, `${JSON.stringify(says(REPORT))}\n`);
+    expect(await reading).toEqual({ kind: "delivered", text: expect.stringContaining(REPORT) });
   });
 
   it("returns the legacy text when no handback was delivered", async () => {

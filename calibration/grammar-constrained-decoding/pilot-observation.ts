@@ -55,11 +55,11 @@ const extractionRejectionCauses = [
 
 const rejectionCauseSchema = z.discriminatedUnion("kind", [
   ...extractionRejectionCauses,
-  /** One complete call refused by engine admission with no usable fallback. */
+  /** One call that failed or that engine admission refused, with no usable fallback. */
   z.object({ kind: z.literal("refused-call-no-fallback"), detail: z.string() }).strict(),
-  /** Two or more distinct emission calls (AD-9 ambiguity). */
+  /** Two or more distinct emission calls, failed ones included (AD-9 ambiguity). */
   z.object({ kind: z.literal("duplicate-call"), calls: z.number().int().min(2) }).strict(),
-  /** Incomplete/failed/misbound observation (an errored tool result lands here on Pi). */
+  /** Incomplete, contradictory or misbound observation. Before 2026-12-28 an errored tool result landed here too. */
   z.object({ kind: z.literal("observation-refused"), detail: z.string() }).strict(),
 ]);
 export type RejectionCause = DeepReadonly<z.infer<typeof rejectionCauseSchema>>;
@@ -227,14 +227,16 @@ const toolErrorCause = (error: ToolError, qualification: RouteQualification): Re
     .with({ class: "unclassified" }, (): RetryCause => "unclassified-tool-error")
     .exhaustive();
 
-/** The cause a semantic rejection is attributed to. An observation refusal
- *  caused by an errored tool result is attributed to that error's class: on
- *  Pi every errored result becomes an incomplete frame. */
+/** The cause a semantic rejection is attributed to. Where a call failed, the
+ *  first failure's class is the cause: of an unusable final message after it,
+ *  of the second call it led to, and of the observation refusals recorded for
+ *  errored results before 2026-12-28. */
 function rejectionRetryCause(attempt: AttemptObservation, cause: RejectionCause, qualification: RouteQualification): RetryCause {
   const firstError = attempt.toolErrors[0];
   return match(cause)
     .with({ kind: "extraction-failure" }, (): RetryCause => "extraction-failure")
-    .with({ kind: "duplicate-call" }, (): RetryCause => "duplicate-call")
+    .with({ kind: "duplicate-call" }, (): RetryCause =>
+      firstError === undefined ? "duplicate-call" : toolErrorCause(firstError, qualification))
     .with({ kind: "payload-refused" }, (): RetryCause => "payload-refused")
     .with({ kind: "refused-call-no-fallback" }, (): RetryCause =>
       firstError === undefined ? "engine-only-refusal" : toolErrorCause(firstError, qualification))

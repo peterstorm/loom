@@ -425,7 +425,7 @@ export type PiToolResultEvent = Readonly<{
 const PI_KILLED_STATUS = /(?:^|\n)Command (?:aborted|timed out after [\d.]+ seconds(?:\. The shell exited [^\n]*)?)$/;
 
 /** The text blocks of a Pi result, joined: the captured output. */
-function piText(content: unknown): string {
+export function piText(content: unknown): string {
   if (!Array.isArray(content)) return "";
   return content
     .flatMap((block) => (isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : []))

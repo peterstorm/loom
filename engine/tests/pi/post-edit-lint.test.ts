@@ -61,23 +61,17 @@ describe("Pi post-edit lint: the edited file's project, not the session's", () =
     expect(lintEditedFile("src/loose.ts", DEFAULT_RULES_DIR, session)).toEqual({ kind: "pass" });
   });
 
-  it("the Pi extension's tool_result lints each edit under its own project's rules, from the session directory", async () => {
+  it("the Pi extension's tool_result lints each edit under its own project's rules, from the session's directory, not the process's", async () => {
     const nested = nestedShopEdit();
     mkdirSync(join(session, "src"));
     writeFileSync(join(session, "src", "loose.ts"), ANY_TYPED);
-    const emit = await piToolResult();
+    const emit = await piToolResult(session);
 
-    const previousCwd = process.cwd();
-    process.chdir(session);
-    try {
-      expect(await emit(anEdit(nested))).toContainEqual(expect.objectContaining({
-        isError: true,
-        content: [expect.objectContaining({ text: expect.stringContaining("no-any-type") })],
-      }));
-      expect(await emit(anEdit("src/loose.ts"))).not.toContainEqual(expect.objectContaining({ isError: true }));
-    } finally {
-      process.chdir(previousCwd);
-    }
+    expect(await emit(anEdit(nested))).toContainEqual(expect.objectContaining({
+      isError: true,
+      content: [expect.objectContaining({ text: expect.stringContaining("no-any-type") })],
+    }));
+    expect(await emit(anEdit("src/loose.ts"))).not.toContainEqual(expect.objectContaining({ isError: true }));
   });
 });
 
@@ -86,8 +80,8 @@ type Handler = (event: Record<string, unknown>, context: Record<string, unknown>
 /** A Pi `edit` result for a path relative to the session directory. */
 const anEdit = (path: string): Record<string, unknown> => ({ toolName: "edit", isError: false, input: { path, edits: [] }, content: [] });
 
-/** The real extension's `tool_result` handlers, registered on a minimal Pi, run in order as Pi runs them. */
-async function piToolResult(): Promise<(event: Record<string, unknown>) => Promise<readonly unknown[]>> {
+/** The real extension's `tool_result` handlers, registered on a minimal Pi, run in order as Pi runs them for a session in `cwd`. */
+async function piToolResult(cwd: string):Promise<(event: Record<string, unknown>) => Promise<readonly unknown[]>> {
   // A runtime-resolved import, as the extension suites load it, so the real entry point registers.
   const specifier = "../../../pi/extension.ts";
   const module = await import(/* @vite-ignore */ specifier) as { default: (pi: unknown) => void };
@@ -97,7 +91,7 @@ async function piToolResult(): Promise<(event: Record<string, unknown>) => Promi
     registerCommand: () => undefined,
     registerTool: () => undefined,
   });
-  const context = { hasUI: false, sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcad4f9" } };
+  const context = { cwd, hasUI: false, sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcad4f9" } };
   return async (event) => {
     const results: unknown[] = [];
     for (const handler of handlers) results.push(await handler(event, context));
