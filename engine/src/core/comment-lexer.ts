@@ -161,7 +161,6 @@ function triviaStep(lexer: Lexer, char: string, next: string): "next" | "refuse"
   const spansLine = source.slice(index, end).includes("\n");
   lexer.pendingBreak ||= spansLine;
   lexer.pendingSpace ||= !spansLine;
-  if (spansLine) lexer.uncertainSlashOnLine = false;
   lexer.index = end + 2;
   return "next";
 }
@@ -177,10 +176,9 @@ function tokenStep(lexer: Lexer, char: string): boolean {
   if (char === "`") {
     // An uncertain slash on this line may have opened a pattern holding this backtick;
     // a template read from it could misplace its end across lines.
-    if (lexer.uncertainSlashOnLine) return false;
     emitCode(lexer, "`");
     lexer.mode = "template";
-    return true;
+    return !lexer.uncertainSlashOnLine;
   }
   if (char === "/") {
     const afterUpdate = lexer.out.endsWith("++") || lexer.out.endsWith("--");
