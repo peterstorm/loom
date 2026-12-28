@@ -67,6 +67,7 @@ import {
 } from "../../src/core/orchestration-contract";
 import { lowerModelProfile, resolveModelProfile, type LlmProfileId } from "../../src/core/model-profiles";
 import { value as unwrap } from "../fixtures/parse-result";
+import { RETIRED_LOCAL_PI_BINDING } from "../fixtures/local-pi-binding";
 
 type Result<T, E = unknown> =
   | Readonly<{ ok: true; value: T }>
@@ -974,7 +975,7 @@ describe("ExactRoster and CompleteRoster conservation", () => {
     { modelProfile: "focused-review", harnessBinding: retiredFocusedBindings },
     { modelProfile: "focused-review", harnessBinding: focusedBindings },
     { harnessBinding: { ...implementationBindings, pi: { harness: "pi", provider: "openai-codex", model: "gpt-5.6-sol", thinking: "high" } } },
-    { role: "code-reviewer", modelProfile: "qualified-local-review", harnessBinding: generalReviewBindings, requiredSkill: null },
+    { role: "code-reviewer", modelProfile: "qualified-local-review", harnessBinding: { ...generalReviewBindings, pi: RETIRED_LOCAL_PI_BINDING }, requiredSkill: null },
   ];
 
   it("reads every attempt as recorded: catalog drift is refused at the mint, never on roster re-read", () => {
@@ -998,7 +999,7 @@ describe("ExactRoster and CompleteRoster conservation", () => {
     const tampers: readonly Readonly<{ change: Readonly<Record<string, unknown>>; field: string }>[] = [
       // focused-review never lowered to gpt-5.6-sol.
       { change: { modelProfile: "focused-review", harnessBinding: { ...retiredFocusedBindings, pi: { ...retiredFocusedBindings.pi, model: "gpt-5.6-sol" } } }, field: "harnessBinding.pi" },
-      // qualified-local-review only ever issued the local route. A re-read is
+      // qualified-local-review only ever issued one local model. A re-read is
       // checked against the recorded SET, however small, so it is refused once.
       { change: { role: "code-reviewer", modelProfile: "qualified-local-review", harnessBinding: { ...generalReviewBindings, pi: retiredFocusedBindings.pi }, requiredSkill: null }, field: "harnessBinding.pi" },
       { change: { harnessBinding: { ...implementationBindings, claude: { harness: "claude-code", model: "haiku" } } }, field: "harnessBinding.claude.model" },

@@ -32,6 +32,7 @@ import {
   cellSchemaDigest, mintedBindingFor, OBSERVED_REQUEST_ID, REVIEWER_V2_CELL, REVIEWER_V3_CELL, REVIEWER_V4_CELL,
 } from "../fixtures/emission-registry-cells";
 import { withEnvOverlaySync } from "../fixtures/env-overlay";
+import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 
 const issuedLookupContext = (() => {
   const parsed = parseContextDigest(sha256Hex("t5-issued-refutation-lookup"));
@@ -53,7 +54,7 @@ describe("Pi mixed-batch lifecycle association", () => {
           kind: "emission-enabled" as const,
           binding: emissionBinding,
           contextDigest: contextDigest.value,
-          route: Object.freeze({ provider: "desktop-vllm", model: "glm-5.3-flash-spark-tp2-v14" }),
+          route: DESKTOP_VLLM_ROUTE,
         }),
       }),
       Object.freeze({
@@ -329,7 +330,7 @@ describe("qualified published Pi request routes bind descriptor admission indepe
 
   it("admits v2/v3/v4 cloud-pinned reviewers without a descriptor as no-tool, and a valid-looking descriptor cannot upgrade any route", () => {
     const previousAmbientModel = process.env["PI_MODEL"];
-    process.env["PI_MODEL"] = "glm-5.3-flash-spark-tp2-v14";
+    process.env["PI_MODEL"] = DESKTOP_VLLM_ROUTE.model;
     try {
       for (const { cell, cell: { version }, program } of reviewPrograms) {
         const request = {
@@ -386,8 +387,8 @@ describe("qualified published Pi request routes bind descriptor admission indepe
       const authority = qualifiedAuthority(
         classified.value,
         request.role,
-        "desktop-vllm",
-        "glm-5.3-flash-spark-tp2-v14",
+        DESKTOP_VLLM_ROUTE.provider,
+        DESKTOP_VLLM_ROUTE.model,
       );
       if (authority.route?.kind !== "emission") {
         throw new Error(`expected an emission ${version} route`);
@@ -423,10 +424,7 @@ describe("qualified published Pi request routes bind descriptor admission indepe
           kind: "emission-enabled",
           binding: authority.route.binding,
           contextDigest: authority.route.contextDigest,
-          route: {
-            provider: "desktop-vllm",
-            model: "glm-5.3-flash-spark-tp2-v14",
-          },
+          route: DESKTOP_VLLM_ROUTE,
         },
       });
     }
@@ -447,8 +445,8 @@ describe("qualified published Pi request routes bind descriptor admission indepe
     const authority = qualifiedAuthority(
       classified.value,
       request.role,
-      "desktop-vllm",
-      "glm-5.3-flash-spark-tp2-v14",
+      DESKTOP_VLLM_ROUTE.provider,
+      DESKTOP_VLLM_ROUTE.model,
     );
     expect(authority.route).toMatchObject({ kind: "extraction-only" });
     expect(admissionFor(authority, request.role)).toEqual({
@@ -501,7 +499,7 @@ describe("qualified published Pi request routes bind descriptor admission indepe
         PI_CODING_AGENT_DIR: agentDir,
         PI_PROVIDER: "desktop-vllm",
         PI_MODEL: "warmind-1017-native",
-      }, () => qualifiedAuthority(classified.value, request.role, "desktop-vllm", "glm-5.3-flash-spark-tp2-v14"));
+      }, () => qualifiedAuthority(classified.value, request.role, DESKTOP_VLLM_ROUTE.provider, DESKTOP_VLLM_ROUTE.model));
       expect(inherited.route).toMatchObject({
         kind: "extraction-only",
         reason: expect.stringContaining("model routing launches this child on desktop-vllm/warmind-1017-native"),
@@ -513,7 +511,7 @@ describe("qualified published Pi request routes bind descriptor admission indepe
         PI_CODING_AGENT_DIR: agentDir,
         PI_PROVIDER: undefined,
         PI_MODEL: undefined,
-      }, () => qualifiedAuthority(classified.value, request.role, "desktop-vllm", "glm-5.3-flash-spark-tp2-v14"));
+      }, () => qualifiedAuthority(classified.value, request.role, DESKTOP_VLLM_ROUTE.provider, DESKTOP_VLLM_ROUTE.model));
       expect(declaredRoute.route).toMatchObject({ kind: "emission" });
     } finally {
       rmSync(agentDir, { recursive: true, force: true });

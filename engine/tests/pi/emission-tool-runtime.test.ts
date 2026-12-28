@@ -28,8 +28,8 @@
  * Observed pi behaviors pinned here (discovered by the committed probes):
  * - the in-child validation-retry loop: each tool-argument validation failure
  *   feeds an error back as a tool-role result and causes one re-prompt. This
- *   suite pins that per-failure cost; the qualification recordings separately
- *   observed up to ~2 extra requests across their full correction flows. Loom's
+ *   suite pins that per-failure cost, and the qualification recordings show
+ *   the same one extra request for each violation. Loom's
  *   request-slot attempt budget sits OUTSIDE this harness-level loop (FR-006's
  *   budget boundary).
  * - a thrown execute error is ALSO a non-terminating tool result and re-prompts

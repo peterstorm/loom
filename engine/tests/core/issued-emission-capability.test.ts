@@ -737,6 +737,24 @@ describe("request emission routes", () => {
       .toContain(`**Qualified route:** \`${DESKTOP_VLLM_ROUTE.provider}\` (vLLM) · model \`${DESKTOP_VLLM_ROUTE.model}\``);
   });
 
+  it("holds a recorded acceptance of every schema the registry can issue on the qualified route (requalification guard)", () => {
+    // ADR-0012 binds qualification to the exact schema digest, and a changed
+    // digest is a requalification trigger: a cell without a recorded
+    // acceptance is issued to a server never shown to take it. To add one, run
+    // probes/emission-qualification (its README has the command).
+    const evidence = join(LOOM_PACKAGE_ROOT, "probes", "emission-qualification");
+    const report = JSON.parse(readFileSync(join(evidence, "recordings", "probe-report.json"), "utf8")) as {
+      tools: Record<string, { schemaDigest: string; acceptance: { httpStatus: number; accepted: boolean; wireParamsEqualFrozen: boolean; rawArgsConforms: boolean } }>;
+    };
+    const accepted = Object.values(report.tools)
+      .filter(({ acceptance }) => acceptance.httpStatus === 200 && acceptance.accepted && acceptance.wireParamsEqualFrozen && acceptance.rawArgsConforms)
+      .map(({ schemaDigest }) => schemaDigest);
+    const issuable = REGISTRY_BINDINGS.map(({ schemaDigest }) => `sha256-${schemaDigest}`);
+    expect(accepted.sort()).toEqual(issuable.sort());
+    const readme = readFileSync(join(evidence, "README.md"), "utf8");
+    for (const digest of issuable) expect(readme).toContain(digest.slice(0, "sha256-".length + 8));
+  });
+
   it("carries only the exact qualified child route in enabled expectations", () => {
     const qualified = qualifyIssuedSpawnEmissionRoute(
       claimOf(REVIEWER_V2),

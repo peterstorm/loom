@@ -435,7 +435,7 @@ export type MintedHarnessBinding = Readonly<{ pi: LocalPiBinding; claude: Claude
  * Constraints the type carries:
  * - it is NARROWER than a recorded authority: a catalog profile
  *   (`LlmProfileId`, never a retired one) on the local Pi binding
- *   (`LocalPiBinding`, never a retired cloud target); only history is as wide
+ *   (`LocalPiBinding`, never a retired target); only history is as wide
  *   as `AgentRequestAuthority`;
  * - rosters, checkpoints and diagnostics re-read authorities as recorded
  *   history and never repeat the catalog check, so an issuing seam takes this

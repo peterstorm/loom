@@ -132,9 +132,9 @@ export function validatePiAgentDefinitionFile(
   if (actual.equals(Buffer.from(expected, "utf-8"))) return { ok: true };
 
   if (routing !== null) {
-    const routed = routedPiAgentDefinitionIfAuthorized(agent, packageRoot, routing);
+    const routed = routedPiAgentDefinition(agent, packageRoot, routing);
     if (!routed.ok) return routed;
-    if (routed.value !== null && actual.equals(Buffer.from(routed.value, "utf-8"))) return { ok: true };
+    if (actual.equals(Buffer.from(routed.value, "utf-8"))) return { ok: true };
   }
 
   return {
@@ -144,28 +144,24 @@ export function validatePiAgentDefinitionFile(
 }
 
 /**
- * The routed render for an agent, or null when the policy does not authorize
- * inheriting the parent model (no config, no parent, non-local parent, a
- * `declared` rule, or a `firstAvailable` list, whose route no file holds).
- * Rendering failures, and a served target whose model is unknown, remain
- * distinct from "not authorized" so the spawn boundary can report the concrete
- * recovery cause.
+ * The routed render for an agent. Where the policy routes nothing (no config, no
+ * parent, no rule for the parent, a `declared` rule, or a `firstAvailable` list,
+ * whose route no file holds) the binding is the declared one, so these are the
+ * declared render's bytes and authorize no others. Rendering failures, and a
+ * served target whose model is unknown, are errors of their own, so the spawn
+ * boundary can report the concrete recovery cause.
  */
-function routedPiAgentDefinitionIfAuthorized(
+function routedPiAgentDefinition(
   agent: string,
   packageRoot: string,
   routing: PiRoutingContext,
-): Readonly<{ ok: true; value: string | null }> | Readonly<{ ok: false; error: string }> {
+): Readonly<{ ok: true; value: string }> | Readonly<{ ok: false; error: string }> {
   const definition = resolveAgentDefinitionBinding(agent, routing);
   if (!definition.ok) {
     return { ok: false, error: `cannot resolve routed agent '${agent}': ${definition.error.message}` };
   }
-  const { declared, effective } = definition.value;
-  if (effective.provider === declared.provider && effective.model === declared.model) {
-    return { ok: true, value: null };
-  }
   try {
-    return { ok: true, value: expectedPiAgentDefinitionWithBinding(agent, packageRoot, effective) };
+    return { ok: true, value: expectedPiAgentDefinitionWithBinding(agent, packageRoot, definition.value.effective) };
   } catch (error) {
     return {
       ok: false,

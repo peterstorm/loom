@@ -3,13 +3,13 @@
  * FR-002 qualification probe — driver.
  *
  * Qualifies the LIVE route (desktop-vllm, served model, frozen schema digest)
- * for each of the four emission schemas, per AS-023/AD-2:
+ * for every emission schema of the frozen registry, per AS-023/AD-2:
  *
  *   1. A recording proxy sits between the probe child and the real upstream
  *      server, capturing the exact wire request (tool serialization: strict
  *      flag, parameters bytes) and the raw streamed response (tool-call
  *      argument deltas) for every model request.
- *   2. The child registers the four REAL emission tools (frozen registry
+ *   2. The child registers the REAL emission tools (frozen registry
  *      bytes, production constrainedSampling shape `strict: "prefer"`).
  *   3. Per schema: an acceptance call (emit the canonical fixture) and a
  *      violation-temptation call (one schema-forbidden shape). Observed:
@@ -21,7 +21,8 @@
  *      classification follows only from observations.
  *
  * All calls hit the LOCAL server (no subscription spend). Run:
- *   node probes/emission-qualification/probe.mjs [--model <id>] [--only <tool>]
+ *   node probes/emission-qualification/probe.mjs --model <id> [--only <tool>]
+ * Empty recordings/ first: a run overwrites only the numbers it reaches.
  */
 
 import { createServer, request as httpRequest } from "node:http";
@@ -201,12 +202,14 @@ async function directEnforcement(proxyPort, spec, wireToolDef, model) {
   return result;
 }
 
-/** `--model <id>` and `--only <tool>` from the command line. */
+/** `--model <id>` and `--only <tool>` from the command line. The model is the question the run asks, so it has no default. */
 function probeArgs(args) {
   const modelIndex = args.indexOf("--model");
   const onlyIndex = args.indexOf("--only");
+  const model = modelIndex !== -1 ? args[modelIndex + 1] : undefined;
+  if (!model) throw new Error("name the served model to qualify: --model <id>");
   return {
-    model: modelIndex !== -1 ? args[modelIndex + 1] : "glm-5.3-flash-spark-tp2-v14",
+    model,
     only: onlyIndex !== -1 ? args[onlyIndex + 1] : undefined,
   };
 }

@@ -64,6 +64,7 @@ import { captureEmissionObservation, captureHarnessResult } from "../../src/orch
 import { piEmissionCallFrames, piResultFinalPayloadCandidates } from "../../../pi/transcript-adapter";
 import type { EmissionCallFrame } from "../../src/core/emission-observation";
 import type { IssuedEmissionBinding } from "../../src/core/emission-tool";
+import { LOCAL_PI_BINDING } from "../fixtures/local-pi-binding";
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -112,10 +113,9 @@ async function stagedReviewerRequest(nativeId: string): Promise<StagedRun> {
     program: "wave-gate" as const,
     role: "code-reviewer" as const,
     attempt: 1 as const,
-    modelProfile: "qualified-local-review" as const,
+    modelProfile: "general-review" as const,
     harnessBinding: {
-      pi: { harness: "pi" as const, provider: "desktop-vllm" as const,
-        model: "glm-5.3-flash-spark-tp2-v14" as const, thinking: "high" as const },
+      pi: LOCAL_PI_BINDING,
       claude: { harness: "claude-code" as const, model: "sonnet" as const },
     },
     requiredSkill: null,
