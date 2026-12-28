@@ -19,7 +19,8 @@ as OpenRouter has them. A choice of such a model would have been dropped by Loom
 ## Options Considered
 1. **An outage names its scope, and the launcher records every one (chosen).**
    - Pros: the rule that reads an error exists once, in the launcher, where Pi's own error helpers are. One program writes the file.
-   - Cons: without the launcher in the session an interview's outage is not recorded. Then nobody routes by the file either.
+   - Cons: in a session without the launcher an interview's outage is not recorded, and the next interview meets it again. Loom's other
+     children need the launcher anyway.
 2. **Loom gets a copy of the rule that reads errors.** Two copies that drift, as the two parsers did.
 3. **Loom learns `agy`'s quota groups and records one outage per group.** The groups are `agy`'s and change without notice. A model of
    a spent group now costs one failed start, which ends in its own outage.
@@ -32,7 +33,8 @@ as OpenRouter has them. A choice of such a model would have been dropped by Loom
 - **A CLI backend says the scope itself.** A spent quota of `agy`, and a program that never got to work, are the model's. A refused login, a
   rate limit, a server that does not answer and the plan of `claude` are the backend's.
 - **Loom reports how its own child ended** on the event `subagent:child-ended:v1`: the provider, the model, the exit code, stderr and the messages,
-  and for a CLI backend the outage it named. It leaves out its own words for the failure, which are no provider's error. The launcher reads
+  and for a CLI backend the outage it named. It leaves out its own words for the failure, which are no provider's error, and
+  a Pi child that it ended itself, which may have said an error last that Pi was about to retry. The launcher reads
   the outage as in its own children, and records it.
 - **A model name is cut at its first `/`.** The rest is the id, whatever it holds.
 - **Both parsers take the same files,** and the shared contract holds examples of both kinds. A rule names the class of its parent. An exact
@@ -42,4 +44,3 @@ as OpenRouter has them. A choice of such a model would have been dropped by Loom
 - Update Loom and the launcher together. An older launcher writes the scope of a CLI backend's outage into the file, where neither
   program then takes the entry for an outage, and it does not hear of an interview's. An older Loom knows no outage of one model, and
   reads a session's choice that names a model with a `/` in its id as no choice.
-- An interview's outage is recorded only where the launcher is loaded.

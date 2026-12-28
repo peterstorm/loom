@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { expectedPiAgentDefinition } from "../../src/utils/render-pi-agent";
 import { LOCAL_PI_MODEL_ARGUMENT } from "../fixtures/local-pi-binding";
 import type { ExtensionUiResponse } from "../../../pi/interactive-rpc";
+import type { ChildEnd } from "../../../pi/child-end-report";
 import {
   registerInteractiveSubagentTool,
   relayExtensionUiRequest,
@@ -282,6 +283,44 @@ process.stdin.once("data", () => {
     // Loom's own words for it are left out: the launcher reads what the child said.
     const [provider, model] = LOCAL_PI_MODEL_ARGUMENT.replace(/:[^:]*$/u, "").split("/");
     expect(ends).toEqual([{ provider, model, exitCode: 7, stderr: result.stderr, messages: result.messages }]);
+  });
+
+  describe("the report of how a Pi child ended", () => {
+    const ending = async (script: string, dependencies: Parameters<typeof runInteractiveSubagent>[1] = {}, stopAtFirstWord = false) => {
+      const ends: ChildEnd[] = [];
+      const stop = new AbortController();
+      await runInteractiveSubagent({
+        agent: "arch-interviewer-agent", task: "interview", cwd: ROOT, packageRoot: ROOT, piAgentDir: prepareAgentDir(), signal: stop.signal,
+        relay: async () => null, onEnd: (end) => ends.push(end), onUpdate: () => { if (stopAtFirstWord) stop.abort(); },
+      }, {
+        ...dependencies,
+        spawnChild: () => {
+          const child = spawn(process.execPath, ["-e", script], { cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+          children.push(child);
+          return child;
+        },
+      });
+      return ends;
+    };
+    const send = (frame: object) => `process.stdout.write(${JSON.stringify(`${JSON.stringify(frame)}\n`)});`;
+    const FAILED = send({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "fetch failed" } });
+    const WAITS = "setInterval(() => {}, 1000);";
+
+    it("holds the error a child gave up on", async () => {
+      expect(await ending(`${FAILED}${send({ type: "agent_settled" })}${WAITS}`)).toMatchObject([{ messages: [{ errorMessage: "fetch failed" }] }]);
+    });
+
+    it("is none for a child that Loom ended while Pi may still have retried", async () => {
+      expect(await ending(`${FAILED}${WAITS}`, {}, true)).toEqual([]);
+      expect(await ending(`${FAILED}${WAITS}`, { runtimeLimitMs: 1_000 })).toEqual([]);
+    });
+
+    it("holds the login that Pi lacks, which it says in its answer to the prompt", async () => {
+      const error = "No API key found for openrouter.";
+      const ends = await ending(`${send({ type: "response", command: "prompt", success: false, error })}${WAITS}`);
+      expect(ends).toMatchObject([{ messages: [], exitCode: 1 }]);
+      expect(ends[0]!.stderr.split("\n")).toContain(error);
+    });
   });
 
   it("relays every supported parent dialog with method-correct responses", async () => {

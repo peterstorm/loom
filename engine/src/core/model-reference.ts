@@ -18,6 +18,12 @@ export function cutModelName(name: string): ModelRef | null {
 /** The one model `name` stands for; null when it is no name, or a pattern for several. */
 export const exactModelRef = (name: string): ModelRef | null => /[\s*]/u.test(name) ? null : cutModelName(name);
 
+/** The model Pi names by its two parts; null when their full name would be read as another, as with a slash in the provider. */
+export function modelRefOf(provider: string, model: string): ModelRef | null {
+  const ref = exactModelRef(modelName({ provider, model }));
+  return ref?.provider === provider ? ref : null;
+}
+
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type RoutedPiThinkingLevel = (typeof THINKING_LEVELS)[number];
 

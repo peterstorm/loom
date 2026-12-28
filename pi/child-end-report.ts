@@ -1,8 +1,8 @@
 /**
  * Tells Pi's `subagent` launcher how a child ended that Loom started itself, an
  * interview (ADR-0211). The launcher reads an outage in it as in its own children's
- * ends, and keeps the book that both programs route by. Without the launcher nobody
- * listens, and there is no book to keep.
+ * ends, and is the only one that writes the book both programs route by. Without the
+ * launcher nobody listens, and the outage is not kept.
  */
 
 import type { CliOutage } from "../engine/src/core/cli-backend";
