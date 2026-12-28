@@ -1916,7 +1916,7 @@ wave-review-carry.ts / wave-review-carry-plan.ts / wave-review-carry-audit.ts �
 ## Appendix B — other engine directories (file-by-file)
 
 **handlers/** — implementation-binding, lint-coverage-shell, pi-adapter (pure post-edit
-lint + advisory type functions), red-then-green-feedback (the in-flight I6 shell both harnesses
+lint + advisory type functions), write-order-feedback (the in-flight order-feedback shell both harnesses
 share, ADR-0124), task-execution, type-diagnostics-{edit,runner,run-slot};
 **pre-tool-use/** — the gates of §4.2–4.4 plus payload parse (`pre-tool-use-input`),
 spawn-marker expansion (`spawn-markers`: the review request marker, then the brief
