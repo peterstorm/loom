@@ -32,6 +32,10 @@
  * files (`RestoreSourceRead`) only for a brief that renders the repair, and
  * passes `not-needed` otherwise; the roster is the protected Task roster the
  * brief renders from.
+ *
+ * An attempt that inherits no I6 failure but finds an unsettled predecessor's
+ * work in those files (`changedSinceProofBaseline`, ADR-0210) is given the
+ * same repair as one of two ways to show red.
  */
 
 import { match } from "ts-pattern";
@@ -64,6 +68,17 @@ export type RestoreSource = RestoreSourceRead | Readonly<{ kind: "not-needed" }>
 
 /** The source of a brief that renders no repair. */
 export const RESTORE_SOURCE_NOT_NEEDED: RestoreSource = Object.freeze({ kind: "not-needed" });
+
+/**
+ * What an attempt starts from when an earlier attempt of its Task never
+ * settled it and failed no I6 obligation (ADR-0210): the Task's own
+ * implementation files that no longer hold their proof-baseline bytes, and
+ * the commit a repair restores from.
+ */
+export type PredecessorWork = Readonly<{ kind: "predecessor-work"; files: NonEmpty<string>; source: RestoreSourceRead }>;
+
+/** What a brief carries for its I6 repair: the source of a repair after an I6 failure, a predecessor's work, or `not-needed`. */
+export type RepairSource = RestoreSource | PredecessorWork;
 
 /** Why the repair leaves one of the Task's own files alone. */
 export type KeptReason =
@@ -179,6 +194,24 @@ function ownershipSplit(
   return { own, shared };
 }
 
+/**
+ * The Task's own implementation files that `found`, the bytes its next attempt
+ * starts from, holds at other bytes than its proof baseline, in file-list
+ * order; null when there is none. A shared file is left out: its bytes may be
+ * a co-owner's. So is a file with no readable proof-baseline entry, since
+ * nothing then says it changed.
+ */
+export function changedSinceProofBaseline(
+  { taskId, implementationFiles, roster, proofBaseline }: Pick<RestorePlanInput, "taskId" | "implementationFiles" | "roster" | "proofBaseline">,
+  found: ArtifactBaseline<"declared-artifact">,
+): NonEmpty<string> | null {
+  return nonEmpty(ownershipSplit(taskId, implementationFiles, roster).own.filter((path) => {
+    const recorded = proofEntryOf(proofBaseline, path);
+    const now = entryFor(found, path);
+    return recorded.kind === "recorded" && now !== undefined && !snapshotEquals(recorded.snapshot, now.snapshot);
+  }));
+}
+
 /** The I6 repair's plan for one retrying Task (see the module comment); the only producer of a `RestorePlan`. */
 export function restorePlan(input: RestorePlanInput): RestorePlan {
   const { own, shared } = ownershipSplit(input.taskId, input.implementationFiles, input.roster);
@@ -287,6 +320,7 @@ function restoreStep(plan: RestorePlan, startSha: string | undefined, repository
   }
   return `1. Return your implementation files to your proof baseline with one Bash call: \`${baselineRestoreCommand(steps, repositoryRoot)}\`. ` +
     restoreStepsText(steps, startSha) +
+    "Read each of these files before you run it: the call discards what they hold now, and Loom keeps no copy. " +
     "Neither the restore nor the delete mints a FileWrite, so neither is your first implementation write. Touch only these files: they are yours, and no sibling's work lives in them. " +
     "This exact command is the one exception to the Constraints' never-`git restore` rule: it restores only your own files. Run it as given; do not rewrite it.";
 }

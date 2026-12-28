@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 232 docs incl. **203 ADRs** (index test-enforced) | — |
+| `docs/` | 233 docs incl. **204 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1396,7 +1396,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (203 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (204 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1761,7 +1761,7 @@ grandfathered-spawn-model.ts — grandfathered spawn-model authorization ·
 guarded-locations.ts — the guarded directories as one domain value ·
 guard-state-file.ts — the deny-by-default state-path Bash policy ·
 harness-capture/-resources/-tool-call.ts — capture rules, resource rendering, tool-call adapters ·
-i6-restore-scope.ts — the I6 repair: its plan (which implementation files it restores from the start commit, deletes or leaves alone, decided from the proof baseline), its one Bash call and the brief's words for it (ADR-0158) ·
+i6-restore-scope.ts — the I6 repair: its plan (which implementation files it restores from the start commit, deletes or leaves alone, decided from the proof baseline), its one Bash call and the brief's words for it (ADR-0158), and which files hold an unsettled predecessor's work (ADR-0210) ·
 implementation-* (application/binding/brief/completion/evidence/lifecycle/retry/window) — the attempt lifecycle: binding, briefs, completion aggregate, evidence precedence, retry admission, window policy ·
 invariant-id.ts — the branded Invariant id (INV-3) ·
 issued-emission-capability.ts — the emission capability contract ·
