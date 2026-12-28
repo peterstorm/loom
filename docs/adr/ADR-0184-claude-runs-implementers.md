@@ -53,7 +53,8 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
   read as a Pi child reads it. `claude` would let its tools write there too; the extension refuses
   that as it refuses a Pi child.
 - **A path means one file, or the call is refused.** Loom judges the text of a path and the program opens the file. A path
-  that goes up with `..` can pass a link on the way and end elsewhere, so it is refused. Pi's own tools take a leading `@` or
+  that goes up with `..` can pass a link on the way and end elsewhere, so it is refused, and so is one with a space around it,
+  which a program may cut off. Pi's own tools take a leading `@` or
   `~`, a `file://` address and unusual spaces for another path than the one written, so a Pi child may not name a file that
   way either (2026-12-28: an implementer could write to the main tree like that).
 - **Nothing starts in the worktree but `claude`.** The process and the hook run on bun, which runs what a configuration file
