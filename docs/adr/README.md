@@ -219,6 +219,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066 |
 | [ADR-0204](ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md) | An exhausted standalone review is restarted in its own run | Accepted (2026-12-27) | closes loom#350; exception to ADR-0089 |
 | [ADR-0206](ADR-0206-a-packet-the-engine-cannot-read-costs-the-reviewer-no-attempt.md) | A packet the engine cannot read costs the reviewer no attempt | Accepted (2026-12-27) | part of loom#489; amends ADR-0182 |
+| [ADR-0207](ADR-0207-each-directory-may-name-its-own-test-runner.md) | Each directory may name its own test runner | Accepted (2026-12-28) | part of loom#322; extends ADR-0025, ADR-0071, ADR-0175 |
 | [ADR-0208](ADR-0208-a-mutant-meets-the-tests-that-import-its-file-before-the-whole-affected-run.md) | A mutant meets the tests that import its file before the whole affected run | Accepted (2026-12-28) | closes loom#559; amends ADR-0162 |
 | [ADR-0209](ADR-0209-one-table-says-how-each-interpreter-reads-its-words.md) | One table says how each interpreter reads its words | Accepted (2026-12-28) | closes loom#388; amends ADR-0147, ADR-0150 |
 | [ADR-0210](ADR-0210-an-attempt-that-finds-a-predecessors-work-is-shown-how-to-prove-it.md) | An attempt that finds a predecessor's work is shown how to prove it | Accepted (2026-12-28) | part of loom#251; extends ADR-0158 |

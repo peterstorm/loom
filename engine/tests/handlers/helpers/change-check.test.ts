@@ -102,8 +102,11 @@ function repository(base: Files, change: Files) {
   const printed: string[] = [];
   const check = (args: readonly string[] = [], ports: Partial<ChangeCheckPorts> = {}) =>
     createChangeCheckHandler({ cwd: () => root, receiptDirectory: () => receipts, write: (text) => { printed.push(text); }, ...ports })("", [...args]);
-  const readReceipts = (): readonly { outcome: string; mode: string; digest: string; steps: { step: string; verdict: { kind: string }; durationMs: number }[] }[] =>
-    readdirSync(receipts).sort().map((name) => JSON.parse(readFileSync(join(receipts, name), "utf-8")));
+  type Receipt = { outcome: string; mode: string; digest: string; startedAt: string; steps: { step: string; verdict: { kind: string }; durationMs: number }[] };
+  // Oldest first by start: a receipt's name begins with the digest of the change, which says nothing of when it was written.
+  const readReceipts = (): readonly Receipt[] =>
+    readdirSync(receipts).map((name): Receipt => JSON.parse(readFileSync(join(receipts, name), "utf-8")))
+      .sort((left, right) => left.startedAt.localeCompare(right.startedAt));
   const steps = (): Readonly<Record<string, string>> => {
     const latest = readReceipts().at(-1);
     if (latest === undefined) throw new Error("no receipt was written");
@@ -140,6 +143,24 @@ describe("helper change-check", () => {
     expect(repo.printed.join("")).toContain("Change Gate: passed");
     expect(repo.git("status", "--porcelain")).toBe(before);
     expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  it("loom#322: judges its own toolchain's files whole, and leaves the steps undecided over another's", async () => {
+    const affectedRunner = { executable: "node", args: ["tools/runner.mjs", "{files}"], cwd: ".", timeoutMs: 30_000, report: { kind: "required-file", path: ".loom/completion-reports/tools.xml" } };
+    const declared = JSON.stringify({ ...JSON.parse(MANIFEST), toolchains: [{ directory: "tools", testFileSuffixes: [".test.mjs"], affectedRunner }] });
+    const repo = repository(
+      { ...LEDGER, ".loom/verification-manifest.json": declared },
+      { "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST, "tools/ledger.mjs": FIXED, "tools/ledger.test.mjs": STRONG_TEST },
+    );
+    const mutated: unknown[] = [];
+    const checked = await repo.check(["--fix"], { mutate: (input) => { mutated.push([input.mutable, input.tests]); return runChangedLineMutation(input); } });
+    // The mutants still ran: the affected runner's own tests passed.
+    expect(mutated).toEqual([[["ledger.mjs"], ["ledger.test.mjs"]]]);
+    expect(repo.steps()).toEqual({ lint: "passed", typecheck: "not-owed", "affected-tests": "undecided", mutation: "undecided", "fix-proof": "passed" });
+    expect(JSON.stringify(checked)).toContain("another toolchain owns tools/ledger.mjs, tools/ledger.test.mjs");
+    repo.write({ "ledger.test.mjs": WEAK_TEST });
+    await repo.check(["--fix"]);
+    expect(repo.steps()).toMatchObject({ mutation: "failed", "fix-proof": "undecided" });
   });
 
   it("asks the changed tests about each mutant first, the wider run only about survivors, and gives one run five minutes and the change its own cap", async () => {

@@ -21,7 +21,8 @@
 import { parseErr, parseOk, type LineParseResult } from "./parse-result";
 import type { TaskGraph } from "../types";
 import { hasExactKeys, isRecord, type UnknownRecord } from "./plain-record";
-import type { AffectedRunner, FrozenVerificationManifest } from "./verification-manifest";
+import { runnableRunners, type RunnableRunners } from "./toolchains";
+import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
 import { AGENT_COMMAND_EVIDENCE } from "./test-evidence-policy";
 import { attemptBytesOf, type AttemptBytesSource } from "./attempt-bytes";
@@ -37,18 +38,19 @@ export const MAX_ADOPTION_REASON_LENGTH = 500;
 const POPULATION_KEYS = ["adoptedBy", "kind", "manifestDigest"] as const;
 const OPERATOR_KEYS = ["adoptedBy", "kind", "manifestDigest", "reason"] as const;
 
-/** A frozen manifest together with the `affectedRunner` it declares: what an engine run needs. */
-export type EngineRunnableManifest = Readonly<{ manifest: FrozenVerificationManifest; runner: AffectedRunner }>;
+/** A frozen manifest together with the runners it declares, one for each toolchain: what an engine run needs. */
+export type EngineRunnableManifest = Readonly<{ manifest: FrozenVerificationManifest; runners: RunnableRunners }>;
 
 /**
- * The manifest and runner `helper run-tests` runs under, or why there are
+ * The manifest and runners `helper run-tests` runs under, or why there are
  * none: the manifest must exist and declare an `affectedRunner`.
  */
 export function engineRunnable(manifest: FrozenVerificationManifest | undefined): LineParseResult<EngineRunnableManifest> {
   if (manifest === undefined) return parseErr("the TaskGraph froze no Verification Manifest");
-  return manifest.affectedRunner === undefined
+  const runners = runnableRunners(manifest);
+  return runners === null
     ? parseErr("the frozen Verification Manifest declares no affectedRunner")
-    : parseOk(Object.freeze({ manifest, runner: manifest.affectedRunner }));
+    : parseOk(Object.freeze({ manifest, runners }));
 }
 
 /** The engine-run mode for `manifest` under `adoption`, or why it cannot be. */

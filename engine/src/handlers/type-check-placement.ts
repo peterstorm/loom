@@ -83,7 +83,7 @@ async function* referenceClosure(config: string, load: Load): AsyncGenerator<Dom
 /** The projects that answer for the change, or why one of its configs could not be read. */
 export async function placeTypeCheck(root: CanonicalRepositoryRoot, scope: ChangeScope): Promise<DomainResult<TypeCheckPlacement, string>> {
   const load = memoized(loadProject);
-  const atRunner = scope.runner.kind === "declared" ? [join(root, scope.runner.runner.cwd, "tsconfig.json")].filter((path) => existsSync(path)) : [];
+  const atRunner = scope.runner.kind === "declared" ? [join(root, scope.runner.runners.affectedRunner.cwd, "tsconfig.json")].filter((path) => existsSync(path)) : [];
   const projects = new Map<string, TypeCheckProject>();
   const uncompiled: string[] = [];
   const ungoverned: string[] = [];

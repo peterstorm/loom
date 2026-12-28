@@ -10,8 +10,8 @@
  *    changed and `taskMutants` selects mutants over all the files together, at
  *    most `mutantCap`: `MUTANT_CAP_PER_TASK` for a Task.
  * 2. Per file that holds a mutant, one isolated worktree
- *    (`withMutationWorkspace`, the Wave Gate's own): the frozen
- *    `affectedRunner` runs over that file unmutated, then once per mutant.
+ *    (`withMutationWorkspace`, the Wave Gate's own): the frozen runner that
+ *    owns the file runs over it unmutated, then once per mutant.
  *    The Change Gate first asks the quick changed tests (`MutationOrder`), then
  *    the tests that import the file (`direct-test-stage.ts`).
  *    The real workspace is only ever read. The read, the base and the run are
@@ -21,11 +21,13 @@
  * Each run of a mutant is limited by what the same tests took unmutated
  * (ADR-0172), and launches only while the time left before the deadline holds
  * its whole limit; the unmutated run gets what is left. Otherwise, and on every
- * fault, the result is `unavailable`, which never blocks a stop.
- * `runTaskMutationCheck` never throws.
+ * fault outside the direct tests' runs, the result is `unavailable`, which never
+ * blocks a stop. The direct tests' runs are bounded by their stage's own budget
+ * instead, and one that faults is named and leaves its mutants to the affected
+ * run. `runTaskMutationCheck` never throws.
  *
  * Steps 1 to 3 know no Task: `runChangedLineMutation` takes the base, the
- * files and the runner, and the Change Gate (ADR-0162) runs the same steps
+ * files and the runners, and the Change Gate (ADR-0162) runs the same steps
  * over a diff that belongs to no TaskGraph.
  */
 
@@ -52,6 +54,7 @@ import {
   type TaskMutantRun,
   type TaskMutationResult,
 } from "../core/task-mutation-check";
+import { mutationAskers, testsRunAlone, type MutationAskers, type RunnableRunners } from "../core/toolchains";
 import { changedHeadLines } from "../core/unified-diff";
 import type { AffectedRunner, FileRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
@@ -125,17 +128,20 @@ export async function runFileMutants(
     if (late !== null) return stopped(late, runs);
     const outcome = classifyTaskMutantRun(await run({ kind: "mutant", text: applyMutant(text, mutant) }, limitMs), expectation);
     if (outcome.kind === "unobservable") return stopped(`a mutant run of ${path} could not be observed: ${outcome.reason}`, runs);
-    runs.push({ mutant, outcome: outcome.kind });
+    runs.push(outcome.kind === "killed" ? { mutant, outcome: "killed", by: null } : { mutant, outcome: outcome.kind });
   }
   return success(runs);
 }
+
+/** Why a file was left undecided once an earlier one had ended the affected runs. */
+const noAffectedRun = (path: string): string => `${path} got no affected run after that`;
 
 /** The affected run's word on the mutants still open, if any. A throw is a stop, so it takes back nothing the shorter runs settled. */
 async function askAffected(
   affected: RunTaskFile | null, path: string, open: NonEmpty<TaskMutant> | null, text: string, expectation: AcceptanceExpectation, budget: TaskMutationBudget,
 ): Promise<FileRuns> {
   if (open === null) return success([]);
-  if (affected === null) return stopped(`${path} got no affected run after that`);
+  if (affected === null) return stopped(noAffectedRun(path));
   return runFileMutants(affected, { path, mutants: open }, text, expectation, budget).catch((cause: unknown) => stopped(ranInto(cause)));
 }
 
@@ -145,6 +151,47 @@ type QuickAnswer =
   | Readonly<{ kind: "invalid" }>
   | Readonly<{ kind: "let-live" }>
   | Readonly<{ kind: "unanswered" }>;
+
+/** What the quick runs settled of a file, the other mutants they let live, and the throw that ended them, if one did. */
+type QuickAnswers = Readonly<{ settled: ReadonlyMap<TaskMutant, TaskMutantRun>; letLive: readonly TaskMutant[]; fault: string | null }>;
+
+/** Ask the `quick` runs about each mutant in turn. A throw ends the asking, and takes back nothing they said before it. */
+async function askQuick(quick: readonly QuickRun[], { mutants }: FileMutants, text: string, expectation: AcceptanceExpectation, budget: TaskMutationBudget): Promise<QuickAnswers> {
+  let built = false;
+  const quickly = async (mutant: TaskMutant, runs: readonly QuickRun[]): Promise<QuickAnswer> => {
+    const variant: OwnerVariant = { kind: "mutant", text: applyMutant(text, mutant) };
+    let answer: QuickAnswer = { kind: runs.length === 0 ? "unanswered" : "let-live" };
+    for (const quickRun of runs) {
+      const limitMs = built ? quickRun.limitMs : budget.longestRunMs;
+      if (exhausted(budget, limitMs) !== null) return { kind: "unanswered" };
+      const outcome = classifyTaskMutantRun(await quickRun.run(variant, limitMs), expectation);
+      built = true;
+      if (outcome.kind === "killed") return { kind: "killed", killer: quickRun };
+      if (outcome.kind === "invalid" && outcome.why === "collection-broke") answer = { kind: "invalid" };
+      else if (outcome.kind !== "survived" && answer.kind !== "invalid") answer = { kind: "unanswered" };
+    }
+    return answer;
+  };
+  let order = quick;
+  const settled = new Map<TaskMutant, TaskMutantRun>();
+  const letLive: TaskMutant[] = [];
+  try {
+    for (const mutant of mutants) {
+      match(await quickly(mutant, order))
+        .with({ kind: "killed" }, ({ killer }) => {
+          settled.set(mutant, { mutant, outcome: "killed", by: killer.path });
+          order = [killer, ...order.filter((run) => run !== killer)];
+        })
+        .with({ kind: "invalid" }, () => { settled.set(mutant, { mutant, outcome: "invalid" }); })
+        .with({ kind: "let-live" }, () => { letLive.push(mutant); })
+        .with({ kind: "unanswered" }, () => undefined)
+        .exhaustive();
+    }
+    return { settled, letLive, fault: null };
+  } catch (cause) {
+    return { settled, letLive, fault: ranInto(cause) };
+  }
+}
 
 /**
  * `runFileMutants`, asking the `quick` runs first, each known to pass
@@ -165,8 +212,11 @@ type QuickAnswer =
  * allowance: its trial has the trial's limit even when it is the first run here,
  * and one that a build cuts short leaves its mutants open.
  *
- * `affected` is null once the affected run of another file gave no answer: the
- * whole result is undecided by then, so it is not run again.
+ * A quick run that throws stops the file there, as an affected run that throws
+ * does, and what was settled before it is kept.
+ *
+ * `affected` is null once an earlier file could not be decided, for whatever
+ * reason: the whole result is undecided by then, so it is not run again.
  */
 export async function runFileMutantsQuickFirst(
   { quick, affected, direct }: Readonly<{ quick: readonly QuickRun[]; affected: RunTaskFile | null; direct?: AskDirectTests }>,
@@ -175,61 +225,34 @@ export async function runFileMutantsQuickFirst(
   expectation: AcceptanceExpectation,
   budget: TaskMutationBudget,
 ): Promise<FileRuns> {
-  let built = false;
-  const quickly = async (mutant: TaskMutant, runs: readonly QuickRun[]): Promise<QuickAnswer> => {
-    const variant: OwnerVariant = { kind: "mutant", text: applyMutant(text, mutant) };
-    let answer: QuickAnswer = { kind: runs.length === 0 ? "unanswered" : "let-live" };
-    for (const quickRun of runs) {
-      const limitMs = built ? quickRun.limitMs : budget.longestRunMs;
-      if (exhausted(budget, limitMs) !== null) return { kind: "unanswered" };
-      const outcome = classifyTaskMutantRun(await quickRun.run(variant, limitMs), expectation);
-      built = true;
-      if (outcome.kind === "killed") return { kind: "killed", killer: quickRun };
-      if (outcome.kind === "invalid" && outcome.why === "collection-broke") answer = { kind: "invalid" };
-      else if (outcome.kind !== "survived" && answer.kind !== "invalid") answer = { kind: "unanswered" };
-    }
-    return answer;
+  const answers = await askQuick(quick, file, text, expectation, budget);
+  const settled = new Map(answers.settled);
+  const inPlanOrder = (runs: readonly TaskMutantRun[]): readonly TaskMutantRun[] => {
+    const judged = new Map([...settled, ...runs.map((run) => [run.mutant, run] as const)]);
+    return file.mutants.flatMap((mutant) => judged.get(mutant) ?? []);
   };
-  let order = quick;
-  const settled = new Map<TaskMutant, TaskMutantRun>();
-  const letLive: TaskMutant[] = [];
-  for (const mutant of file.mutants) {
-    const answer = await quickly(mutant, order);
-    match(answer)
-      .with({ kind: "killed" }, ({ killer }) => {
-        settled.set(mutant, { mutant, outcome: "killed", by: killer.path });
-        order = [killer, ...order.filter((run) => run !== killer)];
-      })
-      .with({ kind: "invalid" }, () => { settled.set(mutant, { mutant, outcome: "invalid" }); })
-      .with({ kind: "let-live" }, () => { letLive.push(mutant); })
-      .with({ kind: "unanswered" }, () => undefined)
-      .exhaustive();
-  }
+  const stoppedAfter = (reason: string, runs: readonly TaskMutantRun[]): FileRuns => {
+    const judged = inPlanOrder(runs);
+    return stopped(reason, judged, answers.letLive.filter((mutant) => judged.every((run) => run.mutant !== mutant)));
+  };
+  if (answers.fault !== null) return stoppedAfter(answers.fault, []);
   const stillOpen = (): NonEmpty<TaskMutant> | null => nonEmpty(file.mutants.filter((mutant) => !settled.has(mutant)));
   const undirected = stillOpen();
   if (undirected !== null && direct !== undefined) {
     for (const [mutant, by] of await direct({ path: file.path, mutants: undirected })) settled.set(mutant, { mutant, outcome: "killed", by });
   }
   const wide = await askAffected(affected, file.path, stillOpen(), text, expectation, budget);
-  const inPlanOrder = (runs: readonly TaskMutantRun[]): readonly TaskMutantRun[] => {
-    const judged = new Map([...settled, ...runs.map((run) => [run.mutant, run] as const)]);
-    return file.mutants.flatMap((mutant) => judged.get(mutant) ?? []);
-  };
-  if (wide.ok) return success(inPlanOrder(wide.value));
-  const { reason } = wide.error;
-  const judged = inPlanOrder(wide.error.judged);
-  return stopped(reason, judged, letLive.filter((mutant) => judged.every((run) => run.mutant !== mutant)));
+  return wide.ok ? success(inPlanOrder(wide.value)) : stoppedAfter(wide.error.reason, wide.error.judged);
 }
 
 /** One changed test file, run alone and unmutated for `limitMs` at most, and what stands for it once it is admitted, given how long that took. */
 export type QuickCandidate<T> = Readonly<{ path: string; runAlone: (limitMs: number) => Promise<MatrixTestRun>; use: (unmutatedMs: number) => T }>;
 
-/**
- * The tests to ask first, fastest first, and each other one with the reason it
- * is not among them. `deferred` holds the paths of those that only time kept
- * out: nothing they did says they may not be asked later.
- */
-export type QuickTests<T> = Readonly<{ admitted: readonly T[]; leftOut: readonly string[]; deferred: readonly string[] }>;
+/** A test that is not asked first, and why. `deferred`: only time kept it out, so nothing it did says it may not be asked later. */
+export type LeftOutTest = Readonly<{ path: string; reason: string; deferred: boolean }>;
+
+/** The tests to ask first, fastest first, and each other one. */
+export type QuickTests<T> = Readonly<{ admitted: readonly T[]; leftOut: readonly LeftOutTest[] }>;
 
 /**
  * A trial of the first round may take this share of the limit, so a few slow
@@ -242,15 +265,11 @@ const FIRST_ROUND_SHARE = 1 / 6;
 /** A candidate no trial has answered yet: none was made, or it was still running at the last one's limit. */
 type Open<T> = Readonly<{ candidate: QuickCandidate<T>; state: Readonly<{ kind: "untried" }> | Readonly<{ kind: "outlasted"; limitMs: number }> }>;
 
-/** Whether an open candidate never got the whole limit, so that only time keeps it out. */
-const lackedTime = <T>({ state }: Open<T>, wholeLimitMs: number): boolean => state.kind === "untried" || state.limitMs < wholeLimitMs;
-
-/** Why an open candidate is left out. One cut before `wholeLimitMs` says so. */
-function openText<T>(open: Open<T>, wholeLimitMs: number): string {
-  const { candidate: { path }, state } = open;
-  if (state.kind === "untried") return `${path} (no time to try it alone)`;
-  const cut = lackedTime(open, wholeLimitMs) ? ", and no time to try it longer" : "";
-  return `${path} (still running alone after ${state.limitMs} ms${cut})`;
+/** An open candidate, left out. One that never got `wholeLimitMs` says so, and only time keeps it out. */
+function leftOpen<T>({ candidate: { path }, state }: Open<T>, wholeLimitMs: number): LeftOutTest {
+  if (state.kind === "untried") return { path, reason: "no time to try it alone", deferred: true };
+  const deferred = state.limitMs < wholeLimitMs;
+  return { path, reason: `still running alone after ${state.limitMs} ms${deferred ? ", and no time to try it longer" : ""}`, deferred };
 }
 
 /**
@@ -268,7 +287,7 @@ export async function admitQuickTests<T>(
   { limitMs, togetherMs, untilMs, now }: Readonly<{ limitMs: number; togetherMs: number; untilMs: number; now: () => number }>,
 ): Promise<QuickTests<T>> {
   const passed: { path: string; use: QuickCandidate<T>["use"]; elapsedMs: number }[] = [];
-  const leftOut: string[] = [];
+  const leftOut: LeftOutTest[] = [];
   const round = async (open: readonly Open<T>[], roundLimitMs: number, roundEndMs: number): Promise<readonly Open<T>[]> => {
     const unreached: Open<T>[] = [];
     const slow: Open<T>[] = [];
@@ -286,7 +305,7 @@ export async function admitQuickTests<T>(
       }
       const refusal = refusalAlone(run, roundLimitMs, expectation);
       if (refusal === null) passed.push({ path, use, elapsedMs: now() - started });
-      else leftOut.push(`${path} (${refusal})`);
+      else leftOut.push({ path, reason: refusal, deferred: false });
     }
     return [...unreached, ...slow];
   };
@@ -294,19 +313,15 @@ export async function admitQuickTests<T>(
   const untried = candidates.map((candidate): Open<T> => ({ candidate, state: { kind: "untried" } }));
   const afterFirst = await round(untried, Math.ceil(limitMs * FIRST_ROUND_SHARE), started + (untilMs - started) / 2);
   const unanswered = await round(afterFirst, limitMs, untilMs);
-  leftOut.push(...unanswered.map((open) => openText(open, limitMs)));
-  const deferred = unanswered.filter((open) => lackedTime(open, limitMs)).map(({ candidate }) => candidate.path);
+  leftOut.push(...unanswered.map((open) => leftOpen(open, limitMs)));
   const admitted: T[] = [];
   let totalMs = 0;
   for (const { path, use, elapsedMs } of passed.toSorted((left, right) => left.elapsedMs - right.elapsedMs)) {
     totalMs += elapsedMs;
     if (totalMs <= togetherMs) admitted.push(use(elapsedMs));
-    else {
-      leftOut.push(`${path} (faster ones fill the ${togetherMs} ms)`);
-      deferred.push(path);
-    }
+    else leftOut.push({ path, reason: `faster ones fill the ${togetherMs} ms`, deferred: true });
   }
-  return { admitted, leftOut, deferred };
+  return { admitted, leftOut };
 }
 
 /**
@@ -314,11 +329,13 @@ export async function admitQuickTests<T>(
  * files that pass alone within `quickLimitMs` and fit in `togetherMs`
  * (`admitQuickTests`) before the whole affected run, which holds the others.
  * `fileRunner` runs each of them, in the affected runner's `cwd`, and each of
- * the `direct` tests, which are asked after them (ADR-0208).
+ * the `direct` tests, which are asked after them (ADR-0208). Which tests those
+ * are, and which files' mutants meet them, `testsRunAlone` and `mutationAskers`
+ * decide: a file of another toolchain goes straight to its own runner (ADR-0207).
  */
-export type MutationOrder =
-  | Readonly<{ kind: "affected-only" }>
-  | Readonly<{ kind: "quick-tests-first"; fileRunner: FileRunner; quickLimitMs: number; togetherMs: number; direct: DirectTests }>;
+export type MutationOrder = Readonly<{ kind: "affected-only" }> | QuickTestsFirst;
+
+type QuickTestsFirst = Readonly<{ kind: "quick-tests-first"; fileRunner: FileRunner; quickLimitMs: number; togetherMs: number; direct: DirectTests }>;
 
 /** What runs one test file alone: `fileRunner`, from where the affected runner runs. */
 const aloneRunner = (fileRunner: FileRunner, { cwd }: AffectedRunner): AffectedRunner => ({ ...fileRunner, cwd });
@@ -335,15 +352,16 @@ export type ChangedLineMutation = Readonly<{
   subject: string;
   /** The commit the changed lines are told against. */
   base: string;
-  runner: AffectedRunner;
+  /** Each mutated file is run by the runner that owns it, over the `tests` that runner owns (ADR-0207). */
+  runners: RunnableRunners;
   mutable: readonly string[];
   tests: readonly string[];
   expectation: AcceptanceExpectation;
   order: MutationOrder;
   /** How many mutants are run at most, over all the files together. */
   mutantCap: MutantCap;
-  /** The longest any one run may take: it limits the unmutated run, and caps a mutant's measured limit (`mutantLimitMs`). */
-  longestRunMs: number;
+  /** The longest any one run may take, or null for each runner's own limit: it limits the unmutated run, and caps a mutant's measured limit (`mutantLimitMs`). */
+  longestRunMs: number | null;
   /** How long all the runs together may take. */
   budgetMs: number;
   now: () => number;
@@ -391,7 +409,8 @@ function planChangedLines({ root, subject, base: sha, mutable, mutantCap }: Chan
 
 /** Run `steps` in an isolated worktree whose one rewritable file is `path`. */
 async function inWorkspace<T>(
-  { root, runner, order }: ChangedLineMutation,
+  { root, order }: ChangedLineMutation,
+  runner: AffectedRunner,
   path: string,
   steps: (workspace: MutationWorkspace) => Promise<T>,
 ): Promise<DomainResult<T, string>> {
@@ -415,14 +434,12 @@ const QUICK_TRIAL_SHARE = 1 / 6;
 /** One admitted test file, the command that runs it over a mutant and how long that may take. */
 type QuickTest = Readonly<{ path: string; command: MatrixTestCommand; limitMs: number }>;
 
-const NO_QUICK_TESTS: QuickTests<QuickTest> = Object.freeze({ admitted: [], leftOut: [], deferred: [] });
-
 /**
  * The changed tests, the one with the most changed lines first. Their trials
  * may run out of time, and a test that only follows a renamed identifier seldom
  * kills a mutant. A test file at a new path counts whole, a moved one too.
  */
-function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): DomainResult<readonly string[], string> {
+function mostWrittenFirst(root: CanonicalRepositoryRoot, base: string, tests: readonly string[]): DomainResult<readonly string[], string> {
   const written: { path: string; lines: number }[] = [];
   for (const path of tests) {
     const changed = changedTextOf(root, base, path);
@@ -432,11 +449,17 @@ function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): D
   return success(written.toSorted((left, right) => right.lines - left.lines).map(({ path }) => path));
 }
 
-/** The quick tests of the change, each as the command that runs it over a mutant. */
-async function quickTests(input: MutationRun, base: string, anyFile: string): Promise<DomainResult<QuickTests<QuickTest>, string>> {
-  const { order, runner, tests, expectation, longestRunMs, budgetMs, now, execute } = input;
-  if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
-  const ordered = mostWrittenFirst(input, base);
+/** The most one run of `runner` may take. */
+const longestRunOf = ({ longestRunMs }: ChangedLineMutation, runner: AffectedRunner): number => longestRunMs ?? runner.timeoutMs;
+
+/** Those of the `changed` tests that are asked first, each as the command that runs it over a mutant. */
+async function quickTests(
+  input: MutationRun, order: QuickTestsFirst, changed: readonly string[], base: string, anyFile: string,
+): Promise<DomainResult<QuickTests<QuickTest>, string>> {
+  const { runners: { affectedRunner: runner }, expectation, budgetMs, now, execute } = input;
+  if (changed.length === 0) return success({ admitted: [], leftOut: [] });
+  const longestRunMs = longestRunOf(input, runner);
+  const ordered = mostWrittenFirst(input.root, base, changed);
   if (!ordered.ok) return ordered;
   const alongside = aloneRunner(order.fileRunner, runner);
   const commands: { path: string; alone: MatrixTestCommand; command: MatrixTestCommand }[] = [];
@@ -447,7 +470,7 @@ async function quickTests(input: MutationRun, base: string, anyFile: string): Pr
     if (!command.ok) return command;
     commands.push({ path, alone: alone.value, command: command.value });
   }
-  return inWorkspace(input, anyFile, (workspace) => admitQuickTests(
+  return inWorkspace(input, runner, anyFile, (workspace) => admitQuickTests(
     commands.map(({ path, alone, command }) => ({
       path,
       use: (unmutatedMs): QuickTest => ({ path, command, limitMs: mutantLimitMs({ unmutatedMs, longestRunMs }) }),
@@ -458,34 +481,32 @@ async function quickTests(input: MutationRun, base: string, anyFile: string): Pr
   ));
 }
 
-/** The direct tests' stage, and what runs each of them. */
-type DirectAsking = Readonly<{ stage: DirectTestStage; alone: AffectedRunner }>;
+/** What a step runs alone: the changed tests asked first, the direct tests' stage asked next, and what runs each of the stage's tests. */
+type AloneRuns = Readonly<{ quick: readonly QuickTest[]; stage: DirectTestStage; runner: AffectedRunner }>;
 
-/** What every file of one step shares: the changed tests asked first, the direct tests asked next, if any, and the step's end. */
-type StepRuns = Readonly<{ quick: readonly QuickTest[]; asking: DirectAsking | null; deadlineMs: number }>;
-
-/** One file's place in the step: how many come after it, and whether the affected run may still be asked. */
-type FileStep = Readonly<{ file: FileMutants; text: string; filesToCome: number; mayAskAffected: boolean }>;
+/** One file's place in the step: who may be asked about it, how many after it may ask the direct tests, whether the affected run may still be asked, and the step's end. */
+type FileStep = Readonly<{ file: FileMutants; text: string; askers: MutationAskers<AloneRuns>; filesToCome: number; mayAskAffected: boolean; deadlineMs: number }>;
 
 /** One file's runs in its own isolated worktree, or why they could not decide, with what they had judged. */
-async function runFile(input: MutationRun, { file, text, filesToCome, mayAskAffected }: FileStep, { quick, asking, deadlineMs }: StepRuns): Promise<FileRuns> {
-  const { runner, tests, expectation } = input;
+async function runFile(input: MutationRun, { file, text, askers, filesToCome, mayAskAffected, deadlineMs }: FileStep): Promise<FileRuns> {
+  const { runner, tests } = askers;
+  const alone = askers.kind === "primary" ? askers.alone : null;
   // A related-tests runner resolves the mutated file; one that runs exactly the files it is given runs the change's tests.
   const targets = mutationRunFiles(file.path, tests);
-  const command = commandOver(runner, targets, input.longestRunMs);
+  const command = commandOver(runner, targets, longestRunOf(input, runner));
   if (!command.ok) return stopped(command.error);
   const budget: TaskMutationBudget = { deadlineMs, now: input.now, longestRunMs: command.value.timeoutMs };
   // Kept outside the worktree's own result: a worktree that cannot be removed takes no verdict with it.
   const finished: FileRuns[] = [];
-  const ran = await inWorkspace(input, file.path, async (workspace) => {
+  const ran = await inWorkspace(input, runner, file.path, async (workspace) => {
     const over = (formed: MatrixTestCommand): RunTaskFile => (variant, limitMs) => input.execute(workspace, shortenedTo(formed, limitMs), variant);
-    const quickRuns = namesakesFirst(file.path, quick).map(({ path, command: test, limitMs }) => ({ path, run: over(test), limitMs }));
-    const direct = asking === null ? undefined : (open: FileMutants) => asking.stage.ask({ file: open, text, filesToCome, launch: (test) => {
-      const alone = commandOver(asking.alone, [test], input.longestRunMs);
-      return alone.ok ? success(over(alone.value)) : alone;
+    const quick = namesakesFirst(file.path, alone?.quick ?? []).map(({ path, command: test, limitMs }) => ({ path, run: over(test), limitMs }));
+    const direct = alone === null ? undefined : (open: FileMutants) => alone.stage.ask({ file: open, text, filesToCome, launch: (test) => {
+      const formed = commandOver(alone.runner, [test], longestRunOf(input, runner));
+      return formed.ok ? success(over(formed.value)) : formed;
     } });
     const affected = mayAskAffected ? over(command.value) : null;
-    const runs = await runFileMutantsQuickFirst({ quick: quickRuns, affected, direct }, file, text, expectation, budget);
+    const runs = await runFileMutantsQuickFirst({ quick, affected, direct }, file, text, input.expectation, budget);
     finished.push(runs);
     return runs;
   });
@@ -498,34 +519,58 @@ async function runFile(input: MutationRun, { file, text, filesToCome, mayAskAffe
 
 /**
  * Every file's runs in turn. One that could not decide leaves the whole result
- * undecided, and every judged mutant is kept. The files after it still meet the
- * tests that are run alone, so the result says more, but no affected run; when
- * there is only that run to ask, they are not run at all.
+ * undecided, and every judged mutant is kept. The `primary` files after it still
+ * meet the tests that are run alone, so the result says more, but no affected
+ * run. An `owner-only` file has only that run to ask, so it is not run at all
+ * then, and the reason names it.
  */
-async function runFiles(input: MutationRun, files: readonly FileMutants[], texts: ReadonlyMap<string, string>, step: StepRuns): Promise<FileRuns> {
+async function runFiles(
+  input: MutationRun, files: readonly FileMutants[], texts: ReadonlyMap<string, string>, alone: AloneRuns | null, deadlineMs: number,
+): Promise<FileRuns> {
   const runs: TaskMutantRun[] = [];
   const stops: StoppedMutation[] = [];
-  for (const [index, file] of files.entries()) {
+  const planned = files.map((file) => ({ file, askers: mutationAskers(input.runners, input.tests, alone, file.path) }));
+  for (const [index, { file, askers }] of planned.entries()) {
+    const mayAskAffected = stops.length === 0;
+    if (!mayAskAffected && askers.kind === "owner-only") {
+      stops.push({ reason: noAffectedRun(file.path), judged: [], letLive: [] });
+      continue;
+    }
     const text = texts.get(file.path);
+    const filesToCome = planned.slice(index + 1).filter((later) => later.askers.kind === "primary").length;
     const ran = text === undefined
       ? stopped(`${file.path} holds a mutant but its text was not read`)
-      : await runFile(input, { file, text, filesToCome: files.length - index - 1, mayAskAffected: stops.length === 0 }, step).catch((cause: unknown) => stopped(ranInto(cause)));
+      : await runFile(input, { file, text, askers, filesToCome, mayAskAffected, deadlineMs }).catch((cause: unknown) => stopped(ranInto(cause)));
     runs.push(...(ran.ok ? ran.value : ran.error.judged));
-    if (ran.ok) continue;
-    stops.push(ran.error);
-    if (step.asking === null) break;
+    if (!ran.ok) stops.push(ran.error);
   }
   return stops.length === 0 ? success(runs) : stopped(stops.map(({ reason }) => reason).join("; "), runs, stops.flatMap(({ letLive }) => letLive));
 }
 
-/** The direct tests of the change: those the affected run found, and the changed ones that only time kept from being asked first. */
-function directAsking({ order, runner, root, expectation, longestRunMs, now }: MutationRun, deferred: readonly string[]): DirectAsking | null {
-  if (order.kind === "affected-only") return null;
-  const found = [...order.direct.found, ...deferred.map((path) => ({ path, tookMs: null }))];
-  return {
-    stage: directTestStage({ direct: { ...order.direct, found }, expectation, longestRunMs, now, read: (path) => readRepositoryText(root, path) }),
-    alone: aloneRunner(order.fileRunner, runner),
-  };
+/**
+ * What the step runs alone, and the changed tests it does not ask first; null
+ * when its order asks no test alone. The direct tests are those the affected
+ * run found, and the changed ones that only time kept from being asked first.
+ * Another toolchain's test is left out before both, so it takes no place of a
+ * file's.
+ */
+async function aloneRuns(input: MutationRun, base: string, anyFile: string): Promise<DomainResult<AloneRuns & Readonly<{ leftOut: readonly LeftOutTest[] }> | null, string>> {
+  const { order, runners, root, expectation, now } = input;
+  if (order.kind === "affected-only") return success(null);
+  const { affectedRunner } = runners;
+  const own = testsRunAlone(runners, { changed: input.tests, found: order.direct.found });
+  const tried = await quickTests(input, order, own.changed, base, anyFile);
+  if (!tried.ok) return tried;
+  const { admitted, leftOut } = tried.value;
+  const found = [...own.found, ...leftOut.flatMap(({ path, deferred }) => deferred ? [{ path, tookMs: null }] : [])];
+  return success({
+    quick: admitted,
+    leftOut,
+    stage: directTestStage({
+      direct: { ...order.direct, found }, expectation, longestRunMs: longestRunOf(input, affectedRunner), now, read: (path) => readRepositoryText(root, path),
+    }),
+    runner: aloneRunner(order.fileRunner, affectedRunner),
+  });
 }
 
 /**
@@ -543,24 +588,25 @@ async function decide(input: MutationRun): Promise<ChangedLineAnswer> {
   const { base, selected, texts } = planned.value;
   const files = mutantsByFile(selected.mutants);
   const [firstFile] = files;
-  const quick = firstFile === undefined ? success(NO_QUICK_TESTS) : await quickTests(input, base, firstFile.path);
-  if (!quick.ok) return unavailable(quick.error);
-  const { admitted, leftOut, deferred } = quick.value;
-  const asking = directAsking(input, deferred);
-  const outsideStage: MutationRun = { ...input, now: () => input.now() - (asking?.stage.spentMs() ?? 0) };
-  const under = (tests: readonly QuickTest[]): Promise<FileRuns> => runFiles(outsideStage, files, texts, { quick: tests, asking, deadlineMs });
-  const first = await under(admitted);
-  const onlyInvalid = first.ok && first.value.length > 0 && first.value.every(({ outcome }) => outcome === "invalid");
-  const ran = onlyInvalid && admitted.length > 0 ? await under([]) : first;
+  if (firstFile === undefined) return { result: taskMutationResultOf([], selected.candidates), evidence: NO_MUTATION_EVIDENCE };
+  const formed = await aloneRuns(input, base, firstFile.path);
+  if (!formed.ok) return unavailable(formed.error);
+  const alone = formed.value;
+  const leftOut = alone?.leftOut ?? [];
+  const outsideStage: MutationRun = { ...input, now: () => input.now() - (alone?.stage.spentMs() ?? 0) };
+  const under = (runs: AloneRuns | null): Promise<FileRuns> => runFiles(outsideStage, files, texts, runs, deadlineMs);
+  const first = await under(alone);
+  const onlyInvalid = first.ok && first.value.every(({ outcome }) => outcome === "invalid");
+  const ran = onlyInvalid && alone !== null && alone.quick.length > 0 ? await under({ ...alone, quick: [] }) : first;
   const answer = (result: TaskMutationResult, runs: readonly TaskMutantRun[]): ChangedLineAnswer => ({
     result,
     evidence: {
-      kills: runs.flatMap((run) => run.outcome === "killed" && run.by !== undefined ? [{ by: run.by, mutant: run.mutant }] : []),
-      notAsked: asking?.stage.notAsked() ?? [],
+      kills: runs.flatMap((run) => run.outcome === "killed" && run.by !== null ? [{ by: run.by, mutant: run.mutant }] : []),
+      notAsked: alone?.stage.notAsked() ?? [],
     },
   });
   if (ran.ok) return answer(taskMutationResultOf(ran.value, selected.candidates), ran.value);
-  const reason = [ran.error.reason, ...(leftOut.length === 0 ? [] : [`changed tests not asked first: ${leftOut.join(", ")}`])].join("; ");
+  const reason = [ran.error.reason, ...(leftOut.length === 0 ? [] : [`changed tests not asked first: ${leftOut.map(({ path, reason: why }) => `${path} (${why})`).join(", ")}`])].join("; ");
   return answer(taskMutationStopped({ ...ran.error, reason }, selected.mutants.length), ran.error.judged);
 }
 
@@ -575,11 +621,11 @@ export async function runChangedLineMutation(input: ChangedLineMutation, execute
 
 /** Run the Task mutation check for a Task that owes it. Never throws. */
 export async function runTaskMutationCheck({ root, graph, duty, now }: TaskMutationRunInput): Promise<TaskMutationResult> {
-  const { taskId, startSha, runner, mutable, tests, wave } = duty;
+  const { taskId, startSha, runners, mutable, tests, wave } = duty;
   if (startSha === null) return taskMutationUnavailable(`Task ${taskId} records no start_sha, so the lines it changed cannot be told`);
   const { result } = await faultAsUnavailable(() => decide({
-    root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK,
-    longestRunMs: runner.timeoutMs, budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now, execute: runOnce,
+    root, subject: `Task ${taskId}`, base: startSha, runners, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK,
+    longestRunMs: null, budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now, execute: runOnce,
   }));
   return result;
 }

@@ -11,8 +11,8 @@ import { VITEST_COLLECTED_NOTHING } from "./test-collection";
 
 export const RUNNER_REPORT = ".loom/completion-reports/affected.junit.xml";
 
-/** The runner's source; `toRoot` leads from its directory to the repository's. */
-export const collectingRunnerSource = (toRoot = ""): string => `
+/** The runner's source; `toRoot` leads from its directory to the repository's, where it writes `report`. */
+export const collectingRunnerSource = (toRoot = "", report = RUNNER_REPORT): string => `
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const files = process.argv.slice(2);
 const prefixes = JSON.parse(readFileSync("collect.json", "utf8"));
@@ -27,7 +27,7 @@ const cases = collected.map((file) => {
   const loads = !readFileSync(file, "utf8").includes("loom collection probe");
   return '<testcase classname="' + file + '" name="load">' + (loads ? "" : "<failure/>") + "</testcase>";
 });
-writeFileSync("${toRoot}${RUNNER_REPORT}", cases.length === 0 ? ${JSON.stringify(VITEST_COLLECTED_NOTHING)} :
+writeFileSync("${toRoot}${report}", cases.length === 0 ? ${JSON.stringify(VITEST_COLLECTED_NOTHING)} :
   '<?xml version="1.0"?><testsuites><testsuite name="s" tests="' + cases.length + '">' + cases.join("") + "</testsuite></testsuites>");
 process.exit(1);
 `;

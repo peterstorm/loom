@@ -461,6 +461,14 @@ describe("which implementation files changed beyond comments", () => {
     expect(changedBeyondComments(python, new Map([["src/a.py", fingerprint("src/a.py", "x = 1  # uno\n")]]))).toEqual(["src/a.py"]);
   });
 
+  it("reads each file it is given as an implementation file, whatever its name or directory: the caller split them", () => {
+    const named = ["src/a.test.ts", "scripts/a.test.ts", "src/test/java/a/AlertTest.java"];
+    const given = named.map((path) => ({ path, before: fingerprint(path, "// one\nlet x = 1;\n") }));
+    const changedTo = (text: string) => new Map(named.map((path) => [path, fingerprint(path, text)]));
+    expect(changedBeyondComments(given, changedTo("// uno\nlet x = 1;\n"))).toEqual([]);
+    expect(changedBeyondComments(given, changedTo("// one\nlet x = 2;\n"))).toEqual(named);
+  });
+
   it("fingerprints a repository leaf as the review classifier reads it", () => {
     expect(leafCommentFingerprint(IMPL, { kind: "file", bytes: Buffer.from(LUA) })).toEqual(fingerprint(IMPL, LUA));
     expect(leafCommentFingerprint(IMPL, { kind: "absent" })).toEqual({ kind: "absent" });

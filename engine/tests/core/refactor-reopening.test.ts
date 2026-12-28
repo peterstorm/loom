@@ -479,7 +479,7 @@ const attempted = (state: TaskGraph, semanticAttempt: 1 | 2, before: Bytes, afte
 describe("a refactor attempt from reopening to settlement", () => {
   it("captures the reopen baseline at the first registration and keeps it on later ones", () => {
     const state = committed(graph());
-    const first = registered(state, authority(state, 1, REOPENED), REOPENED);
+    const first = registered(state, authority(state, 1, REOPENED), snapshot(REOPENED));
     expect(byId(first, "T1").reopen_baseline).toEqual(snapshot(REOPENED));
     const again = registerTaskExecutionBaseline(byId(first, "T1"), "a".repeat(40), snapshot({ [IMPL]: "9", [TEST]: "9" }));
     expect(again.reopen_baseline).toEqual(snapshot(REOPENED));
@@ -564,7 +564,7 @@ describe("a refactor attempt settled through the settlement shell", () => {
   ) {
     const reopenedState = committed(graph());
     const attempt = authority(reopenedState, 1, REOPENED);
-    const state = registered(reopenedState, attempt, REOPENED);
+    const state = registered(reopenedState, attempt, snapshot(REOPENED));
     const ports = settlementPortsOver("/repo", () => observedBytes(state, REOPENED, after));
     const facts: ExactImplementationTransportFacts = {
       transport: "Claude", authority: attempt, observedAt: "2026-12-13T00:05:01.000Z" as never,

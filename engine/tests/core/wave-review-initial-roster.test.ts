@@ -29,6 +29,7 @@ import type { NarrowedTaskReview } from "../../src/core/wave-gate-program";
 import {
   derivedWaveTaskReview,
   issuedWaveReviewRosters,
+  reviewChangeOf,
   reviewedScopeClassOf,
   taskReviewScope,
   waveReviewSubjects,
@@ -40,7 +41,9 @@ import { parseNarrowedReviews } from "../../src/core/wave-review-carry-audit";
 import { runIssuance, WHOLE_ISSUANCE } from "../../src/core/wave-review-carry-plan";
 import { planReviewRoles, type BasisPacketView } from "../../src/core/wave-review-roles";
 import type { Task, TaskCommonMetadata } from "../../src/types";
+import type { ReviewContextFacts } from "../../src/core/review-change";
 import { value } from "../fixtures/parse-result";
+import { mixedManifest, SCRIPTS } from "../fixtures/second-toolchain";
 import { frozenManifestWith } from "../fixtures/skeleton-builders";
 import { graphFixture, satisfiedProof, taskFixture } from "../fixtures/task-lifecycle";
 import { NO_WAVE_PLAN } from "../fixtures/wave-plan";
@@ -193,6 +196,21 @@ describe("a first Wave review derives its roster from the Task's classified scop
     const suffixed = { ...graphFixture([task]), verification_manifest: frozenManifestWith([".check.md"]) };
     expect(reviewedScopeClassOf(suffixed, task)).toBe("behaviour");
     expect(waveTaskReviewRoster(suffixed, 2, task)).toEqual({ kind: "roster", roster: BASE_WAVE_REVIEW_AGENTS });
+  });
+
+  it("a toolchain's own suffixes decide beneath its directory, for a first review and a re-review (ADR-0207)", () => {
+    const underChecks = { verification_manifest: mixedManifest({ toolchains: [{ ...SCRIPTS, testFileSuffixes: [".test.ts", ".check.md"] }] }) };
+    expect(reviewedScopeClassOf(underChecks, implemented("T1", ["scripts/a.check.md"]))).toBe("behaviour");
+    expect(reviewedScopeClassOf(underChecks, implemented("T1", ["docs/a.check.md"]))).toBe("documents");
+
+    const context: ReviewContextFacts = {
+      description: "T1 work", agent: "code-implementer-agent", planContext: null, specAnchors: [], specContributions: [], declaredFiles: [],
+      planFile: null, ownerMap: { kind: "observed", text: null }, contractSurface: { kind: "observed", text: null }, settledTypes: null,
+    };
+    const holding = (path: string, text: string) => ({ files: [{ path, content: { kind: "text" as const, text } }], context });
+    const classesOf = (path: string) => reviewChangeOf(underChecks, holding(path, "let a = 1;\n"), holding(path, "let a = 2;\n"));
+    expect(classesOf("scripts/a.test.ts")).toEqual({ kind: "changed", classes: ["test"] });
+    expect(classesOf("web/a.test.ts")).toEqual({ kind: "changed", classes: ["code"] });
   });
 
   it("the start's plan issues a fresh documents Task its derived roster, which the Subject Digest derivation shares", () => {

@@ -21,7 +21,9 @@ import {
   renderChangeGate,
   titleDeclaresFix,
   typecheckVerdict,
+  wholeChangeSteps,
   type ChangedPath,
+  type ChangeScope,
   type ChangeGateStep,
   type ChangeGateSteps,
   type CheckedProject,
@@ -31,6 +33,7 @@ import {
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { taskMutationResultOf, taskMutationUnavailable } from "../../src/core/task-mutation-check";
 import { RUN_ROOT } from "../fixtures/mocha-report";
+import { mixedManifest } from "../fixtures/second-toolchain";
 import { ACCEPTANCE_REPORT, ACCEPTANCE_RUNNER, AFFECTED_REPORT } from "../fixtures/stop-check-runners";
 import { junitReport, mutationManifest, talliedResult, type JunitCase } from "../fixtures/task-mutation";
 
@@ -151,7 +154,7 @@ describe("the plans", () => {
   ])("tries one test file with %s", (_which, cwd, path) => {
     const declared = mutationManifest({ cwd: "engine", ...(cwd === null ? {} : { acceptanceRunner: { ...ACCEPTANCE_RUNNER, cwd } }) });
     const plan = mutationPlanFor(changeScopeOf(present("engine/src/a.ts"), [], declared), PASSED);
-    expect(plan).toMatchObject({ kind: "run", runner: { report: { path: AFFECTED_REPORT } }, fileRunner: { report: { path } } });
+    expect(plan).toMatchObject({ kind: "run", runners: { affectedRunner: { report: { path: AFFECTED_REPORT } } }, fileRunner: { report: { path } } });
     expect(plan.kind === "run" && "cwd" in plan.fileRunner).toBe(false);
   });
 
@@ -170,6 +173,89 @@ describe("the plans", () => {
     expect(fixProofPlan("fix", untested)).toMatchObject({ kind: "settled", verdict: { kind: "failed" } });
     expect(fixProofPlan("change", untested)).toMatchObject({ kind: "settled", verdict: { kind: "not-owed" } });
     expect(fixProofPlan("fix", docs)).toMatchObject({ kind: "settled", verdict: { kind: "not-owed" } });
+  });
+});
+
+describe("a change that holds files of another toolchain (loom#322)", () => {
+  const JAVA = "src/main/java/a/A.java";
+  const [SCRIPT, SCRIPT_TEST] = ["scripts/find.ts", "scripts/find.test.ts"];
+  const scopeOf = (...paths: readonly string[]) => changeScopeOf(present(...paths), [], mixedManifest());
+  const both = scopeOf(JAVA, SCRIPT, SCRIPT_TEST);
+  const naming = (...paths: readonly string[]) => expect.stringMatching(new RegExp(`runs only the affectedRunner.*${paths.join(", ")}$`));
+  /** What each step says of the whole change once every one of them said `verdict` of the affected runner's own files. */
+  const whole = (scope: ChangeScope, verdict: StepVerdict): readonly StepVerdict[] => {
+    const record = <Step extends ChangeGateStep>(step: Step): StepRecord<Step> => ({ step, verdict, durationMs: 7 });
+    const steps = wholeChangeSteps(scope, [record("lint"), record("typecheck"), record("affected-tests"), record("mutation"), record("fix-proof")]);
+    expect(steps.map(({ step, durationMs }) => [step, durationMs])).toEqual(["lint", "typecheck", "affected-tests", "mutation", "fix-proof"].map((step) => [step, 7]));
+    return steps.map((step) => step.verdict);
+  };
+  const affectedStepVerdict = (scope: ChangeScope, verdict: StepVerdict) => whole(scope, verdict)[2];
+  const mutationStepVerdict = (scope: ChangeScope, verdict: StepVerdict) => whole(scope, verdict)[3];
+  const fixProofStepVerdict = (scope: ChangeScope, verdict: StepVerdict) => whole(scope, verdict)[4];
+
+  it("leaves lint and typecheck as they are: they judge every toolchain's files", () => {
+    for (const verdict of [PASSED, FAILED, NOT_OWED, UNDECIDED]) expect(whole(both, verdict).slice(0, 2)).toEqual([verdict, verdict]);
+  });
+
+  it("never hands them to the affected runner", () => {
+    expect(both).toMatchObject({ affecting: [JAVA], mutable: [JAVA], tests: [], code: [JAVA, SCRIPT] });
+    // A directory that only begins with the toolchain's name is the affected runner's.
+    expect(scopeOf("scripts-old/find.ts", SCRIPT)).toMatchObject({ affecting: ["scripts-old/find.ts"], mutable: ["scripts-old/find.ts"] });
+    expect(changeScopeOf([gone("src/main/java/a/B.java")], ["src/test/java/a/ATest.java", SCRIPT_TEST], mixedManifest()).affecting).toEqual(["src/test/java/a/ATest.java"]);
+  });
+
+  it("leaves the affected tests undecided, naming them, unless a test already failed", () => {
+    expect(affectedStepVerdict(both, PASSED)).toEqual({ kind: "undecided", reason: naming(SCRIPT, SCRIPT_TEST) });
+    expect(affectedStepVerdict(both, NOT_OWED)).toMatchObject({ kind: "undecided" });
+    expect(affectedStepVerdict(both, UNDECIDED)).toEqual({ kind: "undecided", reason: expect.stringMatching(/^no answer; .*scripts\/find\.ts/) });
+    expect(affectedStepVerdict(both, FAILED)).toBe(FAILED);
+    // A deleted script may still break a script test.
+    expect(affectedStepVerdict(changeScopeOf([gone(SCRIPT)], [], mixedManifest()), NOT_OWED)).toMatchObject({ kind: "undecided" });
+  });
+
+  it("leaves mutation undecided over their source alone, unless it is switched off", () => {
+    expect(mutationStepVerdict(both, PASSED)).toEqual({ kind: "undecided", reason: naming(SCRIPT) });
+    expect(mutationStepVerdict(scopeOf(JAVA, SCRIPT_TEST), PASSED)).toBe(PASSED);
+    const off = changeScopeOf(present(SCRIPT), [], mixedManifest({ taskMutationCheck: "off" }));
+    expect(mutationStepVerdict(off, NOT_OWED)).toBe(NOT_OWED);
+  });
+
+  it("keeps what the step did answer before what it leaves open, so the receipt still names the test behind a kill", () => {
+    const passed = { kind: "passed", detail: "3 killed; by a.test.ts" } as const;
+    expect(mutationStepVerdict(both, passed)).toEqual({ kind: "undecided", reason: `3 killed; by a.test.ts; the Change Gate runs only the affectedRunner, and another toolchain owns ${SCRIPT}` });
+    expect(mutationStepVerdict(both, NOT_OWED)).toEqual({ kind: "undecided", reason: `the Change Gate runs only the affectedRunner, and another toolchain owns ${SCRIPT}` });
+  });
+
+  it("tells the mutation step every declared runner, so it knows whose test it finds", () => {
+    expect(mutationPlanFor(both, PASSED)).toMatchObject({
+      kind: "run", mutable: [JAVA], runners: { affectedRunner: { executable: "mvn" }, toolchainRunners: [{ directory: "scripts", runner: { executable: "bun" } }] },
+    });
+  });
+
+  it("lets one of their tests stand as a fix proof nobody ran, never as one that is missing", () => {
+    expect(fixProofPlan("fix", both)).toEqual({ kind: "settled", verdict: { kind: "failed", findings: ["no test file the affectedRunner runs changed, so none of its tests proves the fix"] } });
+    // Why the affected runner's own tests prove nothing stays in the reason.
+    expect(fixProofStepVerdict(both, { kind: "failed", findings: ["proves nothing", "at all"] }))
+      .toEqual({ kind: "undecided", reason: `proves nothing; at all; the Change Gate runs only the affectedRunner, and another toolchain owns ${SCRIPT_TEST}` });
+    expect(fixProofStepVerdict(both, PASSED)).toBe(PASSED);
+    expect(fixProofStepVerdict(both, NOT_OWED)).toBe(NOT_OWED);
+    expect(fixProofStepVerdict(scopeOf(JAVA, SCRIPT), FAILED)).toBe(FAILED);
+  });
+
+  it("leaves only the affected tests undecided once such files are deleted: none is left to mutate, or to prove a fix", () => {
+    const deleted = changeScopeOf([gone(SCRIPT), gone(SCRIPT_TEST)], [], mixedManifest());
+    for (const verdict of [PASSED, FAILED, NOT_OWED, UNDECIDED]) {
+      expect([mutationStepVerdict(deleted, verdict), fixProofStepVerdict(deleted, verdict)]).toEqual([verdict, verdict]);
+    }
+    expect(affectedStepVerdict(deleted, PASSED)).toEqual({ kind: "undecided", reason: naming(SCRIPT, SCRIPT_TEST) });
+  });
+
+  it("changes no verdict of a change that holds none of them", () => {
+    for (const scope of [scopeOf(JAVA, "scripts/README.md"), changeScopeOf(present("src/a.ts", "src/a.test.ts"), [], mutationManifest())]) {
+      for (const verdict of [PASSED, FAILED, NOT_OWED, UNDECIDED]) {
+        expect(whole(scope, verdict)).toEqual([verdict, verdict, verdict, verdict, verdict]);
+      }
+    }
   });
 });
 

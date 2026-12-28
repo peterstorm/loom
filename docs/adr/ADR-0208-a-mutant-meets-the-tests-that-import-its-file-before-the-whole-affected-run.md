@@ -29,6 +29,10 @@ about the mutants still open. A failing test settles a mutant. Anything else lea
 - **Which tests.** Those the affected-tests step's run found by itself, that import the mutated file, straight or through
   re-exports. An unchanged test the runner was handed by name is not among them: an exact-files runner would not find it
   again. A changed test that only a lack of time kept from being asked first is: every affected run is handed it.
+- **One toolchain.** The stage's runner may run only what the `affectedRunner` owns
+  ([ADR-0207](ADR-0207-each-directory-may-name-its-own-test-runner.md)). A test another toolchain owns is left out before
+  the search and takes none of a file's places. A mutated file another toolchain owns takes no turn: only its own runner
+  judges it. The Change Gate mutates no such file, and leaves the step undecided over it.
 - **What a kill rests on.** Each test asked here is one the whole affected run of that file holds, so where the test
   fails, that run fails. For a found test this assumes that the runner follows at least the imports the engine follows
   here: the step's run may have found the test through another changed file. `vitest related` follows them. A runner that
@@ -51,9 +55,10 @@ about the mutants still open. A failing test settles a mutant. Anything else lea
   stops starting runs. It never has to hold a run's limit: with 11 files it is 54 seconds and a trial's limit is 60, and
   the first files would never be asked while the 10 minutes stay unused. A test that passed its trial is always asked
   about one mutant. So while the stage has time for one trial and one mutant's run, no file is refused for its share.
-- **One file's missing answer does not end the step.** Once the whole affected run of a file gives none, the result is
-  undecided, and no other file gets that run. The files after it still meet the changed tests and the direct ones, so
-  the receipt says which of their mutants are killed.
+- **One file's missing answer does not end the step.** Once a file could not be decided, the result is undecided, and no
+  other file gets the whole affected run. The files after it still meet the changed tests and the direct ones, so the
+  receipt says which of their mutants are killed. A file another toolchain owns meets neither, so it is not run then, and the
+  reason names it.
 - **The receipt.** When the step passes or cannot decide, it names each mutant that one test file killed alone, with that
   file, and every reason a direct test was not asked or its answer not counted: no test imports the file, a file or
   tsconfig could not be read while looking, the test does not pass alone, its run was stopped or failed to run, no time

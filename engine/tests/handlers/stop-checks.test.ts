@@ -20,6 +20,7 @@ import {
   AFFECTED_EXCUSED_HEADING,
   AFFECTED_NOTE_TEXT,
   AFFECTED_OFF_REASON_TEXT,
+  AFFECTED_OTHER_TOOLCHAIN_PREFIX,
   AFFECTED_STOP_CHECK_OFF,
   AFFECTED_STOP_CHECK_MAX_BLOCKS,
   LINT_BLOCK_HEADING,
@@ -60,6 +61,7 @@ import { contract, frozenPaths, gitProject, surface, task, writeStateFile } from
 import { stopCheckGraph } from "../fixtures/stop-check-plan-fixtures";
 import { inMemoryBlockCounters } from "../fixtures/stop-check-block-counters";
 import { mochaXunit } from "../fixtures/mocha-report";
+import { mixedManifest } from "../fixtures/second-toolchain";
 import {
   ACCEPTANCE_REPORT,
   ACCEPTANCE_RUNNER,
@@ -504,6 +506,17 @@ describe("runStopChecks: the changed files", () => {
     expect(textOf(outcome)).toContain("outside the affected runner cwd: src/ledger.ts");
   });
 
+  it("loom#322: names each changed file whose runner is another toolchain's, and runs nothing", async () => {
+    const root = repositoryRoot();
+    const fake = fakePorts(root);
+
+    const outcome = await runStopChecks(input(mixedManifest(), "T3", observed(changed(root, "scripts/f.ts"))), fake.ports);
+
+    expect(textOf(outcome)).toContain(AFFECTED_NOTE_TEXT["other-toolchain"]);
+    expect(textOf(outcome)).toContain(`${AFFECTED_OTHER_TOOLCHAIN_PREFIX}: scripts/f.ts`);
+    expect(fake.launches).toEqual([]);
+  });
+
   it("AS-024: the epoch's changed files exclude a file deleted by stop time and carry a renamed file under its new path", () => {
     const root = repositoryRoot();
     const present = new Set(["src/ledger.ts", "src/new-name.ts"]);
@@ -864,6 +877,26 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
     const unchanged = await kept(PASSES, { changedFiles: () => observed(NO_CHANGED_FILES) });
     expect(textOf(unchanged.outcome)).toContain(AFFECTED_NOTE_TEXT["no-changed-files"]);
     expect([calls, unchanged.calls]).toEqual([[[]], [[]]]);
+  });
+
+  it("loom#322: keeps a passing run open over files another toolchain owns, naming them, and a failing one failed", async () => {
+    const over = (...files: readonly string[]): Partial<StopChecksInput> => {
+      const graphed = { ...graph(mixedManifest({ affectedRunner: AFFECTED_RUNNER, taskMutationCheck: "off" })), acceptance_contracts: [] };
+      return { loadGraph: () => graphed, changedFiles: () => observed(changed("/work/repo", ...files)) };
+    };
+    const JAVA = "src/main/java/a/A.java";
+    const green: FakeOptions = { affected: { kind: "report", cases: [passing("src/test/java/a/ATest.java", "works")] } };
+    const reason = `${AFFECTED_NOTE_TEXT["other-toolchain"]} (${AFFECTED_OTHER_TOOLCHAIN_PREFIX}: scripts/f.ts)`;
+    const mixed = await kept(green, over(JAVA, "scripts/f.ts"));
+    expect(mixed.calls).toEqual([[{ check: "affected", standing: undecided(reason) }]]);
+    expect(mixed.outcome).toEqual({ kind: "note", message: `affected stop check for T2: ${reason}; the stop proceeds` });
+    const empty = await kept({ affected: { kind: "report", cases: [] } }, over(JAVA, "scripts/f.ts"));
+    expect(empty.calls).toEqual(mixed.calls);
+    expect(textOf(empty.outcome)).toContain(AFFECTED_NOTE_TEXT["zero-tests"]);
+    expect((await kept(green, over("scripts/f.ts"))).calls).toEqual(mixed.calls);
+    expect((await kept(green, over(JAVA))).calls).toEqual([[]]);
+    const red = await kept({ affected: { kind: "report", cases: [failing("src/test/java/a/ATest.java", "works")] } }, over(JAVA, "scripts/f.ts"));
+    expect(red.calls).toEqual([[{ check: "affected", standing: STILL_FAILED }]]);
   });
 
   it("keeps a check past its cap as undecided, naming the cap", async () => {
