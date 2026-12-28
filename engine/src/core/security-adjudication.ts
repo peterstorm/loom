@@ -25,6 +25,7 @@
 
 import { match } from "ts-pattern";
 import { z } from "zod/v4";
+import { wireForm } from "./answer-shape";
 import { compareStrings } from "./ordering";
 import { catalogProfileOfAgent, parseLlmProfileId, type LlmProfileId } from "./model-profiles";
 import {
@@ -81,11 +82,9 @@ export type MissingFact = string & Readonly<{ [missingFactBrand]: true }>;
  *  string is refused (it is not "no missing fact" — that is `null`), so nothing
  *  downstream normalizes it. Present on purpose: an absent fact is a verifier
  *  that never answered the question, not one that answered "none". */
-const missingFactSchema = z
-  .custom<MissingFact>((value) => isVisibleText(value), {
-    error: (issue) => (issue.input === undefined ? "required (null when none)" : "expected null or visible prose"),
-  })
-  .nullable();
+const missingFactSchema = wireForm("string", z.custom<MissingFact>((value) => isVisibleText(value), {
+  error: (issue) => (issue.input === undefined ? "required (null when none)" : "expected null or visible prose"),
+})).nullable();
 
 /**
  * The four fields a verifier itself decides about one fingerprint — no agent,
@@ -101,7 +100,7 @@ export const verifierVoteShape = {
   /** loom's refutation ballot: `critical` = the claim blocks; `advisory` = it
    *  does not survive as a confirmed finding. */
   vote: z.enum(["critical", "advisory"], expecting("expected critical or advisory")),
-  reason: z.custom<string>((value) => isVisibleText(value), expecting("requires visible prose")),
+  reason: wireForm("string", z.custom<string>((value) => isVisibleText(value), expecting("requires visible prose"))),
   /** The one fact absent when the vote is advisory for lack of proof. */
   missingFact: missingFactSchema,
 };

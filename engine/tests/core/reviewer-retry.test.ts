@@ -8,7 +8,6 @@ import {
   REVIEWER_EXTRACTION_RETRY_INSTRUCTION,
   reviewerRetryInstruction,
   securityVerifierRetryAppendixFrame,
-  SPEC_CHECK_RETRY_TAIL,
   specCheckRetryAppendixFrame,
   standaloneRestartAppendixFrame,
   standaloneRetryAppendixFrame,
@@ -98,11 +97,9 @@ describe("waveRetryDiagnostic ↔ parseWaveRetryDiagnosticSection", () => {
 });
 
 describe("specCheckRetryAppendixFrame", () => {
-  it("frames every reason between the shared preamble and the spec-check footer contract", () => {
+  it("is the shared preamble and the reason on one line: the footer format is the instruction's", () => {
     fc.assert(fc.property(fc.string({ maxLength: 200 }), (reason) => {
-      const diagnostic = frameText(specCheckRetryAppendixFrame(), reason);
-      expect(diagnostic.startsWith(WAVE_RETRY_PREAMBLE)).toBe(true);
-      expect(diagnostic.endsWith(`\n\n${SPEC_CHECK_RETRY_TAIL}`)).toBe(true);
+      expect(frameText(specCheckRetryAppendixFrame(), reason)).toBe(`${WAVE_RETRY_PREAMBLE}${JSON.stringify(reason)}`);
     }));
   });
 });

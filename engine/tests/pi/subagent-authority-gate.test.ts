@@ -329,7 +329,7 @@ describe("the Pi extension's tool_call chain", () => {
     return handlers[0]!;
   };
   const piCtx = (mode: string | undefined, sessionFile: string | undefined) => ({
-    mode, cwd: "/repo", hasUI: false,
+    mode, cwd: root, hasUI: false,
     sessionManager: { getSessionId: () => "019fca39-f989-7510-8e62-50dadbcad4a2", getSessionFile: () => sessionFile },
   });
 

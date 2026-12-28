@@ -16,7 +16,7 @@ export const KNOWN_HANDLERS: Readonly<Record<string, ReadonlySet<string>>> = {
     "block-direct-edits", "guard-state-file", "guard-subagent-authority", "validate-phase-order",
     "validate-task-execution", "validate-template-substitution",
     "validate-agent-model", "validate-agent-skill", "enforce-phase-tools", "rules-gate", "guard-red-then-green",
-    "ready-attempt-worktree",
+    "ready-attempt-worktree", "state-answer-format",
   ]),
   "subagent-stop": new Set([
     "dispatch", "advance-phase", "update-task-status",

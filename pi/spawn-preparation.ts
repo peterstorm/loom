@@ -12,7 +12,8 @@
  * 2. **Expand** the batch's markers in the marker-expansion stage
  *    (`expandSpawnMarkers`): review request markers first, then
  *    implementation brief markers against the observed graph (loom#258: the
- *    two triages are disjoint, so a batch may carry both). The stage decides
+ *    two triages are disjoint, so a batch may carry both), then the answer
+ *    format of a role whose prompt the parent wrote (ADR-0214). The stage decides
  *    every marker before any is written, so a batch with one refused marker is
  *    refused whole with no rewrite applied; then this shell writes every
  *    rewrite into the live payload at the entry address the stage's selection
@@ -34,6 +35,7 @@ import type { ImplementationBrief, ImplementationBriefRequest } from "../engine/
 import type { DomainResult } from "../engine/src/core/orchestration-contract";
 import type { PiSpawnEntryAddress } from "../engine/src/core/pi-spawn-input";
 import { match } from "ts-pattern";
+import { expandAnswerFormats } from "./answer-format-expansion";
 import { expandImplementationBriefMarkers } from "./implementation-brief-expansion";
 import { expandReviewRequestMarkers, type ExpandReviewRequest } from "./review-request-expansion";
 import type { SpawnBatchGraphObservation } from "./spawn-graph";
@@ -41,7 +43,7 @@ import { expandSpawnMarkers, type MarkerExpander } from "./spawn-marker-expansio
 
 /** The task-graph authority one batch is admitted and dispatched against.
  *  `spawnGraphPath` is non-null exactly when the spawn's declared cwd, not
- *  the orchestrator runtime, supplied the graph; `active` and `path` are the
+ *  the parent session's own, supplied the graph; `active` and `path` are the
  *  resolved polarity and location every later stage consumes. */
 export type SpawnBatchGraphAuthority = Readonly<{
   active: boolean;
@@ -49,16 +51,15 @@ export type SpawnBatchGraphAuthority = Readonly<{
   spawnGraphPath: string | null;
 }>;
 
-type MarkerGuard = "review-request-expansion" | "implementation-brief-expansion";
+type MarkerGuard = "review-request-expansion" | "implementation-brief-expansion" | "answer-format";
 
 export type SpawnPreparationGuard = SpawnGuardName | MarkerGuard;
 
 export type SpawnPreparationPorts = Readonly<{
   /** Which graph authority the batch's declared cwds resolve to. */
   observeGraph: (input: unknown) => SpawnBatchGraphObservation;
-  /** The orchestrator runtime's own graph, used when no spawn graph governs.
-   *  The path is read lazily: a spawn-governed batch never resolves it. */
-  runtimeGraph: Readonly<{ active: boolean; path: () => string }>;
+  /** The parent session's own graph, used when no spawn graph governs. */
+  runtimeGraph: Readonly<{ active: boolean; path: string }>;
   /** Expand one item's review request marker from the run that issued it. */
   expandReviewRequest: ExpandReviewRequest;
   /** Render the implementation brief a marker requests against the governing graph. */
@@ -89,7 +90,8 @@ export type SpawnPreparation =
     }>
   | Readonly<{ kind: "crashed"; guard: SpawnPreparationGuard; cause: unknown }>;
 
-/** The batch's marker kinds, in expansion order. */
+/** The batch's rewrite stages, in order: the two marker kinds, then the answer
+ *  format of a role whose prompt the parent wrote. */
 const markerExpanders = (
   ports: SpawnPreparationPorts,
   graph: SpawnBatchGraphAuthority,
@@ -99,6 +101,7 @@ const markerExpanders = (
     guard: "implementation-brief-expansion",
     expand: (mode) => expandImplementationBriefMarkers(mode, (request) => ports.renderBrief(graph.path, request)),
   },
+  { guard: "answer-format", expand: expandAnswerFormats },
 ];
 
 export async function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts): Promise<SpawnPreparation> {
@@ -112,7 +115,7 @@ export async function prepareSpawnBatch(input: unknown, ports: SpawnPreparationP
       .exhaustive();
     const graph: SpawnBatchGraphAuthority = Object.freeze({
       active: spawnGraphPath !== null || ports.runtimeGraph.active,
-      path: spawnGraphPath ?? ports.runtimeGraph.path(),
+      path: spawnGraphPath ?? ports.runtimeGraph.path,
       spawnGraphPath,
     });
 
@@ -130,7 +133,7 @@ export async function prepareSpawnBatch(input: unknown, ports: SpawnPreparationP
       ports.rewriteTask(rewrite.address, rewrite.task);
     }
     // Admission work before its first I/O port stamps a gate (the shell's
-    // routing-context read) is attributed to the last marker kind, as it was
+    // routing-context read) is attributed to the brief expansion, as it was
     // before the marker kinds shared one stage.
     guard = "implementation-brief-expansion";
 

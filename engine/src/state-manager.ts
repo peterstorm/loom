@@ -20,7 +20,7 @@ import { engineRevisionMismatch, engineRevisionOf } from "./core/engine-revision
 import { engineRevisionRefused } from "./engine-revision-refusal";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pathExistsFailClosed, taskGraphPath } from "./config";
+import { pathExistsFailClosed, sessionTaskGraphPath, taskGraphPath } from "./config";
 import { TASK_GRAPH_LOCK_NAME } from "./core/engine-runtime-paths";
 import {
   parseCanonicalTaskGraphPointer,
@@ -190,9 +190,9 @@ function parseSessionPointerFile(sessionFile: string): string {
   return parsed.value;
 }
 
-function optionalLocalTaskGraphAuthority(): TaskGraphFileAuthority | null {
+function optionalLocalTaskGraphAuthority(localPath: () => string): TaskGraphFileAuthority | null {
   try {
-    return captureTaskGraphFileAuthority(taskGraphPath(), true);
+    return captureTaskGraphFileAuthority(localPath(), true);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
@@ -200,7 +200,7 @@ function optionalLocalTaskGraphAuthority(): TaskGraphFileAuthority | null {
 }
 
 function resolveTaskGraphFileAuthority(sessionId?: string): TaskGraphFileAuthority | null {
-  if (sessionId === undefined) return optionalLocalTaskGraphAuthority();
+  if (sessionId === undefined) return optionalLocalTaskGraphAuthority(taskGraphPath);
   const parsed = parseSessionId(sessionId);
   if (parsed === null) {
     throw new Error(
@@ -246,8 +246,9 @@ export function resolveTaskGraph(sessionId?: string): string | null {
   return resolveTaskGraphFileAuthority(sessionId)?.path ?? null;
 }
 
-/** Explicit Pi-parent compatibility: only an absent pointer selects local authority. */
-function resolveLocalSessionTaskGraphAuthority(sessionId: string): TaskGraphFileAuthority | null {
+/** Explicit Pi-parent compatibility: only an absent pointer selects local
+ *  authority, the graph of the directory the session works in. */
+function resolveLocalSessionTaskGraphAuthority(sessionId: string, sessionCwd: string): TaskGraphFileAuthority | null {
   const parsed = parseSessionId(sessionId);
   if (parsed === null) throw new Error(`resolveTaskGraph: invalid session id ${JSON.stringify(sessionId)}`);
   const sessionFile = sessionScopedPath(parsed, TASK_GRAPH_POINTER_SUFFIX);
@@ -255,7 +256,9 @@ function resolveLocalSessionTaskGraphAuthority(sessionId: string): TaskGraphFile
   try {
     pointedPath = parseSessionPointerFile(sessionFile);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return optionalLocalTaskGraphAuthority();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return optionalLocalTaskGraphAuthority(() => sessionTaskGraphPath(sessionCwd));
+    }
     throw new Error(
       `resolveTaskGraph: cannot read session pointer ${sessionFile}: ` +
       `${error instanceof Error ? error.message : String(error)} — refusing local task-graph fallback`,
@@ -289,12 +292,14 @@ export class StateManager {
   }
 
   /** Pi parent adapter seam; see resolveLocalSessionTaskGraphAuthority. */
-  static fromLocalSession(
-    sessionId: string,
-    writeBoundary: RuntimeWriteBoundary = STRICT_RUNTIME_WRITE_BOUNDARY,
-  ): StateManager | null {
-    const authority = resolveLocalSessionTaskGraphAuthority(sessionId);
-    return authority === null ? null : new StateManager(authority.path, authority, writeBoundary);
+  static fromLocalSession(sessionId: string, sessionCwd: string): StateManager | null {
+    const authority = resolveLocalSessionTaskGraphAuthority(sessionId, sessionCwd);
+    return authority === null ? null : new StateManager(authority.path, authority);
+  }
+
+  /** This same graph, never located again, written under `writeBoundary`. */
+  withWriteBoundary(writeBoundary: RuntimeWriteBoundary): StateManager {
+    return new StateManager(this.path, this.authority, writeBoundary);
   }
 
   /**

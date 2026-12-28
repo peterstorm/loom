@@ -26,10 +26,11 @@ import {
 } from "../fixtures/held-spawn-batch";
 import { fsSessionRegistry } from "../../src/machine";
 import { dispatchPiSubagentStop, issuedGrantTokens, type PiSubagentStopPorts } from "../../../pi/subagent-stop";
-import { createPiParentSessions, type PiSpawnReservation } from "../../../pi/spawn-reservation";
+import { createPiParentSessions, legacyReservationItem, type PiSpawnReservation } from "../../../pi/spawn-reservation";
 import { createTrustedReviewWitnesses } from "../../../pi/trusted-review-witness";
 import { piDurableClaimReleasePorts } from "../../../pi/spawn-claim-shell";
 import { agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
+import { graphFixture } from "../fixtures/task-lifecycle";
 
 const ENV_KEYS = ["LOOM_SUBAGENT_DIR", "LOOM_ORCHESTRATION_RUNS_ROOT", "LOOM_ORCHESTRATION_RUN_DIR", "LOOM_STATE_PATH", "CLAUDE_PROJECT_DIR"] as const;
 let root: string;
@@ -104,6 +105,19 @@ describe("dispatchPiSubagentStop — the reservation is owned before it is settl
   });
 });
 
+describe("dispatchPiSubagentStop — a reserved reviewer that never answered, with no session pointer", () => {
+  it("is reconciled in the graph of the session's directory, not of the process's, which has none (loom#573)", async () => {
+    delete process.env.LOOM_STATE_PATH;
+    mkdirSync(join(root, ".claude", "state"), { recursive: true });
+    writeFileSync(join(root, ".claude", "state", "active_task_graph.json"), JSON.stringify(graphFixture([])));
+    const item = legacyReservationItem({ rosterId, emissionLaunch: null, kind: "non-implementation" }, "code-reviewer", "T1");
+    const { ports } = await ownerHolding({ ...reservationNaming(owner), graphActiveAtSpawn: true, items: [item] });
+    // An empty graph holds no authority to apply it under; that answer proves the graph was read.
+    expect(JSON.stringify(await settleEmptyBatch(owner, toolCallId, ports, root)))
+      .toContain("reserved reviewer result 1 for code-reviewer/T1 was not applied under locked current review authority");
+  });
+});
+
 describe("dispatchPiSubagentStop — a CLI backend's result in the subagent envelope", () => {
   it("settles the agy result shape through the same stop path and releases the reservation", async () => {
     const { parentSessions, ports } = await ownerHolding(reservationNaming(owner));
@@ -133,7 +147,7 @@ describe("dispatchPiSubagentStop — a CLI backend's result in the subagent enve
             }],
           },
         } as unknown as ToolResultEvent,
-        { sessionManager: { getSessionId: () => owner } },
+        { cwd: root, sessionManager: { getSessionId: () => owner } },
         ports,
       );
       expect(response).not.toMatchObject({ isError: true });
@@ -229,7 +243,7 @@ describe("dispatchPiSubagentStop — a batch its dispatch guard refused (loom#22
           details: { mode: "parallel", results },
           isError: true,
         } as unknown as ToolResultEvent,
-        { sessionManager: { getSessionId: () => owner } },
+        { cwd: root, sessionManager: { getSessionId: () => owner } },
         ports,
       );
       return { text: JSON.stringify(response), stderr: stderr.join(""), calls };
@@ -288,7 +302,8 @@ describe("dispatchPiSubagentStop — the decompose agent's result is captured, u
       spec_file: null, plan_file: plan, tasks: [], wave_gates: {},
     };
     writeFileSync(statePath, JSON.stringify(graph));
-    process.env.LOOM_STATE_PATH = statePath;
+    // The process runs in `engine/`: only the session's directory names this graph (loom#573).
+    delete process.env.LOOM_STATE_PATH;
     const ports: PiSubagentStopPorts = {
       parentSessions: createPiParentSessions(),
       emissionLaunchBridge: inertEmissionLaunchBridge,
@@ -314,7 +329,7 @@ describe("dispatchPiSubagentStop — the decompose agent's result is captured, u
           },
           isError: false,
         } as unknown as ToolResultEvent,
-        { sessionManager: { getSessionId: () => owner } },
+        { cwd: root, sessionManager: { getSessionId: () => owner } },
         ports,
       );
       return { response, stderr: stderr.join(""), after: JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph };

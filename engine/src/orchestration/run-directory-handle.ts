@@ -36,13 +36,13 @@
  * so the same operations use an O_NOFOLLOW_ANY-proven parent pathname and retain
  * the module's documented post-acquisition parent-swap risk. Two slots reach
  * immutability by a different route and say so at their own call sites:
- * transcripts land via `linkSync` (EEXIST from the link itself), and promoted
+ * transcripts land via `linkDirectoryFileNoFollow` (EEXIST from the link itself), and promoted
  * artifacts via `renameSync` plus an explicit byte comparison, because
  * `rename` has no O_EXCL.
  */
 
 import { createHash } from "node:crypto";
-import { linkSync, lstatSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
 import {
   canonicalRecord,
@@ -88,14 +88,16 @@ import {
   listDirectoryNamesNoFollow,
   openChildDirectoryNoFollow,
   openDirectoryNoFollow,
-  anchoredChildPath,
+  linkDirectoryFileNoFollow,
   closeAnchorGuarded,
   type AnchoredDirectory,
   readDirectoryFileNoFollow,
   publishStagedRunFile,
   readRunBytesNoFollow,
   readRunFileNoFollow,
+  removeDirectoryFileNoFollow,
   removeRunFileNoFollow,
+  unlinkDirectoryFileNoFollow,
   withAnchoredDirectoryLock,
   writeDirectoryFileAtomicNoFollow,
   writeDirectoryFileExclusiveNoFollow,
@@ -103,6 +105,7 @@ import {
   writeRunFileExclusiveNoFollow,
   writeRunFileNoFollow,
 } from "../utils/no-follow-fs";
+import { describeCause } from "../utils/describe-cause";
 import { parseProgramEventRecord, type ProgramEventRecord } from "./program-journal";
 import { hasExactPlainKeys } from "../core/plain-record";
 import { parseAbandonmentReason, type AbandonmentReason } from "../core/abandonment-reason";
@@ -721,6 +724,16 @@ function discardStaged(entries: readonly Readonly<{ staged: string }>[]): readon
     }
   }
   return Object.freeze(failures);
+}
+
+/** `discardStaged` for one entry of a directory that is already open. */
+function discardStagedEntry(directory: AnchoredDirectory, name: string): readonly string[] {
+  try {
+    removeDirectoryFileNoFollow(directory, name);
+    return [];
+  } catch (error) {
+    return [`${name}: ${describeCause(error)}`];
+  }
 }
 
 function cleanupFailureSuffix(failures: readonly string[]): string {
@@ -2032,9 +2045,9 @@ function publishTranscriptBytes(
   try {
     writeDirectoryFileExclusiveNoFollow(slotDirectory, stagedName, Uint8Array.from(bytes));
     publicationAttempted = true;
-    linkSync(anchoredChildPath(slotDirectory, stagedName), anchoredChildPath(slotDirectory, rawName));
+    linkDirectoryFileNoFollow(slotDirectory, stagedName, rawName);
   } catch (error) {
-    const cleanupFailures = discardStaged([{ staged: anchoredChildPath(slotDirectory, stagedName) }]);
+    const cleanupFailures = discardStagedEntry(slotDirectory, stagedName);
     const primary = publicationAttempted && (error as NodeJS.ErrnoException).code === "EEXIST"
       ? `attempt ${supplied.attempt} for slot ${supplied.slotId} is already captured`
       : `cannot capture transcript: ${(error as Error).message}`;
@@ -2045,7 +2058,7 @@ function publishTranscriptBytes(
   // bytes back into a failed capture; retain a loud diagnostic if the staged
   // name cannot be removed, and let later maintenance remove that inert link.
   try {
-    unlinkSync(anchoredChildPath(slotDirectory, stagedName));
+    unlinkDirectoryFileNoFollow(slotDirectory, stagedName);
   } catch (error) {
     process.stderr.write(
       `WARNING: captured transcript but staged cleanup failed: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -2473,6 +2486,3 @@ function receiptOperations(directory: string) {
     },
   };
 }
-
-/** Exposed for the handle's own use and for callers proving anchored access. */
-export { anchoredChildPath };

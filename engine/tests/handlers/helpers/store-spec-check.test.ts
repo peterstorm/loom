@@ -260,15 +260,17 @@ describe("store-spec-check helper", () => {
     expect(readState().spec_check).toBeUndefined();
   });
 
-  it("fails when the required CRITICAL_COUNT marker is absent", () => {
+  it("fails when the required CRITICAL_COUNT marker is absent, and stores nothing", () => {
     const { exitCode, stderr } = runHelper("SPEC_CHECK_VERDICT: PASSED\n");
     expect(exitCode).not.toBe(0);
     expect(stderr).toContain("SPEC_CHECK_CRITICAL_COUNT marker required");
+    expect(readState().spec_check).toBeUndefined();
   });
 
-  it("fails when the required VERDICT marker is absent", () => {
+  it("fails when the required VERDICT marker is absent, and stores nothing", () => {
     const { exitCode, stderr } = runHelper("SPEC_CHECK_CRITICAL_COUNT: 0\n");
     expect(exitCode).not.toBe(0);
     expect(stderr).toContain("SPEC_CHECK_VERDICT marker required");
+    expect(readState().spec_check).toBeUndefined();
   });
 });

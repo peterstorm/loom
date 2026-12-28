@@ -22,6 +22,7 @@ import { z } from "zod/v4";
 import { match } from "ts-pattern";
 import { failure, isNonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
+import { wireForm } from "./answer-shape";
 
 // --- Wire parsing kit ---
 
@@ -285,11 +286,14 @@ export const isSecurityAgentId = (value: unknown): value is SecurityAgentId =>
 // --- Field schemas: the grammar above, as zod shapes ---
 
 /** Bounded, trimmed visible text (`isVisibleText`): the coverage volume's prose. */
-export const visibleTextSchema = z.custom<string>((value) => isVisibleText(value), expecting("expected visible text"));
-export const sourcePathSchema = z.custom<string>(isSafeSourcePath, expecting("expected a repository-relative source path"));
-export const fingerprintSchema = z.custom<string>(isSecurityFingerprint, expecting("expected a stable source-derived fingerprint"));
-export const agentIdSchema = z.custom<SecurityAgentId>(isSecurityAgentId, expecting("expected a canonical lowercase agent ID"));
-export const positiveIntegerSchema = z.custom<number>(isPositiveInteger, expecting("expected a positive integer"));
+export const visibleTextSchema = wireForm("string", z.custom<string>((value) => isVisibleText(value), expecting("expected visible text")));
+export const sourcePathSchema = wireForm("string", z.custom<string>(isSafeSourcePath, expecting("expected a repository-relative source path")));
+export const fingerprintSchema =
+  wireForm("string", z.custom<string>(isSecurityFingerprint, expecting("expected a stable source-derived fingerprint")));
+export const agentIdSchema =
+  wireForm("string", z.custom<SecurityAgentId>(isSecurityAgentId, expecting("expected a canonical lowercase agent ID")));
+export const positiveIntegerSchema =
+  wireForm("positive integer", z.custom<number>(isPositiveInteger, expecting("expected a positive integer")));
 /** A JSON list of strings, entries unchecked beyond their type. */
 export const stringListSchema = z.array(z.string(expecting("expected a string")), expecting("expected an array of strings")).readonly();
 
@@ -334,6 +338,8 @@ export type CoverageRefs = Readonly<{
 }> & Readonly<{ [canonicalRefs]: true }>;
 
 const REF_FIELDS = ["surface", "boundary", "subsystem", "attack_class"] as const;
+/** The one coordinate a refs record may leave out. */
+const OPTIONAL_REF_FIELD = "lifecycle";
 
 function isCanonicalRef(value: unknown): value is string {
   return (
@@ -346,7 +352,7 @@ function isCanonicalRef(value: unknown): value is string {
 /** The fields a refs record must hold: the four coordinates, plus `lifecycle`
  *  when the record carries one. */
 const expectedRefFields = (record: Readonly<Record<string, unknown>>): readonly string[] =>
-  record.lifecycle === undefined ? REF_FIELDS : [...REF_FIELDS, "lifecycle"];
+  record[OPTIONAL_REF_FIELD] === undefined ? REF_FIELDS : [...REF_FIELDS, OPTIONAL_REF_FIELD];
 
 /** The one proof of a `CoverageRefs`: exactly the expected fields, each a
  *  canonical reference. A type guard rather than a cast, so the brand is earned
@@ -412,7 +418,10 @@ export const parseCoverageRefs = (raw: unknown): DomainResult<CoverageRefs, Cove
 
 /** A canonical refs tuple as a field schema: `parseCoverageRefs` stays the one
  *  proof of the brand. */
-export const coverageRefsSchema = parsedBy(parseCoverageRefs);
+export const coverageRefsSchema = wireForm(
+  `{${REF_FIELDS.map((field) => `"${field}": string`).join(", ")}, "${OPTIONAL_REF_FIELD}"?: string}`,
+  parsedBy(parseCoverageRefs),
+);
 
 /** The tuple that must be unique across a ledger: two units with different IDs
  *  but the same semantics are one unit, and a run that assigns both double-counts

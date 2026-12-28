@@ -93,10 +93,9 @@ describe("parseInterviewDigest", () => {
     }
   });
 
-  it("rejects invalid enum values without relying on duplicate-label errors", () => {
-    const parsed = parseInterviewDigest(VALID_DIGEST.replace("**Primary axis:** simplicity", "**Primary axis:** novelty"));
-    expect(parsed.ok).toBe(false);
-    if (!parsed.ok) expect(parsed.errors.join("\n")).toContain("Primary axis must be one of");
+  it.each(["Primary axis", "Testability bar", "Codebase maturity"])("rejects a %s outside its vocabulary, by that name alone", (name) => {
+    const parsed = parseInterviewDigest(VALID_DIGEST.replace(new RegExp(`^\\*\\*${name}:\\*\\* .*$`, "m"), `**${name}:** novelty`));
+    expect(parsed).toEqual({ ok: false, errors: [expect.stringMatching(new RegExp(`^${name} must be one of: .*; received: novelty$`))] });
   });
 
   it("normalizes accepted sensitive-boundary casing for deterministic lens selection", () => {

@@ -328,6 +328,8 @@ type PiStopBatch = Readonly<{
   /** The raw tool call id, as the per-result capture authority reads it. */
   toolCallId: unknown;
   resultSessionId: PiSessionId | null;
+  /** The session's directory: its graph settles a batch no session pointer names one for. */
+  cwd: string;
   /** Both identities parsed, once; `null` when either is missing, so the
    *  batch owns no session debt to settle. */
   owner: SpawnClaimHolder | null;
@@ -465,16 +467,13 @@ async function settleReservedImplementationCrash(
   const finalizedAt = parseIsoInstant(new Date().toISOString(), "Pi crash-settlement instant");
   if (!finalizedAt.ok) return [finalizedAt.error.errors.join("; ")];
   try {
-    const plainManager = StateManager.fromLocalSession(reservation?.sessionId ?? "");
+    const plainManager = StateManager.fromLocalSession(reservation?.sessionId ?? "", batch.cwd);
     if (plainManager === null) return [`cannot settle crashed reserved implementation ${item.taskId}: task graph unavailable`];
     // The crashed attempt may have written engine/src/pi artifacts (declared
     // or not) before failing: restore the whole in-flight batch's baseline
     // domain for the write boundary's revision comparison, exactly like the
     // finalize path below. Unprovable inputs yield the strict boundary.
-    const crashBoundary = implementationWriteBoundaryFor(plainManager, reservedImplementationTaskIds(reservation));
-    const manager = crashBoundary.kind === "restoring"
-      ? StateManager.fromLocalSession(reservation?.sessionId ?? "", crashBoundary) ?? plainManager
-      : plainManager;
+    const manager = plainManager.withWriteBoundary(implementationWriteBoundaryFor(plainManager, reservedImplementationTaskIds(reservation)));
     const applied = await manager.updateAndReturn((state) => {
       const settlement = settleAttemptFault(
         state,
@@ -516,7 +515,7 @@ async function finalizeReservedImplementations(
   if (!reservation || !reservation.items.some((item) => item.kind === "implementation")) return [];
   let manager: StateManager | null;
   try {
-    manager = StateManager.fromLocalSession(reservation.sessionId);
+    manager = StateManager.fromLocalSession(reservation.sessionId, batch.cwd);
   } catch (error) {
     // Guarded like the sibling `manager.update` below. An unguarded throw here
     // — resolveTaskGraph REFUSES its local fallback and throws for any
@@ -549,17 +548,7 @@ async function finalizeReservedImplementations(
   // bytes for the write boundary's revision comparison, so the settlement of
   // an attempt that (correctly) wrote engine/src or pi files is not refused
   // as runtime drift. Unprovable inputs yield the strict boundary.
-  const finalizeBoundary = implementationWriteBoundaryFor(manager, reservedImplementationTaskIds(reservation));
-  if (finalizeBoundary.kind === "restoring") {
-    try {
-      manager = StateManager.fromLocalSession(reservation.sessionId, finalizeBoundary) ?? manager;
-    } catch (error) {
-      process.stderr.write(
-        `loom(pi): baseline-restored manager construction failed; strict comparison stays: ` +
-        `${describeCause(error)}\n`,
-      );
-    }
-  }
+  manager = manager.withWriteBoundary(implementationWriteBoundaryFor(manager, reservedImplementationTaskIds(reservation)));
   // Every attempt's epoch is read before the State File is locked, so no file
   // but the State File is read under its lock. A slot refused before launch
   // ran no child: it has no epoch by design, which is not a ledger that was lost.
@@ -644,8 +633,7 @@ async function finalizeReservedImplementations(
 async function reconcileMissingReservedResults(
   reservation: OwnedPiSpawnReservation,
   rawResults: readonly unknown[],
-  toolCallId: unknown,
-  dispositions: BatchSlotDispositions,
+  { toolCallId, dispositions, cwd }: Pick<PiStopBatch, "toolCallId" | "dispositions" | "cwd">,
 ): Promise<readonly string[]> {
   const processingErrors: string[] = [];
   const { reviews: missingReviews, specChecks: missingSpecChecks, runResults: missingRunResults } =
@@ -703,7 +691,7 @@ async function reconcileMissingReservedResults(
   };
   let manager: StateManager | null;
   try {
-    manager = StateManager.fromLocalSession(reservation.sessionId);
+    manager = StateManager.fromLocalSession(reservation.sessionId, cwd);
   } catch (error) {
     // Guarded exactly like the sibling `manager.update` below: resolveTaskGraph
     // refuses its local fallback and throws for any non-ENOENT read of the
@@ -990,7 +978,7 @@ async function processPiResult(
   });
   if (route.kind === "skip") return record(route.notice);
 
-  const mgr = StateManager.fromLocalSession(sessionId);
+  const mgr = StateManager.fromLocalSession(sessionId, batch.cwd);
   if (!mgr) return record(missingTaskGraphNotice(agentType, sessionId));
 
   // Implementation settlement in this batch may have written declared
@@ -1007,10 +995,7 @@ async function processPiResult(
         ...(reservation?.items ?? []).flatMap((item) => item.taskId === null ? [] : [item.taskId]),
       ]),
     ];
-    const settleBoundary = implementationWriteBoundaryFor(mgr, settleTaskIds);
-    if (settleBoundary.kind === "restoring") {
-      settlementMgr = StateManager.fromLocalSession(sessionId, settleBoundary) ?? mgr;
-    }
+    settlementMgr = mgr.withWriteBoundary(implementationWriteBoundaryFor(mgr, settleTaskIds));
   } catch (error) {
     process.stderr.write(
       `loom(pi): implementation runtime-baseline restore unavailable, strict revision comparison stays: ` +
@@ -1236,7 +1221,7 @@ function piResultsField(rawDetails: unknown): PiResultsField {
  *  result was processed and no check had anything to say. */
 export async function dispatchPiSubagentStop(
   event: ToolResultEvent,
-  ctx: Readonly<{ sessionManager: Readonly<{ getSessionId: () => string | undefined }> }>,
+  ctx: Readonly<{ cwd: string; sessionManager: Readonly<{ getSessionId: () => string | undefined }> }>,
   ports: PiSubagentStopPorts,
 ): Promise<PiSubagentStopResponse | PiSubagentStopAmendment<ToolResultEvent["content"][number]> | undefined> {
   const { parentSessions, emissionLaunchBridge, reviewWitnesses, durableClaimReleases } = ports;
@@ -1261,6 +1246,7 @@ export async function dispatchPiSubagentStop(
   const batch: PiStopBatch = Object.freeze({
     toolCallId,
     resultSessionId,
+    cwd: ctx.cwd,
     owner,
     reservation: resolved.reservation,
     parentSessions,
@@ -1305,7 +1291,7 @@ export async function dispatchPiSubagentStop(
 
   if (reservation) {
     processingErrors.push(...await withdrawRefusedAttemptClaims(reservation, toolCallId, batch.dispositions));
-    processingErrors.push(...await reconcileMissingReservedResults(reservation, rawResults, toolCallId, batch.dispositions));
+    processingErrors.push(...await reconcileMissingReservedResults(reservation, rawResults, batch));
   }
 
   // Shape guard: a pi version drifting details.results away from an array
