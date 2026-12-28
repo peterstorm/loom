@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { withAnswerFormat } from "../../src/core/answer-formats";
 import type { SpawnAdmission } from "../../src/core/spawn-admission";
 import { prepareSpawnBatch, type SpawnPreparationPorts } from "../../../pi/spawn-preparation";
 import type { SpawnBatchGraphObservation, SpawnBatchGraphRefusal } from "../../../pi/spawn-graph";
@@ -132,6 +133,21 @@ describe("prepareSpawnBatch", () => {
     const plain = fakePorts();
     await prepareSpawnBatch({ agent: "code-reviewer", task: "Review ab:outcome:{incidentId}." }, plain.ports);
     expect(plain.calls.find(({ port }) => port === "admit")?.detail).toMatchObject({ engineBriefs: [] });
+  });
+
+  it("tells a spawned role its answer format before admission, which still judges the parent's text in it", async () => {
+    const { ports, calls } = fakePorts();
+    const task = withAnswerFormat("security-critic-agent", "Judge the ledger.");
+    const input = { agent: "security-critic-agent", task: "Judge the ledger." };
+    expect(await prepareSpawnBatch(input, ports)).toEqual({ kind: "pass-through" });
+    expect(task).not.toBe("Judge the ledger.");
+    expect(calls.find(({ port }) => port === "admit")?.detail).toMatchObject({ input: { task }, engineBriefs: [] });
+
+    const boom = new Error("disk gone");
+    expect(await prepareSpawnBatch({ agent: "security-critic-agent", task: "Judge." }, {
+      ...fakePorts().ports,
+      rewriteTask: () => { throw boom; },
+    })).toEqual({ kind: "crashed", guard: "answer-format", cause: boom });
   });
 
   it("refuses a batch whose review request cannot expand before rendering a brief, with no rewrite applied", async () => {

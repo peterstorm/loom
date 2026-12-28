@@ -53,18 +53,21 @@
  * `io-failed` with the operating system's message.
  */
 
-import { linkSync, lstatSync, mkdirSync, renameSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Bytes, sha256Hex } from "../core/digest";
 import { normalizePlanPath } from "../core/plan-path-match";
 import {
-  anchoredChildPath,
   closeAnchoredDirectory,
+  linkDirectoryFileNoFollow,
+  makeChildDirectoryNoFollow,
   openChildDirectoryNoFollow,
   openDirectoryNoFollow,
   readDirectoryFileNoFollow,
   removeDirectoryFileNoFollow,
+  renameDirectoryFileNoFollow,
   resolveBaseDirectory,
+  statDirectoryEntryNoFollow,
   writeDirectoryFileAtomicModeNoFollow,
   type AnchoredDirectory,
 } from "../utils/no-follow-fs";
@@ -172,7 +175,7 @@ function openParent(root: AnchoredDirectory, directories: readonly string[]): An
       } catch (error) {
         if (errnoOf(error) !== "ENOENT") throw error;
         try {
-          mkdirSync(anchoredChildPath(current, name), { mode: DIRECTORY_MODE });
+          makeChildDirectoryNoFollow(current, name, DIRECTORY_MODE);
         } catch (mkdirError) {
           if (!mkdirFailureTolerated(mkdirError)) throw mkdirError;
         }
@@ -286,7 +289,7 @@ export function createSkeleton(root: string, path: string, bytes: string, frozen
   return guarded(root, path, frozen, (leaf) => (leaf === "absent" ? null : EXISTS), (parent, leaf) =>
     publishPrepared(parent, leaf, bytes, SKELETON_MODE, (prepared) => {
       try {
-        linkSync(anchoredChildPath(parent, prepared), anchoredChildPath(parent, leaf));
+        linkDirectoryFileNoFollow(parent, prepared, leaf);
       } catch (error) {
         return linkFailureResult(error);
       }
@@ -304,7 +307,7 @@ const onlyRegularFile = (leaf: "absent" | "file" | "other"): SkeletonWriteResult
 const replaceWhile = (parent: AnchoredDirectory, leaf: string, expectedSha256: string, bytes: string, mode: number): SkeletonWriteResult =>
   publishPrepared(parent, leaf, bytes, mode, (prepared) => {
     if (sha256Bytes(readDirectoryFileNoFollow(parent, leaf)) !== expectedSha256) return MODIFIED;
-    renameSync(anchoredChildPath(parent, prepared), anchoredChildPath(parent, leaf));
+    renameDirectoryFileNoFollow(parent, prepared, leaf);
     return written(bytes);
   });
 
@@ -334,7 +337,7 @@ const NOTHING_FROZEN: ReadonlySet<string> = new Set();
  */
 export function replaceRevisedFile(root: string, path: string, expectedSha256: string, bytes: string): SkeletonWriteResult {
   return guarded(root, path, NOTHING_FROZEN, onlyRegularFile, (parent, leaf) =>
-    replaceWhile(parent, leaf, expectedSha256, bytes, lstatSync(anchoredChildPath(parent, leaf)).mode & 0o777));
+    replaceWhile(parent, leaf, expectedSha256, bytes, statDirectoryEntryNoFollow(parent, leaf).mode & 0o777));
 }
 
 /** `; its prepared name … was left behind (…)` for a leftover, else nothing. */

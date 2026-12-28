@@ -502,6 +502,25 @@
       }
     },
     {
+      "id": "project:format-enforces-nothing-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/handlers/pre-tool-use/graphless-spawn-outcomes.test.ts",
+        "tests/core/answer-formats.test.ts",
+        "--outputFile=../.loom/completion-reports/format-enforces-nothing-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/format-enforces-nothing-repair.xml"
+      }
+    },
+    {
       "id": "project:one-patch-one-revision-repair",
       "scope": "wave",
       "executable": "npm",

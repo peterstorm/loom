@@ -21,6 +21,7 @@
  */
 
 import { z } from "zod/v4";
+import { answerShape } from "./answer-shape";
 import { sha256Hex } from "./digest";
 import { compareStrings } from "./ordering";
 import type { LoomCommands } from "./loom-cli-command";
@@ -107,6 +108,9 @@ export const answerJsonSchemaOf = (schema: z.ZodType): string => JSON.stringify(
  * every answer. Derived when the module loads, so a defect shows at once.
  */
 export const VERIFICATION_RESULT_JSON_SCHEMA: string = answerJsonSchemaOf(verificationResultSchema);
+
+/** The same envelope as the verifier's request states it (ADR-0214). */
+export const VERIFICATION_RESULT_SHAPE: string = answerShape(verificationResultSchema);
 
 /** The keys of the verifier's result envelope and of one vote in it, in wire
  *  order — the brief embeds the vote keys, so their order is part of its bytes.

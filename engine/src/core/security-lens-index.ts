@@ -17,6 +17,7 @@
  */
 
 import { z } from "zod/v4";
+import { wireForm } from "./answer-shape";
 import { coverageRefsSchema, isOneOf, type CoverageRefs } from "./security-audit-contract";
 import { SECURITY_LENSES, type SecurityLens } from "./security-lenses";
 
@@ -129,9 +130,9 @@ function blockRefusal(lenses: readonly SecurityLens[], value: unknown): string {
 }
 
 const blockSchema = <Lens extends SecurityLens>(lenses: readonly Lens[]) =>
-  z.custom<BlockOf<Lens>>((value) => isBlockOf(lenses, value), {
+  wireForm("string", z.custom<BlockOf<Lens>>((value) => isBlockOf(lenses, value), {
     error: ({ input }) => (input === undefined ? "required" : blockRefusal(lenses, input)),
-  });
+  }));
 
 /** A class of the base list: a unit's `ordinary_attack_class_block`. */
 export const baseBlockSchema = blockSchema([BASE_LENS]);

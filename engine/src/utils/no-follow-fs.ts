@@ -58,6 +58,7 @@ import {
   symlinkSync,
   unlinkSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
@@ -77,11 +78,15 @@ export type AnchoredDirectoryFd = number & { readonly [anchoredFdBrand]: "anchor
  * A live, runtime-authenticated directory capability. Linux addresses children
  * through the retained descriptor; Darwin uses the proven-real path while
  * retaining the descriptor for identity and lifetime authority.
+ *
+ * `path` is where the directory was when it was opened. On Linux it only names
+ * the directory to a reader: no operation goes through it.
  */
 export type AnchoredDirectory =
   | Readonly<{
       anchor: "descriptor";
       fd: AnchoredDirectoryFd;
+      path: string;
       [ANCHORED_DIRECTORY_CAPABILITY]: true;
     }>
   | Readonly<{
@@ -249,6 +254,58 @@ export function anchoredChildPath(directory: AnchoredDirectory, child: string): 
   return join(anchoredDirectoryPath(directory), child);
 }
 
+/** The fields of a filesystem error that spell the path it was given. */
+const ERROR_PATH_FIELDS = ["message", "stack", "path", "dest"] as const;
+
+/**
+ * `error` with `address`, the descriptor path an operation went through,
+ * spelled as `path`, the directory it stands for. A descriptor number means
+ * nothing to a reader and differs from one process to the next. The error is
+ * changed in place, so its class, errno and identity stay what they were.
+ */
+function namingPath(error: unknown, address: string, path: string): unknown {
+  if (!(error instanceof Error) || address === path) return error;
+  const addressed = new RegExp(`${address}(?:/|(?=')|$)`, "gu");
+  for (const field of ERROR_PATH_FIELDS) {
+    const text: unknown = Reflect.get(error, field);
+    if (typeof text !== "string") continue;
+    Reflect.set(error, field, text.replace(addressed, (found) => found.endsWith("/") ? join(path, "/") : path));
+  }
+  return error;
+}
+
+/** Run one filesystem call on `directory`'s children; `at` addresses a child, and a failure names it by its path. */
+function onAnchor<T>(directory: AnchoredDirectory, call: (at: (child: string) => string) => T): T {
+  try {
+    return call((child) => anchoredChildPath(directory, child));
+  } catch (error) {
+    throw namingPath(error, anchoredDirectoryPath(directory), directory.path);
+  }
+}
+
+const openEntry = (directory: AnchoredDirectory, name: string, flags: number, mode?: number): number =>
+  onAnchor(directory, (at) => openSync(at(name), flags, mode));
+
+/** `lstat(2)` of one entry: a symlink is described itself, never its target. */
+export const statDirectoryEntryNoFollow = (directory: AnchoredDirectory, name: string): Stats =>
+  onAnchor(directory, (at) => lstatSync(at(name)));
+
+/** `link(2)` between two entries of one anchored directory: EEXIST when `to` exists, never a replacement. */
+export const linkDirectoryFileNoFollow = (directory: AnchoredDirectory, from: string, to: string): void =>
+  onAnchor(directory, (at) => linkSync(at(from), at(to)));
+
+/** `rename(2)` between two entries of one anchored directory; it replaces `to`. */
+export const renameDirectoryFileNoFollow = (directory: AnchoredDirectory, from: string, to: string): void =>
+  onAnchor(directory, (at) => renameSync(at(from), at(to)));
+
+/** `unlink(2)` of one entry, ENOENT included; `removeDirectoryFileNoFollow` accepts an absent one. */
+export const unlinkDirectoryFileNoFollow = (directory: AnchoredDirectory, name: string): void =>
+  onAnchor(directory, (at) => unlinkSync(at(name)));
+
+/** `mkdir(2)` of one child: EEXIST when anything is there. */
+export const makeChildDirectoryNoFollow = (directory: AnchoredDirectory, name: string, mode: number): void =>
+  onAnchor(directory, (at) => { mkdirSync(at(name), { mode }); });
+
 /** Release a directory anchor. The descriptor is the only owned resource. */
 function revokeAnchoredDirectory(directory: AnchoredDirectory): void {
   assertAnchoredDirectory(directory);
@@ -273,6 +330,7 @@ const anchorFor = (fd: number, path: string): AnchoredDirectory => {
     : {
         anchor: "descriptor" as const,
         fd: branded,
+        path,
         [ANCHORED_DIRECTORY_CAPABILITY]: true as const,
       };
   Object.defineProperty(directory, ANCHORED_DIRECTORY_CAPABILITY, { enumerable: false });
@@ -429,9 +487,10 @@ function assertLeafName(name: string): void {
  */
 export function listDirectoryNamesNoFollow(directory: AnchoredDirectory, maximumEntries?: number): readonly string[] {
   assertAnchoredDirectory(directory);
-  if (maximumEntries === undefined) return Object.freeze(readdirSync(anchoredDirectoryPath(directory)).sort());
+  const address = anchoredDirectoryPath(directory);
+  if (maximumEntries === undefined) return Object.freeze(onAnchor(directory, () => readdirSync(address)).sort());
   if (!Number.isSafeInteger(maximumEntries) || maximumEntries < 0) throw new Error("invalid directory entry limit");
-  const stream = opendirSync(anchoredDirectoryPath(directory), { bufferSize: 32 });
+  const stream = onAnchor(directory, () => opendirSync(address, { bufferSize: 32 }));
   const names: string[] = [];
   try {
     for (let entry = stream.readSync(); entry !== null; entry = stream.readSync()) {
@@ -446,9 +505,7 @@ export function listDirectoryNamesNoFollow(directory: AnchoredDirectory, maximum
 
 /** Open one child directory relative to an anchored directory. */
 export function openChildDirectoryNoFollow(directory: AnchoredDirectory, name: string): AnchoredDirectory {
-  assertLeafName(name);
-  const childPath = anchoredChildPath(directory, name);
-  return anchorFor(openSync(childPath, dirFlags()), childPath);
+  return anchorFor(openEntry(directory, name, dirFlags()), join(directory.path, name));
 }
 
 /** ENOENT is the one errno every absence-handling catch below treats as an
@@ -489,8 +546,8 @@ export function readDirectoryFileNoFollow(directory: AnchoredDirectory, name: st
   let bytes: Buffer | null = null;
   let primaryError: unknown = null;
   try {
-    fileFd = openSync(anchoredChildPath(directory, name), leafFlags(
-      fsConstants.O_RDONLY | (maximumBytes === undefined ? 0 : fsConstants.O_NONBLOCK),
+    fileFd = openEntry(directory, name, leafFlags(
+      fsConstants.O_RDONLY |(maximumBytes === undefined ? 0 : fsConstants.O_NONBLOCK),
     ));
     bytes = maximumBytes === undefined ? readFileSync(fileFd) : readBoundedRegularFile(fileFd, maximumBytes);
   } catch (error) {
@@ -537,7 +594,7 @@ function writeDirectoryLeafNoFollow(
   let fileFd: number | null = null;
   let primaryError: unknown = null;
   try {
-    fileFd = openSync(anchoredChildPath(directory, name), leafFlags(flags), 0o600);
+    fileFd = openEntry(directory, name, leafFlags(flags), 0o600);
     writeFileSync(fileFd, data);
   } catch (error) {
     primaryError = error;
@@ -576,7 +633,7 @@ export function publishDirectoryFileExclusiveNoFollow(
   let primaryError: unknown = null;
   try {
     writeDirectoryFileExclusiveNoFollow(directory, prepared, data);
-    linkSync(anchoredChildPath(directory, prepared), anchoredChildPath(directory, name));
+    linkDirectoryFileNoFollow(directory, prepared, name);
   } catch (error) {
     primaryError = error;
   }
@@ -609,17 +666,13 @@ function writeDirectoryFileAtomicPreparedNoFollow(
   let published = false;
   let primaryError: unknown = null;
   try {
-    fileFd = openSync(
-      anchoredChildPath(directory, temporary),
-      leafFlags(fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL),
-      0o600,
-    );
+    fileFd = openEntry(directory, temporary, leafFlags(fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL), 0o600);
     writeFileSync(fileFd, data);
     prepare(fileFd);
     const preparedFd = fileFd;
     fileFd = null;
     closeSync(preparedFd);
-    renameSync(anchoredChildPath(directory, temporary), anchoredChildPath(directory, name));
+    renameDirectoryFileNoFollow(directory, temporary, name);
     published = true;
   } catch (error) {
     primaryError = error;
@@ -630,7 +683,7 @@ function writeDirectoryFileAtomicPreparedNoFollow(
   let cleanupError: unknown = null;
   if (!published) {
     try {
-      unlinkSync(anchoredChildPath(directory, temporary));
+      unlinkDirectoryFileNoFollow(directory, temporary);
     } catch (error) {
       if (!isEnoent(error)) cleanupError = error;
     }
@@ -674,9 +727,8 @@ export function writeDirectoryFileAtomicModeNoFollow(
 
 /** Remove one anchored leaf; ENOENT is the only idempotent absence. */
 export function removeDirectoryFileNoFollow(directory: AnchoredDirectory, name: string): void {
-  assertLeafName(name);
   try {
-    unlinkSync(anchoredChildPath(directory, name));
+    unlinkDirectoryFileNoFollow(directory, name);
   } catch (error) {
     if (!isEnoent(error)) throw error;
   }
@@ -755,7 +807,7 @@ function readRecoveryGuardSnapshot(
   let snapshot: RecoveryGuardSnapshot | null = null;
   let primaryError: unknown = null;
   try {
-    fileFd = openSync(anchoredChildPath(directory, name), leafFlags(fsConstants.O_RDONLY));
+    fileFd = openEntry(directory, name, leafFlags(fsConstants.O_RDONLY));
     const stat = fstatSync(fileFd, { bigint: true });
     snapshot = Object.freeze({
       token: readFileSync(fileFd).toString("utf-8"),
@@ -817,7 +869,7 @@ function settleRecoveryGuardTomb(
 
   if (!recoveryGuardIsAbandoned(tomb)) {
     try {
-      linkSync(anchoredChildPath(directory, tombName), anchoredChildPath(directory, recoveryName));
+      linkDirectoryFileNoFollow(directory, tombName, recoveryName);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
         throw new Error(
@@ -873,7 +925,7 @@ function reclaimAbandonedRecoveryGuard(
 
   const tombName = `${recoveryTombPrefix(recoveryName)}${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   try {
-    renameSync(anchoredChildPath(directory, recoveryName), anchoredChildPath(directory, tombName));
+    renameDirectoryFileNoFollow(directory, recoveryName, tombName);
   } catch (error) {
     if (isEnoent(error)) return false;
     throw new Error(
@@ -901,7 +953,7 @@ function removeOwnedRecoveryEntry(
   }
   if (observed !== recoveryToken) return;
   try {
-    unlinkSync(anchoredChildPath(directory, name));
+    unlinkDirectoryFileNoFollow(directory, name);
   } catch (error) {
     if (isEnoent(error)) return;
     throw new Error(
@@ -997,7 +1049,7 @@ export function recoverStaleDirectoryLock(
 
     const tomb = `${lockName}.tomb-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     try {
-      renameSync(anchoredChildPath(directory, lockName), anchoredChildPath(directory, tomb));
+      renameDirectoryFileNoFollow(directory, lockName, tomb);
       afterTombstoned(tomb);
     } catch (error) {
       if (isEnoent(error)) return false;
@@ -1023,7 +1075,7 @@ export function recoverStaleDirectoryLock(
     if (tombOwner !== observedOwner || tombOwner === null ||
         processIsAlive(parseLockOwner(tombOwner, tomb))) {
       try {
-        renameSync(anchoredChildPath(directory, tomb), anchoredChildPath(directory, lockName));
+        renameDirectoryFileNoFollow(directory, tomb, lockName);
       } catch (error) {
         // The recovery guard prevents a new legitimate owner from occupying
         // the canonical name. Failure here is therefore corruption; surface it
@@ -1034,7 +1086,7 @@ export function recoverStaleDirectoryLock(
       }
       return false;
     }
-    unlinkSync(anchoredChildPath(directory, tomb));
+    unlinkDirectoryFileNoFollow(directory, tomb);
     return true;
   } catch (error) {
     primaryFailed = true;
@@ -1160,7 +1212,7 @@ function releaseDirectoryLock(directory: AnchoredDirectory, lockName: string, ow
     if (observed !== ownerToken) {
       throw new Error(`anchored lock ${lockName} ownership lost: expected ${ownerToken}, found ${observed}`);
     }
-    unlinkSync(anchoredChildPath(directory, lockName));
+    unlinkDirectoryFileNoFollow(directory, lockName);
   } catch (error) {
     throw new Error(
       `cannot release anchored lock ${lockName}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1254,12 +1306,20 @@ export function openDirectoryNoFollow(path: string): AnchoredDirectory {
   }
   const root = parse(absolute).root;
   let current = openSync(root, dirFlags());
+  let walked = root;
   try {
     const components = relative(root, absolute).split(sep).filter(Boolean);
     for (const component of components) {
-      const next = openSync(`/proc/self/fd/${current}/${component}`, dirFlags());
+      const address = `/proc/self/fd/${current}`;
+      let next: number;
+      try {
+        next = openSync(`${address}/${component}`, dirFlags());
+      } catch (error) {
+        throw namingPath(error, address, walked);
+      }
       const previous = current;
       current = next;
+      walked = join(walked, component);
       // A throwing close must not replace the walk error nor leak the fd we
       // just opened: `current` is adopted before the close can fail, and the
       // outer catch releases it. The ELOOP diagnostic naming the hostile
@@ -1331,17 +1391,16 @@ export function ensureRelativeDirectoryNoFollow(
   let ownsCurrent = false;
   try {
     for (const component of components) {
-      const child = anchoredChildPath(current, component);
       proveDarwinParentPath(current);
       try {
-        mkdirSync(child, { mode: 0o700 });
+        makeChildDirectoryNoFollow(current, component, 0o700);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
       // The no-follow open checks the created/existing child before it becomes
       // the parent authority for another mkdir. On Darwin it also re-checks
       // every ancestor in the whole pathname after creation.
-      const next = anchorFor(openSync(child, dirFlags()), child);
+      const next = openChildDirectoryNoFollow(current, component);
       if (ownsCurrent) closeAnchoredDirectory(current);
       current = next;
       ownsCurrent = true;
@@ -1470,11 +1529,12 @@ export function removeDirectoryRegularFileNoFollow(directory: AnchoredDirectory,
       );
     }
   }
-  const path = anchoredChildPath(directory, name);
   try {
-    if (!lstatSync(path).isFile()) throw new Error("report reset requires a regular file, never a directory or symlink");
+    if (!statDirectoryEntryNoFollow(directory, name).isFile()) {
+      throw new Error("report reset requires a regular file, never a directory or symlink");
+    }
     // unlink never follows a swapped leaf link and never removes a directory.
-    unlinkSync(path);
+    unlinkDirectoryFileNoFollow(directory, name);
   } catch (error) {
     if (!isEnoent(error)) throw error;
   }
@@ -1498,7 +1558,7 @@ export function removeRunRegularFileNoFollow(path: string): void {
  */
 export function removeRunFileNoFollow(path: string): void {
   withOpenedDirectoryNoFollow(dirname(path), `remove of ${basename(path)}`, (parent) =>
-    unlinkSync(anchoredChildPath(parent, basename(path))));
+    unlinkDirectoryFileNoFollow(parent, basename(path)));
 }
 
 /**
@@ -1512,8 +1572,5 @@ export function publishStagedRunFile(stagedPath: string, finalPath: string): voi
     throw new Error("staged and final run artifacts must share one run directory");
   }
   withOpenedDirectoryNoFollow(dirname(stagedPath), `publish of ${basename(finalPath)}`, (parent) =>
-    renameSync(
-      anchoredChildPath(parent, basename(stagedPath)),
-      anchoredChildPath(parent, basename(finalPath)),
-    ));
+    renameDirectoryFileNoFollow(parent, basename(stagedPath), basename(finalPath)));
 }

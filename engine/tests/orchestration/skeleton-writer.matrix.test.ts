@@ -425,6 +425,20 @@ describe("INV-3 owner: replaceRevisedFile, the writer of a frozen path (ADR-0215
     expect([read(root, "src/a.ts"), read(root, "outside/a.ts")]).toEqual([OTHER, ENGINE]);
     expect(names(root, "src")).toEqual(["a.ts", "link.ts"]);
   });
+
+  it("names the project path of a failure, never the descriptor it went through", () => {
+    const root = tempRepo();
+    put(root, "src/a.ts", ENGINE);
+    chmodSync(join(root, "src"), 0o555);
+    try {
+      const result = replace(root);
+      expect(result).toEqual({ kind: "io-failed", message: expect.stringContaining(`'${join(root, "src")}/`) });
+      expect(JSON.stringify(result)).not.toContain("/proc/self/fd");
+      expect(read(root, "src/a.ts")).toBe(ENGINE);
+    } finally {
+      chmodSync(join(root, "src"), 0o755);
+    }
+  });
 });
 
 describe("INV-3 owner: a target that changes while refreshSkeleton prepares its replacement", () => {

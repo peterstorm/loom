@@ -10,7 +10,7 @@
  * dropping the flag from any one of them must fail a test rather than silently
  * start following links out of the run directory.
  */
-import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expectBrandMintedOnlyBy } from "../fixtures/brand-minting";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -27,14 +27,23 @@ import {
   ensureResolvedBaseDirectory,
   resolveBaseDirectory,
   resolveDeclaredWorkingDirectory,
+  linkDirectoryFileNoFollow,
   listDirectoryNamesNoFollow,
+  makeChildDirectoryNoFollow,
+  openChildDirectoryNoFollow,
   openDirectoryNoFollow,
   publishStagedRunFile,
+  readDirectoryFileNoFollow,
   readRunBytesNoFollow,
   readRunFileNoFollow,
   recoverStaleDirectoryLock,
+  removeDirectoryFileNoFollow,
   removeRunFileNoFollow,
+  renameDirectoryFileNoFollow,
+  statDirectoryEntryNoFollow,
+  type AnchoredDirectory,
   withAnchoredDirectoryLock,
+  writeDirectoryFileAtomicNoFollow,
   writeDirectoryFileExclusiveNoFollow,
   writeRunFileExclusiveNoFollow,
   writeRunFileNoFollow,
@@ -63,6 +72,28 @@ function workspace(): string {
 
 /** The run directory of a fresh workspace, for a test that needs nothing beside it. */
 const runDirectory = (): string => join(workspace(), "run");
+
+/** A test body over the run directory of a fresh workspace, open; the body may close its descriptor. */
+const inFreshRun = (body: (run: AnchoredDirectory, path: string) => void) => (): void => {
+  const path = runDirectory();
+  const run = openDirectoryNoFollow(path);
+  try {
+    body(run, path);
+  } finally {
+    try { closeAnchoredDirectory(run); } catch { /* the body closed it */ }
+  }
+};
+
+/** The filesystem error `act` throws. */
+function thrownBy(act: () => void): NodeJS.ErrnoException & { dest?: string } {
+  try {
+    act();
+  } catch (error) {
+    if (error instanceof Error) return error;
+    throw error;
+  }
+  throw new Error("nothing was thrown");
+}
 
 /** The file an attacker wants read or deleted, outside the run directory. */
 function secretOutsideTheRun(root: string): string {
@@ -145,6 +176,17 @@ describe("reads refuse to follow a planted symlink", () => {
     expect(() => readRunFileNoFollow(join(root, "run", "receipts", "receipt.json")))
       .toThrow(/ELOOP|too many symbolic|ENOTDIR/i);
   });
+
+  it("statDirectoryEntryNoFollow describes the link itself, and a regular file with its mode", inFreshRun((run, path) => {
+    writeFileSync(join(path, "file"), "bytes");
+    chmodSync(join(path, "file"), 0o640);
+    symlinkSync(join(path, "file"), join(path, "link"));
+
+    const file = statDirectoryEntryNoFollow(run, "file");
+    expect([file.isFile(), file.mode & 0o777]).toEqual([true, 0o640]);
+    const link = statDirectoryEntryNoFollow(run, "link");
+    expect([link.isFile(), link.isSymbolicLink()]).toEqual([false, true]);
+  }));
 
   it("still reads a real regular file at the same path", () => {
     const root = workspace();
@@ -572,6 +614,72 @@ describe("platform anchoring", () => {
       closeAnchoredDirectory(anchored);
     }
   });
+});
+
+/** A descriptor number means nothing to a reader and differs from one process to the next. */
+describe("a failure names the path, never the descriptor it went through", () => {
+  const inRun = (use: (run: AnchoredDirectory) => void) => (run: string): void => {
+    const anchored = openDirectoryNoFollow(run);
+    try {
+      use(anchored);
+    } finally {
+      closeAnchoredDirectory(anchored);
+    }
+  };
+
+  // Every row fails on `run/blocked`, a directory with a file in it, or on `run/absent`.
+  it.each<readonly [name: string, act: (run: string) => void, named: string]>([
+    ["walking to an absent directory", (run) => { openDirectoryNoFollow(join(run, "blocked", "absent", "deeper")); }, "blocked/absent"],
+    ["opening an absent child", inRun((run) => { openChildDirectoryNoFollow(run, "absent"); }), "absent"],
+    ["reading an absent file", (run) => { readRunFileNoFollow(join(run, "absent")); }, "absent"],
+    ["describing an absent entry", inRun((run) => { statDirectoryEntryNoFollow(run, "absent"); }), "absent"],
+    ["writing over a directory", (run) => writeRunFileNoFollow(join(run, "blocked"), "x"), "blocked"],
+    ["claiming a taken name", (run) => writeRunFileExclusiveNoFollow(join(run, "blocked"), "x"), "blocked"],
+    ["replacing a directory", inRun((run) => writeDirectoryFileAtomicNoFollow(run, "blocked", "x")), "blocked"],
+    ["linking onto a taken name", inRun((run) => linkDirectoryFileNoFollow(run, "file", "blocked")), "blocked"],
+    ["renaming an absent file", inRun((run) => renameDirectoryFileNoFollow(run, "absent", "other")), "absent"],
+    ["removing a directory", inRun((run) => removeDirectoryFileNoFollow(run, "blocked")), "blocked"],
+    ["creating a taken directory", inRun((run) => makeChildDirectoryNoFollow(run, "blocked", 0o700)), "blocked"],
+    ["creating below a file", (run) => ensureDirectoryNoFollow(join(run, "file", "below")), "file"],
+  ])("%s", (_name, act, named) => {
+    const run = runDirectory();
+    mkdirSync(join(run, "blocked"));
+    writeFileSync(join(run, "blocked", "inside"), "");
+    writeFileSync(join(run, "file"), "");
+    const thrown = thrownBy(() => act(run));
+
+    expect(thrown.message).toContain(`'${join(run, named)}'`);
+    expect([thrown.message, thrown.stack, thrown.path, thrown.dest].join("\n")).not.toContain("/proc/self/fd");
+    expect(thrown.code).toMatch(/^E[A-Z]+$/);
+    expect(readdirSync(run).sort()).toEqual(["blocked", "file"]);
+  });
+
+  it("names a directory opened below another by its whole path", inFreshRun((run, path) => {
+    mkdirSync(join(path, "child"));
+    const child = openChildDirectoryNoFollow(run, "child");
+    try {
+      expect(thrownBy(() => readDirectoryFileNoFollow(child, "absent")).message).toContain(`'${join(path, "child", "absent")}'`);
+    } finally {
+      closeAnchoredDirectory(child);
+    }
+  }));
+
+  it("names a directory at the filesystem root without a second slash", () => {
+    const root = openDirectoryNoFollow("/");
+    try {
+      expect(thrownBy(() => readDirectoryFileNoFollow(root, "loom-absent-entry")).path).toBe("/loom-absent-entry");
+    } finally {
+      closeAnchoredDirectory(root);
+    }
+  });
+
+  it.runIf(process.platform === "linux")("names the directory whose listing fails", inFreshRun((run, path) => {
+    closeSync(run.fd);
+    expect(thrownBy(() => listDirectoryNamesNoFollow(run)).message).toContain(`'${path}'`);
+    // Node's `opendirSync` names no path in its message; `path` may still carry one.
+    const bounded = thrownBy(() => listDirectoryNamesNoFollow(run, 4));
+    expect([bounded.message, bounded.stack, bounded.path].join("\n")).not.toContain("/proc/self/fd");
+  }));
 });
 
 /** The configured BASE is the sole trusted path resolved before strict traversal. */

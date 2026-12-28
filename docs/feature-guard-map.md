@@ -179,12 +179,14 @@ Fail-closed on crash.
 
 All five are fail-closed. Active only while a State File exists, with one exception: without one,
 `validate-task-execution`'s shim still forwards any payload that names a spawn marker, because a
-standalone review spawns its review requests with no State File at all.
+standalone review spawns its review requests with no State File at all. A security audit has none
+either, so the shim sends a spawn of a role whose answer format the spawn states to
+`state-answer-format`, which is no gate: it adds the format and refuses nothing (ADR-0214).
 
 | Gate | Mechanism | Why it exists |
 |---|---|---|
 | `validate-phase-order` | Phase sequencing: refuses a phase agent whose prerequisite phase is incomplete; refuses decompose until the plan design review is accepted for the **plan's current bytes** (digest via the `ArtifactProbe.sha256` port) or skipped; while the **Decompose Capture** is refused, refuses a decompose-agent spawn whose prompt lacks its retry block verbatim (ADR-0129) | Order is authority: a phase completed out of order forges every later artifact's premise |
-| `validate-task-execution` | Expands every spawn marker (a review request, then an implementation brief) and rewrites the call to carry the expanded text, refuses a duplicate spawn of an issued request, checks Wave order + dependency order + path ownership, reclaims a reservation only when its agent is proven gone and records why (ADR-0123), writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
+| `validate-task-execution` | Expands every spawn marker (a review request, then an implementation brief), appends the answer format of a role whose prompt the parent wrote (ADR-0214) and rewrites the call to carry that text, refuses a duplicate spawn of an issued request, checks Wave order + dependency order + path ownership, reclaims a reservation only when its agent is proven gone and records why (ADR-0123), writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
 | `validate-template-substitution` | Refuses a parent-assembled prompt still holding an unfilled **Loom template variable**: a `{name}` whose name one of `commands/templates/*.md` declares (`LOOM_TEMPLATE_VARIABLES` in `engine/src/core/validate-template-substitution.ts`, pinned to that corpus by a test). Any other `{word}` (a key pattern `ab:outcome:{incidentId}`, a URL or path template, JSX) is the prompt's own text. On Claude Code a spawn marker is judged as the request: the marker must expand, and the text it expands to is not re-judged. A brief is exempt because its renderer proved its template filled before splicing in protected Task, plan, Spec and rule text; a review request because its text is the extraction-only render of the issued request, composed by the engine with no parent-filled variable. In `validate-task-execution`'s veto composition this gate therefore receives the request, not the expanded prompt. On Pi the admission is told which tasks are briefs it just rendered; an expanded review request is judged as text, and its render holds no Loom template variable. Operator notes, the parent's only text in a brief, are checked at parse | An unsubstituted variable means the parent skipped protocol assembly — the child would act on a half-specified prompt. Protected text the engine rendered is not a variable anyone forgot to fill, and refusing it made the Task undispatchable, since protected plan context has no operator edit path |
 | `validate-agent-model` | Model must match the Agent's LLM Profile | Model choice is policy, not improvisation; also blocks silently inheriting the (expensive) orchestrator model |
 | `validate-agent-skill` | Prompt must name the agent's required Skill | Skill preload is part of the agent's contract |
@@ -1691,6 +1693,8 @@ agy-child-tools.ts — the tool calls, results and stream of a writing `agy` in 
 agy-worker-receipt.ts — fail-closed agy worker hook receipt verifier (lifecycle, tool policy, token and conversation binding) ·
 agent-skills.ts — parse block- or flow-style skills from already-read agent markdown ·
 agent-tools.ts — Agent tool declarations written once, in Claude Code's vocabulary ·
+answer-formats.ts — where each catalog role is told the format of the answer the engine parses, and that format (ADR-0214) ·
+answer-shape.ts — an answer's shape as text, walked from the zod schema its parser runs (ADR-0214) ·
 artifact-baseline.ts — persisted shape shared by file and directory artifacts ·
 accepted-source.ts — where a captured answer came from, a tool call or the final message, and its record (ADR-0212) ·
 artifact-write-scope.ts — write policy for non-implementation loom-owned agents, one policy/two harnesses ·
@@ -1864,6 +1868,7 @@ spawn-admission.ts — the pure decision that accepts or blocks one Pi subagent 
 spawn-emission-gate.ts — the façade's emission gate: the verdict on a Pi parent's spawn batch ·
 spawn-request-authority.ts — an emitted spawn batch's request authorities, parsed once as the stored-request parser admits them ·
 spawn-task-text.ts — engine-issued spawn task text: authority markers, packet path, Skill marker, emission descriptor, delivery bootstrap; `parseIssuedTaskIdentity`, the one reader of the two authority markers for both harnesses (ADR-0099) ·
+spec-check-footer.ts — the spec-check footer's markers, for its parser, its refusals and the request that states them (ADR-0214) ·
 spec-check.ts/spec-trace*.ts — requirement trace and its amendment/migration ·
 standalone-* — the standalone review program: kinds, scope, frozen-source section, rosters, read coverage, attempt admission, transcripts, records, lineage, disposition, refutation, successor, checkpoint ·
 stop-check-*.ts — the stop-check planner and note surface ·
@@ -1924,7 +1929,7 @@ lint + advisory type functions), write-order-feedback (the in-flight order-feedb
 share, ADR-0124), task-execution, type-diagnostics-{edit,runner,run-slot};
 **pre-tool-use/** — the gates of §4.2–4.4 plus payload parse (`pre-tool-use-input`),
 spawn-marker expansion (`spawn-markers`: the review request marker, then the brief
-marker), spawn vetoes, transcript events, subagent-authority operations;
+marker), state-answer-format (adds a role's answer format to a spawn and refuses nothing, ADR-0214), spawn vetoes, transcript events, subagent-authority operations;
 **post-tool-use/** — lint-file, record-evidence, record-orchestration-spawn,
 surface-stop-check-notes, type-diagnostics;
 **subagent-stop/** — dispatch, capture-orchestration-result, advance-phase, phase-end-hold (the block, count and note of a refused phase end, ADR-0202), decompose-capture-stop (the decompose agent's admitted capture, both harnesses),
@@ -2009,7 +2014,8 @@ the in-flight refusal and notice of the order the grant's attempt owes, ADR-0124
 (review-capture, review-run-authority, trusted-review-witness); adapters
 (review-request-expansion and implementation-brief-expansion — spawn preparation expands
 both markers, in that order, in one all-or-nothing stage (spawn-marker-expansion) before
-admission, over the one Spawn Mode the admission parses;
+admission, over the one Spawn Mode the admission parses; answer-format-expansion — the same stage then
+adds the answer format of a role whose prompt the parent wrote, ADR-0214;
 rules-gate — twin of the Claude hook over one core,
 lint-coverage — twin over one shell, resources, session-model-env,
 tool-input, transcript-adapter — the one Pi transcript projection: messages →

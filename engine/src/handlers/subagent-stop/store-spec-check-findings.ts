@@ -9,6 +9,7 @@ import {
   specCheckAuthorityProblem,
   type SpecCheckRequestAuthority,
 } from "../../core/spec-check";
+import { SPEC_CHECK_MARKERS } from "../../core/spec-check-footer";
 import { parseSubagentLifecycleStdin } from "../../parsers/parse-subagent-lifecycle-input";
 export { parseSpecCheckOutput } from "../../core/spec-check";
 import { StateManager } from "../../state-manager";
@@ -60,6 +61,9 @@ export function specCheckTranscriptDelivery(transcript: ClaudeTranscript, legacy
   return Object.freeze({ kind: "delivered", text: handbacks.length === 1 ? handbacks[0].text : legacyText });
 }
 
+/** The text whose arrival means the footer is written: its critical count, wherever the line stands. */
+const SETTLED_FOOTER = new RegExp(`${SPEC_CHECK_MARKERS.criticalCount}:\\s*\\d+`);
+
 /**
  * Read the spec-check transcript once — waiting for the count marker like the
  * legacy read, bounded and decoded exactly like request-bound capture — and
@@ -75,7 +79,7 @@ export async function readSpecCheckReport(
   const boundedRead: TranscriptFileReader = (path) => readClaudeTranscriptText(path, maximumBytes);
   let settled;
   try {
-    settled = await readSettledTranscript(transcriptPath, /SPEC_CHECK_CRITICAL_COUNT:\s*\d+/, boundedRead);
+    settled = await readSettledTranscript(transcriptPath, SETTLED_FOOTER, boundedRead);
   } catch (error) {
     return Object.freeze({ kind: "unreadable", message: error instanceof Error ? error.message : String(error) });
   }
