@@ -47,6 +47,7 @@ import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandal
 import { deriveChangedPaths, gitText, metadata, type DerivedChangedPaths } from './changed-paths';
 import type { PreparedFixReview } from './fix-review-start';
 import type { PreparedContractReview } from './contract-review';
+import { partOfChange } from '../../../core/crossing-imports';
 import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
@@ -211,7 +212,7 @@ async function startFreshReview(
     // anything is registered or issued.
     const reviewerProtocol = REVIEWER_PROTOCOL_V6;
     const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision, reviewerProtocol,
-      standaloneReadCoverageStart(input.kind, changed, scope), lens);
+      standaloneReadCoverageStart(input.kind, changed, scope), lens, partOfChange(scope, changed.authority));
     const budget = packetSet.frozenDiff === null ? "read-coverage frozen diff was not built" : readCoverageBudgetProblem(packetSet.frozenDiff);
     if (budget !== null) return failed(budget);
     const prepared = prepareFreshStandaloneReview({

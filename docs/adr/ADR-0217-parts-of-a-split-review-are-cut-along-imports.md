@@ -22,7 +22,8 @@ passed the engine's cut by.
 2. **Grow each part from one file by its closest ties.** Measured: over the 30 merges below it left more source imports
    on changed names crossing than path order did. Filling one part well strands the rest.
 3. **Print the imports that cross into another part in each part's packet.** Worth having for what the cut cannot join.
-   It changes the packet and the start path, so it is a second pull request.
+   It changes the packet and the start path, so it is a second pull request: done by
+   [ADR-0219](ADR-0219-a-reviewer-of-a-part-is-shown-the-imports-that-leave-it.md).
 4. **Oblige a reviewer to acknowledge each crossing import.** Rejected. The engine can prove that a page was read, not
    that a hand-off was considered, so this is a box to tick. Obliging them to read the other side can be proved, but in
    the largest change measured that is nearly another part.

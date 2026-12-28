@@ -426,7 +426,20 @@ starts with `workspace:`, `file:`, `link:` or `portal:`. An npm workspace declar
 own packages by a plain version, so Loom does not see those imports, and does not say so.
 
 An import that does not fit in one part still crosses two, and the answer does not
-list it. In a very large change many do.
+list it. In a very large change many do. The reviewers of a part are shown them: when
+a review of kind `all`, `code` or a single lens names some of the changed files and not
+all, each packet has a `crossing-imports` section
+([ADR-0219](adr/ADR-0219-a-reviewer-of-a-part-is-shown-the-imports-that-leave-it.md)).
+It lists the imports between the files in scope and the changed files outside, in both
+directions and with the names taken, those between two sources first. It holds at most
+4,000 units and counts what it leaves out, the files that may import more than Loom
+knows, and the files outside whose uncommitted changes it does not see. The files
+outside are read at the packet's head revision, not in the worktree.
+
+The reviewer opens the other side where an import bears on what they judge. They owe no
+answer for each import, a finding still names a file in scope, and what counts as
+reviewed does not change. A review of the whole change, a Fix Review and a successor
+review have no such section.
 
 ### Explicit successor review
 

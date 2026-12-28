@@ -178,6 +178,7 @@ Reviewer packets assemble a fixed inventory of sections, exact per protocol vers
 | `wave-frozen-source` | (Wave) the Task's declared/modified review scope as frozen postimage bytes, from the same dirty/untracked/absent snapshot as `workspaceHeadSha` |
 | `citable-requirements` | (Wave Task reviewers under v6, when the run indexed a specification) the Spec Index's IDs, which a requirement citation is checked against; spec-check packets do not carry it (ADR-0182) |
 | `standalone-frozen-diff` | (Standalone) one unified diff per scoped file, baseline → exact frozen bytes |
+| `crossing-imports` | (Standalone, a review of part of the branch's change) the imports between the files in scope and the changed files outside it, at the packet's head revision, in at most 4,000 units (ADR-0219) |
 | `owner-map` | (Wave, code-reviewer + architecture-tech-lead on owner-family Tasks) the second-copy rule and the Task's owned-family duties |
 | `contract-surface` | (Wave, type-design-analyzer + architecture-tech-lead on contract Tasks) the Acceptance Contract surfaces to judge |
 | `settled-types` | (Wave, every packet, its Refutation Panel's included, once a contract's types file is frozen) the types files that replace the plan's sketch of them (ADR-0169) |

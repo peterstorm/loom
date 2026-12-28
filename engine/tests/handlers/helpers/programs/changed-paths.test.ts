@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withEnvOverlaySync } from "../../../fixtures/env-overlay";
 import { git, headOf, write } from "../../../fixtures/git-repository";
-import { baselineBlob, isFileDeletedSince, isSubmodule } from "../../../../src/handlers/helpers/programs/changed-paths";
+import { baselineBlob, filesAt, isFileDeletedSince, isSubmodule } from "../../../../src/handlers/helpers/programs/changed-paths";
+import { spawnGit } from "../../../../src/utils/git-execution-policy";
 
 describe("baselineBlob reads absence from plumbing, not localized stderr", () => {
   const originalCwd = process.cwd();
@@ -70,6 +71,21 @@ describe("baselineBlob reads absence from plumbing, not localized stderr", () =>
     expect(deleted(base)).toEqual(["a.txt", "added.txt", "empty.txt"]);
     expect(deleted(added)).toEqual(["a.txt", "added.txt", "empty.txt"]);
     expect(deleted("HEAD")).toEqual(["empty.txt"]);
+  });
+
+  it("reads any file of a revision after one listing, whatever the worktree holds since", () => {
+    const dir = repository();
+    git(dir, ["update-index", "--add", "--cacheinfo", `160000,${"a".repeat(40)},linked`]);
+    git(dir, ["commit", "-q", "-m", "a submodule"]);
+    const asked: string[] = [];
+    const at = filesAt("HEAD", (args, options) => { asked.push(args[0]); return spawnGit(args, options); });
+    write(dir, "a.txt", "edited\n");
+    process.chdir(join(dir, "dir"));
+    expect(["a.txt", "dir/b.txt"].map((path) => Buffer.from(at(path) ?? []).toString("utf8"))).toEqual(["hello\n", "nested\n"]);
+    expect(["missing.txt", "dir", "linked"].map(at)).toEqual([null, null, null]);
+    expect(asked).toEqual(["ls-tree", "cat-file", "cat-file"]);
+    expect(at("empty.txt")).toEqual(new Uint8Array());
+    expect(() => filesAt("0".repeat(40))).toThrow();
   });
 
   it("throws for a submodule and for an unknown revision instead of reporting an added file", () => {

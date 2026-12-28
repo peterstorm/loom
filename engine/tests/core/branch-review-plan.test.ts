@@ -84,7 +84,7 @@ describe("planFullReview", () => {
     const unknown = [{ kind: "no-reader", path: "a" }] as const;
     const plan = planFullReview(fullReviewOf(pathsOf(files), ["a", "b", "c", "link"]), {
       measure: () => files,
-      importsAmong: (paths) => { asked.push(paths); return { between: [{ from: "c", to: "b" }], unknown }; },
+      importsAmong: (paths) => { asked.push(paths); return { between: [{ from: "c", to: "b", names: [] }], unknown }; },
     });
     expect(plan).toEqual({ kind: "split", parts: [["a"], ["b", "c"]], ended: "settled", unknownImports: unknown, unreadable: [LINK], noFixReview: null });
     expect(asked).toEqual([["a", "b", "c"]]);

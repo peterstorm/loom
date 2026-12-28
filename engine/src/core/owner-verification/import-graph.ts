@@ -17,7 +17,8 @@
  * (kind, specifier) appears once, in first-seen source order, and is
  * type-only only when every occurrence is.
  *
- * `specifierLiterals` reads the same edges unmerged, one per occurrence, with
+ * `importedNames` reads the same edges for the names they take (loom#295).
+ * `specifierLiterals` reads them unmerged, one per occurrence, with
  * the delimiter each specifier literal is written with (ADR-0138).
  *
  * `parseModule` is the one parse both INV-1 seams share (this module and
@@ -80,18 +81,36 @@ const importIsTypeOnly = (clause: ts.ImportClause | undefined): boolean => {
 const exportIsTypeOnly = (node: ts.ExportDeclaration): boolean =>
   node.isTypeOnly || (node.exportClause !== undefined && ts.isNamedExports(node.exportClause) && everySpecifierTypeOnly(node.exportClause.elements));
 
-/** One edge occurrence: the edge, and the literal that names its module. */
-type EdgeAt = Readonly<{ edge: Edge; literal: ts.StringLiteralLike }>;
+/** The name of an edge that can reach every export of its module. */
+const WHOLE_MODULE: readonly string[] = ["*"];
+
+/** The names in braces, each as the module they come from exports it. */
+const exportedNames = (elements: ts.NodeArray<ts.ImportSpecifier | ts.ExportSpecifier>): readonly string[] =>
+  elements.map(({ propertyName, name }) => (propertyName ?? name).text);
+
+const namesOfBindings = (bindings: ts.NamedImportBindings | undefined): readonly string[] => {
+  if (bindings === undefined) return [];
+  return ts.isNamedImports(bindings) ? exportedNames(bindings.elements) : WHOLE_MODULE;
+};
+
+const namesOfImport = (clause: ts.ImportClause | undefined): readonly string[] =>
+  [...(clause?.name === undefined ? [] : ["default"]), ...namesOfBindings(clause?.namedBindings)];
+
+const namesOfExport = ({ exportClause }: ts.ExportDeclaration): readonly string[] =>
+  exportClause !== undefined && ts.isNamedExports(exportClause) ? exportedNames(exportClause.elements) : WHOLE_MODULE;
+
+/** One edge occurrence: the edge, the names it takes of its module, and the literal that names that module. */
+type EdgeAt = Readonly<{ edge: Edge; names: readonly string[]; literal: ts.StringLiteralLike }>;
 
 /** The edge a node contributes, with its specifier literal; null when it is no module edge. */
 const edgeOf = (node: ts.Node): EdgeAt | null => {
   if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
     const literal = node.moduleSpecifier;
-    return { edge: { kind: "import", specifier: literal.text, typeOnly: importIsTypeOnly(node.importClause) }, literal };
+    return { edge: { kind: "import", specifier: literal.text, typeOnly: importIsTypeOnly(node.importClause) }, names: namesOfImport(node.importClause), literal };
   }
   if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier)) {
     const literal = node.moduleSpecifier;
-    return { edge: { kind: "reexport", specifier: literal.text, typeOnly: exportIsTypeOnly(node) }, literal };
+    return { edge: { kind: "reexport", specifier: literal.text, typeOnly: exportIsTypeOnly(node) }, names: namesOfExport(node), literal };
   }
   if (
     ts.isImportEqualsDeclaration(node)
@@ -99,13 +118,13 @@ const edgeOf = (node: ts.Node): EdgeAt | null => {
     && ts.isStringLiteral(node.moduleReference.expression)
   ) {
     const literal = node.moduleReference.expression;
-    return { edge: { kind: "import", specifier: literal.text, typeOnly: node.isTypeOnly }, literal };
+    return { edge: { kind: "import", specifier: literal.text, typeOnly: node.isTypeOnly }, names: WHOLE_MODULE, literal };
   }
   if (ts.isCallExpression(node) && node.arguments.length >= 1) {
     const first = node.arguments[0];
     const isModuleCall = node.expression.kind === ts.SyntaxKind.ImportKeyword
       || (ts.isIdentifier(node.expression) && node.expression.text === "require");
-    if (isModuleCall && ts.isStringLiteralLike(first)) return { edge: { kind: "import", specifier: first.text, typeOnly: false }, literal: first };
+    if (isModuleCall && ts.isStringLiteralLike(first)) return { edge: { kind: "import", specifier: first.text, typeOnly: false }, names: WHOLE_MODULE, literal: first };
   }
   return null;
 };
@@ -134,6 +153,18 @@ const mergeEdges = (edges: readonly Edge[]): ModuleEdges => {
 };
 
 export const moduleEdges = (path: string, text: string): ModuleEdges => mergeEdges(edgesAt(path, text).map(({ edge }) => edge));
+
+/**
+ * What a module takes of each specifier its edges name, both in first-seen
+ * order: a name as the other module exports it, `default`, or `*` where any
+ * export can be reached (a namespace, `export *`, `import()`, `require()`).
+ * An import that binds nothing takes no name.
+ */
+export function importedNames(path: string, text: string): ReadonlyMap<string, readonly string[]> {
+  const taken = new Map<string, readonly string[]>();
+  for (const { edge: { specifier }, names } of edgesAt(path, text)) taken.set(specifier, [...new Set([...(taken.get(specifier) ?? []), ...names])]);
+  return taken;
+}
 
 /** The character a specifier literal opens with: a quote, or a backtick for a template in `import()` or `require()`. */
 export type SpecifierDelimiter = "\"" | "'" | "`";

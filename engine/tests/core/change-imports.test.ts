@@ -27,6 +27,12 @@ describe("importsAmong TypeScript and JavaScript files", () => {
     })).toEqual({ between: ["src/a.ts > src/b.ts", "src/a.ts > src/c.ts", "src/a.ts > lib/d.mjs", "src/b.ts > src/c.ts"], unknown: [] });
   });
 
+  it("says what each import takes, joined over every way the file spells the other", () => {
+    expect(importsAmong(["src/a.ts", "src/b.ts", "src/c.ts"], reading({
+      "src/a.ts": 'import { b } from "./b";\nimport type { B, b as again } from "./b.js";\nimport "./c";\n', "src/b.ts": "", "src/c.ts": "",
+    })).between).toEqual([{ from: "src/a.ts", to: "src/b.ts", names: ["b", "B"] }, { from: "src/a.ts", to: "src/c.ts", names: [] }]);
+  });
+
   it("leaves out what is outside the change, and a file's import of itself", () => {
     expect(among({ "a.ts": 'import "./a";\nimport "./unchanged";\nimport "node:fs";\n', "unchanged.ts": "" }, ["a.ts"])).toEqual({ between: [], unknown: [] });
   });
@@ -125,6 +131,11 @@ describe("importsAmong Java files", () => {
       ],
       unknown: [],
     });
+  });
+
+  it("says no names: the file is the class", () => {
+    const texts = { [`${main}/p/One.java`]: "package p;\nclass One { Two two; }\n", [`${main}/p/Two.java`]: "package p;\nclass Two {}\n" };
+    expect(importsAmong(Object.keys(texts), reading(texts)).between).toEqual([{ from: `${main}/p/One.java`, to: `${main}/p/Two.java`, names: [] }]);
   });
 
   it("does not count a class's use of its own name", () => {

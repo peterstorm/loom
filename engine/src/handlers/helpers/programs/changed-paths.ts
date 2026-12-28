@@ -419,6 +419,32 @@ export function baselineBlob(revision: string, path: string, spawn: GitSpawn = s
   return blobBytesProbe(spawn, blobId, object);
 }
 
+/**
+ * The files of `revision`: a path's exact bytes, or null where it has no file
+ * (a directory and a submodule are none). It lists the revision once, so
+ * asking for many paths, most of them absent, costs one Git call and one more
+ * for each file read. Throws, as `baselineBlob` does, on what Git cannot read.
+ */
+export function filesAt(revision: string, spawn: GitSpawn = spawnGit): (path: string) => Uint8Array | null {
+  const listed = resolveObservation(
+    observeGitProbe(
+      zeroExitProbe(spawn, ["ls-tree", "-r", "-z", "--full-tree", revision], BASELINE_BLOB_LIMIT, `git ls-tree failed for ${revision}`,
+        (exit) => decodeListedPaths(exit.stdout)),
+      (entries) => entries.length === 0,
+    ),
+    (confirmed) => confirmed.third,
+    (entries) => entries,
+  );
+  const blobs = new Map(listed.flatMap((entry) => {
+    const [, type, blobId, path] = TREE_ENTRY.exec(`${entry}\0`) ?? [];
+    return type === "blob" && blobId !== undefined && path !== undefined ? [[path, blobId] as const] : [];
+  }));
+  return (path) => {
+    const blobId = blobs.get(path);
+    return blobId === undefined ? null : blobBytesProbe(spawn, blobId, `${revision}:${path}`);
+  };
+}
+
 /** Whether the index holds a submodule at `path`: a directory in the worktree, and a commit in Git. */
 export function isSubmodule(path: string, spawn: GitSpawn = spawnGit): boolean {
   return pathsProbe(spawn, ["ls-files", "--stage", "-z", "--", `:(literal)${path}`], "legitimate")

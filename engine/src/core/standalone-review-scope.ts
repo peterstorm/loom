@@ -49,6 +49,13 @@ export type StandaloneReviewProfile = Readonly<{
   readObligation: "baseline-diff" | "whole-document";
   /** The extra packet section that tells a reviewer what the kind asks: none, one the kind has for a role, or one all reviewers share, which the start must prepare from what it reviews. */
   lens: Readonly<{ kind: "none" }> | Readonly<{ kind: "per-role"; of: (role: StandaloneReviewerRole) => string | null }> | Readonly<{ kind: "prepared-at-start" }>;
+  /**
+   * Whether the reviewers of a part of the change are shown the imports that
+   * leave it (ADR-0219). Only a review of the branch's change has other parts:
+   * a Fix Review reads everything changed since its baseline, and the other two
+   * kinds review a document or a contract.
+   */
+  showsCrossingImports: boolean;
   /** Whether a successor may continue a review of this kind. */
   successor: Readonly<{ kind: "allowed" }> | Readonly<{ kind: "refused"; reason: string }>;
 }>;
@@ -58,6 +65,7 @@ const SCOPE_SELECTED_PROFILE: StandaloneReviewProfile = Object.freeze({
   scope: Object.freeze({ kind: "any" }),
   readObligation: "baseline-diff",
   lens: Object.freeze({ kind: "none" }),
+  showsCrossingImports: true,
   successor: Object.freeze({ kind: "allowed" }),
 });
 
@@ -72,6 +80,7 @@ const PLAN_DESIGN_PROFILE: StandaloneReviewProfile = Object.freeze({
   scope: Object.freeze({ kind: "exactly-one-file", names: "the plan" }),
   readObligation: "whole-document",
   lens: Object.freeze({ kind: "per-role", of: planDesignLens }),
+  showsCrossingImports: false,
   successor: Object.freeze({
     kind: "refused",
     reason: "a plan-design review has no successor; start a fresh plan-design review of the edited plan",
@@ -89,6 +98,7 @@ const FIX_REVIEW_PROFILE: StandaloneReviewProfile = Object.freeze({
   scope: Object.freeze({ kind: "any" }),
   readObligation: "baseline-diff",
   lens: Object.freeze({ kind: "prepared-at-start" }),
+  showsCrossingImports: false,
   successor: Object.freeze({ kind: "refused", reason: "a Fix Review has no successor; review the next fixes with another Fix Review" }),
 });
 
@@ -103,6 +113,7 @@ const CONTRACT_REVIEW_PROFILE: StandaloneReviewProfile = Object.freeze({
   scope: Object.freeze({ kind: "any" }),
   readObligation: "whole-document",
   lens: Object.freeze({ kind: "prepared-at-start" }),
+  showsCrossingImports: false,
   successor: Object.freeze({ kind: "refused", reason: "a contract review has no successor; the Wave Gate reviews what is changed after it" }),
 });
 

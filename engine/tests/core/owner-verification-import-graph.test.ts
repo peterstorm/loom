@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { moduleEdges, parseModule, specifierLiterals, syntaxErrorsOf, type Edge, type EdgeKind } from "../../src/core/owner-verification/import-graph";
+import { importedNames, moduleEdges, parseModule, specifierLiterals, syntaxErrorsOf, type Edge, type EdgeKind } from "../../src/core/owner-verification/import-graph";
 
 const loaded = (kind: EdgeKind, specifier: string): Edge => ({ kind, specifier, typeOnly: false });
 const erased = (kind: EdgeKind, specifier: string): Edge => ({ kind, specifier, typeOnly: true });
@@ -150,6 +150,34 @@ describe("parseModule and syntaxErrorsOf: the parse both INV-1 seams share", () 
     const silent = parseModule("src/app.ts", "export const ok = 1;\n");
     expect(Reflect.deleteProperty(silent, "parseDiagnostics")).toBe(true);
     expect(syntaxErrorsOf(silent)).toEqual(["this TypeScript exposes no parse diagnostics, so no file can be proven well-formed"]);
+  });
+});
+
+describe("importedNames", () => {
+  const named = (text: string) => Object.fromEntries(importedNames("src/x.ts", text));
+
+  it("loom#295: gives each name as the imported module spells it, whatever it is bound to", () => {
+    expect(named([
+      'import start, { stop as end, type Clock } from "./a";',
+      'import type { Lease } from "./b";',
+      'export { read as readLease, type Key } from "./c";',
+      'import { "odd name" as odd } from "./d";',
+    ].join("\n"))).toEqual({ "./a": ["default", "stop", "Clock"], "./b": ["Lease"], "./c": ["read", "Key"], "./d": ["odd name"] });
+  });
+
+  it("loom#295: gives * for an import that can reach the whole module, and nothing for one that binds nothing", () => {
+    expect(named([
+      'import * as a from "./a";', 'export * from "./b";', 'export * as c from "./c";', 'import d = require("./d");',
+      'const { e } = await import("./e");', 'const f = require("./f");', 'import first, * as g from "./g";', 'import "./h";', 'import {} from "./i";',
+    ].join("\n"))).toEqual({
+      "./a": ["*"], "./b": ["*"], "./c": ["*"], "./d": ["*"], "./e": ["*"], "./f": ["*"], "./g": ["default", "*"], "./h": [], "./i": [],
+    });
+  });
+
+  it("loom#295: joins what every edge to one specifier names, each once, under the specifiers of moduleEdges", () => {
+    const text = 'import { a } from "./a";\nexport { b } from "./b";\nimport type { A, a as again } from "./a";\nimport "./b";\n';
+    expect(named(text)).toEqual({ "./a": ["a", "A"], "./b": ["b"] });
+    expect([...importedNames("src/x.ts", text).keys()]).toEqual([...new Set(specifiers("src/x.ts", text))]);
   });
 });
 

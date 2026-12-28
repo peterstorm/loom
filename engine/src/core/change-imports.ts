@@ -1,6 +1,7 @@
 /**
- * Which files of a change import each other (loom#295, ADR-0217): what the
- * parts of a split review are cut along (`review-parts.ts`).
+ * Which files of a change import each other (loom#295): what the parts of a
+ * split review are cut along (`review-parts.ts`, ADR-0217), and what a reviewer
+ * of one part is shown of the others (`crossing-imports.ts`, ADR-0219).
  *
  * It holds no reader of its own. A TypeScript or JavaScript file's imports are
  * its module edges (`import-graph.ts`), resolved among the change's files
@@ -18,7 +19,7 @@
 import { parseJsoncText } from "./jsonc-text";
 import { success } from "./orchestration-contract/identity";
 import { namesOutside, outsidePackagesOf, type OutsidePackages } from "./outside-packages";
-import { moduleEdges, parseModule, syntaxErrorsOf } from "./owner-verification/import-graph";
+import { importedNames, parseModule, syntaxErrorsOf } from "./owner-verification/import-graph";
 import { javaClassesNamed } from "./owner-verification/java-reach";
 import { ownerLanguageOf, type JavaFamilyPath } from "./owner-verification/language";
 import { directoryOf } from "./owner-verification/repo-path";
@@ -30,16 +31,23 @@ import { remembered } from "./remembered";
 /** One file of a change that imports another of it. */
 export type FileImport = Readonly<{ from: string; to: string }>;
 
+/**
+ * An import and what it takes: names as the imported file exports them,
+ * `default`, or `*` for the whole module. Empty where only the file itself is
+ * named: by an import that binds nothing, or in Java, where the file is the class.
+ */
+export type NamedImport = FileImport & Readonly<{ names: readonly string[] }>;
+
 /** A file whose imports are not all known: no reader reads files of its kind, or its reader could not read or place them all. */
 export type UnknownImports =
   | Readonly<{ kind: "no-reader"; path: string }>
   | Readonly<{ kind: "not-read"; path: string; why: string }>;
 
 /** The imports among a change's files, each pair once, and the files that may have more. */
-export type ChangeImports = Readonly<{ between: readonly FileImport[]; unknown: readonly UnknownImports[] }>;
+export type ChangeImports = Readonly<{ between: readonly NamedImport[]; unknown: readonly UnknownImports[] }>;
 
-/** What one file names: the other files, and why there may be more of them; null when these are all. */
-type Named = Readonly<{ files: Iterable<string>; missing: string | null }>;
+/** What one file names: the other files with what it takes of each, and why there may be more of them; null when these are all. */
+type Named = Readonly<{ files: ReadonlyMap<string, readonly string[]>; missing: string | null }>;
 
 /** What the modules of a change resolve their imports against. The files of one directory share its aliases and its packages. */
 type Repository = Readonly<{
@@ -49,7 +57,7 @@ type Repository = Readonly<{
   packagesAbove: (directory: string) => OutsidePackages;
 }>;
 
-const unparsed = (diagnostics: readonly string[]): Named => ({ files: [], missing: `it does not parse: ${diagnostics.join("; ")}` });
+const unparsed = (diagnostics: readonly string[]): Named => ({ files: new Map(), missing: `it does not parse: ${diagnostics.join("; ")}` });
 
 /** That the names in `unplaced` may be files of the repository, or null when there are none. */
 function whyUnplaced([first, ...more]: readonly string[], { unread }: OutsidePackages): string | null {
@@ -62,11 +70,15 @@ function namedByModule(path: string, text: string, { present, holds, aliasesIn, 
   const errors = syntaxErrorsOf(parseModule(path, text));
   if (errors.length > 0) return unparsed(errors);
   const directory = directoryOf(path);
-  const specifiers = moduleEdges(path, text).map(({ specifier }) => specifier);
-  const byName = specifiers.filter((specifier) => !isRelativeSpecifier(specifier));
+  const taken = importedNames(path, text);
+  const byName = [...taken.keys()].filter((specifier) => !isRelativeSpecifier(specifier));
   const aliases = byName.length === 0 ? success([]) : aliasesIn(directory);
   const known = aliases.ok ? aliases.value : [];
-  const files = specifiers.flatMap((specifier) => resolveSpecifier(path, specifier, known, present) ?? []);
+  const files = new Map<string, readonly string[]>();
+  for (const [specifier, names] of taken) {
+    const file = resolveSpecifier(path, specifier, known, present);
+    if (file !== null) files.set(file, [...new Set([...(files.get(file) ?? []), ...names])]);
+  }
   if (!aliases.ok) {
     const { error } = aliases;
     return { files, missing: `its import aliases are unknown: ${error.kind === "unreadable" ? error.failure.detail : error.reason}` };
@@ -78,7 +90,7 @@ function namedByModule(path: string, text: string, { present, holds, aliasesIn, 
 
 function namedByJava(file: JavaFamilyPath, text: string, classes: readonly JavaFamilyPath[]): Named {
   const named = javaClassesNamed(file, text, classes);
-  return named.ok ? { files: named.value, missing: null } : unparsed(named.error.diagnostics);
+  return named.ok ? { files: new Map([...named.value].map((path) => [path, []])), missing: null } : unparsed(named.error.diagnostics);
 }
 
 /** The imports among `paths`, in their order. A deleted file imports nothing, and nothing imports it. */
@@ -95,7 +107,7 @@ export function importsAmong(paths: readonly string[], read: ReadModule): Change
     aliasesIn: remembered((directory) => importAliasesIn(directory, read, parseJsoncText)),
     packagesAbove: remembered((directory) => outsidePackagesOf(directory, read)),
   };
-  const between: FileImport[] = [];
+  const between: NamedImport[] = [];
   const unknown: UnknownImports[] = [];
   for (const { path, file, language } of sources) {
     if (language.kind === "unsupported") {
@@ -109,7 +121,7 @@ export function importsAmong(paths: readonly string[], read: ReadModule): Change
     const { files, missing } = language.language === "java"
       ? namedByJava({ path, identity: language.identity }, file.text, classes)
       : namedByModule(path, file.text, repository);
-    for (const to of new Set(files)) if (to !== path) between.push({ from: path, to });
+    for (const [to, names] of files) if (to !== path) between.push({ from: path, to, names });
     if (missing !== null) unknown.push({ kind: "not-read", path, why: missing });
   }
   return { between, unknown };
