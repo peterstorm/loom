@@ -1,8 +1,8 @@
 /**
- * One subagent task on the operator's own `agy` program: read-only, or an
- * implementer's (`pi/cli-child.ts`). Imperative shell.
+ * One subagent task on the operator's own `agy` program: one whose calls Loom
+ * judges (`pi/cli-child.ts`), or one that only reads files. Imperative shell.
  *
- * For a reader: `agy` has no switch that makes it read-only and ignore a repository's own
+ * For the second: `agy` has no switch that makes it read-only and ignore a repository's own
  * customizations, so the boundary is built around it: a disposable worktree with
  * those stripped (`pi/agy-workspace.ts`), a plugin agent that declares only what
  * reads (`pi/agy-worker-boundary.ts`), per-session permission rules, and a hook
@@ -19,11 +19,11 @@ import {
   AGY_WORKER_PLUGIN_NAME,
   AGY_WORKER_SEARCH_TOOL,
 } from "../engine/src/core/agy-worker-receipt";
-import { heldOutage, type CliOutage, type CliStep, type JudgedWork } from "../engine/src/core/cli-backend";
+import { couldNotStart, heldOutage, type CliOutage, type CliStep, type JudgedWork } from "../engine/src/core/cli-backend";
 import { CLI_QUESTION_TOOL, QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerEnd, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
-import { agyLineShows, agyStepOf, agyWorkerResult, globalAgyRefusal, promptArgument, runAgyWorker, type AgyProgress, type AgyWorkerResult } from "./agy-worker";
+import { agyLineShows, agyStepOf, agyWorkerResult, globalAgyRefusal, promptArgument, READER_NEEDS_NODE, runAgyWorker, type AgyProgress, type AgyWorkerResult } from "./agy-worker";
 import { AGY_WORKER_AGENT_NAME, installReadOnlyAgyWorkerBoundary } from "./agy-worker-boundary";
 import { runAgyWorkerWithReceipt } from "./agy-worker-receipt";
 import { withAgyWorkerWorkspace, type AgyWorkspace } from "./agy-workspace";
@@ -120,7 +120,7 @@ function stepReader(onStep: (step: CliStep) => void, toRealPaths: (text: string)
 /** The file of the `node` that runs the worker's hook and its search server, found before the worker starts: `agy` goes on without a hook it cannot run. */
 function nodeProgram(): string {
   const node = programPath("node", process.env);
-  if (node === null) throw new Error("agy's read-only boundary runs on node, and there is none in PATH");
+  if (node === null) throw new Error(READER_NEEDS_NODE);
   return node;
 }
 
@@ -186,7 +186,7 @@ async function runJudged({ request, model, effort, systemPrompt, task, cwd, limi
   if (said.kind === "failed" && signal?.aborted) return abortedCliWorkerResult("agy", model);
   return cliWorkerResult({
     backend: "agy", end: judgedEnd(ended, said, result.reported && result.outcome === "failed"), model: result.model ?? model, usage: result.usage, stderr: result.stderr,
-    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? heldOutage("could not start", Date.now()) : null),
+    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? couldNotStart(Date.now()) : null),
     backendFailed: outage !== null || isUnable(ended),
   });
 }

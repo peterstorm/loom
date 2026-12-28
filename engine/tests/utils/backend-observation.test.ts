@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NO_SESSION_BACKENDS, SESSION_BACKENDS_VARIABLE, type SessionBackends } from "../../src/core/session-backends";
 import { resolveAgentLaunchBinding } from "../../src/core/model-routing";
-import { backendOutagePath, hasSavedLogin, observeBackends, recordBackendOutage } from "../../src/utils/backend-observation";
+import { backendOutagePath, hasSavedLogin, observeBackends } from "../../src/utils/backend-observation";
 import { buildPiRoutingContext } from "../../src/utils/model-routing-context";
 
 const OAUTH = { type: "oauth", access: "a", refresh: "r", expires: 1 };
@@ -34,14 +34,6 @@ describe("the backend observation shell", () => {
     } });
     const providers = ["openai-codex", "keyed", "command", "environment", "keyless", "broken", "absent"];
     expect(providers.filter((provider) => hasSavedLogin(dir, provider, {}))).toEqual(["openai-codex", "keyed", "command"]);
-  });
-
-  it("records an outage beside the ones known, in a folder that need not be there yet, and leaves no draft", () => {
-    const outages = () => observeBackends([], dir, {}, NO_SESSION_BACKENDS, 0).outages;
-    recordBackendOutage(dir, "claude", { reason: "rate limited", until: 10 }, 0);
-    recordBackendOutage(dir, "agy", { reason: "not answering", until: 20 }, 0);
-    expect(outages()).toEqual({ claude: { reason: "rate limited", until: 10 }, agy: { reason: "not answering", until: 20 } });
-    expect(readdirSync(dirname(backendOutagePath(dir)))).toEqual(["backend-outages.json"]);
   });
 
   it("proves no login from files it cannot parse", () => {

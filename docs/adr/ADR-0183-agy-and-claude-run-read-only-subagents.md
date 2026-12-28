@@ -4,6 +4,7 @@
 Accepted (2026-12-25). Amends [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md): its last
 consequence said that `agy` and `claude` are passed over until they get a launcher. This is that launcher. Amended by
 [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which adds reviewers and Agents that run commands.
+Amended by [ADR-0184](ADR-0184-claude-runs-implementers.md) and [ADR-0186](ADR-0186-agy-runs-implementers.md), which add implementers.
 
 ## Context
 The operator pays for subscriptions that Pi cannot use as a model provider: Google's terms allow the `agy` program to be

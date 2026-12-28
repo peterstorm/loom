@@ -3,7 +3,7 @@
 import { realpathSync } from "node:fs";
 import { CLAUDE_QUESTION_TOOL } from "../engine/src/core/claude-child-tools";
 import { CLAUDE_SHARE_VARIABLE, claudeCouldNotRun, claudeFailure, claudeRunOf, claudeSpent, parseClaudeLine, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
-import { heldOutage, type JudgedWork } from "../engine/src/core/cli-backend";
+import { couldNotStart, heldOutage, type JudgedWork } from "../engine/src/core/cli-backend";
 import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult, type CliWorkerRun } from "../engine/src/core/worker-result";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
@@ -107,7 +107,7 @@ async function runJudged({ request, model, effort, systemPrompt, task, cwd, limi
   const { outage, ...said } = reported(result, model);
   return cliWorkerResult({
     ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true),
-    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? heldOutage("could not start", Date.now()) : null),
+    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? couldNotStart(Date.now()) : null),
   });
 }
 

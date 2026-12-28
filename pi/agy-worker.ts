@@ -24,6 +24,7 @@ import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { isRecord, type UnknownRecord } from "../engine/src/core/plain-record";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_SEARCH_TOOL } from "../engine/src/core/agy-worker-receipt";
 import type { WorkerOutcome, WorkerUsage } from "../engine/src/core/worker-result";
+import { programPath } from "../engine/src/utils/cli-login";
 import { cliEnvironment, runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd, type CliStop } from "./cli-process";
 
 /** agy's own limit on a run, which starts before the model answers: none, since `pi/cli-process.ts` ends a run that does nothing. */
@@ -320,20 +321,6 @@ function customizationDirectoryIsSymlink(root: string, directory: string): boole
   return lstatOrNull(resolve(root, directory))?.isSymbolicLink() ?? false;
 }
 
-/** Which untrusted workspace customization entries exist under `workspace`. */
-export function findWorkspaceHookEntries(workspace: string): readonly string[] {
-  const root = resolve(workspace);
-  const found = UNTRUSTED_WORKSPACE_HOOK_ENTRIES.filter((entry) => lstatOrNull(resolve(root, entry)) !== null);
-  const promptFiles = UNTRUSTED_WORKSPACE_PROMPT_FILES.filter((entry) => lstatOrNull(resolve(root, entry)) !== null);
-  const configFile = lstatOrNull(resolve(root, UNTRUSTED_WORKSPACE_CONFIG_FILE)) === null
-    ? []
-    : [UNTRUSTED_WORKSPACE_CONFIG_FILE];
-  const symlinks = AGY_SYMLINK_REFUSED_DIRECTORIES
-    .filter((directory) => customizationDirectoryIsSymlink(root, directory))
-    .map((directory) => `${directory} (symlinked directory)`);
-  return Object.freeze([...symlinks, ...found, ...promptFiles, ...configFile]);
-}
-
 function globalEntryPresent(root: string, entry: string): boolean {
   const stat = lstatOrNull(resolve(root, entry));
   if (stat === null) return false;
@@ -356,6 +343,11 @@ export function globalAgyRefusal(env: NodeJS.ProcessEnv): string | null {
   return entries.length === 0 ? null
     : `agy would also run your own global customizations, which this worker cannot vouch for: ${entries.join(", ")}. Remove them to use agy as a subagent backend.`;
 }
+
+export const READER_NEEDS_NODE = "agy's read-only boundary runs on node, and there is none in PATH";
+
+/** Why `agy` cannot do a task whose calls nobody judges on this machine now, or null when it can. */
+export const agyReaderObstacle = (env: NodeJS.ProcessEnv): string | null => programPath("node", env) === null ? READER_NEEDS_NODE : globalAgyRefusal(env);
 
 /** Strip untrusted workspace customizations and prompt files; refuses symlinked customization directories. */
 export function stripWorkspaceAgentHooks(workspace: string): readonly string[] {

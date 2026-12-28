@@ -253,6 +253,8 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi child that reads and runs c
     expect(readFileSync(join(root, "src/one.ts"), "utf8")).toBe("one\n");
     expect(heard()).toContain("this Agent only reads");
     const { args, instructions } = logged();
+    // agy shows its model less than a page of a packet at once, so it is told how to ask for less.
+    if (program === "agy") expect(instructions).toMatch(/--limit 4096.*nextOffset/s);
     expect([...args, instructions].join(" ")).not.toMatch(/\bEdit\b|\bWrite\b|edit_file|write_file\b(?=\s*\n\s*-)/);
   });
 

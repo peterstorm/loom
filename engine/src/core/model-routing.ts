@@ -34,8 +34,8 @@ import {
   type PolicyError,
   type WorkKind,
 } from "./model-profiles";
-import { isRoutedPiThinkingLevel, type ModelRef, type RoutedPiThinkingLevel } from "./model-reference";
-import { NO_BACKEND_OBSERVATION, type BackendObservation } from "./backend-availability";
+import { cutModelName, exactModelRef, isRoutedPiThinkingLevel, modelName, type ModelRef, type RoutedPiThinkingLevel } from "./model-reference";
+import { NO_BACKEND_OBSERVATION, outageOf, type BackendObservation } from "./backend-availability";
 import { byCliBackend, isCliBackend, issuedCliRefusal, type ByCliBackend } from "./cli-backend";
 import { describeServedModelUnknown, type ServedModelUnknownCause } from "./served-model-cause";
 import {
@@ -225,74 +225,51 @@ const unknownFields = (record: Readonly<Record<string, unknown>>, allowed: reado
 };
 
 /**
- * Parse an untrusted `provider/model` reference into a value object. Requires
- * exactly one `/`, non-empty parts, and no whitespace. A ref that does not
- * parse is a typed failure, never a raw string leaking downstream.
+ * Parse an untrusted `provider/model` reference into a value object: a
+ * provider, a first `/` and an id, which may hold more of them, with no
+ * whitespace and no wildcard. A ref that does not parse is a typed failure,
+ * never a raw string leaking downstream.
  */
 export function parseModelRef(raw: unknown): RoutingPolicyResult<ModelRef> {
-  if (typeof raw !== "string") {
-    return err({
-      kind: "invalid-model-ref",
-      message: `model ref must be a string; received ${JSON.stringify(raw)}`,
-    });
-  }
-  if (!hasNoWhitespace(raw) || raw.includes("*")) {
-    return err({ kind: "invalid-model-ref", message: `model ref must be exact and contain no whitespace or wildcard: ${JSON.stringify(raw)}` });
-  }
-  const parts = raw.split("/");
-  if (parts.length !== 2 || parts[0].trim() === "" || parts[1].trim() === "") {
-    return err({
-      kind: "invalid-model-ref",
-      message: `model ref must be exactly 'provider/model' with non-empty parts; received ${JSON.stringify(raw)}`,
-    });
-  }
-  return ok(Object.freeze({ provider: parts[0], model: parts[1] }));
+  const ref = typeof raw === "string" ? exactModelRef(raw) : null;
+  return ref === null
+    ? err({ kind: "invalid-model-ref", message: `model ref must be an exact 'provider/model' without whitespace or wildcard; received ${JSON.stringify(raw)}` })
+    : ok(ref);
 }
 
-/** One glob segment: a lone `*` matches any ref segment; otherwise exact. */
-function segmentMatches(patternSegment: string, refSegment: string): boolean {
-  return patternSegment === "*" || patternSegment === refSegment;
-}
+/** One side of a pattern: a lone `*` matches any; otherwise exact. */
+const partMatches = (pattern: string, part: string): boolean => pattern === "*" || pattern === part;
 
-/** A `provider/model` glob matches a ref when both segments match. */
+/** A `provider/model` pattern matches a ref when both its sides match. */
 function globMatches(pattern: string, ref: ModelRef): boolean {
-  const segments = pattern.split("/");
-  if (segments.length !== 2) return false;
-  return segmentMatches(segments[0], ref.provider) && segmentMatches(segments[1], ref.model);
+  const sides = cutModelName(pattern);
+  return sides !== null && partMatches(sides.provider, ref.provider) && partMatches(sides.model, ref.model);
 }
 
-const modelPatternsOverlap = (left: string, right: string): boolean => {
-  const [leftProvider, leftModel] = left.split("/");
-  const [rightProvider, rightModel] = right.split("/");
-  return (leftProvider === "*" || rightProvider === "*" || leftProvider === rightProvider) &&
-    (leftModel === "*" || rightModel === "*" || leftModel === rightModel);
-};
+/** Whether one ref can match both; each side of a pattern is a `*` or exact, so it is enough that one matches the other's. */
+function modelPatternsOverlap(left: string, right: string): boolean {
+  const [one, other] = [cutModelName(left), cutModelName(right)];
+  const meet = (a: string, b: string): boolean => partMatches(a, b) || partMatches(b, a);
+  return one !== null && other !== null && meet(one.provider, other.provider) && meet(one.model, other.model);
+}
 
 /**
  * Why a pattern can NEVER match any model ref, or `null` when it can.
  *
- * A ref is exactly two non-empty, whitespace-free segments (parseModelRef
- * rejects anything else), and a pattern segment is either `*` or an exact
- * match — so a pattern that is not itself exactly two non-empty,
- * whitespace-free segments is dead: it silently classifies every intended
+ * A ref is a provider and an id without whitespace or `*` (parseModelRef
+ * rejects anything else), and each side of a pattern is either `*` or an exact
+ * match, so any other pattern is dead: it silently classifies every intended
  * ref as `defaultClass`, which for a typo'd local class is exactly the
  * "local children inherit the local parent" policy failing with no error
  * anywhere. Rejecting it at parse time makes the typo loud.
  */
 export function unmatchablePatternReason(pattern: string): string | null {
-  const segments = pattern.split("/");
-  if (segments.length !== 2) {
-    return `pattern must be exactly 'provider/model' (two '/'-separated segments); received ${JSON.stringify(pattern)}`;
-  }
-  for (const segment of segments) {
-    if (segment === "") {
-      return `pattern must not contain an empty segment: ${JSON.stringify(pattern)}`;
-    }
-    if (!hasNoWhitespace(segment)) {
-      return `pattern segments must not contain whitespace: ${JSON.stringify(pattern)}`;
-    }
-  }
-  return null;
+  const sides = cutModelName(pattern);
+  if (sides === null) return `pattern must be 'provider/model', with neither empty; received ${JSON.stringify(pattern)}`;
+  if (!hasNoWhitespace(pattern)) return `pattern must not contain whitespace: ${JSON.stringify(pattern)}`;
+  return [sides.provider, sides.model].some((side) => side !== "*" && side.includes("*"))
+    ? `a '*' stands for a whole provider or a whole model: ${JSON.stringify(pattern)}`
+    : null;
 }
 
 /**
@@ -745,7 +722,7 @@ function unavailableReason(
 ): string | null {
   const unfit = unfitReason(provider, workload);
   if (unfit !== null) return unfit;
-  const outage = Object.hasOwn(outages, provider) ? outages[provider] : undefined;
+  const outage = outageOf(outages, { provider, model });
   if (outage !== undefined) return `${outage.reason} (tried again after ${new Date(outage.until).toISOString()})`;
   if (isServedProvider(config, provider)) {
     const observed = Object.hasOwn(served, provider) ? served[provider] : undefined;
@@ -768,8 +745,6 @@ const entryBinding = (
   served: ServedModels,
 ): RoutingPolicyResult<EffectivePiBinding> =>
   use.kind === "parent" ? ok(Object.freeze({ ...parent })) : singleTargetBinding(ruleId, name, use, parent, served);
-
-const modelName = ({ provider, model }: ModelRef): string => `${provider}/${model}`;
 
 /** Whether switching off the backend `off` leaves no way to `model` by naming it: it is that backend's own. */
 function coversModel({ use }: TriedEntry, model: ModelRef, parent: ModelRef): boolean {

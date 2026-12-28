@@ -3,7 +3,7 @@
  * the model: a real parent issues the write grant, the route sends the Agent to the
  * program, its questions come out of the parent's relay, and the parent ends the phase.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLI_CHILD_LIMITS, runCliChild } from "../../../pi/cli-child";
@@ -13,7 +13,6 @@ import { registerInteractiveSubagentTool, runInteractiveSubagent, type Interacti
 import { CLI_BACKENDS, type CliBackend } from "../../src/core/cli-backend";
 import { parseModelRoutingConfig } from "../../src/core/model-routing";
 import { NO_SESSION_BACKENDS } from "../../src/core/session-backends";
-import { backendOutagePath } from "../../src/utils/backend-observation";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
 import type { FakeCall } from "../fixtures/fake-cli-child";
 import { piProcess, type FakePi } from "../fixtures/fake-pi";
@@ -97,7 +96,6 @@ describe.each(CLI_BACKENDS)("an interview on %s", (backend) => {
     ]);
     expect(new Set(shown.map((request) => "id" in request ? request.id : "")).size).toBe(3);
     expect(JSON.stringify(result.messages)).toContain("Colour: Teal\\nColour: Ochre");
-    expect(existsSync(backendOutagePath(piAgentDir))).toBe(false);
     expect(progress.at(-1)).toMatchObject({ status: "running", agent: "specify-agent", messages: ["AskUserQuestion", "write"].map((name) => ({ role: "assistant", content: [{ type: "toolCall", name }] })) });
 
     await pi.emit("tool_result", { toolName: "loom_interactive_subagent", toolCallId: "call-1", content: [], details: { results: [result] } }, session());
@@ -176,11 +174,13 @@ describe("the tool that starts an interview", () => {
   const registered = () => {
     let execute: Execute | undefined;
     let shutDown: (() => Promise<void>) | undefined;
+    const ends: (readonly [channel: string, end: unknown])[] = [];
     registerInteractiveSubagentTool({
       on: (_event: string, handler: () => Promise<void>) => { shutDown = handler; },
+      events: { emit: (channel: string, end: unknown) => { ends.push([channel, end]); } },
       registerTool: (tool: { execute: Execute }) => { execute = tool.execute; },
     } as never, PACKAGE, piAgentDir);
-    return { execute: execute!, shutDown: shutDown! };
+    return { execute: execute!, shutDown: shutDown!, ends };
   };
   const context = (ui: object) => ({ hasUI: true, cwd: root, model: { provider: "openai-codex", id: "gpt" }, thinkingLevel: "high", ui });
   beforeEach(() => {
@@ -216,31 +216,16 @@ describe("the tool that starts an interview", () => {
     expect((await run).details.results).toMatchObject([{ outcome: "aborted" }]);
   });
 
-  it("records an outage the program met, so that the next start goes elsewhere", async () => {
-    const outages = backendOutagePath(piAgentDir);
-    writeFileSync(at("calls"), JSON.stringify([{ does: "run", command: "true", wrong: "limited" }]));
-    const { execute } = registered();
-    const started = () => execute("call-1", task, undefined, () => undefined, context({}));
-    try {
-      expect((await started()).details.results).toMatchObject([{ exitCode: 1, backend: "claude" }]);
-      expect(JSON.parse(readFileSync(outages, "utf8"))).toMatchObject({ outages: { claude: { reason: "rate limited" } } });
-      await expect(started()).rejects.toThrow("rate limited");
-    } finally {
-      rmSync(outages);
-    }
-  });
-
-  it("keeps the result when the outage cannot be recorded, and says so", async () => {
-    writeFileSync(at("calls"), JSON.stringify([{ does: "run", command: "true", wrong: "limited" }]));
-    writeFileSync(at("file"), "");
-    const { runCliInterview } = await import("../../../pi/cli-interview");
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      const result = await runCliInterview({ ...task, backend: "claude", tools: null, systemPrompt: "Ask.\n<!-- LOOM_PI_AGENT_ID:specify-agent -->", model: "m", thinking: "high", cwd: root, signal: undefined, onStep: () => undefined }, never, at("file"));
-      expect(result.outage).toMatchObject({ reason: "rate limited" });
-      expect(stderr.mock.calls.join("")).toContain("the outage of claude could not be recorded");
-    } finally {
-      stderr.mockRestore();
-    }
+  it("tells the launcher how the program ended, and of an outage it met, by which the launcher routes the next start", async () => {
+    const start = async (calls: readonly FakeCall[]) => {
+      writeFileSync(at("calls"), JSON.stringify(calls));
+      const { execute, ends } = registered();
+      await execute("call-1", task, undefined, () => undefined, context({}));
+      return ends;
+    };
+    const known = { provider: "claude", model: "claude-opus-5-6" };
+    expect(await start([{ does: "run", command: "true", wrong: "limited" }])).toMatchObject([
+      ["subagent:child-ended:v1", { ...known, exitCode: 1, outage: { reason: "rate limited", scope: "backend" } }],
+    ]);
   });
 });

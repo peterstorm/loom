@@ -16,13 +16,12 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  parseModelRef,
   parseModelRoutingConfig,
   providersToObserve,
   type ModelRoutingConfig,
   type PiRoutingContext,
 } from "../core/model-routing";
-import type { ModelRef } from "../core/model-reference";
+import { modelRefOf, type ModelRef } from "../core/model-reference";
 import { parseSessionBackends, SESSION_BACKENDS_VARIABLE } from "../core/session-backends";
 import { piHomeAgentDirectory, resolvePiAgentDirectory } from "../core/pi-agent-directory";
 import { observeBackends } from "./backend-observation";
@@ -74,8 +73,7 @@ export function parentModelRefFromEnv(env: NodeJS.ProcessEnv = process.env): Mod
   const provider = env.PI_PROVIDER;
   const model = env.PI_MODEL;
   if (typeof provider !== "string" || typeof model !== "string") return null;
-  const parsed = parseModelRef(`${provider}/${model}`);
-  return parsed.ok ? parsed.value : null;
+  return modelRefOf(provider, model);
 }
 
 /**
