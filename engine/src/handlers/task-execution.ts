@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
-import type { HookResult, Task, TaskGraph } from "../types";
+import type { HookResult, TaskGraph } from "../types";
 import {
   locateDeclaredTaskGraph,
   locateRuntimeTaskGraph,
