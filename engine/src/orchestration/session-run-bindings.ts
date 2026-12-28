@@ -1,4 +1,3 @@
-import { renameSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseOrchestrationRunId, parseRequestId, type RequestId } from "../core/orchestration-contract";
 import { compareStrings } from "../core/ordering";
@@ -6,13 +5,15 @@ import { HARNESS_LABEL, type Harness } from "../core/model-profiles";
 import { isRecord } from "../core/plain-record";
 import type { TaskIdentity } from "../core/spawn-task-text";
 import { ORCHESTRATION_RUNS_SUFFIX, parseSessionId, type SessionId } from "../machine/evidence";
+import { describeCause } from "../utils/describe-cause";
 import {
   type AnchoredDirectory,
-  anchoredChildPath,
   closeAnchoredDirectory,
   ensureResolvedBaseDirectory,
   openDirectoryNoFollow,
   readDirectoryFileNoFollow,
+  removeDirectoryFileNoFollow,
+  renameDirectoryFileNoFollow,
   withAnchoredDirectoryLock,
   writeDirectoryFileExclusiveNoFollow,
 } from "../utils/no-follow-fs";
@@ -266,16 +267,13 @@ export async function registerSessionRunBinding(
       const stagedName = `${finalName}.staged-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
       try {
         writeDirectoryFileExclusiveNoFollow(anchored, stagedName, `${JSON.stringify(next, null, 2)}\n`);
-        renameSync(anchoredChildPath(anchored, stagedName), anchoredChildPath(anchored, finalName));
+        renameDirectoryFileNoFollow(anchored, stagedName, finalName);
       } catch (error) {
-        const stagedPath = anchoredChildPath(anchored, stagedName);
         let cleanupFailure: string | null = null;
         try {
-          unlinkSync(stagedPath);
+          removeDirectoryFileNoFollow(anchored, stagedName);
         } catch (cleanupError) {
-          if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT") {
-            cleanupFailure = `${stagedPath}: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
-          }
+          cleanupFailure = `${stagedName}: ${describeCause(cleanupError)}`;
         }
         if (cleanupFailure === null) throw error;
         throw new Error(

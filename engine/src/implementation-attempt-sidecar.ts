@@ -9,7 +9,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { linkSync, unlinkSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { match, P } from "ts-pattern";
 import { subagentDir } from "./config";
@@ -23,14 +23,15 @@ import {
   type RecordedTaskGraphResolution,
 } from "./core/implementation-sidecar-scope";
 import {
-  anchoredChildPath,
   closeAnchorGuarded,
   ensureResolvedBaseDirectory,
+  linkDirectoryFileNoFollow,
   listDirectoryNamesNoFollow,
   openDirectoryNoFollow,
   readDirectoryFileNoFollow,
   removeDirectoryFileNoFollow,
   resolveBaseDirectory,
+  unlinkDirectoryFileNoFollow,
   writeDirectoryFileExclusiveNoFollow,
   type AnchoredDirectory,
 } from "./utils/no-follow-fs";
@@ -183,10 +184,10 @@ function sidecarPublicationOperations(
     publishNoReplace: (stagedLeaf, liveLeaf) => {
       // link(2) is atomic and never replaces an existing destination. Unlike
       // rename(2), a racing different authority cannot overwrite the live key.
-      linkSync(anchoredChildPath(anchored, stagedLeaf), anchoredChildPath(anchored, liveLeaf));
+      linkDirectoryFileNoFollow(anchored, stagedLeaf, liveLeaf);
     },
     readLive: (leaf) => readDirectoryFileNoFollow(anchored, leaf),
-    removeStaged: (leaf) => unlinkSync(anchoredChildPath(anchored, leaf)),
+    removeStaged: (leaf) => unlinkDirectoryFileNoFollow(anchored, leaf),
   });
 }
 
