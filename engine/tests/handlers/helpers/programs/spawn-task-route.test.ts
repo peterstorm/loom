@@ -255,6 +255,12 @@ describe("the run's registered program decides the issued task's class", () => {
   );
 });
 
+it("refuses an architecture panel's judge on a run of any other program", async () => {
+  const wave = await waveRun();
+  const authority = catalogAuthority({ role: "arch-judge-agent", program: "architecture-panel", requestId: "request:route-panel-judge" });
+  expect(refusal(() => renderIssuedRequestTask({ handle: wave, authority, emissionAuthority: null }))).toBe("a judge is issued only by a registered architecture-panel run");
+});
+
 describe("a batch of one run's requests is classified from one read of its registration", () => {
   /** `handle`, with every read of its program registration counted. */
   const countingRegistrationReads = (handle: RunDirHandle): Readonly<{ handle: RunDirHandle; reads: () => number }> => {

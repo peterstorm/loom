@@ -88,20 +88,20 @@ describe("movedPanelFiles", () => {
 describe("panelJudgeSlots", () => {
   const observed = [{ path: "manifest.json", digest: "a".repeat(64) }];
   it("gives each criterion a slot in order, whose id changes with the run and with every file", () => {
-    const slots = panelJudgeSlots({ runId: "run-1", files: observed }, CRITERIA);
+    const slots = panelJudgeSlots({ runId: RUN_ID, files: observed }, CRITERIA);
     expect(slots.map(({ criterion }) => criterion)).toEqual(CRITERIA);
     const ids = [
       ...slots,
-      ...panelJudgeSlots({ runId: "run-2", files: observed }, CRITERIA),
-      ...panelJudgeSlots({ runId: "run-1", files: [{ path: "manifest.json", digest: "b".repeat(64) }] }, CRITERIA),
+      ...panelJudgeSlots({ runId: value(parseOrchestrationRunId("run-2")), files: observed }, CRITERIA),
+      ...panelJudgeSlots({ runId: RUN_ID, files: [{ path: "manifest.json", digest: "b".repeat(64) }] }, CRITERIA),
     ].map(({ slotId }) => slotId);
     expect(new Set(ids).size).toBe(9);
-    expect(panelJudgeSlots({ runId: "run-1", files: observed }, CRITERIA)).toEqual(slots);
+    expect(panelJudgeSlots({ runId: RUN_ID, files: observed }, CRITERIA)).toEqual(slots);
   });
 });
 
 describe("what a judge's answer admits", () => {
-  const [slot] = panelJudgeSlots({ runId: "run-1", files: [] }, CRITERIA);
+  const [slot] = panelJudgeSlots({ runId: RUN_ID, files: [] }, CRITERIA);
   const decide = (answer: unknown) => decidePanelJudgeSlot(CANDIDATES)(slot!,
     { kind: "captured", text: typeof answer === "string" ? answer : JSON.stringify(answer), digest: "d" }, { kind: "absent" });
 

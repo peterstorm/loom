@@ -12,6 +12,9 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMISSION_DESCRIPTOR_MARKER } from "../../src/core/issued-emission-capability";
 import { CONTEXT_PACKET_MAX_BYTES } from "../../src/orchestration/stored-context-packets";
+import { preparePanelJudgingFacadeStart, resumePanelJudgingFacade } from "../../src/handlers/helpers/programs";
+import { createRunDirectory } from "../../src/orchestration/run-directory-handle";
+import { value } from "../fixtures/parse-result";
 import { cliRequestOf } from "../../src/core/cli-worker-request";
 import { deliverCliWorkerBrief } from "../../../pi/cli-worker-brief";
 import { claudeChildTask, runAt } from "../fixtures/claude-child-task";
@@ -189,6 +192,16 @@ describe("judges under a Claude Code parent", () => {
     expect(await printed(resume())).toEqual(owed);
   });
 
+  it("reports a registration the render cannot read as the drive's failure", async () => {
+    await printed(start());
+    const prepared = preparePanelJudgingFacadeStart(panel.input, panel.runsRoot, panel.run);
+    if (!prepared.ok) throw new Error(prepared.message);
+    const handle = value(createRunDirectory(panel.runsRoot, panel.run));
+    expect(await resumePanelJudgingFacade(handle, prepared.value)).toMatchObject({ ok: true, action: { kind: "spawn-batch" } });
+    writeFileSync(join(handle.runDirectory, "program.json"), "{ junk");
+    expect(await resumePanelJudgingFacade(handle, prepared.value)).toMatchObject({ ok: false, message: expect.stringContaining("registration") });
+  });
+
   it("never overwrites a verdict file that says something else", async () => {
     const batch = await printed(start());
     for (const [index, request] of (batch.requests ?? []).entries()) await answer(request, judgeVerdict(PANEL_CRITERIA[index]!));
@@ -204,7 +217,12 @@ describe("judges under a Claude Code parent", () => {
       [start({ input: { ...panel.input, manifest: `${PANEL_RUN}/../run-1/manifest.json` } }), "dot path segments"],
       [start({ input: { schemaVersion: 1 } }), "architecture-panel input.manifest is required"],
     ] as const) expect((await refused).error).toContain(why);
-    expect((await start({ run: join(panel.runsRoot, "run-1", "deeper") })).error).toContain("must be a direct child of");
+    const at = ["--runs-root", panel.runsRoot, "--run", panel.run];
+    expect((await facade(["start", "architecture-panel", ...at], "{ not json")).error).toContain("JSON");
+    expect((await facade(["start", "architecture-panel", ...at.slice(2)], JSON.stringify(panel.input))).error)
+      .toBe("architecture-panel start requires --runs-root and --run");
+    expect(preparePanelJudgingFacadeStart(panel.input, panel.runsRoot, join(panel.runsRoot, "run-1", "deeper")))
+      .toEqual({ ok: false, message: `run directory must be a direct child of ${panel.runsRoot}` });
     // Verdicts of an earlier judging, which these judges' would collide with once all had answered.
     writeFileSync(join(panel.directory, "verdicts/verdict-2.json"), "{}");
     expect((await start()).error).toContain("already holds verdict-2.json in verdicts/");

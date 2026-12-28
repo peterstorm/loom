@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { match } from "ts-pattern";
 import type { HookHandler, HookResult } from "../../types";
 import {
@@ -16,7 +16,6 @@ import {
   parseRunBoundary,
   readPanelRun,
   readVerdicts,
-  realRunDir,
   writeCanonicalOutput,
 } from "./panel-run";
 
@@ -64,11 +63,10 @@ function emit(result: PanelContractResult<string>): HookResult {
   return result.ok ? writeCanonicalOutput(result.value + "\n") : contractError(result.failure.contract, result.failure.errors);
 }
 
-/** Re-read and re-validate every verdict of `run` from disk, then rank. */
+/** Re-read and re-validate every verdict of `run` from disk, then rank. The run
+ *  boundary has proven `runDir` to be its own real path. */
 function aggregate(run: AdmittedPanelRun, runDir: string): HookResult {
-  const resolved = realRunDir(runDir);
-  if (!resolved.ok) return contractError("panel aggregate", resolved.errors);
-  const verdicts = readVerdicts(runDir, LAYOUT, join(resolved.value, LAYOUT.verdictDir), run.criteria, (raw, expectedCriterion) =>
+  const verdicts = readVerdicts(runDir, LAYOUT, join(resolve(runDir), LAYOUT.verdictDir), run.criteria, (raw, expectedCriterion) =>
     parseJudgeVerdict(raw, expectedCriterion, run.candidates),
   );
   return verdicts.ok ? emit(rankPanelVerdicts(run, verdicts.value)) : contractError("panel verdicts", verdicts.errors);

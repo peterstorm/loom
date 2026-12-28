@@ -266,7 +266,7 @@ export function verdictFiles(verdictsDir: string): ParseResult<readonly Readonly
   try {
     names = readdirSync(verdictsDir);
   } catch (error) {
-    return fail([`cannot list verdict directory ${verdictsDir}: ${error instanceof Error ? error.message : String(error)}`]);
+    return fail([`cannot list verdict directory ${verdictsDir}: ${describeCause(error)}`]);
   }
   return ok(names
     .flatMap((name) => {
