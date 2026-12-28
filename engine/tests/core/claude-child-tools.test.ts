@@ -66,6 +66,8 @@ describe("claudeChildCall", () => {
     ["a command that is no text", pre("Bash", { command: ["rm"] }), "Bash names no command"],
     ["a write without a file", pre("Write", { content: "x" }), "Write names no file"],
     ["an empty file name", pre("Edit", { file_path: "" }), "Edit names no file"],
+    ["a path that goes up, which a link would lead elsewhere", pre("Write", { file_path: "/repo/link/../a.ts", content: "x" }), "goes up"],
+    ["a read of one", pre("Read", { file_path: ".." }), "goes up"],
     ["a call without an id", pre("Read", { file_path: "a" }, { tool_use_id: "" }), "has no id"],
     ["a call without a directory", pre("Read", { file_path: "a" }, { cwd: undefined }), "names no directory"],
     ["a call without input", pre("Read", null), "has no input"],
