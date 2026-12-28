@@ -46,6 +46,7 @@ import {
   reopeningOperations,
   reopenRequest,
   roundTrip,
+  snapshotOf,
   stateDocument,
   TEST,
 } from "../fixtures/scoped-reopening";
@@ -164,7 +165,7 @@ describe("rescopePendingReopening --needs implementation", () => {
     const { state } = failingTestLeft();
     const authority = attemptAuthority(state, 2, WITH_TEST);
     const blocked = settleAttemptFault(
-      registeredAttempt(state, authority, WITH_TEST), authority, "2026-12-13T00:05:02.000Z" as never,
+      registeredAttempt(state, authority, snapshotOf(WITH_TEST)), authority, "2026-12-13T00:05:02.000Z" as never,
       environmentFault("byte-observation-unavailable", "EACCES"), { kind: "read", events: [] },
     );
     if (blocked.kind !== "applied") throw new Error(`expected a settled block, got ${blocked.kind}`);
@@ -174,7 +175,7 @@ describe("rescopePendingReopening --needs implementation", () => {
 
   it("takes the test the scoped attempt left failing as the retry's red, by the judge settlement uses (ADR-0127)", () => {
     const { graph } = widened(failingTestLeft().state);
-    const live = byId(registeredAttempt(graph, attemptAuthority(graph, 2, WITH_TEST), WITH_TEST), "T1");
+    const live = byId(registeredAttempt(graph, attemptAuthority(graph, 2, WITH_TEST), snapshotOf(WITH_TEST)), "T1");
     const mode = value(engineRunTestEvidence(i6RunnerManifest(), POPULATION_ADOPTION));
     const duty = redThenGreenDuty(live, graph.verification_manifest);
     if (duty.kind !== "owed") throw new Error(`expected the order owed, got ${duty.kind}`);

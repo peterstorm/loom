@@ -21,6 +21,7 @@ import {
   mutationVerdict,
   NO_EXPECTED_RED,
   undecided,
+  wholeChangeSteps,
   type ChangeGateMode,
   type ChangeGateStep,
   type ChangeGateSteps,
@@ -43,9 +44,10 @@ import type { ChangedLineAnswer, ChangedLineMutation, MutationOrder } from "./ta
 /**
  * How long one test run may take. The manifest's own limit fits the stop
  * hook's budget, which the gate does not run in, and a change to a module most
- * of the project imports affects most of its tests.
+ * of the project imports affects most of its tests. It is there to end a run
+ * that hangs, so it leaves room for a slow machine.
  */
-const CHANGE_GATE_TEST_TIMEOUT_MS = 30 * 60_000;
+export const CHANGE_GATE_TEST_TIMEOUT_MS = 45 * 60_000;
 
 /** How long every run of the mutation step together may take, the direct tests' runs left out: they have a budget of their own. */
 const CHANGE_GATE_MUTATION_BUDGET_MS = 30 * 60_000;
@@ -56,16 +58,19 @@ const CHANGE_GATE_MUTANT_RUN_LIMIT_MS = 5 * 60_000;
 /** How long one test file may take alone, unmutated, to be asked about mutants. */
 const CHANGE_GATE_TEST_ALONE_LIMIT_MS = 60_000;
 
-/** How long asking the direct tests may take, beside the mutation budget (ADR-0208). The CI job's own limit counts on it. */
+/** How long asking the direct tests may take, beside the mutation budget (ADR-0208). */
 const CHANGE_GATE_DIRECT_TESTS_BUDGET_MS = 10 * 60_000;
+
+/** The longest the test steps may take together: the affected tests, the mutants and the fix proof. The CI job's own limit must outlast it, or a slow run leaves no receipt. */
+export const CHANGE_GATE_LONGEST_MS = 2 * CHANGE_GATE_TEST_TIMEOUT_MS + CHANGE_GATE_MUTATION_BUDGET_MS + CHANGE_GATE_DIRECT_TESTS_BUDGET_MS;
 
 /** How many direct tests one file gets: enough for its own tests, while a file that most tests import has hundreds. */
 const DIRECT_TESTS_PER_FILE = 24;
 
 /**
  * The test files a mutant meets before the wide run. The changed ones each pass
- * alone within the limit, and together may take as long as one wide run, so a
- * mutant they all let live costs at most twice what the wide run alone would.
+ * alone within the limit, and together take, unmutated, at most the longest one
+ * run may take.
  * Then come those of the `found` tests that import the mutated file. Their runs
  * come on top of that, up to their own budget.
  */
@@ -99,26 +104,32 @@ export type ChangeGateInput = Readonly<{
 }>;
 
 export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGateInput, ports: ChangeGatePorts): Promise<ChangeGateSteps> {
-  const timed = async <Step extends ChangeGateStep, Judged extends Readonly<{ verdict: StepVerdict }>>(
-    name: Step, judge: () => Promise<Judged>,
-  ): Promise<Readonly<{ record: StepRecord<Step>; judged: Judged | null }>> => {
+  /** What `judge` returned, timed; a step that threw is undecided, and names the cause. */
+  const step = async <Step extends ChangeGateStep>(name: Step, judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepRecord<Step>> => {
     const started = ports.now();
-    const judged = await caught(judge);
-    const verdict = judged.ok ? judged.value.verdict : undecided(judged.error);
-    return { record: Object.freeze({ step: name, verdict, durationMs: ports.now() - started }), judged: judged.ok ? judged.value : null };
+    let verdict: StepVerdict;
+    try {
+      verdict = await judge();
+    } catch (cause) {
+      verdict = undecided(`the step failed while it ran: ${describeCause(cause)}`);
+    }
+    return Object.freeze({ step: name, verdict, durationMs: ports.now() - started });
   };
-  const step = async <Step extends ChangeGateStep>(name: Step, judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepRecord<Step>> =>
-    (await timed(name, async () => ({ verdict: await judge() }))).record;
   const lint = await step("lint", () => ports.lint(root, scope.present));
   const typecheck = await step("typecheck", () => ports.typecheck(root, scope));
-  const { record: affected, judged } = await timed("affected-tests", () => affectedTests({ root, base, scope }, ports));
-  const found = judged?.found ?? [];
+  // What the affected run found by itself: the mutation step asks those tests too.
+  let found: readonly FoundTest[] = [];
+  const affected = await step("affected-tests", async () => {
+    const ran = await affectedTests({ root, base, scope }, ports);
+    found = ran.found;
+    return ran.verdict;
+  });
   const mutation = await step("mutation", async () => {
     const plan = mutationPlanFor(scope, affected.verdict);
     if (plan.kind === "settled") return plan.verdict;
-    const { runner, fileRunner, mutable, tests } = plan;
+    const { runners, fileRunner, mutable, tests } = plan;
     const { result, evidence } = await ports.mutate({
-      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, order: quickTestsFirst(fileRunner, found),
+      root, subject: "the change", base, runners, mutable, tests, expectation: NO_EXPECTED_RED, order: quickTestsFirst(fileRunner, found),
       mutantCap: MUTANT_CAP_PER_CHANGE,
       longestRunMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS, budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
     });
@@ -129,7 +140,7 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     if (plan.kind === "settled") return plan.verdict;
     return fixProofVerdict(await ports.runTests({ root, base, runner: plan.runner, files: plan.tests, revert: plan.revert }));
   });
-  return Object.freeze([lint, typecheck, affected, mutation, fixProof] as const);
+  return wholeChangeSteps(scope, [lint, typecheck, affected, mutation, fixProof]);
 }
 
 /** The affected tests' verdict, and the tests their run found by itself. */
@@ -140,15 +151,6 @@ async function affectedTests(
   if (plan.kind === "settled") return { verdict: plan.verdict, found: [] };
   const run = await runTests({ root, base, runner: plan.runner, files: plan.files, revert: [] });
   return { verdict: affectedTestsVerdict(run), found: foundTestsOf(run, plan.files, plan.runner.cwd) };
-}
-
-/** What `judge` returned, or the reason a step that threw is undecided. */
-async function caught<T>(judge: () => Promise<T>): Promise<DomainResult<T, string>> {
-  try {
-    return success(await judge());
-  } catch (cause) {
-    return failure(`the step failed while it ran: ${describeCause(cause)}`);
-  }
 }
 
 /** Each path's text at the base, null for a file the change created. */

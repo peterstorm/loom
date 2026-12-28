@@ -158,13 +158,22 @@ export function attemptAuthority(state: TaskGraph, semanticAttempt: 1 | 2, befor
   }));
 }
 
-/** `state` with T1's attempt registered over `before`, as registration writes it. */
-export function registeredAttempt(state: TaskGraph, attempt: ImplementationAttemptAuthority, before: Bytes): TaskGraph {
+/** What a registration may hold beside its baseline: the files already changed in the repository, and the spawn's context. */
+type Registration = Readonly<{ dirty?: readonly DeclaredArtifactBaseline[]; context?: Task["active_implementation_context"] }>;
+
+/** `state` with T1's attempt registered over the bytes `declared` records, as registration writes it. */
+export function registeredAttempt(
+  state: TaskGraph,
+  attempt: ImplementationAttemptAuthority,
+  declared: readonly DeclaredArtifactBaseline[],
+  { dirty = [], context }: Registration = {},
+): TaskGraph {
   return {
     ...state,
     executing_tasks: ["T1"],
     tasks: state.tasks.map((task) => task.id !== "T1" ? task : {
-      ...registerTaskExecutionBaseline(task, attempt.headSha, snapshotOf(before), snapshotOf(before), []),
+      ...registerTaskExecutionBaseline(task, attempt.headSha, declared, declared, dirty),
+      ...(context === undefined ? {} : { active_implementation_context: context }),
       active_implementation_attempt: attempt,
       implementation_retry_protocol: 2,
       implementation_retry_history_start: 0,
@@ -203,7 +212,7 @@ export function attemptedReopening(
   evidence: Partial<IncomingImplementationEvidence> = {},
 ) {
   const attempt = attemptAuthority(state, semanticAttempt, before);
-  const live = registeredAttempt(state, attempt, before);
+  const live = registeredAttempt(state, attempt, snapshotOf(before));
   return narrowed("an applied settlement", settleObservedImplementation(
     live, attempt, `2026-12-13T00:05:0${attempt.semanticAttempt}.000Z` as never,
     {

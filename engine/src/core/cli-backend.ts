@@ -46,7 +46,7 @@ export const WORK_ALLOWS: Readonly<Record<JudgedWork, Readonly<{ writes: boolean
 });
 
 /** The roles whose issued request is settled by the final answer alone. */
-export const CLI_ANSWER_ROLES = Object.freeze(["review-verifier-agent", "security-verifier-agent"] as const satisfies readonly LoomAgentName[]);
+export const CLI_ANSWER_ROLES = Object.freeze(["review-verifier-agent", "security-verifier-agent", "arch-judge-agent"] as const satisfies readonly LoomAgentName[]);
 export type CliAnswerRole = (typeof CLI_ANSWER_ROLES)[number];
 
 export const isCliAnswerRole = (agent: string): agent is CliAnswerRole => (CLI_ANSWER_ROLES as readonly string[]).includes(agent);

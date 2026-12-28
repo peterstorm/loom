@@ -176,7 +176,7 @@ describe("runTaskOwnerCheck — the gate's per-obligation run, at a Task's stop"
     expect(timeoutMs).toBeGreaterThan(60_000);
     const launched: (readonly [string, number])[] = [];
     await runTaskOwnerCheck(
-      { root: canonicalRoot(repo.root), graph, duty: { ...duty, runner: { ...duty.runner, timeoutMs } }, now: () => 0 },
+      { root: canonicalRoot(repo.root), graph, duty: { ...duty, runners: { affectedRunner: { ...duty.runners.affectedRunner, timeoutMs } } }, now: () => 0 },
       (workspace, command, owner) => { launched.push([owner.kind, command.timeoutMs]); return runOnce(workspace, command, owner); },
     );
     expect(launched).toEqual([["baseline", timeoutMs], ...Array.from({ length: 5 }, () => ["mutant", 30_000])]);

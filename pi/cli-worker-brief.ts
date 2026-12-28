@@ -10,7 +10,8 @@
  * Nor can it reach another repository, an earlier revision or a file its copy
  * leaves out. A verifier that cannot see the code it judges would vote that
  * nothing proves the finding, so a request about source the worker is not shown
- * is refused.
+ * is refused. An architecture judge is not such a request: the candidates it
+ * ranks are in its packet, and they name files that are yet to be written.
  */
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -19,6 +20,7 @@ import { citedFiles, unseenCitation } from "../engine/src/core/cited-source";
 import type { ContextDigest } from "../engine/src/core/orchestration-contract";
 import type { IssuedCliTaskIdentity } from "../engine/src/core/cli-worker-request";
 import { parseBriefAudit, VERIFICATION_BRIEF_SECTION } from "../engine/src/core/security-verification";
+import { PANEL_JUDGE_BRIEF_SECTION } from "../engine/src/core/panel-judging";
 import { parseIssuedContextPath, parseIssuedPanelViewPath } from "../engine/src/core/spawn-task-text";
 import { parseContextPacket } from "../engine/src/orchestration/context-packets";
 import { STANDALONE_PANEL_VIEW_MAX_BYTES } from "../engine/src/orchestration/standalone-panel-context";
@@ -64,6 +66,7 @@ function unseenSource(sections: readonly SectionText[], { cwd, copy }: WorkerSig
   const repository = repositoryContext(cwd);
   if (!repository.ok) return repository.error;
   const { root } = repository;
+  if (sections.some(({ label }) => label === PANEL_JUDGE_BRIEF_SECTION)) return null;
   const brief = sections.find(({ label }) => label === VERIFICATION_BRIEF_SECTION);
   const other = brief === undefined ? null : otherThanAudited(brief.text, root);
   return other ?? unseenCitation(sections.flatMap(({ text }) => citedFiles(text)), {

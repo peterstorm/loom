@@ -73,7 +73,22 @@ export type FrozenTestFiles = Readonly<{
   source: "operator-manifest" | "engine-default";
   suffixes: NonEmpty<string>;
   supportRoots?: NonEmpty<TestSupportRoot>;
+  /** The directories of the manifest's other toolchains (ADR-0207); absent when it declares none. */
+  toolchains?: NonEmpty<ToolchainTestFiles>;
 }>;
+
+/** One toolchain's directory and the suffixes that name its tests there. Beneath it, `suffixes` of the classification says nothing. */
+export type ToolchainTestFiles = Readonly<{ directory: SupportRootPrefix; suffixes: NonEmpty<string> }>;
+
+/**
+ * The part of a classification that says which files are tests. `toolchains`
+ * is required, empty when there is none: a rule built from the suffixes alone
+ * would lose every toolchain's tests in silence.
+ */
+export type TestFileRule = Readonly<{ suffixes: readonly string[]; toolchains: readonly ToolchainTestFiles[] }>;
+
+/** The rule of a frozen classification, whose stored form leaves `toolchains` out when it has none. */
+export const testFileRuleOf = ({ suffixes, toolchains }: FrozenTestFiles): TestFileRule => ({ suffixes, toolchains: toolchains ?? [] });
 
 /** The engine's default test-file suffixes, used when a manifest declares none. */
 export const DEFAULT_TEST_FILE_SUFFIXES: NonEmpty<string> = Object.freeze([
@@ -83,8 +98,8 @@ export const DEFAULT_TEST_FILE_SUFFIXES: NonEmpty<string> = Object.freeze([
   ".spec.tsx",
 ] as const);
 
-/** The engine default's classification with no root: the only one a manifest with no operator file carries. */
-export type EngineDefaultTestFiles = FrozenTestFiles & Readonly<{ source: "engine-default"; supportRoots?: never }>;
+/** The engine default's classification with no root and no toolchain: the only one a manifest with no operator file carries. */
+export type EngineDefaultTestFiles = FrozenTestFiles & Readonly<{ source: "engine-default"; supportRoots?: never; toolchains?: never }>;
 
 /** The classification frozen for a manifest that declares no `testFileSuffixes`
  *  and no `testSupportRoots`, a schema-1 manifest, or no manifest file at all. */
@@ -99,27 +114,38 @@ export function isTestFileBySuffixes(path: string, suffixes: readonly string[]):
   return suffixes.some((suffix) => normalized.endsWith(suffix));
 }
 
-/** Whether a suffix list names Java test files, so the Java test source root applies. */
-export const namesJavaTestFiles = (suffixes: readonly string[]): boolean =>
-  suffixes.some((suffix) => suffix.endsWith(".java"));
+/** Whether `path` lies beneath the repository-relative `directory`. */
+export const holdsPath = (directory: SupportRootPrefix, path: string): boolean => normalizePlanPath(path).startsWith(`${directory}/`);
+
+/**
+ * Whether `path` is a test file under a frozen classification: beneath a
+ * toolchain's directory by that toolchain's suffixes, elsewhere by the
+ * classification's own (ADR-0207).
+ */
+export const isTestFile = (path: string, { suffixes, toolchains }: TestFileRule): boolean =>
+  isTestFileBySuffixes(path, toolchains.find(({ directory }) => holdsPath(directory, path))?.suffixes ?? suffixes);
+
+/** Whether a rule names Java test files anywhere, so the Java test source root applies. */
+export const namesJavaTestFiles = ({ suffixes, toolchains }: TestFileRule): boolean =>
+  [suffixes, ...toolchains.map((toolchain) => toolchain.suffixes)].some((names) => names.some((suffix) => suffix.endsWith(".java")));
 
 /** Whether a normalized path sits under one support root. */
 const isUnderSupportRoot = (path: string, root: TestSupportRoot): boolean =>
   match(root)
     .with({ kind: "java-test-source" }, () => javaFileIdentityOf(path)?.root.sourceRoot === "test")
-    .with({ kind: "path-prefix" }, ({ prefix }) => path.startsWith(`${prefix}/`))
+    .with({ kind: "path-prefix" }, ({ prefix }) => holdsPath(prefix, path))
     .exhaustive();
 
 /** The class of one path under a frozen classification (ADR-0152). */
 export type TestFileClass = "test" | "test-support" | "implementation";
 
 /**
- * The class of `path`: a test file when a frozen suffix matches, whatever
- * root it sits under; otherwise a Test Support File when it sits under a
- * frozen support root; otherwise an implementation file.
+ * The class of `path`: a test file when a frozen suffix matches (`isTestFile`),
+ * whatever root it sits under; otherwise a Test Support File when it sits under
+ * a frozen support root; otherwise an implementation file.
  */
 export function testFileClassOf(path: string, testFiles: FrozenTestFiles): TestFileClass {
-  if (isTestFileBySuffixes(path, testFiles.suffixes)) return "test";
+  if (isTestFile(path, testFileRuleOf(testFiles))) return "test";
   const normalized = normalizePlanPath(path);
   return (testFiles.supportRoots ?? []).some((root) => isUnderSupportRoot(normalized, root))
     ? "test-support"

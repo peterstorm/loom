@@ -114,8 +114,12 @@ _Avoid_: Removed file (a `--remove-file` takes a path off the list; it does not 
 A path of a Task's `file_list` that the Task may write but owes no change to, declared in its `may_change_files` in `file_list` order. Changed, it is judged like every declared file. Unchanged, it is no failure. Never a **Declared Deletion**, and never every file of the Task (loom#366, ADR-0174).
 _Avoid_: Optional file, read-only file (the Task may write it)
 
+**Toolchain**:
+One directory of the repository with its own test-file suffixes and its own test runner, declared in the **Verification Manifest**. It owns every file beneath the directory, source included; the project's `affectedRunner` owns every other file, so each file has exactly one runner (loom#322, ADR-0207).
+_Avoid_: Second runner, language, workspace, module
+
 **Uncollected Test File**:
-A test file a Task declares that the project's `affectedRunner` leaves out of its runs, by its own configuration. No engine run can show it red or green. It is fatal to a Task that must show each of its test files run, and a notice to any other. A file the runner's answer says nothing certain about is *undetermined*, never uncollected (loom#367, ADR-0175).
+A test file a Task declares that the runner which owns it leaves out of its runs, by its own configuration: the project's `affectedRunner`, or its **Toolchain**'s. No engine run can show it red or green. It is fatal to a Task that must show each of its test files run, and a notice to any other. A file the runner's answer says nothing certain about is *undetermined*, never uncollected (loom#367, ADR-0175).
 _Avoid_: Missing test, skipped test (a runner collects a skipped test), ignored test
 
 **Reference Family**:
@@ -235,7 +239,7 @@ An engine-authored requirement a Task must discharge before its status can becom
 _Avoid_: Checklist item, self-report, completion claim
 
 **Verification Manifest**:
-The operator-owned `.loom/verification-manifest.json`: the fixed Wave completion commands and optional settings (acceptance runner, affected runner, test-file suffixes, test support roots, distill-pass and Task-mutation-check switches). Population freezes it, so no Agent can supply command authority; an absent file freezes the engine default of reserved checks only.
+The operator-owned `.loom/verification-manifest.json`: the fixed Wave completion commands and optional settings (acceptance runner, affected runner, test-file suffixes, further **Toolchains**, test support roots, distill-pass and Task-mutation-check switches). Population freezes it, so no Agent can supply command authority; an absent file freezes the engine default of reserved checks only.
 _Avoid_: Test script, model command, shell command, CI config; for its settings: related-tests command, affected script, distill flag, skip-distill, simplifier toggle, mutation flag, skip-mutation
 
 **Test Support File**:

@@ -39,7 +39,8 @@ operator and qualified under [ADR-0012](ADR-0012-preferred-strict-sampling-with-
 stored run recorded on it still parses, and resuming it from Pi is refused as `retired` like a cloud one,
 and so is every run of a profile the catalog no longer carries. A child already launched with the emission tool when
 the catalog moves is still captured by its recorded admission (decision 6).
-Decision 5 names judges and refutation verifiers; at runtime only reviewers are issued an emission tool so far.
+Decision 5 names judges and refutation verifiers; refutation verifiers are issued theirs since
+[ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md), judges are not issued one yet.
 Decision 5's figures were measured on the predecessor and say nothing about the new model, for which AS-015
 and AS-016 are just as unmeasured; runtime behaviour does not depend on the release.
 

@@ -20,7 +20,7 @@ import type {
 import type { FoundInstead } from "../core/missing-report";
 import { parseArtifactDigest } from "../core/orchestration-contract";
 import {
-  MAX_STRUCTURED_REPORT_BYTES,
+  MAX_STORED_REPORT_BYTES,
   readTestReport,
   reportCounts,
   type StructuredReportParseResult,
@@ -839,7 +839,7 @@ function observedExecution(
         signal: signal === null ? null : signal.value,
       }),
       report: observeReportAfterClose(root, check, beforeReport,
-        reportMode === "remediation-reset" ? MAX_STRUCTURED_REPORT_BYTES : undefined),
+        reportMode === "remediation-reset" ? MAX_STORED_REPORT_BYTES : undefined),
       diagnostics: output,
     }),
   });

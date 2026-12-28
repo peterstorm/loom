@@ -21,7 +21,8 @@ import { observeRevisionCollection, readLoadRun, stubsToStage, type ControlRun, 
 import { renderSkeletonProblem } from "../core/skeleton/problems";
 import type { GeneratedSkeleton } from "../core/skeleton/types";
 import { controlFiles, readCollectionRun } from "../core/test-collection";
-import { ENGINE_DEFAULT_TEST_FILES, isTestFileBySuffixes } from "../core/test-file-classification";
+import { ENGINE_DEFAULT_TEST_FILES, isTestFile, testFileRuleOf } from "../core/test-file-classification";
+import { ownedBy, ownerOf } from "../core/toolchains";
 import { acceptanceRunnerCheck, type AcceptanceRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
@@ -120,12 +121,14 @@ function stubbedTry(
   };
 }
 
-/** The repository's other tests, for the control: none of them is any contract's. */
-function controlsOf(graph: TaskGraph, runner: AcceptanceRunner, listed: readonly string[]): readonly string[] {
-  const era = frozenRedThenGreenEra(graph.verification_manifest);
-  const { suffixes } = era.kind === "not-owed" ? ENGINE_DEFAULT_TEST_FILES : era.testFiles;
+/** The repository's other tests of `beside`'s toolchain, for the control: none of them is any contract's. */
+function controlsOf(graph: TaskGraph, runner: AcceptanceRunner, beside: string, listed: readonly string[]): readonly string[] {
+  const manifest = graph.verification_manifest;
+  const era = frozenRedThenGreenEra(manifest);
+  const rule = testFileRuleOf(era.kind === "not-owed" ? ENGINE_DEFAULT_TEST_FILES : era.testFiles);
   const frozen = (graph.acceptance_contracts ?? []).flatMap(({ acceptance }) => acceptance.map(({ path }) => path));
-  return controlFiles(listed.filter((file) => beneathCwd(runner.cwd, file) && isTestFileBySuffixes(file, suffixes)), frozen);
+  const ownTests = ownedBy(manifest, ownerOf(manifest, beside), listed).filter((file) => beneathCwd(runner.cwd, file) && isTestFile(file, rule));
+  return controlFiles(ownTests, frozen);
 }
 
 /** The production probe. */
@@ -138,7 +141,7 @@ export const probeRevision: ProbeRevision = async (root, graph, contractId) => {
   const files: NonEmpty<string> = [first.path, ...rest.map(({ path }) => path)];
   const listing = listRepositoryFiles(root);
   if (!listing.ok) return untold(listing.error);
-  const controls = controlsOf(graph, runner, listing.files);
+  const controls = controlsOf(graph, runner, first.path, listing.files);
   const stubs = stubsOf(root, graph, contract);
   // A copy that cannot be removed fails the whole use, but the runs in it are over and what they showed holds.
   const settled: { collection: RevisionCollection | null } = { collection: null };

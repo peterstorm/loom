@@ -31,7 +31,7 @@ import { disposeFixturePiSessions, withFixturePiSession } from "../../fixtures/p
 import { freshPiSession, piDispatchedRequests, piDispatchedSpawnBatch, type PrintedSpawnBatch } from "../../fixtures/pi-dispatched-request";
 import { facadeParentEnvironment, parentAnnouncement, type FacadeParent } from "../../fixtures/facade-parent";
 import { claudeChildRequests, runAt } from "../../fixtures/claude-child-task";
-import { normalizeRunRoot } from "../../fixtures/emission-route-delta";
+import { normalizeRunRoot, withoutEmissionRouteDelta } from "../../fixtures/emission-route-delta";
 import { fixturePiAgentDirectory } from "../../fixtures/fixture-pi-agent-directory";
 import { CURRENT_PI_CATALOG, DESKTOP_VLLM_ROUTE, type PiCatalog } from "../../../src/core/model-profiles";
 import { RETIRED_CLOUD_PI_BINDING, RETIRED_REFUTATION_PI_BINDING, retiredPiCatalog } from "../../fixtures/local-pi-binding";
@@ -1649,7 +1649,7 @@ describe("orchestration CLI", () => {
     expect(panel.requests.every(({ authority }) => authority.role === "review-verifier-agent")).toBe(true);
   }, 15_000);
 
-  it("keeps the refutation panel spawn tool-free under an emission-capable Pi parent (FR-001/AD-6)", async () => {
+  it("issues the refutation panel its emission tool under a Pi parent, and the same task without it under Claude Code (ADR-0212)", async () => {
     // Each arm runs under its own parent harness: the fixture Pi session
     // (every reviewer on the emission route) against a Claude Code parent
     // (every reviewer extraction-only).
@@ -1696,20 +1696,22 @@ describe("orchestration CLI", () => {
       expect(task).not.toContain(EMISSION_DESCRIPTOR_MARKER);
     }
 
-    // AD-6: the panel verdict slots are not this feature's emission route —
-    // every panel task advertises no tool and is byte-identical across the
-    // two parents (modulo the project-local run-directory path).
-    expect(emission.panel.requests.length).toBeGreaterThan(0);
-    expect(emission.panel.requests.every(({ authority }) => authority.role === "review-verifier-agent")).toBe(true);
+    // A verifier's task differs between the two parents by its own descriptor
+    // and the tool-primary words alone.
+    expect(emission.panel.requests).toHaveLength(3);
     expect(emission.panel.requests.map(({ authority }) => authority.role))
       .toEqual(extraction.panel.requests.map(({ authority }) => authority.role));
-    for (const [extractionRequest, emissionRequest] of extraction.panel.requests.map((request, index) => [request, emission.panel.requests[index]!] as const)) {
-      for (const task of [extractionRequest.task, emissionRequest.task]) {
-        expect(task).not.toContain(EMISSION_DESCRIPTOR_MARKER);
-        expect(task).not.toContain("calling the exact tool loom_emit_reviewer_payload");
-        expect(parseEmissionDescriptor(task).kind).toBe("absent");
-      }
-      expect(normalizeRunRoot(emissionRequest.task, emission.root)).toBe(normalizeRunRoot(extractionRequest.task, extraction.root));
+    for (const [index, { authority, task }] of emission.panel.requests.entries()) {
+      const plain = extraction.panel.requests[index]!.task;
+      expect(authority.role).toBe("review-verifier-agent");
+      expect(plain).not.toContain(EMISSION_DESCRIPTOR_MARKER);
+      const descriptor = parseEmissionDescriptor(task);
+      expect(descriptor).toMatchObject({ kind: "issued", contextDigest: authority.contextDigest,
+        binding: { requestId: authority.requestId, kind: { kind: "refutation-verdict" }, version: "v1" } });
+      if (descriptor.kind !== "issued") throw new Error("a Pi-parented verifier must be issued a descriptor");
+      expect(task).toContain("calling the exact tool loom_emit_refutation_verdict exactly once");
+      expect(withoutEmissionRouteDelta(normalizeRunRoot(task, emission.root), descriptor.binding, descriptor.contextDigest,
+        (rendered) => normalizeRunRoot(rendered, emission.root))).toBe(normalizeRunRoot(plain, extraction.root));
     }
   }, 60_000);
 
@@ -3438,11 +3440,12 @@ describe("orchestration CLI", () => {
     // Regression: this prompt used to be BYTE-IDENTICAL to attempt 1 — the
     // engine re-asked the identical question and got the identical malformed
     // shape back, exhausting the slot. It must name what was refused and
-    // restate the one-JSON-object contract.
+    // restate the contract: the issued tool, one JSON object only as its fallback.
     const retryTask = retry.requests[0]!.task;
     expect(retryTask).toContain("Your previous attempt was rejected:");
     expect(retryTask).toContain("refutation verdict is not valid JSON");
-    expect(retryTask).toContain("exactly one JSON object and nothing else");
+    expect(retryTask).toContain("with a fresh one-call budget. Emit the required payload by calling the exact tool loom_emit_refutation_verdict");
+    expect(retryTask).toContain("fall back to the final message: exactly one JSON object");
     expect(retryTask).not.toBe(panel.requests[0]!.task);
 
     // Complete the retry with a VALID verdict, then drive the run to done. The
@@ -4870,7 +4873,7 @@ describe("orchestration CLI", () => {
 
       expect(refused.status).not.toBe(0);
       expect(refused.stderr).toMatch(/start requires .*wave-gate/);
-      expect(refused.stderr).not.toContain(program);
+      expect(refused.stderr).not.toMatch(new RegExp(`\\b${program}(?!-)\\b`));
       expect(existsSync(runDir)).toBe(false);
     });
 

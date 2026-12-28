@@ -19,8 +19,8 @@
  *    the roster by its files (`observeRepository`, loom#349).
  *
  * `admitCollectedDecomposition`, which the three callers use, then asks the
- * project's affected runner whether it collects each declared test file
- * (ADR-0175). It asks only about a roster admitted otherwise, because the
+ * runner that owns each declared test file whether it collects it
+ * (ADR-0175, ADR-0207). It asks only about a roster admitted otherwise, because the
  * question runs the runner, and so it looks at the repository for itself
  * (`test-collection-probe.ts`).
  *
@@ -53,6 +53,7 @@ import { parseSpecTraceContract, specTraceDiagnosticMessages } from "../../core/
 import { taskDependencyErrors } from "../../state-manager";
 import { observeRepository, repositoryDisk, type RepositoryDisk } from "../../utils/repository-files";
 import { collectingRunnerOf, declaredTests, judgeCollection } from "../../core/test-collection";
+import { testFileRuleOf, type TestFileRule } from "../../core/test-file-classification";
 import type { ProbeCollection } from "../../orchestration/test-collection-probe";
 import type { I6EraVerificationManifest } from "../../core/verification-manifest";
 import { observeGraphProject, type GraphProject } from "../../orchestration/graph-project";
@@ -122,7 +123,7 @@ export const observedPlanDigest = (plan: PlanObservation): ArtifactDigest | null
 /** What admission reads besides the reply: the plan, the test-file classification, and the repository to scan. */
 export type AdmissionAuthority = Readonly<{
   plan: PlanObservation;
-  testFileSuffixes: readonly string[];
+  testFiles: TestFileRule;
   projectRoot: string;
   bindingDeps: PlanBindingDeps;
 }>;
@@ -187,7 +188,7 @@ export function admitDecomposition(
   authority: AdmissionAuthority,
   disk: RepositoryDisk = repositoryDisk,
 ): DecompositionAdmission {
-  const decoded = parseDecomposition(reply, { testFileSuffixes: authority.testFileSuffixes });
+  const decoded = parseDecomposition(reply, { testFiles: authority.testFiles });
   if (!decoded.ok) return { kind: "refused", defects: decoded.errors };
   const decompose = decoded.value;
   const bindings = bindingCheck(decompose, authority);
@@ -206,7 +207,7 @@ export function admitDecomposition(
   const decision = decideDecomposition(decompose, {
     bindingErrors: bindings.ok ? [] : bindings.errors,
     issued: { decisions: plan.decisions, pipeline: plan.models.pipeline === null ? null : { nodes: plan.models.pipeline.declaredNodes } },
-    testFileSuffixes: authority.testFileSuffixes,
+    testFiles: authority.testFiles,
   });
   const decided = observeRepository(authority.projectRoot, decision, disk);
   if (!decided.ok) return { kind: "unavailable", cause: `the repository cannot be read for the files that reference what the plan changes: ${decided.error}` };
@@ -223,14 +224,14 @@ export type CollectedAdmission = NotAdmitted | (Admitted & Readonly<{ notices: r
 /** What the callers observed before a reply is admitted. */
 export type CollectedAdmissionAuthority = GraphPlan & Readonly<{ manifest: I6EraVerificationManifest }>;
 
-/** Admit one decompose reply, its declared test files collected by the affected runner included. */
+/** Admit one decompose reply, each declared test file collected by the runner that owns it included. */
 export async function admitCollectedDecomposition(
   reply: DecomposeReply,
   { project, plan, manifest, bindingDeps }: CollectedAdmissionAuthority,
   probe: ProbeCollection,
 ): Promise<CollectedAdmission> {
   const admission = admitDecomposition(reply, {
-    plan, testFileSuffixes: manifest.testFiles.suffixes, projectRoot: project.root, bindingDeps,
+    plan, testFiles: testFileRuleOf(manifest.testFiles), projectRoot: project.root, bindingDeps,
   });
   if (admission.kind !== "admitted") return admission;
   const { tasks } = admission.decompose;

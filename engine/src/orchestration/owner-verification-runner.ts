@@ -17,8 +17,8 @@
  *      owner's Wave base, this shell resolves it with Git and reads the
  *      owner there, `changedHeadLines` and `mutationPlan` fix the mutants,
  *      and one isolated worktree runs the baseline first and, only when it is
- *      green, every mutant, each through the frozen `affectedRunner` with the
- *      matrix test as its only file;
+ *      green, every mutant, each through the frozen runner that owns the
+ *      matrix test, with that test as its only file;
  *    - `invariantVerdict` assembles the verdict.
  * What runs is decided once, purely, before anything runs: the gate hands
  * an `OwedVerification` (`ownerObservationDecision`: the owed obligations
@@ -49,6 +49,7 @@
 
 import { failure, mapNonEmpty, nonEmptyOf, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
 import { shortenedTo } from "../core/completion-suite";
+import { describeOwner } from "../core/toolchains";
 import { parseJsoncText } from "../core/jsonc-text";
 import type { ArtifactDigest } from "../core/orchestration-contract";
 import { siblingCoverage } from "../core/owner-verification/coverage";
@@ -224,10 +225,10 @@ function planMutation(input: ObligationRunScope, obligation: OwnerObligation): D
 
 type MutateRun = Extract<ObligationRun, { readonly kind: "mutate" }>;
 
-async function mutationEvidence(input: ObligationRunScope, { obligation, runner }: MutateRun): Promise<MutationEvidence> {
+async function mutationEvidence(input: ObligationRunScope, { obligation, owner: toolchain, runner }: MutateRun): Promise<MutationEvidence> {
   const command = matrixTestCommand(runner, [obligation.matrixTest]);
   if (!command.ok) {
-    return { kind: "infrastructure", failure: infrastructure("runner-missing", `the affectedRunner cannot run ${obligation.matrixTest}: ${command.error}`) };
+    return { kind: "infrastructure", failure: infrastructure("runner-missing", `${describeOwner(toolchain)} cannot run ${obligation.matrixTest}: ${command.error}`) };
   }
   const ownerPath = parseReviewPath(obligation.owner, "owner path");
   if (!ownerPath.ok) return { kind: "infrastructure", failure: infrastructure("worktree-failed", ownerPath.errors.join("; ")) };
@@ -316,7 +317,7 @@ const gateRuns = (input: OwnerVerificationInput, runs: NonEmpty<ObligationRun>):
  * workspace outranks the thrown failure.
  */
 async function verifyWave(input: OwnerVerificationInput): Promise<OwnerVerificationObservation> {
-  const planned = verificationRuns(input.owed, input.manifest.affectedRunner);
+  const planned = verificationRuns(input.owed, input.manifest);
   if (!planned.ok) return unavailableBecause(planned.error);
   const { runs, verifying, perRunMs } = planned.value;
 

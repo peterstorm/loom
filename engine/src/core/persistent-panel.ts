@@ -20,9 +20,9 @@
  * state, event and recorded step is minted in this module's private proof
  * domain, so a value that did not come from start, reduction, replay or
  * checkpoint parsing cannot be resumed, reduced or checkpointed. The issued
- * roster authority comes from `panel-authority`; the verdict-source selection
- * a verdict submission runs before its authoritative parse comes from
- * `panel-verdict-source`.
+ * roster authority comes from `panel-authority`. A verdict is submitted with
+ * the source capture accepted it from (`accepted-source`); this module records
+ * that source and never selects one.
  *
  * Architecture panels do not run here: `/loom --panel` replays the stateless
  * dispatch program in `panel-program.ts` (ADR-0030, ADR-0096).
@@ -72,12 +72,7 @@ import {
   type RefutationPanelAuthority,
   type RefutationPanelAuthorityInput,
 } from "./panel-authority";
-import {
-  foldVerdictSubmission,
-  projectPanelVerdictSourceArm,
-  type PanelVerdictEmissionSelectionOf,
-  type PanelVerdictSource,
-} from "./panel-verdict-source";
+import { parseAcceptedSource, type AcceptedSource } from "./accepted-source";
 import {
   acceptedAgentResult,
   boundedThrownCause,
@@ -181,7 +176,7 @@ type RejectionCategory = "malformed-result" | "result-binding-mismatch";
 type SlotRejection = Readonly<{ request: PanelRequestIdentity; attempt: SemanticAttempt; category: RejectionCategory; message: string }>;
 
 export type PersistentRefutationPanelEvent =
-  | Readonly<{ schemaVersion: 1; type: "refutation-verdict-accepted"; request: PanelRequestIdentity; value: VerdictEnvelope<RefutationVerdict>; source: PanelVerdictSource }>
+  | Readonly<{ schemaVersion: 1; type: "refutation-verdict-accepted"; request: PanelRequestIdentity; value: VerdictEnvelope<RefutationVerdict>; source: AcceptedSource }>
   | Readonly<{ schemaVersion: 1; type: "refutation-verdict-rejected"; request: PanelRequestIdentity; attempt: SemanticAttempt; category: RejectionCategory; message: string }>
   | Readonly<{ schemaVersion: 1; type: "refutation-tally-completed"; decision: RefutationDecision }>;
 
@@ -575,7 +570,7 @@ export function parsePersistentRefutationPanelEvent(
       if (!lens.ok) return lens;
       const value = parseCanonicalRefutation(exact.value, state.authority, lens.value);
       if (!value.ok) return persistentFailure(panelError("request-binding-mismatch", value.error.message, { requestId: expected.requestId, slotId: expected.slotId }));
-      const source = projectPanelVerdictSourceArm(exact.source);
+      const source = parseAcceptedSource(exact.source);
       if (!source.ok) return persistentFailure(panelError("malformed-event", source.error));
       return event({ schemaVersion: 1, type: "refutation-verdict-accepted", request: identity, value: value.value, source: source.value });
     }
@@ -765,21 +760,6 @@ export function resumePersistentRefutationPanel(state: RefutationPanelState): Pe
 // Submissions
 // ---------------------------------------------------------------------------
 
-/**
- * The issuance join between an emission selection input and the submitted
- * request: the binding must certify THIS slot's request. A binding for another
- * request is a caller defect, not an attempt observation — a typed failure
- * before any selection, never a rejection event consuming the attempt.
- */
-function panelVerdictEmissionIssuanceProblem(
-  emission: PanelVerdictEmissionSelectionOf<"refutation-verdict"> | undefined,
-  expectedRequestId: RequestId,
-): PersistentPanelError | null {
-  if (emission === undefined || emission.binding.requestId === expectedRequestId) return null;
-  return panelError("invalid-authority",
-    `issued emission binding certifies request ${emission.binding.requestId}, not the submitted request ${expectedRequestId}`);
-}
-
 /** The durable rejection event of one slot attempt, its category derived from the submission's error kind. */
 function rejectionEvent(
   request: PanelRequestIdentity,
@@ -826,12 +806,25 @@ function verdictClaimsForeignAuthority(
   });
 }
 
+/** A refused verdict's message, naming where its bytes came from: an accepted
+ *  call stays named, and a refused one keeps its own refusal beside the parse's
+ *  (AD-9: one rejection, both causes). Plain extraction adds nothing. */
+function refusedVerdictMessage(source: AcceptedSource, detail: string): string {
+  if (source.source === "emission-tool") {
+    return `emission tool call ${source.toolCallId} produced a refutation verdict that refuses its authoritative parse: ${detail}`;
+  }
+  const refusal = source.emissionRefusal;
+  return refusal === undefined
+    ? detail
+    : `emission arguments were refused [${refusal.code}]: ${refusal.message}; authoritative verdict parse was refused: ${detail}`;
+}
+
 export function submitRefutationVerdict(
   state: RefutationPanelState,
   resolver: PublicationAuthorityResolver,
   requestIdentity: unknown,
   rawJson: unknown,
-  emission?: PanelVerdictEmissionSelectionOf<"refutation-verdict">,
+  source: AcceptedSource,
 ): PersistentPanelResult<PersistentRefutationStep> {
   if (state.stage !== "awaiting-verdicts") return persistentFailure(panelError("unexpected-event", `verdict cannot be submitted during ${state.stage}`));
   const open = resolveOpenRequest(state.authority.verifierRoster, state.slots, requestIdentity, resolver);
@@ -841,30 +834,19 @@ export function submitRefutationVerdict(
   if (!boundLens.ok) return boundLens;
   const lens = boundLens.value;
   const findingIds = state.authority.findings.map(({ id }) => id);
-  // AD-8: the verdict-source selection runs BEFORE the authoritative parse —
-  // `foldVerdictSubmission` selects which bytes reach `parseRefutationVerdict`,
-  // and the parse keeps its lens binding and complete finding coverage
-  // (FR-012; the source can never override issuance). Without an emission
-  // input the fold is this seam's pre-selection behavior exactly.
-  const issuanceProblem = panelVerdictEmissionIssuanceProblem(emission, expected.requestId);
-  if (issuanceProblem !== null) return persistentFailure(issuanceProblem);
-  const fold = foldVerdictSubmission({
-    label: "refutation verdict",
-    expectedRequestId: expected.requestId,
-    emission,
-    rawJson,
-    parse: (target): ParseResult<VerdictEnvelope<RefutationVerdict>> => typeof target === "string"
-      ? parseRefutationVerdict(target, lens, findingIds)
-      : fail(["refutation result must be raw JSON text"]),
-    classifyRaw: (target) => verdictClaimsForeignAuthority(target, lens, findingIds)
-      ? "request-binding-mismatch"
-      : "malformed-result",
-    foreignAuthorityMessage: "refutation criterion or Finding claims do not match the canonical request slot",
-  });
-  if (fold.kind === "rejected") {
-    return reduceParsedPanelEvent(REFUTATION_PROGRAM, state, rejectionEvent(identity, expected, panelError(fold.errorKind, fold.message)), resolver);
+  // Capture chose these bytes and says where they came from. The parse keeps
+  // the lens binding and complete finding coverage whatever the source is
+  // (FR-012): a source can never override issuance.
+  const verdict: ParseResult<VerdictEnvelope<RefutationVerdict>> = typeof rawJson === "string"
+    ? parseRefutationVerdict(rawJson, lens, findingIds)
+    : fail(["refutation result must be raw JSON text"]);
+  if (!verdict.ok) {
+    const error = verdictClaimsForeignAuthority(rawJson, lens, findingIds)
+      ? panelError("request-binding-mismatch", refusedVerdictMessage(source, "refutation criterion or Finding claims do not match the canonical request slot"))
+      : panelError("malformed-result", refusedVerdictMessage(source, verdict.errors.join("; ")));
+    return reduceParsedPanelEvent(REFUTATION_PROGRAM, state, rejectionEvent(identity, expected, error), resolver);
   }
-  return reduceParsedPanelEvent(REFUTATION_PROGRAM, state, Object.freeze({ schemaVersion: 1, type: "refutation-verdict-accepted", request: identity, value: fold.value, source: fold.source }), resolver);
+  return reduceParsedPanelEvent(REFUTATION_PROGRAM, state, Object.freeze({ schemaVersion: 1, type: "refutation-verdict-accepted", request: identity, value: verdict.value, source }), resolver);
 }
 
 /**

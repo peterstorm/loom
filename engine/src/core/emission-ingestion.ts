@@ -3,10 +3,10 @@
  * the closed emission observation is folded once from the transport frames,
  * every observed call is checked against the issued binding, the distinct-call
  * count decides, and only the single-call state reaches schema selection.
- * Reviewer and verdict paths keep their distinct output construction
- * (canonical payload bytes vs verdict rawJson) on top of the shared decision —
- * provenance and refusal diagnostics are returned BY the decision, never
- * reconstructed by callers from the input records.
+ * Every producer kind crosses it at the capture seam, and its output is always
+ * the canonical payload bytes (ADR-0212) — provenance and refusal diagnostics
+ * are returned BY the decision, never reconstructed by callers from the input
+ * records.
  *
  * The decision pipeline is fixed and ordered:
  *
@@ -45,9 +45,8 @@
  *
  * Pure module: no I/O, no clock, no randomness; inside the project's
  * `pureModules` (all of engine/src/core/, .claude/linter/rules/config.json),
- * so machine-purity.test.ts audits its whole transitive closure. It must not import panel-program.ts, the panel verdict modules
- * (panel-verdict-source.ts, persistent-panel.ts)
- * — ADR-0018's layering, gated by the same suite because both sides of that
+ * so machine-purity.test.ts audits its whole transitive closure. It must not import panel-program.ts,
+ * accepted-source.ts or persistent-panel.ts — ADR-0018's layering, gated by the same suite because both sides of that
  * edge are pure and the closure alone cannot see it. PR
  * #52's fail-closed extraction is consumed verbatim
  * (`parseFinalPayload` — never modified, called exactly as the capture runtime
@@ -65,7 +64,6 @@ import {
   type EmissionArgumentAdmission,
   type EmissionParseFailure,
   type IssuedEmissionBinding,
-  type IssuedEmissionBindingOf,
 } from "./emission-tool";
 import {
   finalPayloadOf,
@@ -87,12 +85,11 @@ import {
 } from "./orchestration-contract/identity";
 
 // ---------------------------------------------------------------------------
-// Binding check and count decision — shared by both selection functions
+// Binding check and count decision
 // ---------------------------------------------------------------------------
 
 /**
- * The binding-checked, count-decided observation decision both selection
- * functions share: refusal before counting, counting before schema selection.
+ * The binding-checked, count-decided observation decision: refusal before counting, counting before schema selection.
  * The duplicate arm carries the ambiguity's content — the observed DISTINCT
  * calls in first-observed order — so the selection's rejection names what was
  * observed instead of a bare count (FR-007), never reconstructed by callers
@@ -191,11 +188,11 @@ function decideBoundObservation(
 }
 
 // ---------------------------------------------------------------------------
-// The reviewer payload path: canonical-payload selection
+// Canonical-payload selection
 // ---------------------------------------------------------------------------
 
 /**
- * The reviewer payload path's deterministic canonical-payload selection —
+ * The deterministic canonical-payload selection —
  * every AD-9 row in one pure decision, with the extraction arm carrying its
  * existing `parseFinalPayload` result verbatim.
  *
@@ -219,10 +216,9 @@ function decideBoundObservation(
  *   `observation-refused` typed refusal — never absence, never a fallback
  *   (FR-014/AD-9); the boundary classifies it.
  *
- * The expected binding is the reviewer-payload refinement of the issued
- * binding (type-level path scoping), so the selection admits only through the
- * registry's reviewer parser and an unexpected kind can never select its own
- * decoder.
+ * The expected binding is the issued one, whatever its producer kind, so the
+ * selection admits only through that binding's own registry cell and an
+ * unexpected kind can never select its own decoder.
  */
 export type IngestionSelection =
   | Readonly<{
@@ -287,7 +283,7 @@ const finalPayloadOfArguments = (payload: unknown): FinalPayload =>
   finalPayloadOf("emission-tool-arguments", JSON.stringify(payload, null, 2));
 
 export function selectCanonicalPayload(
-  expected: IssuedEmissionBindingOf<"reviewer-payload">,
+  expected: IssuedEmissionBinding,
   observation: EmissionObservation,
   finalMessageCandidates: readonly FinalPayloadCandidate[],
 ): IngestionSelection {
@@ -326,111 +322,6 @@ export function selectCanonicalPayload(
       return canonicalRecord({
         kind: "final-message-extraction" as const,
         fallback: parseFinalPayload(finalMessageCandidates),
-        source: "extraction" as const,
-      });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// The panel verdict paths: verdict-source selection
-// ---------------------------------------------------------------------------
-
-/**
- * The panel verdict paths' deterministic verdict-source selection — the same
- * shared decision (binding check, count) over the caller-folded observation, with
- * the verdict paths' own output construction: the admitted arguments become
- * the rawJson the submission seam parses with the panel authority's bindings
- * inside (FR-012 retained verbatim); extraction preserves the caller's
- * existing raw input byte-verbatim.
- *
- * Identical AD-9 rows to `selectCanonicalPayload`, with one path-specific
- * difference: the verdict path's extraction usability is decided downstream
- * at the submission seam (the kernel preserves the existing raw input without
- * parsing it), so a single refused call always lands on the extraction arm
- * with the refusal RETAINED — the submission seam then either accepts the
- * rawJson (no retry consumed) or rejects, at which point the caller holds
- * both causes. There is deliberately no verdict-path
- * `refused-call-no-fallback` arm: the kernel cannot see the extraction
- * verdict here, and inventing one would be a caller-maintained policy.
- *
- * The expected binding is the verdict-kind refinement (judge-verdict or
- * refutation-verdict) of the issued binding — one kind per issued attempt
- * (AD-6), so a reviewer-payload call in a verdict attempt refuses as
- * unexpected-kind instead of being consulted or ignored, and the old
- * kind-filtered "verdict count spans both kinds" behavior is superseded by
- * the binding check (FR-014).
- */
-export type VerdictSourceSelection =
-  | Readonly<{
-      kind: "emission-tool-arguments";
-      rawJson: string;
-      source: "emission-tool";
-      /** The accepted call, projected to the contract fields — the accepted
-       *  verdict's provenance (FR-009), returned by the decision. */
-      call: EmissionToolCall;
-    }>
-  | Readonly<{
-      kind: "final-message-extraction";
-      /** The caller's existing rawJson — the captured attempt bytes it already
-       *  submits — returned byte-verbatim, so the union carries the
-       *  deterministic winner in every state and the caller's fold is uniform.
-       *  The no-op baseline arm: NO emission call was observed, no refusal
-       *  retained. */
-      rawJson: string;
-      source: "extraction";
-    }>
-  | Readonly<{
-      kind: "extraction-over-refused-call";
-      /** The caller's existing rawJson, byte-verbatim (same contract as the
-       *  baseline arm). Extraction was selected OVER a single engine-refused
-       *  call — the submission seam accepts it (no retry consumed) or rejects
-       *  holding both causes (FR-006). */
-      rawJson: string;
-      source: "extraction";
-      /** FR-006: the retained refusal of the single engine-refused emission
-       *  call that led here — REQUIRED, not nullable. */
-      emissionRefusal: EmissionParseFailure;
-    }>
-  | Readonly<{
-      kind: "duplicate-emission-call";
-      /** FR-007: the ambiguity's content — the observed DISTINCT calls in
-       *  first-observed order (same contract as the reviewer path's arm),
-       *  returned by the decision, never reconstructed from the frames. */
-      calls: readonly EmissionToolCall[];
-    }>
-  | Readonly<{ kind: "observation-refused"; refusal: EmissionObservationRefusal }>;
-
-export function selectVerdictSource(
-  expected: IssuedEmissionBindingOf<"judge-verdict" | "refutation-verdict">,
-  observation: EmissionObservation,
-  existingRawJson: string,
-): VerdictSourceSelection {
-  const decision = decideBoundObservation(expected, observation);
-  switch (decision.kind) {
-    case "observation-refused":
-    case "duplicate-emission-call":
-      return decision;
-    case "single-call": {
-      const admitted = admitIssuedEmissionArguments(expected, decision.call.arguments);
-      if (admitted.kind === "valid") {
-        return canonicalRecord({
-          kind: "emission-tool-arguments" as const,
-          rawJson: JSON.stringify(admitted.payload, null, 2),
-          source: "emission-tool" as const,
-          call: canonicalCall(decision.call),
-        });
-      }
-      return canonicalRecord({
-        kind: "extraction-over-refused-call" as const,
-        rawJson: existingRawJson,
-        source: "extraction" as const,
-        emissionRefusal: retainedRefusalOf(admitted),
-      });
-    }
-    case "absent":
-      return canonicalRecord({
-        kind: "final-message-extraction" as const,
-        rawJson: existingRawJson,
         source: "extraction" as const,
       });
   }

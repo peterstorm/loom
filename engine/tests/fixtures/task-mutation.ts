@@ -46,6 +46,8 @@ export type MutationManifestOverrides = Readonly<{
   testFileSuffixes?: readonly string[];
   /** The operator's test support roots (ADR-0152); none by default. */
   testSupportRoots?: readonly string[];
+  /** The directories that name their own runner (ADR-0207); none by default. */
+  toolchains?: readonly Readonly<{ directory: string; testFileSuffixes: readonly string[]; affectedRunner: AffectedRunnerDeclaration }>[];
 }>;
 
 /** A frozen operator manifest under which an implementation Task owes the check, as population freezes it. */

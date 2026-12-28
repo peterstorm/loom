@@ -43,7 +43,7 @@ import {
 } from "./proof-obligations";
 import { declaredDeletions, retainedFiles, type DeclaredAsGone } from "./declared-deletions";
 import { fingerprintChangeClass, parseCommentFingerprint, reviewedFileClass, type CommentFingerprint } from "./reviewed-file";
-import { classifyTaskFiles, testFileClassOf } from "./test-file-classification";
+import { classifyTaskFiles, testFileClassOf, type TestFileRule } from "./test-file-classification";
 import type { FrozenVerificationManifest } from "./verification-manifest";
 import type { VerificationPolicy } from "./verification-policy";
 
@@ -269,6 +269,9 @@ export type CommentsOnlyClassificationRefusal =
 /** One `file_list` path as the shell observed it: its Review Basis fingerprint and its worktree one now. */
 export type ObservedCommentFile = Readonly<{ before: CommentFingerprint; current: CommentFingerprint }>;
 
+/** The rule for files already known to be implementation files. */
+const NONE_IS_A_TEST: TestFileRule = Object.freeze({ suffixes: Object.freeze([]), toolchains: Object.freeze([]) });
+
 /**
  * The implementation files of `files` whose `current` fingerprint differs
  * from the Review Basis beyond their comments, in order: the one judgement a
@@ -283,7 +286,7 @@ export function changedBeyondComments(
 ): readonly string[] {
   return Object.freeze(files.flatMap(({ path, before }) => {
     const now = current.get(path);
-    return now === undefined || fingerprintChangeClass(path, before, now, []) === "code" ? [path] : [];
+    return now === undefined || fingerprintChangeClass(path, before, now, NONE_IS_A_TEST) === "code" ? [path] : [];
   }));
 }
 
@@ -485,7 +488,7 @@ export function testsOnlyDispatchAppendix(scope: TestsOnlyScope, passProof: Test
 
 /** How the dispatch names one implementation file of a comments-only scope: what may change in it. */
 function commentScopeFileLine({ path, before }: CommentScopeFile): string {
-  if (reviewedFileClass(path, []) === "doc") return `- \`${path}\` (documentation: its text may change)`;
+  if (reviewedFileClass(path, NONE_IS_A_TEST) === "doc") return `- \`${path}\` (documentation: its text may change)`;
   return before.kind === "file" && before.stripped !== null
     ? `- \`${path}\` (comments only)`
     : `- \`${path}\` (no comment reading for this file: leave it byte-identical)`;

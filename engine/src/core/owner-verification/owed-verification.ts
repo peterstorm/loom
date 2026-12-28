@@ -31,6 +31,7 @@ import {
   type DomainResult,
   type NonEmpty,
 } from "../orchestration-contract/identity";
+import { ownerOf, runnerOf, type DeclaredRunners, type ToolchainOwner } from "../toolchains";
 import type { AffectedRunner } from "../verification-manifest";
 import { verifyOwed } from "./obligations";
 import type { MutationOwed, OwnerInfrastructureFailure, OwnerObligation, OwnerVerificationObservation } from "./types";
@@ -87,28 +88,31 @@ export function ownerObservationDecision({ integrity, owed, authority }: OwnerOb
   return freeze({ kind: "must-run", owed: verification });
 }
 
-/** One owed obligation's run: coverage always, and mutation through the frozen runner unless exempt. */
+/** One owed obligation's run: coverage always, and mutation through the frozen runner of the matrix test's `owner` unless exempt. */
 export type ObligationRun =
-  | Readonly<{ kind: "mutate"; obligation: OwnerObligation; runner: AffectedRunner }>
+  | Readonly<{ kind: "mutate"; obligation: OwnerObligation; owner: ToolchainOwner; runner: AffectedRunner }>
   | Readonly<{ kind: "exempt"; obligation: OwnerObligation }>;
 
 /**
- * One obligation's run: mutation through `runner` exactly when `verifyOwed`
- * selects it and a runner is given, otherwise coverage only. The gate asks it
- * only once it has refused a Wave owing mutation with no runner; the Task
- * owner check's duty carries a runner whenever it owes mutation (ADR-0092).
+ * One obligation's run: mutation through the runner that owns its matrix test
+ * (ADR-0207) exactly when `verifyOwed` selects it and there is one, otherwise
+ * coverage only. The gate asks it only once it has refused a Wave owing
+ * mutation with no runner; the Task owner check's duty carries the runners
+ * whenever it owes mutation (ADR-0092).
  */
-export const obligationRunOf = (obligation: OwnerObligation, runner: AffectedRunner | undefined): ObligationRun =>
-  runner !== undefined && verifyOwed([obligation]).length > 0
-    ? freeze({ kind: "mutate", obligation, runner })
+export function obligationRunOf(obligation: OwnerObligation, runners: DeclaredRunners): ObligationRun {
+  const runner = runnerOf(runners, obligation.matrixTest);
+  return runner !== undefined && verifyOwed([obligation]).length > 0
+    ? freeze({ kind: "mutate", obligation, owner: ownerOf(runners, obligation.matrixTest), runner })
     : freeze({ kind: "exempt", obligation });
+}
 
 export type VerificationRuns = Readonly<{
   /** One run per owed obligation, in stamp order. */
   runs: NonEmpty<ObligationRun>;
   /** The obligations that owe mutation, for the reported time bound. */
   verifying: MutationOwed;
-  /** The longest one run may take, the runner's own limit; 0 when there is no runner. */
+  /** The longest one mutation run may take: the longest limit of the runners that make them, or 0 when none does. */
   perRunMs: number;
 }>;
 
@@ -117,18 +121,18 @@ export type VerificationRuns = Readonly<{
  * asked per obligation, so the owes-mutation rule stays in its one home and
  * no run is joined back to it by identity.
  */
-export function verificationRuns(owed: OwedVerification, runner: AffectedRunner | undefined): DomainResult<VerificationRuns, OwnerInfrastructureFailure> {
+export function verificationRuns(owed: OwedVerification, runners: DeclaredRunners): DomainResult<VerificationRuns, OwnerInfrastructureFailure> {
   const verifying = verifyOwed(owed.obligations);
-  if (verifying.length > 0 && runner === undefined) {
+  if (verifying.length > 0 && runners.affectedRunner === undefined) {
     return failure(freeze({
       kind: "runner-missing",
       detail: `${verifying.map((obligation) => obligation.invariant).join(", ")} owe mutation verification, but the frozen verification manifest declares no affectedRunner`,
     }));
   }
-  const runs = mapNonEmpty(owed.obligations, (obligation) => obligationRunOf(obligation, runner));
+  const runs = mapNonEmpty(owed.obligations, (obligation) => obligationRunOf(obligation, runners));
   return success(freeze({
     runs,
     verifying,
-    perRunMs: runner?.timeoutMs ?? 0,
+    perRunMs: Math.max(...runs.map((run) => (run.kind === "mutate" ? run.runner.timeoutMs : 0))),
   }));
 }

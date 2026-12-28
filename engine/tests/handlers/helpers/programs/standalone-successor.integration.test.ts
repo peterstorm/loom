@@ -24,6 +24,7 @@ import { type PreparedStandaloneSuccessor } from "../../../../src/core/standalon
 import { REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../../../src/core/reviewer-contract";
 import type { StandaloneReviewerPayloadV3 } from "../../../../src/core/standalone-lineage-contract";
 import { value } from "../../../fixtures/parse-result";
+import { storedCaptureSource } from "../../../fixtures/stored-capture-source";
 import { claudeChildRequests, runAt } from "../../../fixtures/claude-child-task";
 import { currentPiSession, piDispatchedCliOutput } from "../../../fixtures/pi-dispatched-request";
 
@@ -687,18 +688,49 @@ describe.sequential("actual standalone successor CLI lifecycle", { timeout: 60_0
       const outcome = await runtime.captureHarnessResult({
         harness: "pi", runsRoot: join(root, "runs"), runDirectory: s.handle.runDirectory, nativeId: "native-emission-source",
         observe: () => runtime.captureEmissionObservation([{ kind: "complete", call: { requestId: authority.requestId,
-          toolCallId: "call-successor-source", kind: { kind: "reviewer-payload" }, version: "v3", arguments: args } }], []),
+          toolCallId: "call-successor-source", kind: { kind: "reviewer-payload" }, version: "v3", arguments: args } }],
+          // Over the payload budget, and not what was selected.
+          [{ origin: "content[0].text", text: "x".repeat(1_048_577) }]),
       });
       expect(outcome.kind, JSON.stringify(outcome)).toBe("captured");
       if (outcome.kind !== "captured") return;
-      const record = value(s.handle.readArtifactBytes(`capture-sources/${authority.requestId}.json`, 16_384));
-      expect(record, "the successor capture won by the emission tool left no accepted-source record").not.toBeNull();
-      expect(JSON.parse(Buffer.from(record!).toString("utf8"))).toEqual({
+      expect(storedCaptureSource(s.handle, authority.requestId)).toEqual({
         schemaVersion: 1, kind: "capture-source", requestId: authority.requestId, slotId: authority.slotId, attempt: authority.attempt,
         harness: "pi", source: "emission-tool", toolCallId: "call-successor-source", producerKind: "reviewer-payload",
         emissionSchemaVersion: "v3", schemaDigest: descriptor.binding.schemaDigest,
         payloadDigest: outcome.receipt.digest, payloadByteLength: outcome.receipt.byteLength,
       });
+    });
+  });
+
+  it("refuses a native successor's answer over the byte budget, by tool or as final message, and records no source for it", async () => {
+    const root = project();
+    await ownedSession(root, async () => {
+      const f = await predecessor(root);
+      const p = await policy(root, "source", "policy-oversize-tool", f.publisher);
+      writeFileSync(join(root, "a.ts"), "export const value = 2;\n");
+      const s = await successor(root, "emission-oversize", p, f, "pi");
+      const [{ authority }, { authority: untooled }] = [s.started.requests[0]!, s.started.requests[1]!];
+      value(await s.handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "pi", nativeId: "native-emission-oversize",
+        requestId: authority.requestId, role: authority.role, attempt: authority.attempt }));
+      const runtime = await import("../../../../src/orchestration/harness-capture-runtime");
+      const outcome = await runtime.captureHarnessResult({
+        harness: "pi", runsRoot: join(root, "runs"), runDirectory: s.handle.runDirectory, nativeId: "native-emission-oversize",
+        // The same valid answer, padded past the budget with JSON whitespace.
+        observe: () => runtime.captureEmissionObservation([{ kind: "complete", call: { requestId: authority.requestId,
+          toolCallId: "call-successor-oversize", kind: { kind: "reviewer-payload" }, version: "v3",
+          arguments: `${payload(s)}${" ".repeat(1_048_577)}` } }], []),
+      });
+      expect(outcome).toMatchObject({ kind: "terminal-rejection", reason: "emission-and-extraction-refused",
+        message: expect.stringContaining("[payload-too-large]") });
+      // A Claude child has no tool to answer with: its final message is held to the same budget.
+      value(await s.handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "claude", nativeId: "native-message-oversize",
+        requestId: untooled.requestId, role: untooled.role, attempt: untooled.attempt }));
+      expect(await runtime.captureHarnessResult({
+        harness: "claude", runsRoot: join(root, "runs"), runDirectory: s.handle.runDirectory, nativeId: "native-message-oversize",
+        observe: () => runtime.captureEmissionObservation([], [{ origin: "content[0].text", text: `${payload(s)}${" ".repeat(1_048_577)}` }]),
+      })).toMatchObject({ kind: "terminal-rejection", reason: "payload-byte-limit" });
+      expect(existsSync(join(s.handle.runDirectory, "capture-sources"))).toBe(false);
     });
   });
 });

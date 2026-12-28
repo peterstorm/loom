@@ -10,6 +10,7 @@ import {
   collectingRunnerOf,
   controlFiles,
   declaredTests,
+  joinObservations,
   judgeCollection,
   judgePlanEditCollection,
   MAX_CONTROL_FILES,
@@ -26,10 +27,13 @@ import {
   type CollectionRun,
   type RunUnloadable,
 } from "../../src/core/test-collection";
+import { nonEmpty } from "../../src/core/orchestration-contract/identity";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { parseRunRoot } from "../../src/core/report-run-root";
+import { ownerOf } from "../../src/core/toolchains";
 import { agentCommandGraph, i6RunnerManifest } from "../fixtures/i6-runner-manifest";
-import { value } from "../fixtures/parse-result";
+import { present, value } from "../fixtures/parse-result";
+import { mixedManifest } from "../fixtures/second-toolchain";
 import { junitReport, mutationManifest } from "../fixtures/task-mutation";
 import { engineRunGraph, VITEST_COLLECTED_NOTHING } from "../fixtures/test-collection";
 
@@ -56,6 +60,9 @@ const declared = (tasks: readonly CollectingTask[]) => declaredTests(tasks, coll
 const read = (named: readonly string[], unmatched = 0): CollectionRun => ({ kind: "read", named, unmatched });
 const UNREAD: CollectionRun = { kind: "unread", reason: "the runner wrote no report" };
 const observed = (asked: readonly string[], uncollected: readonly string[]): CollectionObservation => ({ kind: "observed", asked, uncollected });
+/** What could not be told of `untold`: every asked file unless it says otherwise. */
+const undetermined = (asked: readonly string[], reason: string, uncollected: readonly string[] = [], untold = asked): CollectionObservation =>
+  ({ kind: "undetermined", asked, uncollected, untold, reason });
 
 describe("readCollectionRun", () => {
   const exited = (bytes: Uint8Array, exitCode = 1): MatrixTestRun =>
@@ -137,7 +144,7 @@ describe("observeCollection", () => {
     expect(works.asked).toEqual([["a"], ["c"]]);
 
     const broken = await observeCollection(["a"], ["c"], runner([]).run);
-    expect(broken).toMatchObject({ kind: "undetermined", asked: ["a"], reason: expect.stringContaining("the runner itself may be failing") });
+    expect(broken).toMatchObject({ kind: "undetermined", asked: ["a"], untold: ["a"], reason: expect.stringContaining("the runner itself may be failing") });
   });
 
   it("is undetermined with no control to ask", async () => {
@@ -146,9 +153,9 @@ describe("observeCollection", () => {
   });
 
   it("is undetermined when a run, or the control's run, cannot be read", async () => {
-    expect(await observeCollection(["a"], ["c"], async () => UNREAD)).toEqual({ kind: "undetermined", asked: ["a"], uncollected: [], reason: "the runner wrote no report" });
+    expect(await observeCollection(["a"], ["c"], async () => UNREAD)).toEqual(undetermined(["a"], "the runner wrote no report"));
     const controlUnread: RunUnloadable = async ([first]) => (first === "a" ? read([]) : UNREAD);
-    expect(await observeCollection(["a"], ["c"], controlUnread)).toEqual({ kind: "undetermined", asked: ["a"], uncollected: [], reason: "the runner wrote no report" });
+    expect(await observeCollection(["a"], ["c"], controlUnread)).toEqual(undetermined(["a"], "the runner wrote no report"));
   });
 
   it("is undetermined when a report names only files it cannot match", async () => {
@@ -219,7 +226,7 @@ describe("declaredTests", () => {
     expect(declared([
       task("T1", 1, ["src/a.ts", "src/a.test.ts", "src/gone.test.ts", "../out.test.ts"], { deleted_files: ["src/gone.test.ts"] }),
       { id: "T2", wave: 2, verification_policy: POLICIES.newTests },
-    ])).toEqual([{ taskId: "T1", wave: 1, file: "src/a.test.ts", mustRun: true, configurer: null }]);
+    ])).toEqual([{ taskId: "T1", wave: 1, file: "src/a.test.ts", owner: null, mustRun: true, configurer: null }]);
   });
 
   it("does not expect the affected runner to run an Acceptance Contract writer's tests", () => {
@@ -320,7 +327,7 @@ describe("judgeCollection", () => {
   });
 
   it("refuses nothing it could not determine, and says why", () => {
-    expect(judge([T4], { kind: "undetermined", asked: [TEST], uncollected: [], reason: "the runner wrote no report" })).toEqual({
+    expect(judge([T4], undetermined([TEST], "the runner wrote no report"))).toEqual({
       refusals: [],
       notices: [`Loom could not tell whether the affectedRunner collects \`${TEST}\`: the runner wrote no report`],
     });
@@ -328,12 +335,18 @@ describe("judgeCollection", () => {
 
   it("refuses a file known to be uncollected though the others could not be told", () => {
     const tasks = [task("T1", 1, ["src/a.ts", "src/a.test.ts", "lib/b.test.ts"])];
-    const seen: CollectionObservation = { kind: "undetermined", asked: ["src/a.test.ts", "lib/b.test.ts"], uncollected: ["lib/b.test.ts"], reason: "x" };
-    expect(judge(tasks, seen)).toEqual({
+    expect(judge(tasks, undetermined(["src/a.test.ts", "lib/b.test.ts"], "x", ["lib/b.test.ts"], ["src/a.test.ts"]))).toEqual({
       refusals: [expect.stringContaining("declares the test file `lib/b.test.ts`")],
       notices: ["Loom could not tell whether the affectedRunner collects `src/a.test.ts`: x"],
     });
-    expect(judge([task("T1", 1, ["src/a.ts", "lib/b.test.ts"])], { ...seen, asked: ["lib/b.test.ts"] }).notices).toEqual([]);
+  });
+
+  it("names only the files that could not be told, and says nothing when no declared test is among them", () => {
+    const tasks = [task("T1", 1, ["src/a.ts", "src/a.test.ts", "lib/b.test.ts"])];
+    const asked = ["src/a.test.ts", "lib/b.test.ts", "lib/c.test.ts"];
+    expect(judge(tasks, undetermined(asked, "x", [], ["lib/b.test.ts"])))
+      .toEqual({ refusals: [], notices: ["Loom could not tell whether the affectedRunner collects `lib/b.test.ts`: x"] });
+    expect(judge(tasks, undetermined(asked, "x", [], ["lib/c.test.ts"]))).toEqual({ refusals: [], notices: [] });
   });
 
   it("prints a notice as one labelled sentence", () => {
@@ -343,14 +356,57 @@ describe("judgeCollection", () => {
   it("judges a file two Tasks declare for each of them, and names it once in a notice", () => {
     const later = task("T9", 3, ["apps/x/b.ts", TEST]);
     expect(judge([T4, later]).refusals).toEqual([expect.stringContaining("Task T4 (Wave 2)"), expect.stringContaining("Task T9 (Wave 3)")]);
-    expect(judge([T4, later], { kind: "undetermined", asked: [TEST], uncollected: [], reason: "x" }).notices)
+    expect(judge([T4, later], undetermined([TEST], "x")).notices)
       .toEqual([`Loom could not tell whether the affectedRunner collects \`${TEST}\`: x`]);
   });
 
   it("refuses a file nobody asked about, whatever was observed", () => {
-    for (const observation of [NOTHING_ASKED, { kind: "undetermined", asked: [], uncollected: [], reason: "x" } as const]) {
+    for (const observation of [NOTHING_ASKED, undetermined([], "x")]) {
       expect(judge([T4], observation)).toEqual({ refusals: [expect.stringContaining(`\`${TEST}\` went unasked. Run the command again`)], notices: [] });
     }
+  });
+});
+
+describe("several toolchains (ADR-0207): each sentence names the runner that owns the file", () => {
+  const JAVA = "src/test/java/a/AlertTest.java";
+  const SCRIPT = "scripts/a.test.ts";
+  const collectors = present("the runners of the mixed manifest", collectingRunnerOf(mixedManifest(), []) ?? undefined);
+  const judge = (tasks: readonly CollectingTask[], observation: CollectionObservation) =>
+    judgeCollection(present("a declared test", nonEmpty(declaredTests(tasks, collectors)) ?? undefined), observation);
+  const scripts = task("T1", 1, ["scripts/a.ts", SCRIPT]);
+  const both = task("T2", 1, ["scripts/a.ts", SCRIPT, "src/main/java/a/Alert.java", JAVA]);
+
+  it("knows the owner of each declared test", () => {
+    expect(declaredTests([both], collectors).map(({ file, owner }) => [file, owner])).toEqual([[SCRIPT, "scripts"], [JAVA, null]]);
+  });
+
+  it("refuses and notes an uncollected file by its own runner", () => {
+    const uncollected = observed([SCRIPT], [SCRIPT]);
+    expect(judge([scripts], uncollected).refusals)
+      .toEqual([expect.stringContaining(`declares the test file \`${SCRIPT}\`, which the runner of the toolchain \`scripts\` does not collect`)]);
+    expect(judge([scripts, task("T0", 1, ["bunfig.toml"])], uncollected).notices)
+      .toEqual([expect.stringMatching(/^the runner of the toolchain `scripts` does not collect .* today\. Task T0 changes/)]);
+    expect(judge([task("T1", 1, ["scripts/a.ts", SCRIPT], { verification_policy: POLICIES.regressionOnly })], uncollected).notices)
+      .toEqual([expect.stringMatching(/^the runner of the toolchain `scripts` does not collect .*The Task can settle without it/)]);
+  });
+
+  it("says whose runner could not tell of a file, and whose went unasked", () => {
+    expect(judge([both], undetermined([SCRIPT, JAVA], "x", [], [SCRIPT])).notices)
+      .toEqual([`Loom could not tell whether the runner of the toolchain \`scripts\` collects \`${SCRIPT}\`: x`]);
+    expect(judge([both], undetermined([SCRIPT, JAVA], "x")).notices)
+      .toEqual([`Loom could not tell whether the runner of the toolchain \`scripts\` and the affectedRunner collect \`${SCRIPT}\`, \`${JAVA}\`: x`]);
+    expect(judge([both], observed([JAVA], [])).refusals).toEqual([expect.stringContaining("changed while the runner of the toolchain `scripts` was asked")]);
+    expect(judge([both], NOTHING_ASKED).refusals).toEqual([expect.stringContaining("and the affectedRunner were asked")]);
+  });
+
+  it("joins what each runner told, naming a runner only beside another", () => {
+    const owner = ownerOf(collectors.runners, SCRIPT);
+    const unread = { owner, observation: undetermined([SCRIPT], "no report") };
+    expect(joinObservations([SCRIPT], [unread])).toEqual(undetermined([SCRIPT], "no report"));
+    expect(joinObservations([SCRIPT, JAVA], [unread, { owner: null, observation: observed([JAVA], [JAVA]) }]))
+      .toEqual(undetermined([SCRIPT, JAVA], "the runner of the toolchain `scripts`: no report", [JAVA], [SCRIPT]));
+    expect(joinObservations([SCRIPT, JAVA], [{ owner, observation: observed([SCRIPT], []) }, { owner: null, observation: observed([JAVA], [JAVA]) }]))
+      .toEqual(observed([SCRIPT, JAVA], [JAVA]));
   });
 });
 

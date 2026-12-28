@@ -7,7 +7,7 @@
  *   helper orchestration inspect --runs-root <root> --convergence --round <run-directory>... [--repo <repository>]
  *   helper orchestration abandon --run <run-directory> --runs-root <root>
  *                                --reason <text> [--superseded-by <run-directory>]
- *   helper orchestration start <standalone-review|standalone-disposition|wave-gate|remediation|security-verification> --run <run-directory>
+ *   helper orchestration start <standalone-review|standalone-disposition|wave-gate|remediation|security-verification|architecture-panel> --run <run-directory>
  *                              --runs-root <root> [--fresh-review] < program.json
  *   helper orchestration restart --run <exhausted-wave-run> --new-run <fresh-run-directory>
  *                                --runs-root <root>
@@ -285,7 +285,15 @@ import { readAuthenticatedStandaloneLineageSource } from "./programs/standalone-
 import { spawnGit } from "../../utils/git-execution-policy";
 import { repositoryLedger } from "../../orchestration/branch-review-ledger";
 import { parseSecurityVerificationStart } from "../../core/security-verification";
-import { prepareSecurityVerificationFacadeStart, resumeSecurityVerificationFacade, startSecurityVerificationFacade } from "./programs";
+import { parsePanelJudgingStart } from "../../core/panel-judging";
+import {
+  preparePanelJudgingFacadeStart,
+  prepareSecurityVerificationFacadeStart,
+  resumePanelJudgingFacade,
+  resumeSecurityVerificationFacade,
+  startPanelJudgingFacade,
+  startSecurityVerificationFacade,
+} from "./programs";
 import { prepareStandaloneDispositionFacadeStart, startStandaloneDispositionFacade,
   resumeStandaloneDispositionFacade, inspectStandaloneDispositionFacade, readSelectedStandaloneDisposition,
   STANDALONE_DISPOSITION_EVENT_RESOURCE_POLICY } from "./programs/standalone-disposition";
@@ -377,7 +385,7 @@ function usage(): HookResult {
       "          Git runs in --repo, the repository the rounds reviewed, by default the working directory)",
       "  abandon --runs-root <root> --run <run-directory> --reason <text> [--superseded-by <run-directory>]",
       "          (terminal marker; deletes nothing and refuses every operation that would advance the run)",
-      "  start   <standalone-review|standalone-disposition|wave-gate|remediation|security-verification> --runs-root <root> --run <run-directory> < program.json",
+      "  start   <standalone-review|standalone-disposition|wave-gate|remediation|security-verification|architecture-panel> --runs-root <root> --run <run-directory> < program.json",
       "          (wave-gate: carries each unchanged Task's accepted review from the abandoned or reopened run it succeeds;",
       "          --fresh-review carries nothing and reviews every Task in full;",
       "          standalone-disposition: [--repo <repository>] names the repository the chain's Fix Rounds are read, blamed and recorded in, by default the working directory)",
@@ -1647,6 +1655,20 @@ async function startSecurityVerification(stdin: string, args: readonly string[],
   return driveCreatedRun(args, emission, (handle) => startSecurityVerificationFacade(handle, prepared.value));
 }
 
+/** `start architecture-panel` (ADR-0213): the panel run is read whole BEFORE the
+ *  judging run is claimed inside it. */
+async function startPanelJudging(stdin: string, args: readonly string[], emission: Emission): Promise<HookResult> {
+  const raw = parseProgramJson(stdin);
+  if (!raw.ok) return { kind: "error", message: raw.message };
+  const input = parsePanelJudgingStart(raw.value);
+  if (!input.ok) return { kind: "error", message: input.error };
+  const location = startRunLocation(args, "architecture-panel start requires --runs-root and --run");
+  if (!location.ok) return location.result;
+  const prepared = preparePanelJudgingFacadeStart(input.value, location.runsRoot, location.run);
+  if (!prepared.ok) return { kind: "error", message: prepared.message };
+  return driveCreatedRun(args, emission, (handle) => startPanelJudgingFacade(handle, prepared.value));
+}
+
 /** Every program `start` accepts, one row each, in the order the usage line
  *  names them: a new program is one row here, not an edit across a name list,
  *  an `Exclude` and an if-chain. */
@@ -1656,6 +1678,7 @@ const START_PROGRAMS: ReadonlyMap<string, ProgramStart> = new Map<string, Progra
   ["remediation", startRemediation],
   ["standalone-disposition", startStandaloneDisposition],
   ["security-verification", startSecurityVerification],
+  ["architecture-panel", startPanelJudging],
 ]);
 
 async function startOperation(stdin: string, args: readonly string[], emission: Emission): Promise<HookResult> {
@@ -1823,6 +1846,8 @@ async function resumeBoundRun({ handle }: Claimed<RunBinding>, emission: Emissio
           resumeWaveGateFacade(handle, registration))
         .with({ kind: "security-verification" }, (registration) =>
           resumeSecurityVerificationFacade(handle, registration))
+        .with({ kind: "architecture-panel" }, (registration) =>
+          resumePanelJudgingFacade(handle, registration))
         .exhaustive();
       return emitDriven(handle, driven, emission, repository);
     }
@@ -2039,6 +2064,8 @@ async function dispatchSubmission(binding: Claimed<SubmissionBinding>, capture: 
       }
       return emitDriven(handle, await resumeWaveGateFacade(handle, program), emission);
     })
+    .with({ kind: "architecture-panel" }, async (program): Promise<HookResult> =>
+      emitDriven(handle, await resumePanelJudgingFacade(handle, program), emission))
     .with({ kind: "remediation" }, reportCaptured)
     .exhaustive();
 }

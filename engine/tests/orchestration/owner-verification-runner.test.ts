@@ -34,12 +34,16 @@ import { matrixTestRunOf } from "../../src/orchestration/mutation-run-steps";
 import {
   runOwnerVerification,
   runPlan,
+  verifyObligations,
   type OwnerVerificationInput,
   type RunMatrixTest,
   type RunTiming,
 } from "../../src/orchestration/owner-verification-runner";
+import { ownerOf } from "../../src/core/toolchains";
 import { RUN_ROOT } from "../fixtures/mocha-report";
 import { ownerObligation } from "../fixtures/owner-obligation";
+import { present } from "../fixtures/parse-result";
+import { MAVEN, mixedManifest, SCRIPTS } from "../fixtures/second-toolchain";
 import {
   buildJavaOwnerVerificationRepo as buildJava,
   buildOwnerVerificationRepo as build,
@@ -241,6 +245,25 @@ describe("runOwnerVerification", () => {
     const observation = await verify(repo, { manifest: noRunner.value });
     expect(observation).toMatchObject({ kind: "unavailable", failure: { kind: "runner-missing" } });
     expect(repo.runnerLaunches()).toEqual([]);
+  }, TIMEOUT_MS);
+
+  it.each([
+    ["the affectedRunner", "scripts"],
+    ["the runner of the toolchain `tests`", "tests"],
+  ])("names %s when it cannot run the matrix test it owns (ADR-0207)", async (named, directory) => {
+    const repo = build();
+    const input = inputOf(repo);
+    const manifest = mixedManifest({ affectedRunner: { ...MAVEN, cwd: "web" }, toolchains: [{ ...SCRIPTS, directory }] });
+    const runner = present("the runner in web/", manifest.affectedRunner);
+    const [obligation] = input.owed.obligations;
+    // No frozen toolchain is refused its own files; the runner in web/ stands in for one that is.
+    const run = { kind: "mutate" as const, obligation, owner: ownerOf(manifest, obligation.matrixTest), runner };
+    const { verdicts } = await verifyObligations({
+      root: input.root, graph: input.graph, wave: 1, now: () => 0, execute: async () => { throw new Error("nothing may run"); },
+    }, [{ run, due: [obligation.owner] }]);
+    expect(verdicts[0].mutation).toEqual({ kind: "infrastructure", failure: {
+      kind: "runner-missing", detail: expect.stringContaining(`${named} cannot run ${OWNER_FIXTURE.matrixTests.discriminating}: `),
+    } });
   }, TIMEOUT_MS);
 
   it("an owner Task without a start_sha is the missing-wave-base infrastructure failure", async () => {

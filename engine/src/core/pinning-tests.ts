@@ -23,7 +23,7 @@
 
 import { match } from "ts-pattern";
 import { isModuleConfig, referenceCorpus, referencesFile, scanFile } from "./file-reference";
-import { isTestFileBySuffixes } from "./test-file-classification";
+import { isTestFile, type TestFileRule } from "./test-file-classification";
 import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
 import { NOTHING_NEEDED, type RepositoryQuestion } from "./repository-view";
 import { parseReviewPath } from "./review-path";
@@ -48,7 +48,7 @@ export function parsePinningWaivers(
   raw: unknown,
   label: string,
   fileList: readonly string[],
-  testFileSuffixes: readonly string[],
+  testFiles: TestFileRule,
 ): PinningWaiverParse {
   if (raw === undefined) {
     return { ok: false, errors: nonEmptyOf(`${label}: missing required 'pinning_waivers' (use [] when the Task waives no pinning test)`) };
@@ -75,7 +75,7 @@ export function parsePinningWaivers(
       ...(path.ok && !fileList.includes(path.value)
         ? [`${at}.path '${path.value}' is not in this Task's file_list; a waiver answers only a file the Task declares`]
         : []),
-      ...(test.ok && !isTestFileBySuffixes(test.value, testFileSuffixes) ? [`${at}.test '${test.value}' is not a test file`] : []),
+      ...(test.ok && !isTestFile(test.value, testFiles) ? [`${at}.test '${test.value}' is not a test file`] : []),
       ...(isTrimmedText(entry.reason) ? [] : [`${at}.reason must be a non-empty trimmed sentence saying why the test stays green`]),
     ];
     if (entryErrors.length > 0 || !path.ok || !test.ok || !isTrimmedText(entry.reason)) {
@@ -120,8 +120,8 @@ export type PinningProblem =
  * Each test's imports resolve against every listed file and those configs; a
  * test with no text (binary, or gone since the listing) pins nothing.
  */
-export function pinningQuestion(declared: readonly string[], testFileSuffixes: readonly string[]): RepositoryQuestion<PinningObservation> {
-  const isTest = (path: string): boolean => isTestFileBySuffixes(path, testFileSuffixes);
+export function pinningQuestion(declared: readonly string[], testFiles: TestFileRule): RepositoryQuestion<PinningObservation> {
+  const isTest = (path: string): boolean => isTestFile(path, testFiles);
   return {
     need: declared.length === 0 ? NOTHING_NEEDED : { kind: "files", reads: (path) => isModuleConfig(path) || isTest(path), presence: declared },
     answer: ({ files, texts, present }) => {
@@ -136,9 +136,9 @@ export function pinningQuestion(declared: readonly string[], testFileSuffixes: r
 }
 
 /** The distinct declared files whose pins are looked for: every declared path that is not a test, in roster order. */
-export function declaredNonTestPaths(roster: readonly Pick<PinningTaskView, "fileList">[], testFileSuffixes: readonly string[]): readonly string[] {
+export function declaredNonTestPaths(roster: readonly Pick<PinningTaskView, "fileList">[], testFiles: TestFileRule): readonly string[] {
   return Object.freeze([...new Set(roster.flatMap(({ fileList }) => fileList))]
-    .filter((path) => !isTestFileBySuffixes(path, testFileSuffixes)));
+    .filter((path) => !isTestFile(path, testFiles)));
 }
 
 /**

@@ -49,6 +49,7 @@ export const undecided = (reason: string): OpenStanding => Object.freeze({ kind:
 /** Whether an affected-check note leaves the check undecided, or says it had nothing to answer. */
 export const AFFECTED_NOTE_LEAVES_OPEN: Readonly<Record<AffectedStopCheckNoteKind, boolean>> = Object.freeze({
   "no-changed-files": false,
+  "other-toolchain": true,
   "zero-tests": false,
   "acceptance-red-excused": false,
   "only-unreached-test-support": false,

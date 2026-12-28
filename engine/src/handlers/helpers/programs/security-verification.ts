@@ -4,67 +4,45 @@
  * admitted, retried once, and published as a digest-bound ballot set.
  *
  * This is a SHELL over `core/security-verification`. Each drive reads the
- * audit (re-authenticated every time: a run whose audit moved stops), the
- * run's durable requests, captures and capture rejections, lets the pure core
- * decide every slot, and performs the one effect that decision names: publish
- * the attempt-1 batch, publish an attempt-2 retry, emit the owed spawns, block,
- * or write `result.json`. There is no checkpoint — every decision is recomputed
- * from durable evidence, so `verify --from` can replay a finished run from the
- * same evidence and refuse a `result.json` that differs.
+ * audit (re-authenticated every time: a run whose audit moved stops), hands its
+ * briefs to the shared drive of a two-attempt program, and writes `result.json`
+ * when every brief is answered. Every decision is recomputed from durable
+ * evidence, so `verify --from` can replay a finished run from the same evidence
+ * and refuse a `result.json` that differs.
  */
-import { join } from "node:path";
-import { match } from "ts-pattern";
 import { buildContextPacket, encodeByteSection, type ContextPacket } from "../../../core/context-packets";
-import { captureKey } from "../../../core/harness-capture";
-import { sha256Bytes } from "../../../core/digest";
-import {
-  mintAgentRosterSlot,
-  parseArtifactRef,
-  parseRequestId,
-  rosterSlotErrorMessages,
-  type AgentRequestAuthority,
-  type AgentRosterSlot,
-  type SpawnRequest,
-} from "../../../core/orchestration-contract";
-import type { PreparedVerifierRequest } from "../../../core/refutation-verifiers";
+import { parseRequestId } from "../../../core/orchestration-contract";
+import { match } from "ts-pattern";
 import {
   authenticateAudit,
   bindBallots,
   buildVerificationResult,
   decideVerificationSlot,
   deriveVerificationBriefs,
-  foldVerificationProgress,
-  recordedVerifierSlot,
   registerSecurityVerification,
   serializeVerificationResult,
   verificationBriefText,
-  verificationRequestIds,
   verifierSlotIdentities,
   VERIFICATION_BRIEF_SECTION,
   VERIFICATION_RESULT_KIND,
-  type AttemptEvidence,
   type AuditBinding,
-  type OwedVerificationAttempt,
   type RegisteredSecurityVerificationProgram,
   type SecurityVerificationResult,
   type SecurityVerificationStart,
   type VerificationBrief,
 } from "../../../core/security-verification";
-import { SECURITY_VERIFIER_ROLE, type VerificationVerdict } from "../../../core/security-adjudication";
-import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from "../../../utils/no-follow-fs";
+import { SECURITY_VERIFIER_ROLE, type VerificationVerdict, type VerifierVote } from "../../../core/security-adjudication";
+import { slotRequestIds } from "../../../core/two-attempt-slots";
 import { parseRunDirectoryReference, type RunDirHandle } from "../../../orchestration/run-directory-handle";
 import { readAuditSnapshot, SECURITY_VERIFICATION_RESULT_FILE, verificationRunsRoot, type AuditSnapshot } from "../security-audit-run";
 import { registerSecurityAuditRun } from "../../../orchestration/security-audit-run-registry";
 import { describeCause } from "../../../utils/describe-cause";
-import { durableCaptureRejection, durablePublishedReceipt, durableRefutationRequests, publicationResolver, refutationBatchEffectId } from "./durable-requests";
-import { recoverOrPublishRefutationRetry } from "./refutation-requests";
-import { publishLegacyInitialBatch } from "./request-publication";
-import { renderExtractionOnlyBatch } from "./spawn-task";
-import type { RetryAppendix } from "../../../core/issued-request-task";
-import { failed, type FacadeDriveResult, type FacadeSpawnRequest, type ProgramParse } from "./program-result";
+import { failed, type FacadeDriveResult, type ProgramParse } from "./program-result";
+import { blockedRun, deriveSlotsOutcome, driveSlots, publishRunResult, type AnsweredSlot, type SlotPlan, type TwoAttemptProgram } from "./two-attempt-program";
 
 /** The durable effect label every verification batch is published under. */
 const LABEL = "security-verification";
+const BLOCKED = "security-verification-blocked" as const;
 
 const OUTPUT_CONTRACT =
   `Try to refute every candidate in the ${VERIFICATION_BRIEF_SECTION} section and return exactly one ` +
@@ -143,14 +121,7 @@ export async function startSecurityVerificationFacade(
   return stored.ok ? resumeSecurityVerificationFacade(handle, registration) : failed(stored.error.message);
 }
 
-// --- Preparation: each brief's packets and requests ---
-
-/** One brief's prepared verifier slot: its two attempts' requests and packets. */
-type PreparedSlot = Readonly<{
-  brief: VerificationBrief;
-  first: PreparedVerifierRequest;
-  retry: PreparedVerifierRequest;
-}>;
+// --- The program: each brief's slot, and how its answer is read ---
 
 function briefPacket(
   registration: RegisteredSecurityVerificationProgram,
@@ -158,7 +129,7 @@ function briefPacket(
   brief: VerificationBrief,
   attempt: 1 | 2,
 ): ProgramParse<ContextPacket> {
-  const requestId = parseRequestId(verificationRequestIds(brief.slotId)[attempt - 1]);
+  const requestId = parseRequestId(slotRequestIds(brief.slotId)[attempt - 1]);
   if (!requestId.ok) return { ok: false, message: requestId.error.message };
   const text = verificationBriefText({ registration, brief, findings: snapshot.findings,
     audit: { target: snapshot.run.target, commit: snapshot.run.sourceRef.commit }, requestId: requestId.value, attempt });
@@ -170,237 +141,44 @@ function briefPacket(
   return packet.ok ? { ok: true, value: packet.value } : { ok: false, message: packet.error.message };
 }
 
-const preparedRequest = (authority: AgentRequestAuthority, packet: ContextPacket): PreparedVerifierRequest => Object.freeze({
-  input: Object.freeze({
-    authority,
-    context: Object.freeze({ digest: packet.digest, slot: Object.freeze({ kind: "fixed-artifact-slot" as const, path: `contexts/${packet.digest}.json` }) }),
-  }),
-  packet,
-});
+type VerificationProgram = TwoAttemptProgram<VerificationBrief, readonly VerifierVote[]>;
 
-/** The attempt-1 authorities the batch receipt recorded, keyed by request id;
- *  null when the batch was never published (the slots are minted today). */
-function recordedFirstRequests(handle: RunDirHandle, briefs: readonly VerificationBrief[]): ProgramParse<ReadonlyMap<string, AgentRequestAuthority> | null> {
-  const effectId = refutationBatchEffectId(LABEL, briefs.map((brief) => verificationRequestIds(brief.slotId)[0]));
-  if (!effectId.ok) return { ok: false, message: effectId.error.message };
-  const receipt = durablePublishedReceipt(handle, effectId.value);
-  if (receipt.kind === "corrupt") return { ok: false, message: receipt.message };
-  if (receipt.kind === "absent") return { ok: true, value: null };
-  return { ok: true, value: new Map<string, AgentRequestAuthority>(receipt.receipt.issuedRequests.map(({ authority }) => [authority.requestId, authority] as const)) };
-}
-
-function prepareSlot(
-  handle: RunDirHandle,
-  registration: RegisteredSecurityVerificationProgram,
-  snapshot: AuditSnapshot,
-  brief: VerificationBrief,
-  recorded: ReadonlyMap<string, AgentRequestAuthority> | null,
-): ProgramParse<PreparedSlot> {
+function briefPlan(handle: RunDirHandle, registration: RegisteredSecurityVerificationProgram, snapshot: AuditSnapshot, brief: VerificationBrief): ProgramParse<SlotPlan<VerificationBrief>> {
   const first = briefPacket(registration, snapshot, brief, 1);
   if (!first.ok) return first;
   const retry = briefPacket(registration, snapshot, brief, 2);
   if (!retry.ok) return retry;
-  const identities = verifierSlotIdentities(handle.runId, brief, [first.value.digest, retry.value.digest]);
-  const slot = slotAuthority(identities, recorded);
-  if (!slot.ok) return slot;
-  return { ok: true, value: { brief,
-    first: preparedRequest(slot.value.attempts[0], first.value),
-    retry: preparedRequest(slot.value.attempts[1], retry.value) } };
+  return { ok: true, value: { slot: brief, packets: [first.value, retry.value],
+    identities: verifierSlotIdentities(handle.runId, brief, [first.value.digest, retry.value.digest]) } };
 }
 
-/** A slot read back as history when its batch is on record, minted from today's catalog otherwise. */
-function slotAuthority(
-  identities: Parameters<typeof recordedVerifierSlot>[0],
-  recorded: ReadonlyMap<string, AgentRequestAuthority> | null,
-): ProgramParse<AgentRosterSlot> {
-  if (recorded !== null) {
-    const record = recorded.get(identities[0].requestId);
-    if (record === undefined) return { ok: false, message: `verification batch record lacks request ${identities[0].requestId}` };
-    const slot = recordedVerifierSlot(identities, record);
-    return slot.ok ? { ok: true, value: slot.value } : { ok: false, message: slot.error };
-  }
-  const minted = mintAgentRosterSlot(identities[0], identities[1]);
-  return minted.ok
-    ? { ok: true, value: minted.value }
-    : { ok: false, message: `verifier slot ${identities[0].slotId} cannot be minted: ${rosterSlotErrorMessages(minted.error).join("; ")}` };
-}
-
-function prepareSlots(
-  handle: RunDirHandle,
-  registration: RegisteredSecurityVerificationProgram,
-  snapshot: AuditSnapshot,
-): ProgramParse<readonly PreparedSlot[]> {
-  const recorded = recordedFirstRequests(handle, registration.briefs);
-  if (!recorded.ok) return recorded;
-  const slots: PreparedSlot[] = [];
+function verificationProgram(handle: RunDirHandle, registration: RegisteredSecurityVerificationProgram, snapshot: AuditSnapshot): ProgramParse<VerificationProgram> {
+  const plans: SlotPlan<VerificationBrief>[] = [];
   for (const brief of registration.briefs) {
-    const slot = prepareSlot(handle, registration, snapshot, brief, recorded.value);
-    if (!slot.ok) return slot;
-    slots.push(slot.value);
+    const plan = briefPlan(handle, registration, snapshot, brief);
+    if (!plan.ok) return plan;
+    plans.push(plan.value);
   }
-  return { ok: true, value: slots };
-}
-
-// --- Evidence and the run's outcome ---
-
-/** What the run directory holds for one attempt: its captured bytes, its
- *  durable capture rejection, or nothing. An unreserved attempt holds nothing. */
-async function attemptEvidence(
-  handle: RunDirHandle,
-  authority: AgentRequestAuthority,
-  reserved: ReadonlySet<string>,
-  captured: ReadonlySet<string>,
-): Promise<ProgramParse<AttemptEvidence>> {
-  if (!reserved.has(authority.requestId)) return { ok: true, value: { kind: "absent" } };
-  if (captured.has(captureKey(authority.slotId, authority.attempt))) {
-    const bytes = handle.readTranscriptBytes(authority);
-    if (!bytes.ok) return { ok: false, message: bytes.error.message };
-    const digest = sha256Bytes(bytes.value);
-    return { ok: true, value: { kind: "captured", text: Buffer.from(bytes.value).toString("utf8"), digest } };
-  }
-  const rejection = await durableCaptureRejection(handle, authority);
-  return { ok: true, value: rejection === null ? { kind: "absent" } : { kind: "capture-rejected", diagnostic: rejection } };
-}
-
-/** Where a run stands, decided by the pure core from durable evidence. */
-type VerificationOutcome =
-  | Readonly<{ kind: "unpublished"; slots: readonly PreparedSlot[] }>
-  | Readonly<{ kind: "awaiting"; slots: readonly OwedVerificationAttempt<PreparedSlot>[]; requests: readonly SpawnRequest[] }>
-  | Readonly<{ kind: "blocked"; messages: readonly string[] }>
-  | Readonly<{ kind: "complete"; result: SecurityVerificationResult }>;
-
-/**
- * Derive a run's outcome from its durable evidence, writing nothing. The
- * driver acts on it; `verify --from` replays it to prove `result.json`.
- */
-async function deriveVerificationOutcome(
-  handle: RunDirHandle,
-  registration: RegisteredSecurityVerificationProgram,
-  binding: AuditBinding = "current",
-): Promise<ProgramParse<VerificationOutcome>> {
-  const snapshot = authenticatedAudit(registration.input, binding);
-  if (!snapshot.ok) return { ok: true, value: { kind: "blocked", messages: [snapshot.message] } };
-  const slots = prepareSlots(handle, registration, snapshot.value);
-  if (!slots.ok) return slots;
-  const recovered = durableRefutationRequests(handle, slots.value.map(({ first }) => first.input), publicationResolver(handle), LABEL);
-  if (recovered.kind === "corrupt") return { ok: false, message: recovered.message };
-  if (recovered.kind === "absent") return { ok: true, value: { kind: "unpublished", slots: slots.value } };
-  return decideFromEvidence(handle, registration, slots.value, recovered.requests);
-}
-
-async function decideFromEvidence(
-  handle: RunDirHandle,
-  registration: RegisteredSecurityVerificationProgram,
-  slots: readonly PreparedSlot[],
-  requests: readonly SpawnRequest[],
-): Promise<ProgramParse<VerificationOutcome>> {
-  const issued = handle.readIssuedRequests();
-  if (!issued.ok) return { ok: false, message: issued.error.message };
-  const captured = handle.readCapturedAttempts();
-  if (!captured.ok) return { ok: false, message: captured.error.message };
-  const reserved = new Set(issued.value.map(({ requestId }) => requestId));
-  const decisions = [];
-  for (const slot of slots) {
-    const first = await attemptEvidence(handle, slot.first.input.authority, reserved, captured.value);
-    if (!first.ok) return first;
-    const retry = await attemptEvidence(handle, slot.retry.input.authority, reserved, captured.value);
-    if (!retry.ok) return retry;
-    decisions.push({ slot, decision: decideVerificationSlot(slot.brief, first.value, retry.value) });
-  }
-  return match(foldVerificationProgress(decisions))
-    .returnType<ProgramParse<VerificationOutcome>>()
-    .with({ kind: "awaiting" }, ({ slots: awaiting }) => ({ ok: true, value: { kind: "awaiting", slots: awaiting, requests } }))
-    .with({ kind: "blocked" }, ({ messages }) => ({ ok: true, value: { kind: "blocked", messages } }))
-    .with({ kind: "complete" }, ({ admitted }) => completedResult(registration, admitted))
-    .exhaustive();
+  return { ok: true, value: { label: LABEL, plans, decide: decideVerificationSlot, blockedAs: BLOCKED,
+    retryAppendix: (diagnostic) => ({ kind: "security-verifier-retry", diagnostic }) } };
 }
 
 /** Bind every admitted brief's votes to the request that answered it, and build the result. */
 function completedResult(
   registration: RegisteredSecurityVerificationProgram,
-  admitted: readonly Readonly<{ slot: PreparedSlot; attempt: 1 | 2; votes: Parameters<typeof bindBallots>[0]["votes"]; digest: string }>[],
-): ProgramParse<VerificationOutcome> {
+  answers: readonly AnsweredSlot<VerificationBrief, readonly VerifierVote[]>[],
+): ProgramParse<SecurityVerificationResult> {
   const ballots: VerificationVerdict[] = [];
-  for (const { slot, attempt, votes, digest } of admitted) {
-    const authority = attempt === 1 ? slot.first.input.authority : slot.retry.input.authority;
-    const bound = bindBallots({ votes, authority, captureDigest: digest, wave: registration.input.wave });
+  for (const { authority, answer, digest } of answers) {
+    const bound = bindBallots({ votes: answer, authority, captureDigest: digest, wave: registration.input.wave });
     if (!bound.ok) return { ok: false, message: bound.error };
     ballots.push(...bound.value);
   }
   const result = buildVerificationResult(registration, ballots);
-  return result.ok ? { ok: true, value: { kind: "complete", result: result.value } } : { ok: false, message: result.error };
+  return result.ok ? { ok: true, value: result.value } : { ok: false, message: result.error };
 }
 
 // --- The driver ---
-
-/** One owed verifier spawn: the request and the retry appendix it carries. */
-type OwedSpawn<R> = Readonly<{ request: R; appendix: RetryAppendix }>;
-
-/** The spawn tasks of one batch: each request's extraction-only render, under
- *  one read of the run's program, plus `appendixText`'s retry block. The
- *  appendix is a value, and the awaiting union has already made a
- *  diagnostic-less attempt-2 retry unrepresentable, so this function cannot be
- *  handed a retry with nothing to say. */
-function spawnRequests<R extends Readonly<{ authority: AgentRequestAuthority; context: SpawnRequest["context"] }>>(
-  handle: RunDirHandle, owed: readonly OwedSpawn<R>[],
-): readonly (R & FacadeSpawnRequest)[] {
-  const spawns = renderExtractionOnlyBatch(handle, owed.map(({ request, appendix }) => ({ authority: request.authority, appendix })));
-  return Object.freeze(owed.map(({ request }, index) => Object.freeze({ ...request, task: spawns[index].task })));
-}
-
-/** Publish the attempt-1 batch and emit it with verifier tasks. */
-async function publishFirstBatch(handle: RunDirHandle, slots: readonly PreparedSlot[]): Promise<FacadeDriveResult> {
-  const published = await publishLegacyInitialBatch(handle, slots.map(({ first }) => first.input), slots.map(({ first }) => first.packet), LABEL);
-  if (!published.ok) return failed(published.message);
-  return { ok: true, action: { ...published.action,
-    requests: spawnRequests(handle, published.action.requests.map((request) => ({ request, appendix: { kind: "none" } }))) } };
-}
-
-/** Emit every owed spawn: an attempt-1 request from its batch, an attempt-2
- *  retry recovered or published first. */
-async function emitOwedSpawns(
-  handle: RunDirHandle,
-  outcome: Extract<VerificationOutcome, { kind: "awaiting" }>,
-): Promise<FacadeDriveResult> {
-  const resolver = publicationResolver(handle);
-  const owed: OwedSpawn<SpawnRequest>[] = [];
-  for (const { slot, attempt, diagnostic } of outcome.slots) {
-    if (attempt === 1) {
-      const request = outcome.requests.find(({ authority }) => authority.requestId === slot.first.input.authority.requestId);
-      if (request === undefined) return failed(`verification batch lacks request ${slot.first.input.authority.requestId}`);
-      owed.push({ request, appendix: { kind: "none" } });
-      continue;
-    }
-    const retry = await recoverOrPublishRefutationRetry(handle, slot.retry.input.authority, [slot.retry], resolver, LABEL);
-    if (!retry.ok) return blocked(handle, [retry.message]);
-    owed.push({ request: retry.request, appendix: { kind: "security-verifier-retry", diagnostic } });
-  }
-  return { ok: true, action: { kind: "spawn-batch", runId: handle.runId, requests: spawnRequests(handle, owed) } };
-}
-
-const blocked = (handle: RunDirHandle, messages: readonly string[]): FacadeDriveResult => ({
-  ok: true,
-  action: { kind: "blocked", runId: handle.runId, diagnostic: { kind: "security-verification-blocked", message: messages.join("; ") } },
-});
-
-/** Write `result.json` exactly once: a repeat with identical bytes converges, different bytes are a collision. */
-function publishResult(handle: RunDirHandle, result: SecurityVerificationResult): FacadeDriveResult {
-  const bytes = Buffer.from(serializeVerificationResult(result), "utf8");
-  const path = join(handle.runDirectory, SECURITY_VERIFICATION_RESULT_FILE);
-  try {
-    writeRunBytesExclusiveNoFollow(path, bytes);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return failed(describeCause(error));
-    let existing: Buffer;
-    try { existing = readRunBytesNoFollow(path); } catch (cause) { return failed(describeCause(cause)); }
-    if (!existing.equals(bytes)) return failed(`${path} already holds a different verification result`);
-  }
-  const artifact = parseArtifactRef({ runId: handle.runId, slot: { kind: "fixed-artifact-slot", path: SECURITY_VERIFICATION_RESULT_FILE },
-    digest: sha256Bytes(bytes), byteLength: bytes.byteLength });
-  return artifact.ok
-    ? { ok: true, action: { kind: "done", runId: handle.runId, outcome: artifact.value } }
-    : failed(artifact.error.message);
-}
 
 export async function resumeSecurityVerificationFacade(
   handle: RunDirHandle,
@@ -409,15 +187,16 @@ export async function resumeSecurityVerificationFacade(
   try {
     const guarded = guardAuditRun(registration.input);
     if (!guarded.ok) return failed(guarded.message);
-    const outcome = await deriveVerificationOutcome(handle, registration);
+    const snapshot = authenticatedAudit(registration.input);
+    if (!snapshot.ok) return blockedRun(handle, BLOCKED, [snapshot.message]);
+    const program = verificationProgram(handle, registration, snapshot.value);
+    if (!program.ok) return program;
+    const outcome = await deriveSlotsOutcome(handle, program.value);
     if (!outcome.ok) return outcome;
-    return await match(outcome.value)
-      .returnType<Promise<FacadeDriveResult> | FacadeDriveResult>()
-      .with({ kind: "unpublished" }, ({ slots }) => publishFirstBatch(handle, slots))
-      .with({ kind: "awaiting" }, (awaiting) => emitOwedSpawns(handle, awaiting))
-      .with({ kind: "blocked" }, ({ messages }) => blocked(handle, messages))
-      .with({ kind: "complete" }, ({ result }) => publishResult(handle, result))
-      .exhaustive();
+    return await driveSlots(handle, program.value, outcome.value, (answers) => {
+      const result = completedResult(registration, answers);
+      return result.ok ? publishRunResult(handle, SECURITY_VERIFICATION_RESULT_FILE, serializeVerificationResult(result.value)) : result;
+    });
   } catch (error) {
     return failed(describeCause(error));
   }
@@ -439,18 +218,22 @@ export async function replayVerificationOutcome(
   binding: AuditBinding = "current",
 ): Promise<ProgramParse<VerificationReplay>> {
   try {
-    const outcome = await deriveVerificationOutcome(handle, registration, binding);
+    const snapshot = authenticatedAudit(registration.input, binding);
+    if (!snapshot.ok) return { ok: true, value: { kind: "blocked", message: snapshot.message } };
+    const program = verificationProgram(handle, registration, snapshot.value);
+    if (!program.ok) return program;
+    const outcome = await deriveSlotsOutcome(handle, program.value);
     if (!outcome.ok) return outcome;
-    return {
-      ok: true,
-      value: match(outcome.value)
-        .returnType<VerificationReplay>()
-        .with({ kind: "complete" }, ({ result }) => ({ kind: "complete", result }))
-        .with({ kind: "blocked" }, ({ messages }) => ({ kind: "blocked", message: messages.join("; ") }))
-        .with({ kind: "unpublished" }, () => ({ kind: "in-flight", message: "its verifier batch is not yet published" }))
-        .with({ kind: "awaiting" }, ({ slots }) => ({ kind: "in-flight", message: `${slots.length} verifier spawn(s) are still owed` }))
-        .exhaustive(),
-    };
+    return match(outcome.value)
+      .returnType<ProgramParse<VerificationReplay>>()
+      .with({ kind: "complete" }, ({ answers }) => {
+        const result = completedResult(registration, answers);
+        return result.ok ? { ok: true, value: { kind: "complete", result: result.value } } : result;
+      })
+      .with({ kind: "blocked" }, ({ messages }) => ({ ok: true, value: { kind: "blocked", message: messages.join("; ") } }))
+      .with({ kind: "unpublished" }, () => ({ ok: true, value: { kind: "in-flight", message: "its verifier batch is not yet published" } }))
+      .with({ kind: "awaiting" }, ({ slots }) => ({ ok: true, value: { kind: "in-flight", message: `${slots.length} verifier spawn(s) are still owed` } }))
+      .exhaustive();
   } catch (error) {
     return { ok: false, message: describeCause(error) };
   }
