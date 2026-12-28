@@ -14,6 +14,7 @@
  * Extracted here verbatim from `remediation-machine.property.test.ts` so both
  * suites build the same authority from one definition rather than two.
  */
+import { EXTRACTION_SOURCE } from "../../src/core/accepted-source";
 import { createHash } from "node:crypto";
 import { legacyStandaloneContext, legacyFixtureReviewerProtocols } from "./standalone-reviewer-protocol";
 import { buildStandaloneFindingBrief, type ReviewLens, type WaveFindingId } from "../../src/core/review-panel";
@@ -254,7 +255,7 @@ export function upholdStandaloneCriticals(
           verdict: refute ? "refuted" : "upheld",
           reasoning: `${lenses[index]} ${refute ? "refutes" : "confirms"} ${finding.id}`,
         })),
-      }),
+      }), EXTRACTION_SOURCE,
     );
     if (!submitted.ok) throw new Error(submitted.error.message);
     panelState = submitted.value.state;

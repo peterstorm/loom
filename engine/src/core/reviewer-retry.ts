@@ -174,13 +174,16 @@ export function standaloneRestartAppendixFrame(protocolVersion: StandaloneRetryP
  * terminal-blocking whole runs. Naming the defect is what makes the retry worth
  * spending.
  */
-export function refutationRetryAppendixFrame(): DiagnosticFrame {
-  return lineFrame(["", "Your previous attempt was rejected:", ""], [
-    "",
-    "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
-    "no postscript, no code fences, no second object. Re-emit the verdict for the same",
-    "criterion covering every finding id you were given.",
-  ]);
+export function refutationRetryAppendixFrame(route: IssuedSpawnEmissionRoute): DiagnosticFrame {
+  const coverage = "criterion covering every finding id you were given.";
+  return lineFrame(["", "Your previous attempt was rejected:", ""], route.kind === "emission"
+    ? ["", "Re-emit the verdict for the same", coverage, reviewerRetryInstruction(route)]
+    : [
+      "",
+      "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
+      "no postscript, no code fences, no second object. Re-emit the verdict for the same",
+      coverage,
+    ]);
 }
 
 /** Deterministic rejection detail recovered from the Refutation Panel event prefix. */
@@ -203,7 +206,7 @@ export function securityVerifierRetryAppendixFrame(): DiagnosticFrame {
 }
 
 export type RefutationTranscriptReadDecision =
-  | Readonly<{ kind: "verdict"; transcript: string }>
+  | Readonly<{ kind: "verdict"; captured: Uint8Array }>
   | Readonly<{ kind: "capture-rejection"; diagnostic: string }>
   | Readonly<{ kind: "infrastructure-failure"; message: string }>;
 
@@ -217,12 +220,7 @@ export function decideRefutationTranscriptRead(
   bytes: DomainResult<Uint8Array, Readonly<{ message: string }>>,
   tombstone: string | undefined,
 ): RefutationTranscriptReadDecision {
-  if (bytes.ok) {
-    return canonicalRecord({
-      kind: "verdict" as const,
-      transcript: Buffer.from(bytes.value).toString("utf8"),
-    });
-  }
+  if (bytes.ok) return Object.freeze({ kind: "verdict" as const, captured: bytes.value });
   return tombstone === undefined
     ? canonicalRecord({ kind: "infrastructure-failure" as const, message: bytes.error.message })
     : canonicalRecord({ kind: "capture-rejection" as const, diagnostic: tombstone });

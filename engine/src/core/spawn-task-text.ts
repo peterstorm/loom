@@ -81,14 +81,14 @@ export function requiredSkillMarker(requiredSkill: string | null): string {
 /**
  * The wave/standalone reviewer final action: read the issued Context Packet and
  * emit the reviewer result, nothing else. One constant for the engine's
- * publication (request-publication.ts, standalone.ts) and Pi's extraction-only
- * canonical re-render (pi/review-run-authority.ts), so the re-render cannot
+ * publication (request-publication.ts, standalone.ts) and Pi's canonical
+ * re-render (pi/review-run-authority.ts), so the re-render cannot
  * drift from the issued task wording again.
  */
 export const REVIEWER_RESULT_INSTRUCTION =
   "Read the immutable context packet at LOOM_CONTEXT_PATH and emit only the required reviewer result.";
 
-/** Which task text the extraction-only canonical re-render dispatches: the
+/** Which task text the canonical re-render dispatches: the
  *  engine's own issued bytes, or a named refusal. */
 export type IssuedTaskDispatch =
   | Readonly<{ kind: "issued"; task: string }>
@@ -114,7 +114,7 @@ export type LicensedAppendixTail =
   | Readonly<{ kind: "frame-only"; frame: DiagnosticFrame }>;
 
 /**
- * The task Pi dispatches for an issued extraction-only request: the engine's
+ * The task Pi dispatches for an issued request: the engine's
  * own bytes, or a refusal naming the first line that did not hold.
  *
  * The issued task (the durable reservation's) is ground truth; the fresh render

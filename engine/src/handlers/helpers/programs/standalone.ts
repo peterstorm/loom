@@ -37,7 +37,7 @@ import { restartCommand } from '../../../core/standalone-slot-restart';
 import { parseStandaloneRunState } from '../../../core/standalone-run-authority';
 import { serializeStandaloneReviewMachineState } from '../../../core/standalone-review-checkpoint';
 import { parseStandaloneRefutationCompletion } from '../../../core/standalone-refutation-completion';
-import { completePersistentRefutationPanel, panelRequestIdentity, refutationPanelCheckpoint, rejectRefutationVerdict, startPersistentRefutationPanel, submitRefutationVerdict, type PersistentRefutationPanelEvent } from '../../../core/persistent-panel';
+import { completePersistentRefutationPanel, panelRequestIdentity, refutationPanelCheckpoint, rejectRefutationVerdict, startPersistentRefutationPanel, type PersistentRefutationPanelEvent } from '../../../core/persistent-panel';
 import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from '../../../utils/no-follow-fs';
 import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
@@ -51,7 +51,7 @@ import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-class
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
 import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, publicationResolver, requestInput } from './durable-requests';
-import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
+import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry, submitCapturedRefutationVerdict } from './refutation-requests';
 import { failed, type ExhaustedStandaloneSlot, type FacadeDriveResult, type ProgramParse } from './program-result';
 import { renderIssuedRequestBatch } from './spawn-task';
 import { observeStandaloneRestart, observeStandaloneRetry, standaloneProtocolVersion } from './retry-appendix-observation';
@@ -515,9 +515,9 @@ async function resumeAwaitingRefutation(
   const recovered = durablePanelRequests(handle, preparation, resolver);
   if (recovered.kind === "corrupt") return failed(recovered.message);
   if (recovered.kind === "absent") {
-    // Panel verdicts are the explicit extraction-only publication route: the
-    // refutation batch carries no reviewer emission authority, so the shared
-    // core renders every task with the caller's instruction verbatim.
+    // The panel supplies no reviewer emission authority. Each verifier's own
+    // request claims its verdict contract, and the render names the tool where
+    // the route offers one (ADR-0212).
     const published = await publishLegacyInitialBatch(handle, issued.inputs, issued.packets, "standalone-refutation");
     return published.ok ? { ok: true, action: published.action } : failed(published.message);
   }
@@ -579,7 +579,7 @@ async function resumeAwaitingRefutation(
     // semantic rejection path; an unreadable captured transcript returned
     // above as infrastructure failure and cannot consume a retry.
     let submitted = transcript.kind === "verdict"
-      ? submitRefutationVerdict(panelState, resolver, panelRequestIdentity(request), transcript.transcript)
+      ? submitCapturedRefutationVerdict(handle, panelState, resolver, request, transcript.captured)
       : rejectRefutationVerdict(panelState, resolver, panelRequestIdentity(request), transcript.diagnostic);
     if (!submitted.ok) return failed(submitted.error.message);
     panelState = submitted.value.state;
@@ -628,9 +628,7 @@ async function resumeAwaitingRefutation(
       }
       const retryBytes = handle.readTranscriptBytes(retry.request.authority);
       if (!retryBytes.ok) return failed(retryBytes.error.message);
-      submitted = submitRefutationVerdict(
-        panelState, resolver, panelRequestIdentity(retry.request), Buffer.from(retryBytes.value).toString("utf8"),
-      );
+      submitted = submitCapturedRefutationVerdict(handle, panelState, resolver, retry.request, retryBytes.value);
       if (!submitted.ok) return failed(submitted.error.message);
       panelState = submitted.value.state;
       if (submitted.value.recordedEvent !== undefined) panelEvents.push(submitted.value.recordedEvent);
@@ -896,9 +894,9 @@ async function resumeAwaitingResults(
     });
     if (!reduced.ok || reduced.value.kind !== "awaiting-refutation") return failed(reduced.ok ? "critical route did not reach refutation" : reduced.error.message);
     await handle.writeCheckpoint(serializeStandaloneReviewMachineState(reduced.value));
-    // Panel verdicts are the explicit extraction-only publication route: the
-    // refutation batch carries no reviewer emission authority, so the shared
-    // core renders every task with the caller's instruction verbatim.
+    // The panel supplies no reviewer emission authority. Each verifier's own
+    // request claims its verdict contract, and the render names the tool where
+    // the route offers one (ADR-0212).
     const published = await publishLegacyInitialBatch(handle, panel.inputs, panel.packets, "standalone-refutation");
     return published.ok ? { ok: true, action: published.action } : failed(published.message);
   }

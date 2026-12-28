@@ -26,7 +26,7 @@ const paths = Object.freeze([
   "engine/src/core/orchestration-contract/roster.ts",
   "engine/src/core/panel-program.ts",
   "engine/src/core/panel-authority.ts",
-  "engine/src/core/panel-verdict-source.ts",
+  "engine/src/core/accepted-source.ts",
   "engine/src/core/persistent-panel.ts",
   "engine/src/core/exact-data.ts",
   "engine/src/core/remediation-machine.ts",

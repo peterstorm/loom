@@ -15,8 +15,10 @@
 import type { AdmittedSpawnItem, SpawnAdmissionPorts } from "../engine/src/core/spawn-admission";
 import { createHash } from "node:crypto";
 import {
+  issuedRefutationVerdictClaim,
   issuedReviewerPayloadClaim,
   qualifyIssuedSpawnEmissionRoute,
+  type IssuedProducerClaim,
   type IssuedSpawnEmissionAuthority,
 } from "../engine/src/core/issued-emission-capability";
 import type { LoomAgentName } from "../engine/src/core/model-profiles";
@@ -208,8 +210,8 @@ export type PiIssuedReviewRequestClass =
       claim: ReturnType<typeof issuedReviewerPayloadClaim>;
     }>
   | Readonly<{
-      kind: "refutation-panel-extraction";
-      claim: ReturnType<typeof issuedReviewerPayloadClaim>;
+      kind: "refutation-panel-emission";
+      claim: IssuedProducerClaim;
     }>
   /** A `security-verification` verifier request (ADR-0067): extraction-only,
    *  its result parsed by the program itself, never an emission tool. */
@@ -221,11 +223,9 @@ export type PiIssuedReviewRequestClass =
 /**
  * Classify one exactly reserved request against its enclosing registered
  * review program. A refutation panel is a child program of standalone-review
- * or wave-gate, not a second facade registration. Until that child request
- * carries its own issued emission descriptor, its authenticated capability is
- * deliberately represented by the archived no-schema claim: the parent gate
- * therefore preserves final-message extraction and cannot infer a tool from
- * the verifier Agent's broader catalog eligibility.
+ * or wave-gate, not a second facade registration: its verifier owes the panel's
+ * own verdict, whatever reviewer protocol the review was registered under
+ * (ADR-0212).
  */
 export function classifyPiIssuedReviewRequest(
   registeredRunId: string,
@@ -243,8 +243,8 @@ export function classifyPiIssuedReviewRequest(
   }
   if (request.program === "refutation-panel" && request.role === "review-verifier-agent") {
     return success({
-      kind: "refutation-panel-extraction",
-      claim: issuedReviewerPayloadClaim({ schemaVersion: 1 }, request),
+      kind: "refutation-panel-emission",
+      claim: issuedRefutationVerdictClaim(request),
     });
   }
   return failure({ message: `request ${request.requestId} has no matching registered review program` });
@@ -519,22 +519,16 @@ export async function recordPiSpawnCorrelators(
     const judged = judgeSpawn(handle, request, observedSpawn(spawn));
     if (!judged.ok) throw new Error(judged.error);
     if (judged.value.kind === "refused") throw new Error(judged.value.message);
-    // Emission admission already authenticated this exact task's issuance
-    // markers and descriptor. Re-rendering through the durable fallback here
-    // could erase a descriptor selected by an explicit transport-route adapter;
-    // extraction-only tasks retain the canonical re-render, and the engine's own
+    // Emission admission authenticated this task's markers and descriptor, not
+    // its words, so every request passes the canonical re-render. The engine's own
     // issued bytes are dispatched VERBATIM when the render reproduces their head
     // — publication's `Review Task T1.` binding (which the capture matcher
     // re-derives from the child's echo) sits inside that head, and an attempt-2
     // retry appendix follows it. A divergence is REFUSED here, never silently
     // substituted: dispatching the fresh render would prompt the child with text
     // the engine never reserved, surfacing later as an unattributable capture.
-    const expectation = admission.emissionExpectation;
-    const dispatched = expectation.kind === "emission-enabled"
-      ? item.task
-      : await extractionOnlyDispatch(handle, request, issued, item.task);
-    resolved.push({ request, expectation, spawn });
-    canonicalTasks.push(dispatched);
+    resolved.push({ request, expectation: admission.emissionExpectation, spawn });
+    canonicalTasks.push(await provenDispatch(handle, request, issued, item.task));
     consumed.add(request.requestId);
   }
   // PASS 2 — every dispatch decision held: record the admission decisions. The
@@ -560,7 +554,7 @@ export async function recordPiSpawnCorrelators(
   return runBinding;
 }
 
-/** The task an extraction-only Pi child is dispatched with: the engine's issued
+/** The task a request-bound Pi child is dispatched with: the engine's issued
  *  bytes, once the fresh render and the licensed tail proof establish they are
  *  the engine's own.
  *
@@ -583,7 +577,7 @@ export async function recordPiSpawnCorrelators(
  *  render no longer begins it — instead of being adopted as canonical under a
  *  classification the registration does not grant. The retry appendix's schema
  *  version is read from that same registration, for the same reason. */
-async function extractionOnlyDispatch(
+async function provenDispatch(
   handle: RunDirHandle,
   request: AgentRequestAuthority,
   issued: readonly AgentRequestAuthority[],

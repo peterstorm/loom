@@ -75,7 +75,7 @@ program inside the Wave Gate and standalone review.**
   - `start architecture`, `start refutation` and the `complete` operation of `helper orchestration`;
   - the registered driver, its decisions module and their tests;
   - the façade's panel registration translation and its panel submission binding;
-  - the panel verdict source record and its replay (`foldVerdictSubmission` stays and serves the persistent
+  - the panel verdict source record and its replay (foldVerdictSubmission stays and serves the persistent
     program);
   - the journal-replay half of `core/panel-program` that only the registered driver called
     (`helper panel-program` replays its own way);

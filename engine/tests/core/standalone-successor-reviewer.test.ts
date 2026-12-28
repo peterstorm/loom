@@ -15,8 +15,9 @@ import { STANDALONE_REVIEWER_SCHEMA_V3, STANDALONE_LINEAGE_LIMITS, STANDALONE_RE
 import { buildStandaloneSuccessorReviewerContext, standaloneSuccessorReviewerRegistration, parseIssuedStandaloneSuccessorReviewer,
   admitStandaloneSuccessorReviewer, aggregateIssuedStandaloneSuccessorEvidence,
   type IssuedStandaloneSuccessorReviewer } from "../../src/core/standalone-successor-reviewer";
-import { EMISSION_TOOL_SPECS, issueEmissionBinding, type IssuedEmissionBindingOf } from "../../src/core/emission-tool";
-import { issuedReviewerEmissionRoute, projectRegisteredReviewerProtocol } from "../../src/core/reviewer-emission-route";
+import { EMISSION_TOOL_SPECS, issueEmissionBinding, type IssuedEmissionBinding } from "../../src/core/emission-tool";
+import { issuedProducerClaim, projectRegisteredReviewerProtocol } from "../../src/core/request-emission-route";
+import { qualifyIssuedSpawnEmissionRoute } from "../../src/core/issued-emission-capability";
 import { selectCanonicalPayload } from "../../src/core/emission-ingestion";
 import { observeEmissionCalls } from "../../src/core/emission-observation";
 import { emissionCallFrame } from "../fixtures/emission-call-frame";
@@ -55,10 +56,10 @@ function fixture(role = "code-reviewer", attempt: 1 | 2 = 1) {
  *  reviewer-route derivation, with a Pi parent. The request is issued under
  *  its catalog profile, whose Pi route IS the qualified emission route, so no
  *  binding override is needed to reach the emission arm. */
-function successorBinding(authority: AgentRequestAuthority): IssuedEmissionBindingOf<"reviewer-payload"> {
+function successorBinding(authority: AgentRequestAuthority): IssuedEmissionBinding {
   const protocol = value(projectRegisteredReviewerProtocol({ schemaVersion: 3, kind: "standalone-review", reviewerProtocol: STANDALONE_REVIEWER_PROTOCOL_V3 }));
   if (protocol === null) throw new Error("fixture registration must project a reviewer protocol");
-  const route = issuedReviewerEmissionRoute(protocol, authority, true, null);
+  const route = qualifyIssuedSpawnEmissionRoute(issuedProducerClaim("reviewer-payload", protocol, authority), authority, true, null);
   if (route.kind !== "emission") throw new Error(`fixture successor route must be emission, got ${route.kind}`);
   return route.binding;
 }

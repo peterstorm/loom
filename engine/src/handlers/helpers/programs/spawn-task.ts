@@ -29,8 +29,16 @@ import { readRunBytesNoFollow } from '../../../utils/no-follow-fs';
 import { CONTEXT_PACKET_MAX_BYTES } from '../../../orchestration/stored-context-packets';
 import type { ReviewerProtocolDescriptor } from '../../../core/reviewer-contract';
 import { priorFindingIds } from '../../../core/review-output';
-import { projectEmissionTaskText, type IssuedSpawnEmissionRoute } from '../../../core/issued-emission-capability';
-import { issuedReviewerEmissionRoute, reviewerEmissionEligible } from '../../../core/reviewer-emission-route';
+import {
+  issuedRefutationVerdictClaim,
+  issuedReviewerPayloadClaim,
+  projectEmissionTaskText,
+  qualifyIssuedSpawnEmissionRoute,
+  type EmissionTaskTextProjection,
+  type IssuedProducerClaim,
+  type IssuedSpawnEmissionRoute,
+} from '../../../core/issued-emission-capability';
+import { emissionProducerOf } from '../../../core/request-emission-route';
 import {
   archivedReviewerInstructionPaths,
   contextPacketReaderPath,
@@ -80,12 +88,12 @@ const describeProtocolProjection = (projection: RegisteredReviewProtocolProjecti
     ? "the archived schema-1 contract (no issued emission schema)"
     : `schema version ${projection.schemaVersion} with issued digest ${projection.reviewerProtocol.schemaDigest}`;
 
-/** The route of a request that is not emission-eligible: it carries no issued
- *  reviewer-payload contract, so it is extraction-only by construction and is
- *  neither rendered with a descriptor nor reported (FR-001). */
+/** The route of a request that owes no emission-tool payload: it is
+ *  extraction-only by construction and is neither rendered with a descriptor
+ *  nor reported (FR-001). */
 const INELIGIBLE_ROUTE: IssuedSpawnEmissionRoute = Object.freeze({
   kind: "extraction-only",
-  reason: "the request is not emission-eligible: only reviewer roles on standalone-review and wave-gate requests carry the issued reviewer-payload contract",
+  reason: "the request is not emission-eligible: only a standalone-review or wave-gate reviewer and a refutation-panel verifier owe a payload an emission tool carries",
 });
 
 type EmissionRouteObservation = Readonly<{
@@ -161,13 +169,34 @@ function eligibleReviewProgram(program: RunProgram): RegisteredReviewProgram {
   return program.program;
 }
 
-type ReviewerObservation = Readonly<{
-  descriptor: string;
-  instruction: string;
-  delivery: ReviewerDelivery;
-  /** The issued route the descriptor and instruction were projected from. */
-  route: IssuedSpawnEmissionRoute;
-}>;
+/** What the render reads of one request's child: its emission projection, and
+ *  the reviewer delivery only a reviewer has. */
+type ChildObservation = Readonly<{ projection: EmissionTaskTextProjection; delivery: ReviewerDelivery | null }>;
+
+/**
+ * The emission projection of one request that owes `claim`, from its frozen
+ * route, the Pi parent observation and the routed child: the derivation the
+ * capture runtime selects against. A refused route, or a child route that
+ * cannot be resolved (a served target whose model is unknown), fails CLOSED:
+ * the drive reports it — no silent degradation, no fallback to a tool the
+ * surface cannot provide (US4).
+ */
+function observeEmissionProjection(
+  authority: AgentRequestAuthority,
+  claim: IssuedProducerClaim,
+  baseInstruction: string,
+): EmissionTaskTextProjection {
+  const childRoute = routedChildLaunchRoute(authority.role);
+  if (!childRoute.ok) throw new Error(describeChildLaunchRouteRefusal(authority.role, childRoute));
+  const route = qualifyIssuedSpawnEmissionRoute(claim, authority, piParentExists(), childRoute.value);
+  if (route.kind === "refused") {
+    throw new Error(`emission route refused for request ${authority.requestId}: ${route.reason}`);
+  }
+  if (route.kind === "extraction-only") {
+    reportEmissionRoute(Object.freeze({ kind: "extraction-only", requestId: authority.requestId, reason: route.reason }));
+  }
+  return projectEmissionTaskText(route, baseInstruction);
+}
 
 /**
  * One eligible reviewer request's observed delivery facts (AD-6/AD-7). The
@@ -182,11 +211,7 @@ type ReviewerObservation = Readonly<{
  * The ISSUED protocol descriptor names the claim — sourced from the required
  * program-path emission authority for active review programs, or from durable
  * registration on the compatibility path (legacy schema-1 batches and Pi's
- * extraction-only canonical re-render) — and the core's ONE reviewer-route
- * derivation, the same function the capture runtime selects against, turns it
- * plus the Pi parent observation into the route. A refused route fails CLOSED:
- * the observation throws the bounded refusal so the drive reports it — no
- * silent degradation, no fallback to a tool the surface cannot provide (US4).
+ * canonical re-render).
  */
 function observeReviewerDelivery(
   handle: RunDirHandle,
@@ -194,7 +219,7 @@ function observeReviewerDelivery(
   baseInstruction: string,
   emissionAuthority: RegisteredReviewProgram | null,
   program: RegisteredReviewProgram,
-): ReviewerObservation {
+): ChildObservation {
   if (emissionAuthority !== null) {
     const supplied = registeredReviewProtocolProjection(emissionAuthority);
     const durable = registeredReviewProtocolProjection(program);
@@ -203,28 +228,8 @@ function observeReviewerDelivery(
     }
   }
   const delivery = observeDeliveryInputs(handle, authority, program);
-  // A child route that cannot be resolved (a served target whose model is
-  // unknown) fails the render closed, like every other refusal here.
-  const childRoute = routedChildLaunchRoute(authority.role);
-  if (!childRoute.ok) throw new Error(describeChildLaunchRouteRefusal(authority.role, childRoute));
-  const route = issuedReviewerEmissionRoute(
-    emissionAuthority ?? program,
-    authority,
-    piParentExists(),
-    childRoute.value,
-  );
-  if (route.kind === "refused") {
-    throw new Error(`emission route refused for request ${authority.requestId}: ${route.reason}`);
-  }
-  const projected = projectEmissionTaskText(route, baseInstruction);
-  if (projected.decision.kind === "extraction-only") {
-    reportEmissionRoute(Object.freeze({
-      kind: "extraction-only",
-      requestId: authority.requestId,
-      reason: projected.decision.reason,
-    }));
-  }
-  return Object.freeze({ descriptor: projected.descriptor, instruction: projected.instruction, delivery, route: projected.decision });
+  const claim = issuedReviewerPayloadClaim(emissionAuthority ?? program, authority);
+  return Object.freeze({ projection: observeEmissionProjection(authority, claim, baseInstruction), delivery });
 }
 
 /**
@@ -339,9 +344,8 @@ type IssuedRequestRender = Readonly<{
 /** One request's render, on the run it was issued in. */
 type IssuedTaskRenderInput = Readonly<{ handle: RunDirHandle }> & IssuedRequestRender;
 
-/** The extraction-only render the curated public surface admits: the emission
- *  authority is unrepresentable, so a parent caller cannot select or supply the
- *  route (the descriptor decision stays inside the programs volume —
+/** The render the curated public surface admits: the emission authority is
+ *  unrepresentable, so a parent caller cannot select or supply the route (the descriptor decision stays inside the programs volume —
  *  FR-001/FR-020). */
 type ExtractionOnlyRenderInput = Omit<IssuedTaskRenderInput, "emissionAuthority">;
 type ExtractionOnlyRequestRender = Omit<IssuedRequestRender, "emissionAuthority">;
@@ -362,13 +366,38 @@ type ReviewProgramSpawn = Readonly<{ task: string; route: IssuedSpawnEmissionRou
  *  issued route those facts were projected from. */
 type ObservedSpawnTask = Readonly<{ facts: SpawnTaskFacts; route: IssuedSpawnEmissionRoute }>;
 
-/** The one storage-independent refusal, for an emission-eligible request (an
- *  ineligible one ignores a supplied authority): an emission authority naming
+/** The one storage-independent refusal, for a reviewer request (every other
+ *  one ignores a supplied authority): an emission authority naming
  *  another program can only be a caller error, so it is raised before the run's
  *  registration is read and an unreadable registration cannot mask it (AD-7). */
 function refuseForeignEmissionAuthority({ authority, emissionAuthority }: ComposedRequest): void {
-  if (reviewerEmissionEligible(authority) && emissionAuthority !== null && emissionAuthority.kind !== authority.program) {
+  if (emissionProducerOf(authority) === "reviewer-payload" && emissionAuthority !== null && emissionAuthority.kind !== authority.program) {
     throw new Error(`the supplied emission authority is the ${emissionAuthority.kind} program, not the request's ${authority.program} program; a descriptor binds only its own program's issued contract`);
+  }
+}
+
+/** What the request's child is told to answer with, by the payload it owes. */
+function observeChild(
+  handle: RunDirHandle,
+  program: RunProgram,
+  authority: AgentRequestAuthority,
+  emissionAuthority: RegisteredReviewProgram | null,
+): ChildObservation {
+  const instruction = issuedRequestInstruction(authority);
+  const producer = emissionProducerOf(authority);
+  switch (producer) {
+    case null:
+      return Object.freeze({ projection: projectEmissionTaskText(INELIGIBLE_ROUTE, instruction), delivery: null });
+    case "reviewer-payload":
+      return observeReviewerDelivery(handle, authority, instruction, emissionAuthority, eligibleReviewProgram(program));
+    case "refutation-verdict": {
+      eligibleReviewProgram(program);
+      return Object.freeze({ projection: observeEmissionProjection(authority, issuedRefutationVerdictClaim(authority), instruction), delivery: null });
+    }
+    default: {
+      const unreachable: never = producer;
+      return unreachable;
+    }
   }
 }
 
@@ -379,21 +408,18 @@ function observeSpawnTaskFacts(
   program: RunProgram,
   { authority, emissionAuthority }: ComposedRequest,
 ): ObservedSpawnTask {
-  const instruction = issuedRequestInstruction(authority);
-  const reviewer = reviewerEmissionEligible(authority)
-    ? observeReviewerDelivery(handle, authority, instruction, emissionAuthority, eligibleReviewProgram(program))
-    : null;
+  const { projection, delivery } = observeChild(handle, program, authority, emissionAuthority);
   const facts: SpawnTaskFacts = Object.freeze({
     authority,
     runDirectory: handle.runDirectory,
     packageRoot: LOOM_PACKAGE_ROOT,
     standalone: program.program.kind === "standalone-review",
-    descriptor: reviewer?.descriptor ?? "",
-    instruction: reviewer?.instruction ?? instruction,
-    reviewer: reviewer?.delivery ?? null,
+    descriptor: projection.descriptor,
+    instruction: projection.instruction,
+    reviewer: delivery,
     panelViewPath: observePanelView(handle, authority, program.program),
   });
-  return Object.freeze({ facts, route: reviewer?.route ?? INELIGIBLE_ROUTE });
+  return Object.freeze({ facts, route: projection.decision });
 }
 
 /**
@@ -428,8 +454,8 @@ function observeTaskBinding(handle: RunDirHandle, authority: AgentRequestAuthori
  * review request" from one site and "emit only the required reviewer result"
  * from another, and only one appended the Task binding, so a re-emitted request
  * lost the binding its capture matcher requires. `emissionAuthority` is null
- * for the archived extraction-only route, matching the publication core's
- * convention.
+ * where the caller supplies none: the claim then comes from the run's
+ * registration, or for a verifier from the request itself.
  *
  * Composition order: the render's facts, then the binding line, then the
  * attempt-2 appendix. The appendix is last because it is the retry's own tail,
@@ -489,7 +515,7 @@ function composeIssuedTask(handle: RunDirHandle, program: RunProgram, request: C
 
 /**
  * The head of an issued attempt-2 task: the request's render WITHOUT its retry
- * appendix — the comparison value of Pi's extraction-only dispatch check. That
+ * appendix — the comparison value of Pi's dispatch check. That
  * check requires the issued task to be this render followed by the ONE tail the
  * request licenses (`issuedTaskForDispatch`): the words a durable rejection
  * record produces, or — where that record is not the spawn boundary's to
@@ -518,19 +544,20 @@ export function renderIssuedRequestHeads(
 }
 
 /**
- * The extraction-only render: an emission-eligible request derives its issued
- * claim from the durable registration alone, and an ineligible one carries no
- * descriptor at all. Production callers: Pi's extraction-only dispatch check
+ * The render without a supplied emission authority: an eligible request's claim
+ * comes from the durable registration or the request alone, and its task names
+ * the tool where the route offers one; an ineligible one carries no
+ * descriptor at all. Production callers: Pi's dispatch check
  * (pi/review-run-authority.ts, through `renderIssuedRequestHead`) and the
- * engine's ineligible panel, spec-check-retry and security-verifier paths
- * (refutation-requests.ts, wave-review-retries.ts, security-verification.ts) —
+ * engine's ineligible spec-check-retry and security-verifier paths
+ * (wave-review-retries.ts, security-verification.ts) —
  * through this wrapper or its batch form.
  */
 export function renderExtractionOnlyTask({ handle, ...request }: ExtractionOnlyRenderInput): ReviewProgramSpawn {
   return renderExtractionOnlyBatch(handle, [request])[0];
 }
 
-/** The extraction-only render of one batch of a run's requests, under one read of its program. */
+/** That render of one batch of a run's requests, under one read of its program. */
 export function renderExtractionOnlyBatch(
   handle: RunDirHandle,
   requests: readonly ExtractionOnlyRequestRender[],

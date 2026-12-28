@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EXTRACTION_SOURCE } from "../../src/core/accepted-source";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { CODEBASE_FIT_CRITERION, criterionOf } from "../../src/core/panel-contract";
@@ -342,7 +343,7 @@ function fullRefutationHistory(fixture: RefutationFixture) {
       step.state,
       publicationResolver,
       panelRequestIdentity(fixture.requests[index]!),
-      verdictJson(fixture.authority, index, votes[index]!),
+      verdictJson(fixture.authority, index, votes[index]!), EXTRACTION_SOURCE,
     ));
     events.push(step.recordedEvent!);
   }
@@ -491,14 +492,14 @@ describe("persistent refutation panel", () => {
       startPersistentRefutationPanel(fixture.authority).state,
       publicationResolver,
       malformedIdentity,
-      verdict,
+      verdict, EXTRACTION_SOURCE,
     )).toMatchObject({ ok: false, error: { kind: "malformed-event", message: expect.stringContaining("batchIndex") } });
 
     const unavailable = submitRefutationVerdict(
       startPersistentRefutationPanel(fixture.authority).state,
       unavailableResolver,
       identity,
-      verdict,
+      verdict, EXTRACTION_SOURCE,
     );
     expect(unavailable).toMatchObject({
       ok: false,
@@ -509,10 +510,10 @@ describe("persistent refutation panel", () => {
       },
     });
 
-    const step = value(submitRefutationVerdict(startPersistentRefutationPanel(fixture.authority).state, publicationResolver, identity, verdict));
+    const step = value(submitRefutationVerdict(startPersistentRefutationPanel(fixture.authority).state, publicationResolver, identity, verdict, EXTRACTION_SOURCE));
     expect(step.recordedEvent).not.toHaveProperty("result");
     expect(step.recordedEvent).not.toHaveProperty("issuedRequest");
-    const duplicate = submitRefutationVerdict(step.state, publicationResolver, identity, verdict);
+    const duplicate = submitRefutationVerdict(step.state, publicationResolver, identity, verdict, EXTRACTION_SOURCE);
     expect(duplicate).toMatchObject({ ok: false, error: { kind: "duplicate-result" } });
     expect(selectAcceptedRefutationVerdicts(step.state)).toHaveLength(1);
   });
@@ -536,7 +537,7 @@ describe("persistent refutation panel", () => {
 
     expect(started.state).not.toHaveProperty("acceptedVerdicts");
     expect(selectAcceptedRefutationVerdicts(started.state)).toEqual([]);
-    const accepted = value(submitRefutationVerdict(started.state, publicationResolver, panelRequestIdentity(fixture.requests[0]!), verdictJson(fixture.authority, 0, votes[0]!))).state;
+    const accepted = value(submitRefutationVerdict(started.state, publicationResolver, panelRequestIdentity(fixture.requests[0]!), verdictJson(fixture.authority, 0, votes[0]!), EXTRACTION_SOURCE)).state;
     expect(accepted).not.toHaveProperty("acceptedVerdicts");
     const selected = selectAcceptedRefutationVerdicts(accepted);
     expect(selected).toHaveLength(1);
@@ -567,7 +568,7 @@ describe("persistent refutation panel", () => {
       startPersistentRefutationPanel(fixture.authority).state,
       publicationResolver,
       panelRequestIdentity(fixture.requests[0]!),
-      verdictJson(fixture.authority, 0, votes[0]!),
+      verdictJson(fixture.authority, 0, votes[0]!), EXTRACTION_SOURCE,
     ));
     // FR-021: the event reached the journal and the process died before the
     // checkpoint was written. Resume replays the journalled prefix alone.
@@ -579,7 +580,7 @@ describe("persistent refutation panel", () => {
       resumed.state,
       publicationResolver,
       panelRequestIdentity(fixture.requests[1]!),
-      verdictJson(fixture.authority, 1, votes[1]!),
+      verdictJson(fixture.authority, 1, votes[1]!), EXTRACTION_SOURCE,
     ));
     const checkpoint = value(refutationPanelCheckpoint(afterResume.state, [...journal, afterResume.recordedEvent!], publicationResolver));
     expect(JSON.parse(JSON.stringify(value(parseRefutationPanelCheckpointRecord(
@@ -611,7 +612,7 @@ describe("persistent refutation panel", () => {
       step.state,
       publicationResolver,
       panelRequestIdentity(fixture.requests[0]!),
-      verdictJson(fixture.authority, 1, votes[1]!),
+      verdictJson(fixture.authority, 1, votes[1]!), EXTRACTION_SOURCE,
     ));
     events.push(step.recordedEvent!);
     expect(step.state.stage).toBe("awaiting-verdicts");
@@ -624,7 +625,7 @@ describe("persistent refutation panel", () => {
     expect(step.action).toMatchObject({ requests: [{ attempt: 2, slotId: fixture.authority.verifierRoster.orderedSlots[0]!.slotId }] });
 
     const retry = issue([fixture.authority.verifierRoster.orderedSlots[0]!.attempts[1]])[0]!;
-    step = value(submitRefutationVerdict(step.state, publicationResolver, panelRequestIdentity(retry), "not-json"));
+    step = value(submitRefutationVerdict(step.state, publicationResolver, panelRequestIdentity(retry), "not-json", EXTRACTION_SOURCE));
     events.push(step.recordedEvent!);
     expect(step.state.stage).toBe("terminal-blocked");
     expect(step.action).toMatchObject({ diagnostic: { retry: { eligible: false } } });
@@ -651,7 +652,7 @@ describe("persistent refutation panel", () => {
         step.state,
         publicationResolver,
         panelRequestIdentity(fixture.requests[index]!),
-        verdictJson(fixture.authority, index, votes[index]!),
+        verdictJson(fixture.authority, index, votes[index]!), EXTRACTION_SOURCE,
       ));
       events.push(step.recordedEvent!);
       expect(value(replayPersistentRefutationPanel(
@@ -687,7 +688,7 @@ describe("persistent refutation panel", () => {
         ready.state,
         publicationResolver,
         panelRequestIdentity(fixture.requests[index]!),
-        verdictJson(fixture.authority, index, votes[index]!),
+        verdictJson(fixture.authority, index, votes[index]!), EXTRACTION_SOURCE,
       ));
     }
     expect(ready.state.stage).toBe("ready-to-tally");
@@ -725,7 +726,7 @@ describe("persistent refutation panel", () => {
         step.state,
         publicationResolver,
         panelRequestIdentity(fixture.requests[index]!),
-        verdictJson(fixture.authority, index, tieVotes[index]!),
+        verdictJson(fixture.authority, index, tieVotes[index]!), EXTRACTION_SOURCE,
       ));
     }
     step = value(completePersistentRefutationPanel(step.state, publicationResolver));
@@ -762,7 +763,7 @@ describe("persistent refutation panel", () => {
       completed.state,
       publicationResolver,
       panelRequestIdentity(completedFixture.requests[0]!),
-      verdictJson(completedFixture.authority, 0, votes[0]!),
+      verdictJson(completedFixture.authority, 0, votes[0]!), EXTRACTION_SOURCE,
     )).toMatchObject({ ok: false, error: { kind: "unexpected-event" } });
     expect(JSON.stringify(completed.state)).toBe(completedBefore);
 
@@ -771,21 +772,21 @@ describe("persistent refutation panel", () => {
       startPersistentRefutationPanel(blockedFixture.authority).state,
       publicationResolver,
       panelRequestIdentity(blockedFixture.requests[0]!),
-      "{}",
+      "{}", EXTRACTION_SOURCE,
     ));
     const retry = issue([blockedFixture.authority.verifierRoster.orderedSlots[0]!.attempts[1]])[0]!;
     blocked = value(submitRefutationVerdict(
       blocked.state,
       publicationResolver,
       panelRequestIdentity(retry),
-      "{}",
+      "{}", EXTRACTION_SOURCE,
     ));
     const blockedBefore = JSON.stringify(blocked.state);
     expect(submitRefutationVerdict(
       blocked.state,
       publicationResolver,
       panelRequestIdentity(blockedFixture.requests[1]!),
-      verdictJson(blockedFixture.authority, 1, votes[1]!),
+      verdictJson(blockedFixture.authority, 1, votes[1]!), EXTRACTION_SOURCE,
     )).toMatchObject({ ok: false, error: { kind: "unexpected-event" } });
     expect(JSON.stringify(blocked.state)).toBe(blockedBefore);
   });
@@ -802,7 +803,7 @@ describe("persistent refutation panel", () => {
             step.state,
             publicationResolver,
             panelRequestIdentity(fixture.requests[index]!),
-            verdictJson(fixture.authority, index, votes[index]!),
+            verdictJson(fixture.authority, index, votes[index]!), EXTRACTION_SOURCE,
           ));
         }
         step = value(completePersistentRefutationPanel(step.state, publicationResolver));
@@ -817,14 +818,14 @@ describe("persistent refutation panel", () => {
       startPersistentRefutationPanel(fixture.authority).state,
       publicationResolver,
       panelRequestIdentity(fixture.requests[1]!),
-      verdictJson(fixture.authority, 1, votes[1]!),
+      verdictJson(fixture.authority, 1, votes[1]!), EXTRACTION_SOURCE,
     ));
     const before = step.state;
     expect(submitRefutationVerdict(
       step.state,
       publicationResolver,
       panelRequestIdentity(fixture.requests[1]!),
-      verdictJson(fixture.authority, 1, votes[1]!),
+      verdictJson(fixture.authority, 1, votes[1]!), EXTRACTION_SOURCE,
     )).toMatchObject({ ok: false, error: { kind: "duplicate-result" } });
     expect(step.state).toBe(before);
     expect(completePersistentRefutationPanel(step.state, publicationResolver)).toMatchObject({ ok: false, error: { kind: "incomplete-roster" } });
@@ -833,7 +834,7 @@ describe("persistent refutation panel", () => {
       step.state,
       publicationResolver,
       panelRequestIdentity(fixture.requests[0]!),
-      "{}",
+      "{}", EXTRACTION_SOURCE,
     ));
     expect(selectAcceptedRefutationVerdicts(malformed.state)).toHaveLength(1);
     expect(malformed.action).toMatchObject({ requests: [{ attempt: 2 }] });
@@ -841,7 +842,7 @@ describe("persistent refutation panel", () => {
       malformed.state,
       publicationResolver,
       panelRequestIdentity(fixture.requests[0]!),
-      verdictJson(fixture.authority, 0, votes[0]!),
+      verdictJson(fixture.authority, 0, votes[0]!), EXTRACTION_SOURCE,
     )).toMatchObject({ ok: false, error: { kind: "stale-request" } });
   });
 
@@ -851,7 +852,7 @@ describe("persistent refutation panel", () => {
       startPersistentRefutationPanel(fixture.authority).state,
       publicationResolver,
       panelRequestIdentity(fixture.requests[0]!),
-      verdictJson(fixture.authority, 0, votes[0]!),
+      verdictJson(fixture.authority, 0, votes[0]!), EXTRACTION_SOURCE,
     ));
     expect(refutationPanelCheckpoint(first.state, [], publicationResolver)).toMatchObject({
       ok: false,
@@ -875,7 +876,7 @@ describe("current and historical Findings through the full persistent panel", ()
     const events: PersistentRefutationPanelEvent[] = [];
     for (const index of [2, 0, 1, 3]) {
       step = index === 3 ? value(completePersistentRefutationPanel(step.state, publicationResolver))
-        : value(submitRefutationVerdict(step.state, publicationResolver, panelRequestIdentity(fixture.requests[index]!), verdictJson(fixture.authority, index, votes[index]!)));
+        : value(submitRefutationVerdict(step.state, publicationResolver, panelRequestIdentity(fixture.requests[index]!), verdictJson(fixture.authority, index, votes[index]!), EXTRACTION_SOURCE));
       events.push(step.recordedEvent!);
       const checkpoint = value(refutationPanelCheckpoint(step.state, events, publicationResolver));
       expect(checkpoint.schemaVersion).toBe(2);
@@ -948,7 +949,7 @@ describe("current and historical Findings through the full persistent panel", ()
       let step = startPersistentRefutationPanel(fixture.authority);
       const tied = [["refuted", "uncertain"], ["upheld", "uncertain"], ["uncertain", "uncertain"]] as const;
       for (const index of [0, 1, 2]) step = value(submitRefutationVerdict(step.state, publicationResolver,
-        panelRequestIdentity(fixture.requests[index]!), verdictJson(fixture.authority, index, tied[index]!)));
+        panelRequestIdentity(fixture.requests[index]!), verdictJson(fixture.authority, index, tied[index]!), EXTRACTION_SOURCE));
       step = value(completePersistentRefutationPanel(step.state, publicationResolver));
       if (step.state.stage !== "done") throw new Error("done expected");
       expect(step.state.decision.threshold).toBe(2);
@@ -1107,7 +1108,7 @@ describe("a registration diverging from the canonical roster is refused", () => 
       startPersistentRefutationPanel(fixture.authority).state,
       publicationResolver,
       identity,
-      verdictJson(fixture.authority, 0, votes[0]!),
+      verdictJson(fixture.authority, 0, votes[0]!), EXTRACTION_SOURCE,
     ));
 
     expect(submitted.ok).toBe(false);
@@ -1122,7 +1123,7 @@ describe("a registration diverging from the canonical roster is refused", () => 
       startPersistentRefutationPanel(fixture.authority).state,
       publicationResolver,
       JSON.parse(JSON.stringify(panelRequestIdentity(fixture.requests[0]!))),
-      verdictJson(fixture.authority, 0, votes[0]!),
+      verdictJson(fixture.authority, 0, votes[0]!), EXTRACTION_SOURCE,
     );
     expect(submitted.ok).toBe(true);
   });
@@ -1136,7 +1137,7 @@ describe("a registration diverging from the canonical roster is refused", () => 
       startPersistentRefutationPanel(fixture.authority).state,
       publicationResolver,
       identity,
-      verdictJson(fixture.authority, 0, votes[0]!),
+      verdictJson(fixture.authority, 0, votes[0]!), EXTRACTION_SOURCE,
     );
 
     expect(submitted.ok).toBe(false);

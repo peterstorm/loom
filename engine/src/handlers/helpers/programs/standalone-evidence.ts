@@ -34,7 +34,6 @@ import {
   refutationPanelCheckpoint,
   rejectRefutationVerdict,
   startPersistentRefutationPanel,
-  submitRefutationVerdict,
   type PersistentRefutationPanelEvent,
   type PersistentRefutationStep,
 } from '../../../core/persistent-panel';
@@ -42,6 +41,7 @@ import { buildContextPacket, encodeByteSection } from '../../../orchestration/co
 import { captureKey } from '../../../core/harness-capture';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { admitRecordedReadCoverage } from '../../../orchestration/standalone-read-coverage-evidence';
+import { submitCapturedRefutationVerdict } from './refutation-requests';
 import { boundedStandaloneReadHandle, successorSourceSnapshot } from './standalone-successor-source';
 import { parseRegistration, exactObject, type RegisteredStandaloneProgram } from './registration';
 import { standaloneReviewerProtocolResolver, readRegisteredStandaloneAuthority } from './reviewer-protocol-resolution';
@@ -526,12 +526,7 @@ export function replayStandaloneResultFromEvidence(
         if (captured.value.has(captureKey(request.authority.slotId, 1))) {
           const bytes = witnessedBytes(request.authority);
           if (!bytes.ok) return failed(bytes.message);
-          submitted = submitRefutationVerdict(
-            panelState,
-            resolver,
-            panelRequestIdentity(request),
-            Buffer.from(bytes.value).toString("utf8"),
-          );
+          submitted = submitCapturedRefutationVerdict(handle, panelState, resolver, request, bytes.value);
           if (!submitted.ok) return failed(submitted.error.message);
         } else {
           const tombstone = handle.readCaptureRejection(request.authority);
@@ -566,12 +561,7 @@ export function replayStandaloneResultFromEvidence(
           }
           const retryBytes = witnessedBytes(retryRequest.authority);
           if (!retryBytes.ok) return failed(retryBytes.message);
-          submitted = submitRefutationVerdict(
-            panelState,
-            resolver,
-            panelRequestIdentity(retryRequest),
-            Buffer.from(retryBytes.value).toString("utf8"),
-          );
+          submitted = submitCapturedRefutationVerdict(handle, panelState, resolver, retryRequest, retryBytes.value);
           if (!submitted.ok) return failed(submitted.error.message);
           panelState = submitted.value.state;
           if (submitted.value.recordedEvent !== undefined) panelEvents.push(submitted.value.recordedEvent);

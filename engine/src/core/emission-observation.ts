@@ -139,8 +139,8 @@ const foldFramesToCalls = (
 
 /**
  * The ONE fold from observed transport frames to the closed emission
- * observation — the observation decision both selection functions in
- * `emission-ingestion` share, not a caller-maintained policy. The fold is
+ * observation — the observation decision `selectCanonicalPayload` in
+ * `emission-ingestion` reads, not a caller-maintained policy. The fold is
  * binding-blind: it classifies by tool-call identity alone, so the same fold
  * serves every issued binding and every path (misbinding is the selection's
  * check against the issued binding).
