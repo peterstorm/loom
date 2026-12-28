@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emptyAcceptanceExpectation } from "../../src/core/acceptance-contract";
-import { judgeAffectedRun } from "../../src/core/affected-stop-check";
+import { judgeAffectedRun, NO_RED_ASKED } from "../../src/core/affected-stop-check";
 import { readEngineRunReport } from "../../src/core/engine-test-run";
 import { parseJunitTestcasesUnder, parseRunRoot } from "../../src/core/report-run-root";
 import {
@@ -22,7 +22,6 @@ import { findReport } from "../../src/machine/report-discovery";
 import { countedReport, reportBytes, summarizedReport } from "./report-summary";
 
 const MIB = 1024 * 1024;
-const LIMIT = MAX_READ_ONCE_REPORT_BYTES;
 
 describe("structured report resource budget", () => {
   it("keeps what is stored at 8 MiB and reads a report that is dropped after up to 4 times that", () => {
@@ -32,7 +31,7 @@ describe("structured report resource budget", () => {
 
   it("accepts exactly the read-once limit and refuses limit+1 before accessing bytes for decoding", () => {
     const xml = '<testsuite tests="1" failures="0"/>';
-    expect(countedReport(xml.padEnd(LIMIT, " ")).ok).toBe(true);
+    expect(countedReport(xml.padEnd(MAX_READ_ONCE_REPORT_BYTES, " ")).ok).toBe(true);
     let decoded = false;
     const Decoder = globalThis.TextDecoder;
     // Counting adapter delegates to the real decoder; it changes no decoding
@@ -44,14 +43,14 @@ describe("structured report resource budget", () => {
       }
     };
     try {
-      expect(reportCounts(readTestReport(new Uint8Array(LIMIT + 1)))).toMatchObject({
-        ok: false, error: { reason: "resource-limit", message: `structured test report exceeds ${LIMIT} byte limit` },
+      expect(reportCounts(readTestReport(new Uint8Array(MAX_READ_ONCE_REPORT_BYTES + 1)))).toMatchObject({
+        ok: false, error: { reason: "resource-limit", message: `structured test report exceeds ${MAX_READ_ONCE_REPORT_BYTES} byte limit` },
       });
       expect(decoded).toBe(false);
     } finally { globalThis.TextDecoder = Decoder; }
-    const overLimit = readTestRunSummary(readTestReportText(xml.padEnd(LIMIT + 1, " ")), "junit-xml");
+    const overLimit = readTestRunSummary(readTestReportText(xml.padEnd(MAX_READ_ONCE_REPORT_BYTES + 1, " ")), "junit-xml");
     expect(overLimit).toEqual({ ok: false, error: { kind: "unreadable", reason: "resource-limit" } });
-    if (!overLimit.ok) expect(describeTestRunSummaryRefusal(overLimit.error)).toBe(`exceeds the ${LIMIT} byte limit`);
+    if (!overLimit.ok) expect(describeTestRunSummaryRefusal(overLimit.error)).toBe(`exceeds the ${MAX_READ_ONCE_REPORT_BYTES} byte limit`);
   });
 
   it("bounds actual XML structure to depth 128, including diagnostic elements", () => {
@@ -98,8 +97,8 @@ describe("a wide run's report, larger than a stored one may be", () => {
   });
 
   it("is judged by the affected run", () => {
-    expect(judgeAffectedRun(parseJunitTestcasesUnder(bytes, root.value), emptyAcceptanceExpectation(1)))
-      .toMatchObject({ kind: "passed" });
+    expect(judgeAffectedRun(parseJunitTestcasesUnder(bytes, root.value), emptyAcceptanceExpectation(1), NO_RED_ASKED))
+      .toEqual({ kind: "passed", observed: "some-tests" });
   });
 
   it("is judged by the Task mutation check", () => {

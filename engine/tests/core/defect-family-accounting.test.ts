@@ -678,6 +678,37 @@ describe("report observation resource limits", () => {
     }));
   });
 
+  it("refuses each report fact by name when it alone is wrong, and every wrong one together", () => {
+    const witness = candidate();
+    const check = authorization(selectedPlan(), witness);
+    const { report, process } = observed(check, witness);
+    const raw = {
+      kind: "remediation-check-observed", checkId: check.command.checkId,
+      registrationDigest: check.scope.registrationDigest, authorityDigest: check.authorityDigest,
+      candidateWitnessDigest: witness.digest, beforeCandidateDigest: witness.digest, afterCandidateDigest: witness.digest,
+      process, report,
+    };
+    const refusedAt = (observation: object): readonly string[] => {
+      const parsed = parseRegisteredRemediationCheckObservation(check, witness, witness, { ...raw, ...observation });
+      return parsed.ok ? [] : parsed.error.failures.map(({ path }) => path);
+    };
+    const refusedReport = (facts: object): readonly string[] => refusedAt({ report: { ...report, ...facts } });
+    const green = { total: 2, failed: 0, source: "vitest-json" };
+    expect(refusedReport({ byteLength: 1, mode: 0, summary: green })).toEqual([]);
+    expect(refusedReport({ summary: { ...green, source: "junit-xml" } })).toEqual([]);
+    for (const byteLength of [0, 1.5, "1"]) expect(refusedReport({ byteLength })).toEqual(["observation.report.byteLength"]);
+    for (const mode of [-1, 1.5, "1"]) expect(refusedReport({ mode })).toEqual(["observation.report.mode"]);
+    for (const path of ["/absolute", ".loom/completion-reports/another.xml"]) expect(refusedReport({ path })).toEqual(["observation.report.path"]);
+    expect(refusedReport({ digest: "short" })).toEqual(["observation.report.digest"]);
+    for (const summary of [
+      { ...green, total: 0 }, { ...green, failed: 1 }, { ...green, total: -1 }, { ...green, source: "bun-console" }, null,
+    ]) expect(refusedReport({ summary })).toEqual(["observation.report.summary"]);
+    expect(refusedAt({ checkId: "another", report: { ...report, mode: -1, byteLength: 0 } }))
+      .toEqual(["observation.checkId", "observation.report.byteLength", "observation.report.mode"]);
+    expect(refusedAt({ checkId: "another" })).toEqual(["observation.checkId"]);
+    expect(refusedAt({ report: null })).toEqual(["observation.report"]);
+  });
+
   it("limits durable serialization before copying and replay before base64 decoding", () => {
     const witness = candidate();
     const check = authorization(selectedPlan(), witness);
@@ -717,6 +748,13 @@ describe("report observation resource limits", () => {
       ...execution, report: { ...execution.report, bytes: oversized },
     }, witness, witness).report).toMatchObject({ kind: "unreadable" });
     expect(copied).toBe(false);
+    expect(remediationCheckObservedEvent({
+      ...execution, report: { ...execution.report, outcome: { ...execution.report.outcome, byteLength: MAX_STORED_REPORT_BYTES + 1 } },
+    }, witness, witness).report).toEqual({
+      kind: "unreadable", path: check.command.reportPolicy.path, message: "structured report exceeds byte limit before persistence",
+    });
+    expect(replayRemediationCheckObservedEvent({ ...event, report: { ...event.report, bytes: "not base64" } }, check, witness))
+      .toMatchObject({ ok: false, error: { message: "report bytes are not canonical base64" } });
   });
 
   it("ends a repair whose check wrote no report, naming the path and what to do", () => {
