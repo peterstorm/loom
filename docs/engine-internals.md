@@ -577,7 +577,7 @@ Regex rules plus programmatic rules (import boundaries, purity, governance) with
 
 ### 8.6 Determinism self-tests
 
-Loom tests its own determinism: parser goldens, reducer property tests, wire-contract stamps pinned to executable schemas (every documented wire example parsed by its production parser, ADR-0073), machine pins byte-compared, docs facts programmatically verified (`facts.test.ts`), the parity matrix for the rules gate, and the emission containment property tests. See [Development](development.md) and feature-guard-map §7.
+Loom tests its own determinism: parser goldens, reducer property tests, wire-contract stamps pinned to executable schemas (every documented wire example parsed by its production parser, `doc-wire-examples.test.ts`, ADR-0073), machine pins byte-compared, the ADR index held to the ADR files (`adr-index.test.ts`), the parity matrix for the rules gate, and the emission containment property tests. See [Development](development.md) and feature-guard-map §7.
 
 ---
 

@@ -54,7 +54,7 @@ This map states no sizes: every change moves them, and the tree itself answers.
 | Directory | Contents |
 |---|---|
 | `agents/` | Agent definitions, one file each (persona + model profile + preloaded Skill) |
-| `skills/` | Skills (architecture-tech-lead, code-implementer, deepen, distill, grill, java/ts-test-engineer, lint-project, nextjs-frontend-design, review-and-fix, retro, security-audit, security-expert, ts-test-engineer, vercel-react-best-practices) |
+| `skills/` | Skills (architecture-tech-lead, code-implementer, deepen, distill, grill, java-test-engineer, lint-project, nextjs-frontend-design, review-and-fix, retro, security-audit, security-expert, ts-test-engineer, vercel-react-best-practices) |
 | `commands/` | Slash-command runbooks + phase prompt templates |
 | `rules/` | architecture.md (language-neutral) + java/rust/typescript-patterns.md + property-testing.md |
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, vendored security lenses, per-command runbooks |
