@@ -355,16 +355,17 @@ export const runDispatch = async (
       if (registered.kind !== "registered" || registered.program.kind !== "wave-gate") {
         return errorAfterCleanup("registered Wave reviewer authority unavailable; legacy settlement refused");
       }
-      const protocol = reviewerProtocolResolver(opened.value, registered.program)(issued);
-      if (!protocol.ok) return errorAfterCleanup(protocol.error.message);
-      if (protocol.value.protocolVersion === 2) {
+      if (registered.program.schemaVersion === 2) {
         // Capture is complete. Registered resume owns admission, bounded retry,
         // and locked Task settlement; never also merge/count-poll these bytes.
+        // It also refuses a packet it cannot read, which is no fault of this stop (ADR-0206).
         const cleanupFailure = await runCleanup();
         return cleanupFailure === null
           ? { kind: "passthrough" }
           : { kind: "error", message: cleanupFailure };
       }
+      const protocol = reviewerProtocolResolver(opened.value, registered.program)(issued);
+      if (!protocol.ok) return errorAfterCleanup(protocol.error.message);
     }
   } else {
     // A valid sidecar is engine-issued implementation routing authority. Claude

@@ -25,6 +25,9 @@ it then met the same packet.
 - `parseIssuedReviewerProtocol` reads what a v6 packet's citations are checked against, and refuses with
   `authority-unavailable` when it cannot. The issued protocol carries the result as `citable`.
 - The run stops with the reason, which names the request, its role and the Context Packet. No attempt is used, no Finding changes, and the captured answer stays for a resume.
+- The task text is not rendered for such a request, so no reviewer is sent out over it.
+- A reviewer's stop does not judge the packet. It stores the answer and succeeds in Claude Code as in Pi, and the
+  resume gives the refusal. The Claude Code stop therefore takes the version from the registration, not from the join.
 - Versions 1 to 5 carry no `citable`. They have no citation to check.
 
 ## Consequences
