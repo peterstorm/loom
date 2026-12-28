@@ -122,6 +122,19 @@ describe("panel-contract helper CLI", () => {
     ]);
   });
 
+  it("refuses a run whose manifest or interview cannot be read, and says why", () => {
+    const refusal = (file: string) => {
+      const result = run(tmp, ["criteria", ...RUN_ARGS()]);
+      expect(result.status, file).toBe(1);
+      expect(result.stderr, file).toContain("panel JSON contract failed:\n- cannot read manifest/interview artifacts: ");
+      return result.stderr;
+    };
+    rmSync(join(runDir, "interview.md"));
+    expect(refusal("interview.md")).toContain("ENOENT");
+    writeFileSync(join(runDir, "interview.json"), "{ not json");
+    expect(refusal("interview.json")).toContain("JSON");
+  });
+
   it("rejects drift between the Markdown consumed by designers and the JSON consumed by judges", () => {
     writeFileSync(join(runDir, "interview.md"), DIGEST.replace(
       "**Primary axis:** simplicity",

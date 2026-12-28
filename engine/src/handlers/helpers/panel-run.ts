@@ -23,6 +23,7 @@ import type { HookResult } from "../../types";
 import type { ParseResult, RunLayout } from "../../core/panel-kernel";
 import { ARCHITECTURE_LAYOUT, fail, ok } from "../../core/panel-kernel";
 import { admitPanelRun, type AdmittedPanelRun, type PanelContractResult } from "../../core/panel-contract";
+import { describeCause } from "../../utils/describe-cause";
 
 // `RunLayout` and the architecture layout are pure data and live in the kernel, beside
 // the manifest parsers that give them meaning — those parsers used to hardcode
@@ -231,7 +232,7 @@ export function readPanelRun(
     const interviewJson: unknown = JSON.parse(readFileSync(join(directory, ARCHITECTURE_LAYOUT.contextJson), "utf-8"));
     artifacts = { manifestJson, interviewJson, interviewMarkdown: readFileSync(join(directory, ARCHITECTURE_LAYOUT.contextMd), "utf-8") };
   } catch (error) {
-    return refused("panel JSON", [`cannot read manifest/interview artifacts: ${error instanceof Error ? error.message : String(error)}`]);
+    return refused("panel JSON", [`cannot read manifest/interview artifacts: ${describeCause(error)}`]);
   }
   const admitted = admitPanelRun(artifacts, namedDirectory, ARCHITECTURE_LAYOUT, designers);
   if (!admitted.ok) return admitted;
