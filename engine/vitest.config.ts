@@ -25,6 +25,12 @@ import { platformWorkerBudget } from "./vitest-worker-budget";
  * reviewer fixtures; 15s is the one per-test budget for every entry point.
  * A test that is intrinsically heavier states its own timeout and why.
  *
+ * `chaiConfig.truncateThreshold`: how much of a compared value a failure's
+ * message prints. The default of 40 characters gives a refused spawn as
+ * `{ block: true, …(1) }`, and a reader of the message alone, such as the
+ * Change Gate, never learns the reason. A value over the limit is still
+ * shortened.
+ *
  * `maxWorkers` is this host's `platformWorkerBudget`; that module documents
  * the per-platform caps.
  *
@@ -46,6 +52,7 @@ export default defineConfig({
     globalSetup: ["./tests/setup/run-temp-root.ts", "./tests/setup/isolated-home.ts", "./tests/setup/fixture-pi-route.ts"],
     setupFiles: ["./tests/setup/scrub-parent-model.ts", "./tests/setup/task-update-yield.ts"],
     testTimeout: 15_000,
+    chaiConfig: { truncateThreshold: 4_000 },
     maxWorkers: platformWorkerBudget(process.platform, availableParallelism()),
   },
 });

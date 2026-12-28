@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeEach, chai, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PI_SUBAGENT_ENV } from "../../../pi/subagent-process";
 import { piGrantedAgentId } from "../../../pi/write-grant";
 import { isRecord } from "../../src/core/plain-record";
@@ -93,9 +93,7 @@ const session = (id: string, cwd: string = root) => ({
 const PARENT = "019fca39-f989-7510-8e62-50dadbcae001";
 const CHILD = "019fca39-f989-7510-8e62-50dadbcae002";
 
-// A refusal is longer than the 40 characters a failed comparison prints by default, and its cause is at the end (loom#484).
-chai.config.truncateThreshold = 4_000;
-/** What each handler answers a tool call with. A refusal is given as its reason, because a failed comparison of the whole answer prints "…(1)" for it (loom#484). */
+/** What each handler answers a tool call with. A refusal is given as its reason, which the cases below match on. */
 const answers = (given: readonly unknown[]) => given.map((answer) => isRecord(answer) && answer["block"] === true ? `refused: ${String(answer["reason"])}` : answer);
 const dispatch = async (pi: FakePi, toolCallId: string, tasks: Item[]) =>
   answers(await pi.emit("tool_call", { toolName: "subagent", toolCallId, input: { tasks, agentScope: "user" } }, session(PARENT)));
