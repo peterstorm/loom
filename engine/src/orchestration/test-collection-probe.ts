@@ -4,6 +4,12 @@
  * the frozen `affectedRunner` over them, and hands each run to the pure
  * `observeCollection`. The real repository is only read.
  *
+ * It lists the repository itself instead of taking decompose admission's one
+ * observation (loom#349). It runs a command, so it is asked only once that
+ * observation admitted the roster, and its listing only picks the control
+ * files of the copy it then makes. It reads no text, and a control that is
+ * stale by then can at most leave the answer undetermined.
+ *
  * Shared by both harnesses. Every fault is an undetermined observation: a
  * copy, a runner or a report that fails says nothing about the plan.
  */

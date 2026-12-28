@@ -41,6 +41,7 @@ import {
   STANDALONE_REVIEW_DECLARED_TRANSITIONS,
   isDeclaredStandaloneReviewTransition,
   parseAuthoritativeStandaloneReviewResult,
+  reduceStandaloneReviewEvents,
   reduceStandaloneReviewMachine,
   startStandaloneReviewMachine,
   type StandaloneReviewMachineEvent,
@@ -2165,6 +2166,17 @@ describe("LC-2 standalone lifecycle machine", () => {
         expect(result.restartedSlots).toEqual([
           { slot_id: fresh.authority.verifierRoster.orderedSlots[1]!.slotId, role: "review-verifier-agent", lens: "intent", restarts: 1 },
         ]);
+      });
+
+      it("is put in place and counted in one reduction, which ends at the first event refused", () => {
+        const { state, fresh, restart } = awaitingPanel();
+        const inForce = { kind: "verifiers-in-force", restarts: [restart] } as const;
+        const completed = { kind: "refutation-completed", completion: fresh.completion } as const;
+        expect(value(reduceStandaloneReviewEvents(state, []))).toEqual(state);
+        expect(value(reduceStandaloneReviewEvents(state, [inForce, completed]))).toEqual(reduced(reduced(state, inForce), completed));
+        const refused = reduceStandaloneReviewEvents(state, [completed, inForce]);
+        expect(refused).toEqual(reduceStandaloneReviewMachine(state, completed));
+        expect(refused.ok).toBe(false);
       });
 
       it("leaves the panel as it was issued while no verifier was restarted", () => {

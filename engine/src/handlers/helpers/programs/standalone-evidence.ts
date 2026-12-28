@@ -14,6 +14,7 @@ import {
   aggregateStandaloneReview,
   proveStandaloneRosterCompletion,
   type StandaloneReviewerProtocolResolver,
+  reduceStandaloneReviewEvents,
   reduceStandaloneReviewMachine,
   startStandaloneReviewMachine,
   type StandaloneReviewMachineState,
@@ -501,15 +502,6 @@ export function replayStandaloneResultFromEvidence(
     } else {
       // Checkpoint-independent by contract: the panel is proved from its receipt, never the checkpoint.
       const preparation = standaloneRefutationPreparation(handle, authority, aggregated.value.aggregate, null, CURRENT_PI_CATALOG);
-      reduced = reduceStandaloneReviewMachine(reduced.value, {
-        kind: "aggregate-has-criticals",
-        aggregate: aggregated.value.aggregate,
-        panelAuthority: preparation.issued.frozen,
-        refutationAuthority: preparation.issued.refutationAuthority,
-      });
-      if (!reduced.ok) return failed(reduced.error.message);
-      reduced = reduceStandaloneReviewMachine(reduced.value, { kind: "verifiers-in-force", restarts: preparation.restarts });
-      if (!reduced.ok) return failed(reduced.error.message);
       const durablePanel = durablePanelRequests(handle, preparation, resolver);
       if (durablePanel.kind !== "found") {
         return failed(durablePanel.kind === "absent" ? "standalone refutation publication authority is absent" : durablePanel.message);
@@ -603,7 +595,12 @@ export function replayStandaloneResultFromEvidence(
         publicationResolver: resolver,
       });
       if (!refutation.ok) return failed(refutation.error.message);
-      reduced = reduceStandaloneReviewMachine(reduced.value, { kind: "refutation-completed", completion: refutation.value });
+      reduced = reduceStandaloneReviewEvents(reduced.value, [
+        { kind: "aggregate-has-criticals", aggregate: aggregated.value.aggregate,
+          panelAuthority: preparation.issued.frozen, refutationAuthority: preparation.issued.refutationAuthority },
+        { kind: "verifiers-in-force", restarts: preparation.restarts },
+        { kind: "refutation-completed", completion: refutation.value },
+      ]);
       if (!reduced.ok || reduced.value.kind !== "ready-to-finalize") {
         return failed(reduced.ok ? "standalone refutation replay did not reach finalization" : reduced.error.message);
       }

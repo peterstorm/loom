@@ -88,11 +88,11 @@ export function planSealOf(record: ReviewSeal<unknown>): PlanSeal {
     : { kind: "sealed", plan: record.sealed_plan });
 }
 
+/** A review sealed to `sealed`, while the Wave's plan is now `plan`; `planChangeSince` mints it only when the two differ. */
+export type ChangedPlan = Readonly<{ kind: "changed"; sealed: WaveSpecCheckDocumentAuthority; plan: WaveSpecCheckDocumentAuthority }>;
+
 /** Why a review's evidence does not rest on the plan as it stands. */
-export type PlanChange =
-  | Extract<PlanSeal, { kind: "not-sealed" }>
-  /** It is sealed to `sealed`, and the Wave's plan is now `plan`. */
-  | Readonly<{ kind: "changed"; sealed: WaveSpecCheckDocumentAuthority; plan: WaveSpecCheckDocumentAuthority }>;
+export type PlanChange = Extract<PlanSeal, { kind: "not-sealed" }> | ChangedPlan;
 
 /**
  * Why the plan `record` was sealed to is not `plan`, the plan as it stands, or

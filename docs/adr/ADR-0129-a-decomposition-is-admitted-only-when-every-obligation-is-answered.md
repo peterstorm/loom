@@ -74,7 +74,8 @@ the repository issue is met; the engine never fills, strips or repairs, and it i
     Inside Git the listing is Git's own.
 - **One admission, at production (B11).** Admission parses the reply once (`parseDecomposition`: the envelope, then
   every field of every Task, then the roster rules over the Tasks that parsed), observes the run in the shell (the
-  recorded plan, the pinning scan), and decides in the pure core (`core/decompose-admission.ts`:
+  recorded plan, and the repository once for every rule that judges the roster by its files, `observeRepository`,
+  loom#349), and decides in the pure core (`core/decompose-admission.ts`:
   `decideDecomposition`), naming every defect in one refusal (`NonEmpty`). It runs when the agent stops: the Claude
   SubagentStop and the Pi result read its final message (pure JSON; prose is a defect).
   - The reply is a `DecomposeReply`: the JSON value and its digest (the sha256 of its canonical JSON), built by one

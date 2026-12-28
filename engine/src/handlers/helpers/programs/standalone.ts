@@ -23,6 +23,7 @@ import {
   aggregateStandaloneReview,
   proveStandaloneRosterCompletion,
   type StandaloneReviewerProtocolResolver,
+  reduceStandaloneReviewEvents,
   reduceStandaloneReviewMachine,
   startStandaloneReviewMachine,
   type StandaloneReviewMachineState,
@@ -511,9 +512,6 @@ async function resumeAwaitingRefutation(
   if (state.authority.schemaVersion === 3) for (const packet of issued.packets) await publishStandalonePanelView(handle, packet);
   const unpublished = await publishRestartedRequests(handle, inForce.inputs.map(({ authority }) => authority), resolver, registration);
   if (unpublished !== null) return failed(unpublished);
-  // The checkpoint keeps the panel as it was issued; the restarts recorded since are put in place on every resume.
-  const current = reduceStandaloneReviewMachine(state, { kind: "verifiers-in-force", restarts });
-  if (!current.ok) return failed(current.error.message);
   const recovered = durablePanelRequests(handle, preparation, resolver);
   if (recovered.kind === "corrupt") return failed(recovered.message);
   if (recovered.kind === "absent") {
@@ -654,7 +652,10 @@ async function resumeAwaitingRefutation(
     publicationResolver: resolver,
   });
   if (!completion.ok) return failed(completion.error.message);
-  const ready = reduceStandaloneReviewMachine(current.value, { kind: "refutation-completed", completion: completion.value });
+  // The checkpoint keeps the panel as it was issued; the restarts recorded since are put in place on every resume.
+  const ready = reduceStandaloneReviewEvents(state, [
+    { kind: "verifiers-in-force", restarts }, { kind: "refutation-completed", completion: completion.value },
+  ]);
   if (!ready.ok || ready.value.kind !== "ready-to-finalize") return failed(ready.ok ? "refutation did not unlock finalization" : ready.error.message);
   return finalizeStandaloneState(handle, ready.value);
 }

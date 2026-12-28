@@ -1810,3 +1810,11 @@ export function reduceStandaloneReviewMachine(
       return rejectTransition(state, event, "undeclared-transition", "terminal states are monotonic and reject late input");
   }
 }
+
+/** `state` after `events` in order. The first one refused is the answer, and none after it is applied. */
+export const reduceStandaloneReviewEvents = (
+  state: StandaloneReviewMachineState,
+  events: readonly StandaloneReviewMachineEvent[],
+): StandaloneMachineResult =>
+  events.reduce<StandaloneMachineResult>(
+    (reached, event) => reached.ok ? reduceStandaloneReviewMachine(reached.value, event) : reached, machineSuccess(state));

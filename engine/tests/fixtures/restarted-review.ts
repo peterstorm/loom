@@ -4,20 +4,20 @@
  * Directories. Every answer is captured with the CLI receipt a successor's
  * replay asks for.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { sha256Bytes } from "../../src/core/digest";
-import { captureKey } from "../../src/core/harness-capture";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
-import { REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../src/core/reviewer-contract";
 import { parseRegistration } from "../../src/handlers/helpers/programs/registration";
-import { replayStandaloneResultFromEvidence } from "../../src/handlers/helpers/programs/standalone";
 import { openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
-import { ask, at, branch, FULL, LOST_ROW, orchestrate, start, type Scripted } from "./branch-reviews";
-import { standaloneAnswer, standalonePayload } from "./cited-review";
+import { ask, at, branch, FULL, LOST_ROW, orchestrate, start } from "./branch-reviews";
+import { ballot, CLEAN, read, refused, replayedRun, reporting } from "./in-process-standalone-review";
 import { present, value } from "./parse-result";
 import { captureStandaloneCliEvidence } from "./standalone-cli-capture";
+
+export { addedArtifacts, artifacts, judgedBy } from "./in-process-standalone-review";
+export { ballot, CLEAN, read, refused };
 
 export const RUN = "review-1";
 /** Two reviewers, a code reviewer and a type design analyzer, of the whole branch. */
@@ -25,12 +25,7 @@ export const TYPES = { kind: "types", files: ["src/pay.ts", "src/refund.ts"], dr
 export const NOTHING_TO_RESTART = `run ${RUN} has no reviewer or verifier whose both attempts were refused, so there is nothing to restart; resume it`;
 export const NO_RESTART = "restart requires a registered Wave Gate run or standalone review";
 
-const [EXAMPLE] = REVIEWER_PAYLOAD_EXAMPLE_V2.findings;
-const drafts = (findings: readonly Scripted[]) => findings.map((finding) => ({ ...EXAMPLE, ...finding }));
-export const CLEAN = standalonePayload();
-export const REPORTS_LOST_ROW = standalonePayload(drafts([LOST_ROW]));
-/** An answer that reports `findings` and is refused, for a key the contract does not have. */
-export const refused = (...findings: readonly Scripted[]): string => JSON.stringify({ ...standaloneAnswer(drafts(findings)), note: "one key too many" });
+export const REPORTS_LOST_ROW = reporting(LOST_ROW);
 
 type Outcome = Awaited<ReturnType<typeof orchestrate>>;
 export type Review = Readonly<{ root: string; run: string; handle: RunDirHandle; requests: readonly AgentRequestAuthority[] }>;
@@ -85,16 +80,6 @@ export function freshOf(outcome: Outcome, request: AgentRequestAuthority, restar
   return fresh;
 }
 
-/** What a verifier was given to judge: its lens, and the findings. */
-export const judgedBy = ({ handle }: Pick<Review, "handle">, request: AgentRequestAuthority): Readonly<{ lens: string; findings: readonly { id: string }[] }> =>
-  JSON.parse(Buffer.from(value(handle.readContext(request.contextDigest)).fixedContext[0]?.bytes ?? []).toString());
-/** A verifier's ballot: `verdict` on all it was given. */
-export function ballot(of: Pick<Review, "handle">, request: AgentRequestAuthority, verdict: "upheld" | "refuted"): string {
-  const { lens, findings } = judgedBy(of, request);
-  return JSON.stringify({ criterion: lens, verdicts: findings.map(({ id }) => ({ finding_id: id, verdict, reasoning: "Judged." })) });
-}
-
-export const read = ({ handle }: Review, path: string): string => readFileSync(join(handle.runDirectory, path), "utf8");
 export const resultOf = (of: Review): Record<string, unknown> => JSON.parse(read(of, "result.json"));
 export const registrationOf = ({ handle }: Review) => value(parseRegistration(value(handle.readProgramRegistration())));
 /** A done review as a Fix Review, a disposition or a successor names it. */
@@ -109,23 +94,6 @@ export async function restartedFullReview(): Promise<Review> {
   expect((await resume(of)).action).toMatchObject({ kind: "done" });
   return of;
 }
-/** The full paths of the run's artifacts in `directory`. */
-export function artifacts({ handle }: Review, directory: string): readonly string[] {
-  const path = join(handle.runDirectory, "artifacts", directory);
-  return existsSync(path) ? readdirSync(path).map((name) => join(path, name)) : [];
-}
-
-/** The full paths of the artifacts in `directory` that were not among those `before`. */
-export const addedArtifacts = (of: Review, directory: string, before: readonly string[]): readonly string[] =>
-  artifacts(of, directory).filter((path) => !before.includes(path));
 
 /** The result proved again from the run's captures alone. */
-export function replayed(of: Review) {
-  const captured = value(of.handle.readCapturedAttempts());
-  return replayStandaloneResultFromEvidence(of.handle, registrationOf(of), new Map(value(of.handle.readIssuedRequests())
-    .filter(({ slotId, attempt }) => captured.has(captureKey(slotId, attempt)))
-    .map((request) => {
-      const bytes = value(of.handle.readTranscriptBytes(request));
-      return [captureKey(request.slotId, request.attempt), { requestId: request.requestId, role: request.role, contextDigest: request.contextDigest, digest: sha256Bytes(bytes), byteLength: bytes.byteLength }];
-    })));
-}
+export const replayed = (of: Review) => replayedRun(of.handle, registrationOf(of));

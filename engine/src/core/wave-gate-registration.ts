@@ -165,8 +165,8 @@ const withRetiredRun = (graph: TaskGraph, run: RetiringRun, retirement: RetiredW
  * Why `succession` cannot install over `state`, or null. Its predecessor must
  * be the protected one (`successionPredecessorOf`), and each Task it carries
  * must still hold exactly the acceptance it names. Whether that acceptance
- * still judges the Task's bytes and Subject Digest is decided again when the
- * batch installs.
+ * still judges the Task's bytes, plan and Subject Digest is decided again when
+ * the batch installs.
  */
 function successionProblem(state: TaskGraph, wave: number, succession: WaveGateSuccessionAudit): string | null {
   const predecessor = successionPredecessorOf(state, wave);
@@ -190,8 +190,9 @@ function successionProblem(state: TaskGraph, wave: number, succession: WaveGateS
  * exactly the acceptance the narrowing was measured against, and its derived
  * roster must still be the one the narrowing was decided from: otherwise the
  * batch would quietly review it in full against a registration that says it
- * narrowed. Whether the plan is still the one that basis read is decided when
- * the batch installs (`narrowedInstallProblem`): no document is observed here.
+ * narrowed. Whether the plan is still the one that basis read, and the files
+ * the ones the reviewers were chosen for, is decided when the batch installs
+ * (`narrowedInstallProblem`): no document and no file is observed here.
  */
 function narrowingProblem(state: TaskGraph, narrowed: readonly NarrowedTaskReview[]): string | null {
   for (const { taskId, basis, from } of narrowed) {

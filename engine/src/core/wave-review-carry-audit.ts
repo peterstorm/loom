@@ -12,6 +12,7 @@
  */
 import { isWaveReviewRunRetirement } from "../types";
 import { parseNarrowedWaveReviewRoster, parseWaveReviewRoster } from "./agent-catalog-projections";
+import { isSha256Hex } from "./digest";
 import { parseBasisAuthority, parseNarrowingChange, parseRoles } from "./review-narrowing";
 import {
   isNonEmpty,
@@ -93,23 +94,34 @@ function parseCarryAudit<Entry extends WaveReviewCarry>(
   return { ok: true, value: Object.freeze({ lineage: Object.freeze(runs), carried: Object.freeze(entries) }) };
 }
 
+const NARROWED_REVIEW_KEYS = ["taskId", "roster", "from", "change", "basis"] as const;
+
+/** The head a stored narrowed review records, nothing when it has no such key, or null when what it records is no digest. */
+function parseJudgedHead(raw: Readonly<Record<string, unknown>>): Pick<NarrowedTaskReview, "judgedHeadSha"> | null {
+  if (!Object.hasOwn(raw, "judgedHeadSha")) return {};
+  return isSha256Hex(raw.judgedHeadSha) ? { judgedHeadSha: raw.judgedHeadSha } : null;
+}
+
+/** A stored narrowed review, or null. One without `judgedHeadSha` was written before loom#551 and parses without it. */
 function parseNarrowedTaskReview(raw: unknown): NarrowedTaskReview | null {
-  if (!exactKeys(raw, ["taskId", "roster", "from", "change", "basis"])) return null;
+  if (!exactKeys(raw, NARROWED_REVIEW_KEYS) && !exactKeys(raw, [...NARROWED_REVIEW_KEYS, "judgedHeadSha"])) return null;
+  const judged = parseJudgedHead(raw);
   const taskId = parseTaskId(raw.taskId);
   const from = parseWaveReviewRoster(raw.from);
   const roles = parseRoles(raw.roster);
   const roster = from === null || roles === null ? null : parseNarrowedWaveReviewRoster(from, roles);
   const change = parseNarrowingChange(raw.change);
   const basis = parseBasisAuthority(raw.basis);
-  return taskId === null || from === null || roster === null || change === null || basis === null
+  return taskId === null || from === null || roster === null || change === null || basis === null || judged === null
     ? null
-    : Object.freeze({ taskId, roster, from, change, basis });
+    : Object.freeze({ taskId, roster, from, change, basis, ...judged });
 }
 
 /**
  * Parse a registration's stored narrowed reviews (ADR-0094): a non-empty list
  * naming each Task once, each with its derived roster, a proper ordered part
- * of it, its change classes and its basis.
+ * of it, its change classes, its basis and, since loom#551, the head it was
+ * decided over.
  */
 export function parseNarrowedReviews(raw: unknown): DomainResult<NonEmpty<NarrowedTaskReview>, string> {
   const entries = Array.isArray(raw) ? allParsed(raw.map(parseNarrowedTaskReview)) : null;

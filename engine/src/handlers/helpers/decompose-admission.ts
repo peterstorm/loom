@@ -13,16 +13,16 @@
  *    Task fields, every field answered, then the rules over the roster that
  *    parsed (ids, dependencies, the Spec Trace, Judged Paths, coupled sets,
  *    Waves);
- * 2. observe what the parsed roster is judged against: the run's plan and its
- *    executable-model bindings, the repository's pinning tests, and the files
- *    a declared Removal can break (loom#346, loom#365);
- * 3. hand both to the pure `decideDecomposition` (core), which names every
- *    remaining defect.
+ * 2. observe the run's plan and its executable-model bindings;
+ * 3. answer the pure `decideDecomposition` (core), which names every remaining
+ *    defect, from one observation of the repository for every rule that judges
+ *    the roster by its files (`observeRepository`, loom#349).
  *
  * `admitCollectedDecomposition`, which the three callers use, then asks the
  * project's affected runner whether it collects each declared test file
  * (ADR-0175). It asks only about a roster admitted otherwise, because the
- * question runs the runner.
+ * question runs the runner, and so it looks at the repository for itself
+ * (`test-collection-probe.ts`).
  *
  * A plan the run recorded but cannot read, or a repository that cannot be
  * scanned, is the engine's failure, never the agent's, and is reported as
@@ -31,7 +31,7 @@
  */
 
 import { match } from "ts-pattern";
-import { decideDecomposition, pinningScanTargets, removalScanScope } from "../../core/decompose-admission";
+import { decideDecomposition } from "../../core/decompose-admission";
 import {
   parseDecomposeEnvelope,
   parseDecomposeInput,
@@ -51,8 +51,7 @@ import { adrWaveErrors, waveGapErrors } from "../../core/roster-waves";
 import { untracedWaveErrors } from "../../core/requirement-coverage";
 import { parseSpecTraceContract, specTraceDiagnosticMessages } from "../../core/spec-trace";
 import { taskDependencyErrors } from "../../state-manager";
-import { scanPinningTests } from "../../utils/pinning-test-scan";
-import { readRemovalSources } from "../../utils/removal-scan";
+import { observeRepository, repositoryDisk, type RepositoryDisk } from "../../utils/repository-files";
 import { collectingRunnerOf, declaredTests, judgeCollection } from "../../core/test-collection";
 import type { ProbeCollection } from "../../orchestration/test-collection-probe";
 import type { PopulationAuthority } from "./population-authority";
@@ -153,8 +152,12 @@ function bindingCheck(decompose: DecomposeInput, authority: AdmissionAuthority):
     .exhaustive();
 }
 
-/** Admit one decompose reply against the run's observed authority. */
-export function admitDecomposition(reply: DecomposeReply, authority: AdmissionAuthority): DecompositionAdmission {
+/** Admit one decompose reply against the run's observed authority and one observation of the repository on `disk`. */
+export function admitDecomposition(
+  reply: DecomposeReply,
+  authority: AdmissionAuthority,
+  disk: RepositoryDisk = repositoryDisk,
+): DecompositionAdmission {
   const decoded = parseDecomposition(reply, { testFileSuffixes: authority.testFileSuffixes });
   if (!decoded.ok) return { kind: "refused", defects: decoded.errors };
   const decompose = decoded.value;
@@ -171,20 +174,14 @@ export function admitDecomposition(reply: DecomposeReply, authority: AdmissionAu
         };
   }
   const plan = bindings.plan;
-  const scan = scanPinningTests(
-    authority.projectRoot,
-    pinningScanTargets(decompose, authority.testFileSuffixes),
-    authority.testFileSuffixes,
-  );
-  if (!scan.ok) return { kind: "unavailable", cause: `pinning-test scan failed: ${scan.error}` };
-  const sources = readRemovalSources(authority.projectRoot, removalScanScope(decompose));
-  if (!sources.ok) return { kind: "unavailable", cause: `reading the files a declared removal or reshape can break failed: ${sources.error}` };
-  const verdict = decideDecomposition(decompose, {
+  const decision = decideDecomposition(decompose, {
     bindingErrors: bindings.ok ? [] : bindings.errors,
     issued: { decisions: plan.decisions, pipeline: plan.models.pipeline === null ? null : { nodes: plan.models.pipeline.declaredNodes } },
-    pinning: scan.value,
-    removalSources: sources.value,
+    testFileSuffixes: authority.testFileSuffixes,
   });
+  const decided = observeRepository(authority.projectRoot, decision, disk);
+  if (!decided.ok) return { kind: "unavailable", cause: `the repository cannot be read for the files that reference what the plan changes: ${decided.error}` };
+  const verdict = decided.value;
   return verdict.ok ? { kind: "admitted", reply, decompose, plan } : { kind: "refused", defects: verdict.defects };
 }
 

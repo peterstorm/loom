@@ -1,6 +1,7 @@
 /** A Task's Reshapes judged again before its first attempt (loom#375, ADR-0168). */
 import { describe, expect, it } from "vitest";
 import { reshapeStartReadScope, reshapeStartRefusals, type BatchStart } from "../../src/core/reshape-start";
+import { removalSources } from "../../src/core/removals";
 import { reclaimFailureKinds, type JudgedReclaim, type ReclaimReason } from "../../src/core/reclaim-reason";
 import { parseTaskRescopeArgs, rescopeTask } from "../../src/core/task-rescope";
 import { newWaveGate } from "../../src/core/wave-gate-model";
@@ -27,7 +28,7 @@ const graphOf = (reshaping: Task, others: readonly Task[] = []): TaskGraph => pr
 
 const starting = (...taskIds: readonly string[]): BatchStart => ({ taskIds, reclaims: new Map() });
 const refusals = (graph: TaskGraph, files: Readonly<Record<string, string>>, start = starting("T3")) =>
-  reshapeStartRefusals(graph, start, { scope: { kind: "every-text-file" }, texts: new Map(Object.entries({ [KIND]: "type Kind = 1", ...files })) });
+  reshapeStartRefusals(graph, start, removalSources({ kind: "every-text-file" }, new Map(Object.entries({ [KIND]: "type Kind = 1", ...files }))));
 
 describe("what a first attempt may start over", () => {
   it("a repository where nothing else depends on the change", () => {

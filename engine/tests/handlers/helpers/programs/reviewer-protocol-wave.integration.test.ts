@@ -63,7 +63,7 @@ import { planSuccessorCarry } from "../../../../src/core/wave-review-carry";
 import { readReviewRunAuthority } from "../../../../src/handlers/helpers/programs/review-run-authority";
 import { observeReviewedWorkspace } from "../../../../src/handlers/helpers/reviewed-workspace";
 import { withOrigin } from "../../../fixtures/wave-gate-origin";
-import { NO_WAVE_PLAN } from "../../../fixtures/wave-plan";
+import { changedPlan, NO_WAVE_PLAN } from "../../../fixtures/wave-plan";
 import { observeWavePlan } from "../../../../src/orchestration/wave-spec-check-documents";
 import {
   asContractTask, capture, cliResult, contractWave, disposeWaveProjects, git, implementedTask, payload, project, resume, runCli, specText, start,
@@ -204,6 +204,10 @@ async function registeredPrefix(p: ReturnType<typeof project>, reviewerProtocol:
 const reportedLines = (stderr: string): readonly unknown[] => stderr.split("\n").flatMap((line) => {
   try { return [JSON.parse(line) as unknown]; } catch { return []; }
 });
+
+/** The plan `p`'s Wave names, as the engine observes it now. */
+const observedPlan = (p: ReturnType<typeof project>) =>
+  value(observeWavePlan(graph(p).plan_file, { kind: "state-layout", root: p.root }));
 
 /** The issued Review Packet identity of a Task review request, read from its published packet. */
 const identityOf = (handle: RunDirHandle, request: AgentRequestAuthority) =>
@@ -1327,7 +1331,7 @@ describe("Wave Gate restart carries accepted review evidence", () => {
   it("a restart after a plan edit issues every reviewed Task in full and names the plan; one whose plan is gone is refused (loom#237)", async () => {
     const { p, previous } = await exhausted();
     const planPath = join(p.root, "plan.md");
-    const sealed = value(observeWavePlan(graph(p).plan_file, { kind: "state-layout", root: p.root }));
+    const sealed = observedPlan(p);
     rmSync(planPath);
     const unreadable = await restartCli(p, previous);
     expect(`${unreadable.stdout}${unreadable.stderr}`).toContain("cannot read Wave spec-check document");
@@ -1336,9 +1340,9 @@ describe("Wave Gate restart carries accepted review evidence", () => {
     writeFileSync(planPath, "# Another plan\n");
     const restarted = await restartCli(p, previous);
     expect(restarted.status, restarted.stderr).toBe(0);
-    const plan = value(observeWavePlan(graph(p).plan_file, { kind: "state-layout", root: p.root }));
+    const plan = observedPlan(p);
     expect(reportedLines(restarted.stderr)).toContainEqual({ kind: "wave-gate-restart-not-carried", runId: "run.restarted",
-      notCarried: ["T1", "T2"].map((taskId) => ({ taskId, reason: { kind: "plan", sealed, plan, alsoDrifted: [] },
+      notCarried: ["T1", "T2"].map((taskId) => ({ taskId, reason: { kind: "plan", change: changedPlan(sealed, plan), alsoDrifted: [] },
         message: `the plan ${plan.path} was edited since its review; a review is sealed to the whole plan file, so every Task of the Wave is reviewed again` })) });
     expect((JSON.parse(restarted.stdout) as Action).requests).toHaveLength(1 + 2 * BASE_WAVE_REVIEW_AGENTS.length);
   }, 120_000);
@@ -1544,7 +1548,8 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     const first = registration(value(openRunDirectory(p.runsRoot, "run.first")));
     const basis = graph(p).tasks[4]!.review_basis!;
     const review = { taskId: "T5", roster: ["comment-analyzer"], from: BASE_WAVE_REVIEW_AGENTS,
-      change: ["comment"], basis: { runId: "run.first", authorityDigest: first.authorityDigest, packetId: basis.packet_id, headSha: basis.head_sha } };
+      change: ["comment"], basis: { runId: "run.first", authorityDigest: first.authorityDigest, packetId: basis.packet_id, headSha: basis.head_sha },
+      judgedHeadSha: graph(p).tasks[4]!.review_run!.workspace_head_sha };
     expect(registration(next).narrowedReviews).toEqual([review]);
     // The report and the registration are read from one plan.
     expect(reportedLines(started.stderr)).toContainEqual({ kind: "wave-gate-start-roster", runId: "run.second", rosters: [
@@ -1595,13 +1600,40 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
   it("ADR-0094: a doc-comment fix is reviewed by the whole roster when the plan was edited since its Review Basis (loom#237)", async () => {
     const p = await abandonedAdvisoryRound();
     await reopenAndReimplement(p, "T5", "/** The T5 constant. */\nexport const t5 = 1;\n");
+    const reviewed = observedPlan(p);
     writeFileSync(join(p.root, "plan.md"), "# Another plan\n");
     const started = await startCli(p, "run.second");
     expect(started.status, started.stderr).toBe(0);
     expect(reportedLines(started.stderr)).toContainEqual({ kind: "wave-gate-start-roster", runId: "run.second", rosters: SIX.map((taskId) =>
-      ({ taskId, kind: "full", roster: BASE_WAVE_REVIEW_AGENTS, reason: { kind: "change", change: { kind: "context-changed" } } })) });
+      ({ taskId, kind: "full", roster: BASE_WAVE_REVIEW_AGENTS, reason: { kind: "plan", change: changedPlan(reviewed, observedPlan(p)) } })) });
     expect(registration(value(openRunDirectory(p.runsRoot, "run.second"))).narrowedReviews).toBeUndefined();
     expect((JSON.parse(started.stdout) as Action).requests).toHaveLength(1 + SIX.length * BASE_WAVE_REVIEW_AGENTS.length);
+  }, 180_000);
+
+  it("ADR-0094: a run narrowed over a doc-comment fix issues no reviewer once that file's code changed before its first batch (loom#551)", async () => {
+    const p = await abandonedAdvisoryRound();
+    const commentFix = "/** The T5 constant. */\nexport const t5 = 1;\n";
+    await reopenAndReimplement(p, "T5", commentFix);
+    const beforeStart = graph(p);
+    const started = await startCli(p, "run.second");
+    expect(started.status, started.stderr).toBe(0);
+    // The same registration as a start leaves it when it stops between registering and issuing its first batch.
+    const narrowed = registration(value(openRunDirectory(p.runsRoot, "run.second")));
+    const manager = new StateManager(p.statePath);
+    await manager.update(() => beforeStart);
+    const handle = value(createRunDirectory(p.runsRoot, "run.third"));
+    value(await handle.registerProgram(narrowed));
+    await registerWaveGate(manager, { runId: handle.runId, runsRoot: p.runsRoot, authorityDigest: narrowed.authorityDigest }, narrowed);
+
+    writeFileSync(join(p.root, fileOfTask("T5")), "/** The T5 constant. */\nexport const t5 = 2;\n");
+    const blocked = await resume(p, handle);
+    expect(blocked.kind, JSON.stringify(blocked.requests?.map(({ authority }) => authority.role))).toBe("blocked");
+    expect(JSON.stringify(blocked)).toContain("restore the files as they were, or abandon the run and start again");
+    expect(graph(p).tasks[4]!.review_run).toBeUndefined();
+
+    writeFileSync(join(p.root, fileOfTask("T5")), commentFix);
+    const restored = await resume(p, handle);
+    expect(restored.requests?.map(({ authority }) => authority.role), JSON.stringify(restored)).toEqual(["spec-check-invoker", "comment-analyzer"]);
   }, 180_000);
 
   it("ADR-0094: T6's open code-reviewer advisory forces code-reviewer onto its comment-only fix, which retires it", async () => {
@@ -1713,7 +1745,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
   it("an edit to the plan between two gates reviews every Task again and tells the operator so; a plan that is gone refuses the start (loom#237)", async () => {
     const p = await abandonedAdvisoryRound();
     const planPath = join(p.root, "plan.md");
-    const reviewed = value(observeWavePlan(planPath, { kind: "state-layout", root: p.root }));
+    const reviewed = observedPlan(p);
     expect(graph(p).tasks.map(({ accepted_review_authority: accepted }) => accepted)).toEqual(
       SIX.map(() => expect.objectContaining({ run_id: "run.first", sealed_plan: reviewed })));
 
@@ -1730,9 +1762,8 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     const started = await startCli(p, "run.second");
     expect(started.status, started.stderr).toBe(0);
     expect((JSON.parse(started.stdout) as Action).requests).toHaveLength(1 + SIX.length * BASE_WAVE_REVIEW_AGENTS.length);
-    const plan = value(observeWavePlan(planPath, { kind: "state-layout", root: p.root }));
     expect(reportedLines(started.stderr)).toContainEqual({ kind: "wave-gate-start-not-carried", runId: "run.second",
-      notCarried: SIX.map((taskId) => ({ taskId, reason: { kind: "plan", sealed: reviewed, plan, alsoDrifted: [] },
+      notCarried: SIX.map((taskId) => ({ taskId, reason: { kind: "plan", change: changedPlan(reviewed, observedPlan(p)), alsoDrifted: [] },
         message: `the plan ${planPath} was edited since its review; a review is sealed to the whole plan file, so every Task of the Wave is reviewed again` })) });
   }, 180_000);
 
@@ -1802,7 +1833,7 @@ describe("a fresh Wave Gate start carries unchanged Tasks' accepted reviews", ()
     if (predecessor === null) throw new Error("the abandoned run must be the predecessor");
     const plan = planSuccessorCarry({ graph: before, taskIds, protocol: REVIEWER_PROTOCOL_V6, predecessor,
       previous: { ok: true, value: first }, workspaces: observeReviewedWorkspace(before.tasks, p.root),
-      plan: value(observeWavePlan(before.plan_file, { kind: "state-layout", root: p.root })) });
+      plan: observedPlan(p) });
     const succession = plan.succession;
     if (succession === undefined) throw new Error("T1..T5 must carry");
     const next = value(createRunDirectory(p.runsRoot, "run.second"));
