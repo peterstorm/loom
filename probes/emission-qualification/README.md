@@ -41,7 +41,7 @@ are representable.
 | judge v1 (1.8 KB) | `sha256-3f590e9f…` | **yes** (200) | **yes** | **yes** (`021`) | **yes** (`score: 12`, `022`) | **yes** (`024`) |
 | refutation v1 (1.4 KB) | `sha256-766a0dee…` | **yes** (200) | **yes** | **yes** (`025`) | **yes** (`verdict: "partially_upheld"`, `026`) | **yes** (`028`) |
 
-New reviews are issued v6; the older reviewer versions serve stored runs.
+New reviews are issued v6 and standalone successors v3; v2, v4 and v5 serve stored runs.
 
 `strict` was **not on the wire** for any tool. Pi 1.10.0 sends it only to a
 provider whose model entry declares `supportsStrictMode` ("OpenAI compatibility
@@ -64,7 +64,8 @@ ran, and call an answer "not schema-shaped" unless it has exactly the fixture's
 keys and types. Six of the seven therefore say "inconclusive": the five reviewer
 answers carry the unknown key, and the judge answer (`024`) fills
 `fatal_flaw`, which is null in the fixture. The violation itself is in all
-seven raw answers. Production never forces `tool_choice`.
+seven raw answers. For the same reason the report sets `violationEmitted: false` on
+two of them: `016` (reviewer v5, which also emptied `prior_findings`) and `024`. Production never forces `tool_choice`.
 
 ## Pi-side gates observed working (AS-018 adjacent evidence)
 
