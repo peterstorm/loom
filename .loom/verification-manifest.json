@@ -479,6 +479,27 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/interpreter-ways-repair.xml"
       }
+    },
+    {
+      "id": "project:one-project-per-gate-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/handlers/helpers/programs/wave-gate-graph-project.test.ts",
+        "tests/handlers/helpers/programs/wave-gate-start-project.test.ts",
+        "tests/handlers/helpers/lint-wave-gate-project.test.ts",
+        "tests/handlers/helpers/advisory-disposition.test.ts",
+        "--outputFile=../.loom/completion-reports/one-project-per-gate-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/one-project-per-gate-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

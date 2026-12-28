@@ -22,7 +22,8 @@ import { StateManager } from "../../state-manager";
 import { lintFiles as lintFilesBatch, formatOutput, formatBlockMessage } from "../../linter/index";
 import type { LintResult, LintOutput } from "../../linter/index";
 import { canonicalRepositoryPaths, inspectRepositoryPath } from "../../utils/repository-path";
-import { repositoryRootOrWorkingDirectory, visibleLeavesAt } from "../../utils/git";
+import { requireGraphProject } from "../../orchestration/graph-project";
+import { visibleLeavesAt } from "../../utils/git";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { sha256Bytes } from "../../core/digest";
 import { lintRuntimeSkew, renderLintRuntimeSkew, type LintRuleDigests } from "../../core/lint-runtime-skew";
@@ -272,11 +273,11 @@ type ResolvedWaveLint = Readonly<{ root: ResolvedBaseDirectory; scope: WaveLintS
  *  failure is the engine-error block. */
 function resolveWaveLint(
   tasks: readonly Task[],
+  root: ResolvedBaseDirectory,
   label: string,
   report: WaveLintReport,
 ): Readonly<{ ok: true; value: ResolvedWaveLint }> | Readonly<{ ok: false; result: HookResult }> {
   try {
-    const root = repositoryRootOrWorkingDirectory();
     const scope = waveLintPaths(root, tasks);
     const note = restoredPathsNote(label, scope.dropped);
     if (note !== null) report(note);
@@ -305,15 +306,18 @@ function waveLabel(tasks: readonly Task[]): string {
 }
 
 /** Execute full-tier lint for one already-authorized Wave task set: the Wave
- *  Gate start preflight, the gate's completion and the completion suite. The
- *  paths it skips go to `report` (stderr). Never throws: every failure
- *  becomes the engine-error block. */
+ *  Gate start preflight, the gate's completion and the completion suite.
+ *  `root` is the root of the project of the graph that holds `tasks`; it has
+ *  no default, because the process's own repository may be another one
+ *  (loom#484). The paths it skips go to `report` (stderr). Never throws: every
+ *  failure becomes the engine-error block. */
 export function runFullTierWaveLint(
   tasks: readonly Task[],
+  root: ResolvedBaseDirectory,
   runtimeRoot: string = LINT_RUNTIME_ROOT,
   report: WaveLintReport = toStderr,
 ): HookResult {
-  const resolved = resolveWaveLint(tasks, waveLabel(tasks), report);
+  const resolved = resolveWaveLint(tasks, root, waveLabel(tasks), report);
   return resolved.ok ? lintResolved(resolved.value, runtimeRoot) : resolved.result;
 }
 
@@ -324,11 +328,12 @@ export function runFullTierWaveLint(
 export function lintSelectedWave(
   wave: number,
   tasks: readonly Task[],
+  root: ResolvedBaseDirectory,
   report: WaveLintReport = toStderr,
   runtimeRoot: string = LINT_RUNTIME_ROOT,
 ): HookResult {
   const label = `wave ${wave}`;
-  const resolved = resolveWaveLint(tasks, label, report);
+  const resolved = resolveWaveLint(tasks, root, label, report);
   if (!resolved.ok) return resolved.result;
   const { scope, targets } = resolved.value;
   if (targets.length === 0) {
@@ -343,11 +348,12 @@ export function lintSelectedWave(
   return result;
 }
 
-/** Load the protected graph and select the Wave to lint: `--wave`, else the
- *  current Wave, else Wave 1. Never throws: an unreadable graph is the
- *  read-failure block and any other failure the engine-error block. */
+/** Load the protected graph, observe its project and select the Wave to lint:
+ *  `--wave`, else the current Wave, else Wave 1. Never throws: an unreadable
+ *  graph is the read-failure block and any other failure, an unknown project
+ *  included, the engine-error block. */
 function selectLintWave(args: string[]):
-  | Readonly<{ ok: true; wave: number; tasks: readonly Task[] }>
+  | Readonly<{ ok: true; wave: number; tasks: readonly Task[]; root: ResolvedBaseDirectory }>
   | Readonly<{ ok: false; result: HookResult }> {
   try {
     const mgr = StateManager.fromPath(TASK_GRAPH_PATH);
@@ -359,7 +365,8 @@ function selectLintWave(args: string[]):
     }
     const state = mgr.load();
     const wave = parseWaveArg(args) ?? state.current_wave ?? 1;
-    return { ok: true, wave, tasks: state.tasks.filter((t) => t.wave === wave) };
+    const { root } = requireGraphProject(mgr.getPath());
+    return { ok: true, wave, tasks: state.tasks.filter((t) => t.wave === wave), root };
   } catch (error: unknown) {
     return { ok: false, result: engineError(error) };
   }
@@ -367,7 +374,7 @@ function selectLintWave(args: string[]):
 
 const handler: HookHandler = async (_stdin, args) => {
   const selected = selectLintWave(args);
-  return selected.ok ? lintSelectedWave(selected.wave, selected.tasks) : selected.result;
+  return selected.ok ? lintSelectedWave(selected.wave, selected.tasks, selected.root) : selected.result;
 };
 
 export default handler;

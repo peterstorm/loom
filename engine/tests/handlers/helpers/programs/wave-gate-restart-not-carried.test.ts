@@ -30,7 +30,8 @@ import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestra
 import { StateManager } from "../../../../src/state-manager";
 import type { TaskGraph } from "../../../../src/types";
 import { stubParentAnnouncement } from "../../../fixtures/facade-parent";
-import { committedRepository, ignoredRunsRoot } from "../../../fixtures/git-repository";
+import { committedRepository, ignoredRunsRoot, write } from "../../../fixtures/git-repository";
+import { repositoryHolding, unknownProjectOf, whileProjectUnknown } from "../../../fixtures/graph-project";
 import { diagnosticLines, implementedTask } from "../../../fixtures/in-process-wave-gate";
 import { value } from "../../../fixtures/parse-result";
 import { graphFixture } from "../../../fixtures/task-lifecycle";
@@ -38,10 +39,15 @@ import { changedPlan, wavePlan } from "../../../fixtures/wave-plan";
 
 const REVIEWED_PLAN = "# Model-free plan\n";
 const EDITED_PLAN = "# Another plan\n";
+/** The plan as the graph records it, relative to its project, and as every message names it. */
+const PLAN_FILE = "plan.md";
+const REVIEWED = { "src/x.ts": "export const x = 1;\n", [PLAN_FILE]: REVIEWED_PLAN };
 const NEXT = "run.next";
 const startingDirectory = process.cwd();
-const planPath = join(root, "plan.md");
+const planPath = join(root, PLAN_FILE);
 const runsRoot = join(root, "runs");
+/** Holds the reviewed code, and no plan. */
+const elsewhere = repositoryHolding({ "src/x.ts": REVIEWED["src/x.ts"] });
 
 /** `run.previous`, its registration, and the State File once every reviewer of T1 failed both attempts. */
 let previous: RunDirHandle;
@@ -59,10 +65,10 @@ beforeAll(async () => {
   stubParentAnnouncement("unannounced", undefined);
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   ignoredRunsRoot(root);
-  committedRepository(root, { "src/x.ts": "export const x = 1;\n", "plan.md": REVIEWED_PLAN });
+  committedRepository(root, REVIEWED);
   process.chdir(root);
   writeFileSync(statePath, JSON.stringify({
-    ...graphFixture([implementedTask("T1", "src/x.ts")]), plan_file: planPath, spec_trace_version: 2,
+    ...graphFixture([implementedTask("T1", "src/x.ts")]), plan_file: PLAN_FILE, spec_trace_version: 2,
   }));
 
   const start = prepareWaveGateFacadeStart({ wave: 1 }, runsRoot, "run.previous");
@@ -77,7 +83,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  writeFileSync(planPath, REVIEWED_PLAN);
+  process.chdir(root);
+  vi.stubEnv("CLAUDE_PROJECT_DIR", undefined);
+  for (const [path, contents] of Object.entries(REVIEWED)) write(root, path, contents);
   await new StateManager(statePath).update(() => exhausted);
 });
 
@@ -89,7 +97,7 @@ afterEach(() => {
 afterAll(() => {
   vi.unstubAllEnvs();
   process.chdir(startingDirectory);
-  rmSync(root, { recursive: true, force: true });
+  for (const path of [root, elsewhere]) rmSync(path, { recursive: true, force: true });
 });
 
 describe("an exhausted restart", () => {
@@ -97,7 +105,7 @@ describe("an exhausted restart", () => {
     rmSync(planPath);
     const next = value(createRunDirectory(runsRoot, NEXT));
     expect(await restartWaveGateFacade(previous, next, registration)).toMatchObject({
-      ok: false, message: expect.stringContaining(`cannot read Wave spec-check document ${planPath}`),
+      ok: false, message: expect.stringContaining(`cannot read Wave spec-check document ${PLAN_FILE}`),
     });
     expect(value(next.readProgramRegistration())).toBeNull();
     expect(new StateManager(statePath).load().active_wave_gate).toEqual(exhausted.active_wave_gate);
@@ -110,8 +118,27 @@ describe("an exhausted restart", () => {
     expect(new StateManager(statePath).load().active_wave_gate?.runId).toBe(NEXT);
     expect(lines()).toContainEqual({ kind: "wave-gate-restart-not-carried", runId: NEXT, notCarried: [{
       taskId: "T1",
-      reason: { kind: "plan", change: changedPlan(wavePlan(planPath, REVIEWED_PLAN), wavePlan(planPath, EDITED_PLAN)), alsoDrifted: [] },
-      message: expect.stringContaining(`the plan ${planPath} was edited since its review`),
+      reason: { kind: "plan", change: changedPlan(wavePlan(PLAN_FILE, REVIEWED_PLAN), wavePlan(PLAN_FILE, EDITED_PLAN)), alsoDrifted: [] },
+      message: expect.stringContaining(`the plan ${PLAN_FILE} was edited since its review`),
     }] });
+  });
+
+  it("does not carry a Task whose file was edited in the project, though the process's repository holds the reviewed bytes (loom#484)", async () => {
+    writeFileSync(join(root, "src", "x.ts"), "export const x = 2;\n");
+    process.chdir(elsewhere);
+    vi.stubEnv("CLAUDE_PROJECT_DIR", elsewhere);
+    const lines = diagnosticLines();
+    await restartWaveGateFacade(previous, value(createRunDirectory(runsRoot, NEXT)), registration);
+    expect(lines()).toContainEqual({ kind: "wave-gate-restart-not-carried", runId: NEXT, notCarried: [
+      expect.objectContaining({ taskId: "T1", reason: expect.objectContaining({ kind: "drift" }) }),
+    ] });
+  });
+
+  it("is refused, naming the cause and replacing nothing, when the graph's project cannot be known (loom#484)", async () => {
+    const next = value(createRunDirectory(runsRoot, NEXT));
+    expect(await whileProjectUnknown(root, () => restartWaveGateFacade(previous, next, registration))).toMatchObject({
+      ok: false, message: expect.stringContaining(`Wave Gate restart refused: ${unknownProjectOf(statePath)}`),
+    });
+    expect(new StateManager(statePath).load().active_wave_gate).toEqual(exhausted.active_wave_gate);
   });
 });

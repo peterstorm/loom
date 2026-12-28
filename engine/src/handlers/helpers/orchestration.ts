@@ -161,7 +161,6 @@ import type {
   ActiveWaveGateRegistration,
   HookHandler,
   HookResult,
-  Task,
   TaskGraph,
   WaveCompletionResultObservation,
 } from "../../types";
@@ -181,7 +180,6 @@ import {
 } from "../../core/loom-status";
 import { gateObserversIn } from "./wave-gate-observers";
 import { observeGraphProject } from "../../orchestration/graph-project";
-import { observeReviewedWorkspace } from "./reviewed-workspace";
 import {
   observeCurrentWaveCompletionResult,
   observeCurrentWaveWorkspace,
@@ -407,23 +405,12 @@ function usage(): HookResult {
 
 
 /**
- * The real filesystem seams status reads through, all in the TaskGraph's own
- * project, observed once: the plan and Lifecycle Machines a Wave Gate checks,
- * and the reviewed bytes it re-proves, so a paused gate's status never reports
- * accepted review evidence as unobservable. A project that cannot be known
- * (Git failed, or its root cannot be resolved, ADR-0116) is no crash here:
- * each observer reports it when asked, and its check fails closed.
+ * The real filesystem seams status reads through: the Wave Gate's own
+ * observers, over the TaskGraph's project, observed once. A project that
+ * cannot be known (Git failed, or its root cannot be resolved, ADR-0116) is no
+ * crash here: each observer reports it when asked, and its check fails closed.
  */
-function statusGateDeps(statePath: string): GateDeps {
-  const project = observeGraphProject(statePath);
-  return Object.freeze({
-    ...gateObserversIn(project),
-    reviewedWorkspace: (tasks: readonly Task[]) => {
-      if (!project.ok) throw new Error(project.error);
-      return observeReviewedWorkspace(tasks, project.value.root);
-    },
-  });
-}
+const statusGateDeps = (statePath: string): GateDeps => gateObserversIn(observeGraphProject(statePath));
 
 // ---------------------------------------------------------------------------
 // status

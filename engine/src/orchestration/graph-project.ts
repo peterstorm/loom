@@ -31,5 +31,12 @@ export function observeGraphProject(statePath: string, git?: GitSpawn): GraphPro
     : failure(`the project of the TaskGraph ${statePath} cannot be determined: ${boundary.error}`);
 }
 
+/** The project of the TaskGraph at `statePath`, for a shell whose refusals are thrown. Throws the refusal when it cannot be known. */
+export function requireGraphProject(statePath: string): GraphProject {
+  const project = observeGraphProject(statePath);
+  if (!project.ok) throw new Error(project.error);
+  return project.value;
+}
+
 /** Where a path the graph records is: a relative one under the project's root, an absolute one as named. */
 export const locateInProject = (project: Readonly<{ root: string }>, path: string): string => resolve(project.root, path);

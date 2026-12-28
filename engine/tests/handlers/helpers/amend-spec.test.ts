@@ -147,6 +147,19 @@ describe("amend-spec helper", () => {
     expect(new StateManager(statePath).load().spec_amendments?.[0]).toMatchObject({ rewritten: ["FR-001"] });
   });
 
+  it("reads a relative --from where the operator runs it, not in the graph's project, which holds another file of that name (loom#484)", async () => {
+    const { specFile } = fixture(ADDED);
+    const desk = canonicalTempDir("loom-amend-desk-");
+    cleanup.push(desk);
+    writeFileSync(join(desk, "proposed.md"), AFTER);
+    process.chdir(desk);
+
+    const result = await createAmendSpecHandler(quiescentActivity)("", ["--from", "proposed.md", "--reason", REASON]);
+
+    expect(result.kind, result.kind === "error" ? result.message : "").toBe("passthrough");
+    expect(readFileSync(specFile, "utf8")).toBe(AFTER);
+  });
+
   it("refuses, naming the cause and writing nothing, when the graph's project cannot be known (loom#484)", async () => {
     const { statePath, specFile, proposedFile } = fixture(AFTER);
     const unknown = graphOfUnknownProject(JSON.parse(readFileSync(statePath, "utf8")));

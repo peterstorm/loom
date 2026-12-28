@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderTaskImplementationBrief } from "../../src/orchestration/implementation-brief";
@@ -6,6 +6,7 @@ import { StateManager } from "../../src/state-manager";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import type { OwnerObligation } from "../../src/core/owner-verification/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { graphOfUnknownProject, unknownProjectOf } from "../fixtures/graph-project";
 import { ownerObligation } from "../fixtures/owner-obligation";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
@@ -87,6 +88,13 @@ describe("renderTaskImplementationBrief predecessor output", () => {
 
     expect(renderTaskImplementationBrief(statePath, LOOM_PACKAGE_ROOT, T2))
       .toMatchObject({ ok: true, value: { prompt: expect.stringContaining("System MUST do the first thing") } });
+  });
+
+  it("refuses, naming the graph and the cause, when the graph's project cannot be known (loom#484)", () => {
+    const unknown = graphOfUnknownProject(JSON.parse(readFileSync(graphWith("completed"), "utf8")));
+    roots.push(unknown.dir);
+    expect(renderTaskImplementationBrief(unknown.statePath, LOOM_PACKAGE_ROOT, T2))
+      .toEqual({ ok: false, error: expect.stringContaining(`Task T2: ${unknownProjectOf(unknown.statePath)}`) });
   });
 
   it("renders the plan's invariant ownership for the Task that changes a sibling entry point", () => {

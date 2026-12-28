@@ -266,6 +266,7 @@ describe("the gate's observers", () => {
     expect(observers.loadPlanModels("plan.md")).toEqual({ kind: "unreadable", path: "plan.md", error: "git said no" });
     expect(observers.loadPlanModels(null)).toEqual({ kind: "none" });
     expect(observers.filePresence("package.json")).toEqual({ ok: false, error: "git said no" });
+    expect(() => observers.reviewedWorkspace([])).toThrow("git said no");
   });
 
   it("returns unreadable for a missing file, carrying the fs error message", () => {

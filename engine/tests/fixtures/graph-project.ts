@@ -5,7 +5,7 @@
  * repository's, or none.
  */
 
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { VERIFICATION_MANIFEST_SOURCE_PATH } from "../../src/core/verification-manifest";
 import { parseTaskGraph } from "../../src/state-manager";
@@ -14,13 +14,18 @@ import { canonicalTempDir } from "./canonical-temp-dir";
 import { committedRepository } from "./git-repository";
 import { value } from "./parse-result";
 
+/** Another Git repository, holding `files`: the reviewed bytes, say, of a project edited since. */
+export const repositoryHolding = (files: Readonly<Record<string, string>>): string =>
+  committedRepository(canonicalTempDir("loom-other-repository-"), files);
+
 /**
  * Another Git repository, holding a file at each path a graph's project holds
- * one, and every one of them refused by whoever reads it: at `plan` a plan
- * whose LC-1 names no machine file, a `spec.md` that is no specification, a
- * manifest that is not JSON, and a test that pins `src/t1.ts`.
+ * one, each either refused by its reader or different from the project's own,
+ * so a read of the wrong repository shows: at `plan` a plan whose LC-1 names
+ * no machine file, a `spec.md` that is no specification, a manifest that is
+ * not JSON, another `src/t1.ts`, and a test that pins it.
  */
-export const repositoryElsewhere = (plan: string): string => committedRepository(canonicalTempDir("loom-other-repository-"), {
+export const repositoryElsewhere = (plan: string): string => repositoryHolding({
   [plan]: "# Another plan\n\n## Lifecycles\n\n### LC-1: Order\n\nNo machine file.\n",
   "spec.md": "# Not a specification\n",
   [VERIFICATION_MANIFEST_SOURCE_PATH]: "{not-json",
@@ -51,5 +56,19 @@ export function graphOfUnknownProject(graph: unknown): Readonly<{ dir: string; s
   return { dir, statePath };
 }
 
-/** How every refusal of `graphOfUnknownProject`'s graph names its cause. */
+/** Run `body` while Git cannot say that the repository at `root` holds anything: its `.git` is a file Git refuses to parse. */
+export async function whileProjectUnknown<T>(root: string, body: () => T | Promise<T>): Promise<T> {
+  const gitDirectory = join(root, ".git");
+  const held = join(root, ".git-held");
+  renameSync(gitDirectory, held);
+  writeFileSync(gitDirectory, "no gitfile\n");
+  try {
+    return await body();
+  } finally {
+    rmSync(gitDirectory);
+    renameSync(held, gitDirectory);
+  }
+}
+
+/** How a refusal names its cause when the project of the graph at `statePath` is made unknown as above. */
 export const unknownProjectOf = (statePath: string): string => `the project of the TaskGraph ${statePath} cannot be determined: git rev-parse failed`;

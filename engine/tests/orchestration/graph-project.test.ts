@@ -2,10 +2,11 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { locateInProject, observeGraphProject } from "../../src/orchestration/graph-project";
+import { locateInProject, observeGraphProject, requireGraphProject } from "../../src/orchestration/graph-project";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { withEnvOverlay } from "../fixtures/env-overlay";
 import { git } from "../fixtures/git-repository";
+import { graphOfUnknownProject, unknownProjectOf } from "../fixtures/graph-project";
 import { answered, failedToStart, scriptedGitSpawn } from "../fixtures/scripted-git";
 
 const cleanup: string[] = [];
@@ -56,6 +57,17 @@ describe("observeGraphProject", () => {
       ok: false,
       error: `the project of the TaskGraph ${statePath} cannot be determined: git rev-parse could not start: spawnSync git ENOENT`,
     });
+  });
+});
+
+describe("requireGraphProject", () => {
+  it("is the observed project, or throws the refusal for a shell whose refusals are thrown", () => {
+    const root = directory(true);
+    const statePath = stateIn(root);
+    expect(requireGraphProject(statePath)).toEqual({ kind: "git-repository", root, statePath });
+    const unknown = graphOfUnknownProject({});
+    cleanup.push(unknown.dir);
+    expect(() => requireGraphProject(unknown.statePath)).toThrow(unknownProjectOf(unknown.statePath));
   });
 });
 

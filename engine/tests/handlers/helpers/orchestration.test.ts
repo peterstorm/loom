@@ -1,6 +1,7 @@
 import { recordGateAnswer } from "../../fixtures/remediation-gate";
 import { captureReviewedTranscript } from "../../fixtures/read-coverage";
 import { spawnSync } from "node:child_process";
+import { resolveBaseDirectory } from "../../../src/utils/no-follow-fs";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { collectedChild } from "../../fixtures/collected-child";
 import { createHash } from "node:crypto";
@@ -865,7 +866,7 @@ describe("orchestration CLI", () => {
         registration,
         manager.load(),
         1,
-        { kind: "state-layout", root },
+        { kind: "state-layout", root: resolveBaseDirectory(root) },
       );
       const published = await publishLegacyInitialBatch(handle.value, batch.requests, batch.packets, "wave-gate-current");
       if (!published.ok) throw new Error(published.message);

@@ -29,6 +29,7 @@ import { artifactProbeOf, type GraphArtifactProbe } from "../../orchestration/ar
 import { StateManager } from "../../state-manager";
 import type { HookHandler, HookResult, TaskGraph } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { argumentValue } from "./cli-args";
 import { readPlanDesignEvidence, type ProgramParse } from "./programs";
 import { failed } from "./programs/program-result";
@@ -68,8 +69,8 @@ function parseRequest(args: readonly string[]): ProgramParse<Request> {
  * graph's project, where the phase gate reads it too, through the same path
  * parsers the review's scope passes; and the digest of its bytes now.
  */
-function currentPlan(plan: string, project: string, probe: PlanProbe): ProgramParse<CurrentPlan> {
-  const located = parseRepositoryPath(project, plan, "plan_file");
+function currentPlan(plan: string, root: ResolvedBaseDirectory, probe: PlanProbe): ProgramParse<CurrentPlan> {
+  const located = parseRepositoryPath(root, plan, "plan_file");
   if (!located.ok) return failed(located.errors.join("; "));
   const path = parseReviewPath(located.value.relative, "plan_file");
   if (!path.ok) return failed(path.errors.join("; "));
@@ -101,10 +102,10 @@ function namedPlan(manager: StateManager, statePath: string, probe: PlanProbe): 
  * `planSha256` is the plan's digest at the moment it is written.
  */
 function lockedAcceptanceProblem(
-  state: TaskGraph, planPath: string, project: string, accepted: AcceptedPlanDesignReview, probe: PlanProbe,
+  state: TaskGraph, planPath: string, root: ResolvedBaseDirectory, accepted: AcceptedPlanDesignReview, probe: PlanProbe,
 ): string | null {
   if (planArtifactOf(state, probe) !== planPath) return "the task graph names a different plan than the one judged; run the helper again";
-  const now = currentPlan(planPath, project, probe);
+  const now = currentPlan(planPath, root, probe);
   if (!now.ok) return now.message;
   return now.value.sha256 === accepted.planSha256
     ? null

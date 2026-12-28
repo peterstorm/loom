@@ -17,7 +17,7 @@ import { readFileSync } from "node:fs";
 import type { SpecIndexAvailability } from "../core/requirement-coverage";
 import { parseSpec } from "../core/parse-spec";
 import { parseArtifactDigest, type ArtifactDigest } from "../core/orchestration-contract";
-import { locateInProject } from "./graph-project";
+import { locateInProject, type GraphProject } from "./graph-project";
 
 /**
  * The one bytes-to-availability projection, shared by both observers.
@@ -62,7 +62,7 @@ export function projectSpecBytes(path: string, bytes: Buffer): SpecIndexAvailabi
  * `specFile` is read in the graph's `project`; the index keeps it as recorded,
  * because that spelling is the identity callers compare with `spec_file`.
  */
-export function observeSpecIndex(specFile: string | null, project: Readonly<{ root: string }>): SpecIndexAvailability {
+export function observeSpecIndex(specFile: string | null, project: Pick<GraphProject, "root">): SpecIndexAvailability {
   if (specFile === null) {
     return Object.freeze({ kind: "unavailable", reason: Object.freeze({ kind: "no-spec-file" }) });
   }

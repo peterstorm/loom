@@ -7,7 +7,8 @@
 import type { AgentRequestAuthority, DomainResult } from '../../../core/orchestration-contract';
 import type { ContextPacket } from '../../../core/context-packets';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
-import { observeTaskGraphProjectBoundary, type TaskGraphProjectBoundary } from '../../../config';
+import { requireGraphProject } from '../../../orchestration/graph-project';
+import type { ResolvedTaskGraphProjectBoundary } from '../../../config';
 import type { StateManager } from '../../../state-manager';
 import { observeReviewedWorkspace } from '../reviewed-workspace';
 import { observeWaveSpecCheckDocuments } from '../../../orchestration/wave-spec-check-documents';
@@ -33,14 +34,15 @@ import { publishReviewInitialBatch } from './request-publication';
 import { proceed, settled, waveBlocked, type WavePhase, type WaveResumeContext } from './wave-gate-outcome';
 import { readWaveRequestContext, waveReviewContextTaskId } from './wave-review-context';
 
-/** Imperative shell: observe current bytes, then delegate every authority
- * decision to the single pure Wave review preparation function. */
+/** Imperative shell: observe the current bytes of the graph's `project`, then
+ * delegate every authority decision to the single pure Wave review preparation
+ * function. */
 export function waveRequests(
   handle: RunDirHandle,
   registration: RegisteredWaveGateProgram,
   graph: ReturnType<StateManager["load"]>,
   attempt: 1 | 2,
-  projectBoundary: TaskGraphProjectBoundary,
+  project: ResolvedTaskGraphProjectBoundary,
 ): WaveRequestBatch {
   const wave = registration.input.wave;
   if (wave === null) throw new Error("registered Wave review authority lacks an exact Wave");
@@ -57,11 +59,11 @@ export function waveRequests(
     authority,
     graph,
     attempt,
-    observeReviewedWorkspace(waveReviewView(tasks).reviewed),
+    observeReviewedWorkspace(waveReviewView(tasks).reviewed, project.root),
     observeWaveSpecCheckDocuments({
       specFile: graph.spec_file,
       planFile: graph.plan_file,
-      projectBoundary,
+      projectBoundary: project,
     }),
   );
   if (!prepared.ok) throw new Error(prepared.error.message);
@@ -90,13 +92,15 @@ export async function installWaveReviewRuns(
   if (!specCheck.ok) throw new Error(specCheck.error.message);
   const preinstall = manager.load();
   reportWidenedNarrowings(specCheck.value.runId, widenedNarrowings(preinstall, registration.schemaVersion, registration));
+  const project = requireGraphProject(manager.getPath());
   const workspaces = observeReviewedWorkspace(
     waveReviewView(preinstall.tasks.filter(({ id }) => registration.taskIds.includes(id))).reviewed,
+    project.root,
   );
   const specCheckObservation = observeWaveSpecCheckDocuments({
     specFile: batch.specCheckDocuments.spec.path,
     planFile: batch.specCheckDocuments.plan.path,
-    projectBoundary: observeTaskGraphProjectBoundary(manager.getPath()),
+    projectBoundary: project,
   });
   await manager.update((locked) => {
     const next = installWaveReviewRunsTransition(locked, { registration, batch, workspaces, specCheckObservation });
@@ -167,7 +171,7 @@ export async function reconcileWaveReviewIssuance(
   // deterministic batch from and in what they do after publishing it under
   // the one current-batch effect label.
   const batchFor = (state: ReturnType<StateManager["load"]>): WaveRequestBatch =>
-    waveRequests(handle, registration, state, 1, observeTaskGraphProjectBoundary(manager.getPath()));
+    waveRequests(handle, registration, state, 1, requireGraphProject(manager.getPath()));
   const publishCurrent = (
     requests: Parameters<typeof publishReviewInitialBatch>[1],
     packets: Parameters<typeof publishReviewInitialBatch>[2],

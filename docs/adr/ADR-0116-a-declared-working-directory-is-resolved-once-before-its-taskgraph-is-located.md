@@ -101,10 +101,16 @@ the subagent directory once, and everything below it is held to the strict rule 
 - **A graph's project is observed once, from its State File** (loom#484). `observeGraphProject(statePath)`
   (`engine/src/orchestration/graph-project.ts`) answers the resolved root or a refusal that names the graph and the
   cause, and `locateInProject` places a recorded path in it. Population, `validate-task-graph --decompose-payload`,
-  the decompose stop, `repair-task-graph`, `accept-plan-design-review`, `amend-spec`, `amend-spec-trace`, the Wave
-  Gate's plan and Lifecycle checks and `loom status` take plan, spec, verification manifest, proof boundary and Task
-  files from that one value. Neither the process's directory nor `CLAUDE_PROJECT_DIR` is asked, so one population
+  the decompose stop, `repair-task-graph`, `accept-plan-design-review`, `amend-spec`, `amend-spec-trace`, the
+  implementation brief, `loom status` and the Wave Gate take plan, spec, verification manifest, proof boundary and
+  Task files from that one value. Neither the process's directory nor `CLAUDE_PROJECT_DIR` is asked, so one decision
   cannot pair two repositories. Outside any repository the project is the directory the State File's place names.
+  For the Wave Gate that is every entry point: the start (lint, runtime seams, settled code, carry and rosters), the
+  review requests and their installation, readiness before and under the lock, the final lint, the restart, a completed
+  Wave's reopening, an advisory's disposition and `lint-wave-gate`. `gateObserversIn` builds the plan, Lifecycle and
+  reviewed-bytes readers of both the gate and `loom status`. An unknown project refuses each of them by name.
+  `observeReviewedWorkspace` and `runFullTierWaveLint` require the resolved root: a default would let a gate resumed
+  from another checkout compare the accepted reviews with that checkout's bytes and complete over an unreviewed edit.
   Because the manifest names commands Loom runs, population takes one there only from a canonical place
   (`<root>/.claude/state` or `<root>/.pi/state`) and refuses any other, wherever it runs.
 - **Resolved once, typed.** Every reader that compares a repository path with its root takes the brand:
@@ -197,8 +203,8 @@ ADR changed them, and every caller that compares a Task-, Agent- or transcript-s
 | Site | Base | Supplied path | Verdict |
 | --- | --- | --- | --- |
 | grandfathered model rescue (`validate-agent-model`, `anchoredRunDirectory`) | `resolveRepositoryRoot` | the spawn's `LOOM_CONTEXT_PATH` marker | fixed: through `anchorMarkerPathOnBase`, so it is re-spelled onto the root, then anchored, and the anchored Run Directory must be reached through no symlink below the root. Before, a symlinked run or layout directory carried the rescue's reads to a forged authority outside the repository. A probe failure is named in the refusal. The reads of `requests/*.json` are unchanged. |
-| `resolveLintTargets` (`lint-wave-gate`) | `repositoryRoot()` | a Task's `files_modified`, a file or a declared directory | fixed: through `canonicalRepositoryPaths` against the resolved root; a directory is listed under its re-spelled path |
-| `observeReviewedWorkspace` (`reviewed-workspace`) | `repositoryRoot()` | a Task's `file_list` and `files_modified` | fixed: the same |
+| `resolveLintTargets` (`lint-wave-gate`) | the State File's project, resolved (`repositoryRoot()` until loom#484); a settlement's own attempt root | a Task's `files_modified`, a file or a declared directory | fixed: through `canonicalRepositoryPaths` against the resolved root; a directory is listed under its re-spelled path |
+| `observeReviewedWorkspace` (`reviewed-workspace`) | the State File's project, resolved (`repositoryRoot()` until loom#484) | a Task's `file_list` and `files_modified` | fixed: the same |
 | `prepareTaskReviewPacket` (`review-packet`) | `repoRoot()`, now a `ResolvedBaseDirectory` | a Task's `file_list` and `files_modified` | fixed: through `canonicalRepositoryPaths` |
 | `recoverPacketEvidence` (`reconcile-implementation-proof`) | the State File's project boundary, resolved | a Task's `file_list` | fixed: the same |
 | `updateTaskStatus` settlement (`update-task-status`) | the State File's project boundary, resolved | the transcript's `files_modified` | fixed: the same; see "Settlement" |
@@ -209,7 +215,8 @@ ADR changed them, and every caller that compares a Task-, Agent- or transcript-s
 | `repositoryChangedPaths` (`repository-change-baseline`) | the root, resolved | Git's own repository-relative answers | through `canonicalRepositoryPaths`; nothing is probed |
 | `currentPlan` (`accept-plan-design-review`) | the State File's project boundary, resolved (`resolve(".")` until loom#484) | the State File's plan path | compared as recorded: it must parse as the Standalone Review's scope parses the same path, so re-spelling one side alone would split them |
 | `graphBindingDeps` (`populate-task-graph`, `validate-task-graph --decompose-payload`, the decompose stop, `repair-task-graph`) | the State File's project boundary, resolved (the process's directory until loom#484) | the recorded plan path and the files the plan names | read only, never compared; an unknown boundary refuses by name. `validate-task-graph` on JSON it is given reads them in its own directory: that JSON names no project |
-| `observeSpecIndex` (population, `amend-spec`, `amend-spec-trace`, the implementation brief), `gateObserversIn` (the Wave Gate, `loom status`) | the State File's project, resolved (the process's directory until loom#484) | the recorded spec and plan paths, the plan's machine files | read only; the spec keeps its recorded spelling as its identity |
+| `observeSpecIndex` (population, `amend-spec`, `amend-spec-trace`), `gateObserversIn` (the Wave Gate, `loom status`) | the State File's project, resolved (the process's directory until loom#484) | the recorded spec and plan paths, the plan's machine files; the reviewed files go through `observeReviewedWorkspace` | read only; the spec keeps its recorded spelling as its identity |
+| `renderTaskImplementationBrief` | the State File's project, resolved (the same project before loom#484, resolved again at each read) | the recorded spec and plan paths | read only; it places the spec first, so the brief's Spec Index is identified by its absolute path |
 | `observePopulationManifest`, the proof boundary, the declared-tests scan (population, `validate-task-graph --decompose-payload`, the decompose stop) | the State File's project, resolved (`CLAUDE_PROJECT_DIR` or the process's repository until loom#484) | none: fixed paths and Git's own answers | safe |
 | `runDirectoryRelativePath` (`remediation-candidate`), `documentPathWithinProject` (`wave-spec-check-documents`) | the canonical root, the project boundary | engine-issued Run Directories, engine-recorded spec documents | unchanged: the engine spells these itself |
 | Pi write grant `scopeClearOfGuarded`, `scopeIsCwdOrAncestor` | the resolved spawn cwd | guarded dirs as configured (`LOOM_STATE_PATH`, `LOOM_SUBAGENT_DIR`, `LOOM_MACHINES_DIR`, the cwd-relative state dirs) | fixed: the scope and each guarded dir are compared as written and at their real location. One resolver owns a directory's real location for both checks (`directoryRealLocation`, over `resolveNamedBaseDirectory`, the resolver the grant's cwd is minted with): an existing directory is its resolved base, and an absent one is its nearest existing ancestor's real location with the absent remainder kept as written. A guarded dir configured through a symlink, or a scope dir that is itself a symlink into guarded state, refuses the grant. A directory that exists but whose real location cannot be established (permission denied, a loop, a dangling symlink) refuses the scoped grant at issue, naming it, rather than comparing the written spelling alone. Before, both overlaps were missed at issue. |

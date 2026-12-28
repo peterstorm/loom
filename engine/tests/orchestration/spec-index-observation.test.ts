@@ -1,22 +1,23 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { observeSpecIndex, projectSpecBytes } from "../../src/orchestration/spec-index-observation";
 import { specIndexDigest, specIndexPath, specIndexUnavailableMessage } from "../../src/core/requirement-coverage";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
+import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 
 const cleanup: string[] = [];
 afterEach(() => { for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true }); });
 
-const dir = (): string => {
-  const path = mkdtempSync(join(tmpdir(), "loom-spec-index-"));
+const dir = (): ResolvedBaseDirectory => {
+  const path = canonicalTempDir("loom-spec-index-");
   cleanup.push(path);
   return path;
 };
 
 /** A project no spec named by its absolute path is looked for in. */
-const NOWHERE = { root: "/nowhere" };
+const NOWHERE = { root: fakeResolvedBase("/nowhere") };
 
 const canonical = `# Feature: Observed
 
@@ -61,6 +62,11 @@ describe("observeSpecIndex", () => {
     expect(observeSpecIndex("gone.md", { root })).toMatchObject({
       kind: "unavailable", reason: { kind: "unreadable", path: "gone.md", reason: expect.stringContaining(join(root, "gone.md")) },
     });
+  });
+
+  it("takes no root nobody resolved, so a process's directory cannot stand in for the project", () => {
+    // @ts-expect-error a bare directory string is no project root
+    expect(observeSpecIndex(null, { root: process.cwd() })).toMatchObject({ kind: "unavailable" });
   });
 
   it("distinguishes an unreadable spec from one that does not parse, and from none at all", () => {
