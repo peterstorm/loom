@@ -115,7 +115,7 @@ describe("decideRefutationVerifiers: a panel with no record is minted", () => {
       // Golden bytes: the serialized verifier authority's binding, as every
       // Refutation Panel (standalone and Wave) issues it today.
       expect(JSON.stringify(request.harnessBinding)).toBe(
-        '{"pi":{"harness":"pi","provider":"desktop-vllm","model":"glm-5.3-flash-spark-tp2-v14","thinking":"high"},' +
+        '{"pi":{"harness":"pi","provider":"desktop-vllm","model":"deepseek-v4.1-flash-1214-duo-tp2","thinking":"high"},' +
         '"claude":{"harness":"claude-code","model":"opus"}}',
       );
     }

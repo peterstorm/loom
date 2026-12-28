@@ -14,7 +14,7 @@ Through the shared engine:
 - exact model and Skill request policy;
 - immutable Run Directories and exact-byte capture of Agent results;
 - scoped phase and panel artifact writes, and Task-bound implementation writes;
-- emission tools for reviewers, judges and refutation verifiers on the qualified route ([Emission activation](#emission-activation-readiness-errors-and-retry-budget)).
+- an emission tool for reviewers on the qualified route ([Emission activation](#emission-activation-readiness-errors-and-retry-budget)).
 
 Two limits: Pi children run without the live phase gate of a [Guarded Skill Machine](../machines/README.md#known-residual-limits), and an interactive phase Agent supports Pi's standard dialogs but not custom TUI components.
 
@@ -233,13 +233,13 @@ A diagnostic beginning `refusing to spawn:` names every route that cannot run, a
 | `unreachable` | `GET {baseUrl}/models` was refused, timed out, answered a non-auth error status, or listed models without this one | bring the model server up (or load the model), then resume |
 | `unverified` (only under `LOOM_ROUTE_GATE=strict`) | the route answered 401/403 or a 2xx without an OpenAI-style model list, or it is a provider Pi is signed in to and has no list, so the served model is unconfirmed | make the route list its models without credentials, or unset `LOOM_ROUTE_GATE`, then resume |
 | `unconfigured` | Pi's `models.json` declares no `baseUrl` for the provider, and Pi has no saved login for it — often a `model-routing.json` rule naming an undeclared provider | declare the provider, sign in to it, or route the child elsewhere, then resume |
-| `retired` | a stored request records a Pi binding its profile no longer issues (today: a cloud route issued before local-only routing, ADR-0023); the diagnostic names the recorded and the current binding | start a fresh run; resume can never recover it |
+| `retired` | a stored request records a Pi binding its profile no longer issues (an earlier local model, or a cloud route issued before local-only routing, ADR-0023), or a profile the catalog no longer carries; the diagnostic names the recorded binding and what the profile issues now | start a fresh run; resume can never recover it |
 
 `LOOM_ROUTE_GATE` is read once per spawn batch from the Pi parent's environment. Unset (or `admit-unverified`) admits an unverified route and reports it on stderr as a `loom-route-unverified` event and in the emitted action's `unverifiedRoutes`; `strict` refuses it — choose it when an authenticating gateway can answer while the model server behind it is down. Any other value refuses the batch rather than falling back to the default.
 
 The stderr event is one JSON line, `{"event":"loom-route-unverified","route":…,"url":…,"cause":"auth-refused"|"unreadable-listing","status":…}`, and the action carries `unverifiedRoutes: [{"route":…,"url":…,"cause":…,"status":…}]`. For a provider Pi is signed in to, both hold only the `route` and `"cause":"signed-in"`. A batch whose every route listed its model carries no `unverifiedRoutes` field.
 
-A `retired` refusal reads `route <provider/model> (recorded under profile '<profile>') is retired: the request records <recorded binding>, and profile '<profile>' now issues <current binding>`. It is refused without a probe, because a child launches on its profile's current binding and no route change can make the recorded one runnable.
+A `retired` refusal reads `route <provider/model> (recorded under profile '<profile>') is retired: the request records <recorded binding>, and profile '<profile>' now issues <current binding>`, or ends `and the catalog no longer carries profile '<profile>'`. It is refused without a probe, because a child launches on its profile's current binding and no route change can make the recorded one runnable.
 
 A diagnostic beginning `cannot check Pi route reachability:` means the gate could not read its inputs: fix the named `model-routing.json`, `models.json` or `LOOM_ROUTE_GATE` value, then resume. A diagnostic beginning `Pi orchestration spawn request N:` means a stored request authority no longer parses, so its route cannot be known. The gate applies to every Pi parent (`PI_CODING_AGENT=true`), whether or not the batch announces a session id.
 

@@ -37,9 +37,9 @@ import {
   panelJudgeProfileCarriers,
 } from "../../src/core/agent-catalog-projections";
 import { classifyPiSpawnItems, parsePiSpawnItems } from "../../src/core/pi-spawn-input";
-import { RECORDED_PI_VOCABULARY } from "../fixtures/local-pi-binding";
+import { RECORDED_PI_VOCABULARY, retiredCloudPiBinding } from "../fixtures/local-pi-binding";
 
-const LOCAL = { provider: "desktop-vllm", model: "glm-5.3-flash-spark-tp2-v14", thinking: "high" } as const;
+const LOCAL = { provider: "desktop-vllm", model: "deepseek-v4.1-flash-1214-duo-tp2", thinking: "high" } as const;
 
 const EXPECTED_PROFILES = {
   implementation: { claudeCode: { model: "opus" }, pi: LOCAL },
@@ -107,19 +107,20 @@ describe("recorded profile bindings", () => {
       const recorded = recordedProfileBindings(id);
       return [id, [recorded.claude.model, ...recorded.pi.map((binding) => JSON.stringify(binding))]];
     }));
-    const local = JSON.stringify({ harness: "pi", provider: "desktop-vllm", model: "glm-5.3-flash-spark-tp2-v14", thinking: "high" });
+    const local = JSON.stringify({ harness: "pi", provider: "desktop-vllm", model: "deepseek-v4.1-flash-1214-duo-tp2", thinking: "high" });
+    const glm = JSON.stringify({ harness: "pi", provider: "desktop-vllm", model: "glm-5.3-flash-spark-tp2-v14", thinking: "high" });
     const sol = JSON.stringify({ harness: "pi", provider: "openai-codex", model: "gpt-5.6-sol", thinking: "high" });
     expect(rows).toEqual({
-      implementation: ["opus", local, sol],
-      "architecture-finalize": ["opus", local, sol],
-      "general-review": ["sonnet", local, sol],
-      "focused-review": ["sonnet", local, JSON.stringify({ harness: "pi", provider: "openai-codex", model: "gpt-5.5", thinking: "high" })],
-      "qualified-local-review": ["sonnet", local],
-      "panel-design": ["opus", local, sol],
-      "panel-judge": ["opus", local, sol],
-      refutation: ["opus", local, sol],
-      mechanical: ["haiku", local, JSON.stringify({ harness: "pi", provider: "openai-codex", model: "gpt-5.4-mini", thinking: "medium" })],
-      "spec-check-review": ["sonnet", local, JSON.stringify({ harness: "pi", provider: "github-copilot", model: "gpt-5.6-terra", thinking: "high" })],
+      implementation: ["opus", local, glm, sol],
+      "architecture-finalize": ["opus", local, glm, sol],
+      "general-review": ["sonnet", local, glm, sol],
+      "focused-review": ["sonnet", local, glm, JSON.stringify({ harness: "pi", provider: "openai-codex", model: "gpt-5.5", thinking: "high" })],
+      "qualified-local-review": ["sonnet", glm],
+      "panel-design": ["opus", local, glm, sol],
+      "panel-judge": ["opus", local, glm, sol],
+      refutation: ["opus", local, glm, sol],
+      mechanical: ["haiku", local, glm, JSON.stringify({ harness: "pi", provider: "openai-codex", model: "gpt-5.4-mini", thinking: "medium" })],
+      "spec-check-review": ["sonnet", local, glm, JSON.stringify({ harness: "pi", provider: "github-copilot", model: "gpt-5.6-terra", thinking: "high" })],
     });
   });
 
@@ -135,20 +136,21 @@ describe("recorded profile bindings", () => {
     }
   });
 
-  it("keeps the cloud targets each profile issued before 2026-10-08, and nothing it never issued", () => {
+  it("keeps every target each profile issued before its current one, newest first, and nothing it never issued", () => {
+    const glm = "desktop-vllm/glm-5.3-flash-spark-tp2-v14:high";
     const history = Object.fromEntries(RECORDED_LLM_PROFILE_IDS.map((id) =>
       [id, recordedProfileBindings(id).pi.slice(1).map(piModelPattern)]));
     expect(history).toEqual({
-      implementation: ["openai-codex/gpt-5.6-sol:high"],
-      "architecture-finalize": ["openai-codex/gpt-5.6-sol:high"],
-      "general-review": ["openai-codex/gpt-5.6-sol:high"],
-      "focused-review": ["openai-codex/gpt-5.5:high"],
+      implementation: [glm, "openai-codex/gpt-5.6-sol:high"],
+      "architecture-finalize": [glm, "openai-codex/gpt-5.6-sol:high"],
+      "general-review": [glm, "openai-codex/gpt-5.6-sol:high"],
+      "focused-review": [glm, "openai-codex/gpt-5.5:high"],
       "qualified-local-review": [],
-      "panel-design": ["openai-codex/gpt-5.6-sol:high"],
-      "panel-judge": ["openai-codex/gpt-5.6-sol:high"],
-      refutation: ["openai-codex/gpt-5.6-sol:high"],
-      mechanical: ["openai-codex/gpt-5.4-mini:medium"],
-      "spec-check-review": ["github-copilot/gpt-5.6-terra:high"],
+      "panel-design": [glm, "openai-codex/gpt-5.6-sol:high"],
+      "panel-judge": [glm, "openai-codex/gpt-5.6-sol:high"],
+      refutation: [glm, "openai-codex/gpt-5.6-sol:high"],
+      mechanical: [glm, "openai-codex/gpt-5.4-mini:medium"],
+      "spec-check-review": [glm, "github-copilot/gpt-5.6-terra:high"],
     });
   });
 
@@ -202,6 +204,7 @@ describe("recorded profile bindings", () => {
 
   it("property: a history of distinct non-current targets has no violation, and appending any of its entries adds exactly one", () => {
     const targets = [
+      { provider: "desktop-vllm", model: "glm-5.3-flash-spark-tp2-v14", thinking: "high" },
       { provider: "openai-codex", model: "gpt-5.6-sol", thinking: "high" },
       { provider: "openai-codex", model: "gpt-5.5", thinking: "high" },
       { provider: "openai-codex", model: "gpt-5.4-mini", thinking: "medium" },
@@ -253,8 +256,8 @@ describe("the Pi lowering table: today's catalog and a replayed one", () => {
   });
 
   it("names every unrecorded binding of one replay in one refusal", () => {
-    const sol = recordedProfileBindings("refutation").pi[1]!;
-    const mini = recordedProfileBindings("mechanical").pi[1]!;
+    const sol = retiredCloudPiBinding("refutation");
+    const mini = retiredCloudPiBinding("mechanical");
     expect(piCatalogAsOf({ refutation: mini, mechanical: sol, implementation: sol })).toEqual({
       ok: false,
       error: {
@@ -467,7 +470,7 @@ describe("exhaustive Loom agent policy", () => {
 describe("typed harness lowering", () => {
   it.each([
     ["claude-code", "sonnet", "opus"],
-    ["pi", "desktop-vllm/glm-5.3-flash-spark-tp2-v14:high", "openai-codex/gpt-5.6-sol:high"],
+    ["pi", "desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:high", "openai-codex/gpt-5.6-sol:high"],
   ] as const)("requires the exact explicit %s model", (harness, expected, wrong) => {
     expect(validateExplicitSpawnModel("code-reviewer", harness, expected)).toEqual({ ok: true });
     const mismatch = validateExplicitSpawnModel("code-reviewer", harness, wrong);

@@ -49,6 +49,7 @@ import { observeEmissionCalls, type EmissionCallFrame } from "../core/emission-o
 import { selectCanonicalPayload } from "../core/emission-ingestion";
 import type { IssuedEmissionBindingOf } from "../core/emission-tool";
 import {
+  admittedReviewerEmissionRoute,
   issuedReviewerEmissionRoute,
   projectRegisteredReviewerProtocol,
   reviewerEmissionEligible,
@@ -200,7 +201,8 @@ export type ReviewerCaptureEmissionAuthority =
  * `core/reviewer-emission-route`'s, and the child's route is the one it was
  * DISPATCHED on, never recomputed — a recomputation would read the parent
  * model, the routing config and a served provider as they are at capture
- * time, so a model switch, an edited config or a provider that is down would
+ * time, so a model switch, an edited config, a catalog that moved to another local
+ * model or a provider that is down would
  * turn an emission-enabled child into extraction-only authority and refuse
  * its call. A Pi child admission dispatched without the emission tool
  * captures as extraction-only; a Pi correlator that recorded no decision
@@ -224,12 +226,9 @@ export function reviewerCaptureEmissionAuthority(
       reason: `spawn admission dispatched request ${request.requestId} without the emission tool`,
     });
   }
-  const route = issuedReviewerEmissionRoute(
-    projected.value,
-    request,
-    harness === "pi",
-    harness === "pi" && admitted.kind === "enabled" ? admitted.route : null,
-  );
+  const route = harness === "pi" && admitted.kind === "enabled"
+    ? admittedReviewerEmissionRoute(projected.value, request, admitted.route)
+    : issuedReviewerEmissionRoute(projected.value, request, harness === "pi", null);
   switch (route.kind) {
     case "emission":
       return Object.freeze({ kind: "emission" as const, binding: route.binding, contextDigest: route.contextDigest });

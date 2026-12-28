@@ -22,19 +22,16 @@
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import type { EMISSION_TOOL_SPECS } from "../../engine/src/core/emission-tool";
 import {
-  EMISSION_TOOL_SPECS,
-  type EmissionSchemaVersion,
-  type EmissionToolSpec,
-} from "../../engine/src/core/emission-tool";
-import {
-  REVIEWER_PAYLOAD_EXAMPLE_V2, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, reviewerPayloadV2Schema, waveReviewerPayloadV4Schema,
+  REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4, WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5,
+  reviewerPayloadV2Schema, reviewerPayloadV6TemplateSchema, waveReviewerPayloadV4Schema, waveReviewerPayloadV5TemplateSchema,
 } from "../../engine/src/core/reviewer-contract";
 import { judgeVerdictV1Schema } from "../../engine/src/core/panel-contract";
 import { isRecord } from "../../engine/src/core/plain-record";
 import { refutationVerdictV1Schema } from "../../engine/src/core/review-panel";
 import { standaloneReviewerPayloadV3Schema } from "../../engine/src/core/standalone-lineage-contract";
-import { probeRegisteredToolName } from "./qual-extension.ts";
+import { PROBED_CELLS, type ProbedCell } from "./qual-extension.ts";
 import { detector } from "./probe-analysis.mjs";
 
 /** Where the committed manifest lives (the probe driver reads it from here). */
@@ -55,6 +52,13 @@ const v3 = standaloneReviewerPayloadV3Schema.parse({
   findings: [],
 });
 const v4 = waveReviewerPayloadV4Schema.parse(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V4);
+// v5 and v6 are families: the tool registers the template schema of every roster.
+const v5 = waveReviewerPayloadV5TemplateSchema.parse(WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V5);
+// The v6 example's critical alone, the finding that carries citations: an array's
+// skeleton is its first element's, so a fixture holds one shape of finding.
+const v6 = reviewerPayloadV6TemplateSchema.parse({
+  ...REVIEWER_WIRE_CONTRACT_EXAMPLE_V6, findings: REVIEWER_WIRE_CONTRACT_EXAMPLE_V6.findings.slice(0, 1),
+});
 const judge = judgeVerdictV1Schema.parse({
   criterion: "extensibility",
   rankings: [
@@ -165,7 +169,7 @@ const mutateFixture = (fixture: unknown, mutate: (copy: Record<string, unknown>)
   return copy;
 };
 
-type ProbedKind = keyof typeof EMISSION_TOOL_SPECS;
+type ProbedKind = ProbedCell["kind"];
 
 /** Everything one producer kind's violation probe needs, in one row. */
 type KindProbe = Readonly<{
@@ -237,26 +241,23 @@ const pinDetectors = (label: string, spec: PreparedSpec): void => {
   }
 };
 
-/** The probed registry cells, in manifest order, with their schema-parsed fixtures. */
-const cells: readonly Readonly<{ kind: ProbedKind; version: EmissionSchemaVersion; fixture: unknown }>[] = [
-  { kind: "reviewer-payload", version: "v2", fixture: v2 },
-  { kind: "reviewer-payload", version: "v3", fixture: v3 },
-  { kind: "reviewer-payload", version: "v4", fixture: v4 },
-  { kind: "judge-verdict", version: "v1", fixture: judge },
-  { kind: "refutation-verdict", version: "v1", fixture: refutation },
-];
+/** The schema-parsed fixture of every registry cell: a new cell does not compile without one. */
+const FIXTURES = {
+  "reviewer-payload": { v2, v3, v4, v5, v6 },
+  "judge-verdict": { v1: judge },
+  "refutation-verdict": { v1: refutation },
+} satisfies { [Kind in ProbedKind]: Record<keyof (typeof EMISSION_TOOL_SPECS)[Kind]["schemaVersions"], unknown> };
 
-const prepare = ({ kind, version, fixture }: (typeof cells)[number]): PreparedSpec => {
-  const spec: EmissionToolSpec = EMISSION_TOOL_SPECS[kind];
-  const schemaVersion = spec.schemaVersions[version];
-  if (schemaVersion === undefined) throw new Error(`the frozen registry carries no ${kind} ${version} schema version`);
+const prepare = ({ kind, version, registeredToolName, schemaBytes }: ProbedCell): PreparedSpec => {
+  const versions: Readonly<Partial<Record<ProbedCell["version"], unknown>>> = FIXTURES[kind];
+  const fixture = versions[version];
   const probe = KIND_PROBES[kind];
   const skeleton = skeletonOf(fixture);
   const row: PreparedSpec = {
     kind,
     version,
-    registeredToolName: probeRegisteredToolName(spec, version),
-    schemaBytes: schemaVersion.schemaBytes,
+    registeredToolName,
+    schemaBytes,
     fixture,
     instruction: probe.instruction,
     conformsSrc: conformsSource(skeleton),
@@ -284,7 +285,7 @@ export type ManifestEntry = Readonly<{
 
 /** The manifest rows, every detector pinned before it is returned (a misfire throws). */
 export function buildManifest(): readonly ManifestEntry[] {
-  return cells.map(prepare).map((spec) => ({
+  return PROBED_CELLS.map(prepare).map((spec) => ({
     kind: spec.kind,
     version: spec.version,
     registeredToolName: spec.registeredToolName,
