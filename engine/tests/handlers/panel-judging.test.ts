@@ -6,7 +6,7 @@
  * `panel-judging-pi.test.ts`, runs the real extension: it is a file of its own
  * because loading that takes longer than all of these tests.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -158,6 +158,35 @@ describe("judges under a Claude Code parent", () => {
     // Starting again is driving again: the verdicts this run wrote are no obstacle to it.
     expect(await printed(start())).toEqual(done);
     expect(verdictFile(panel, 2)).toMatchObject({ criterion: PANEL_CRITERIA[1] });
+  });
+
+  it("stops on evidence it cannot read, names it, and goes on once it is whole", async () => {
+    const batch = await printed(start());
+    const [first, second] = batch.requests!;
+    const run = join(panel.runsRoot, panel.run);
+    const receiptsOf = () => readdirSync(join(run, "artifacts/publications")).map((name) => join(run, "artifacts/publications", name));
+    const [batchReceipt] = receiptsOf();
+    await answer(first!, judgeVerdict(PANEL_CRITERIA[0]));
+    await answer(second!, "no verdict");
+    const owed = await printed(resume());
+    const [retryReceipt] = receiptsOf().filter((path) => path !== batchReceipt);
+    const damaged = async (path: string, damage: () => void) => {
+      renameSync(path, join(project, "whole"));
+      damage();
+      const result = await resume();
+      rmSync(path, { recursive: true });
+      renameSync(join(project, "whole"), path);
+      return result;
+    };
+    const transcript = (request: SpawnTask) => join(run, "transcripts", request.authority.slotId, "attempt-1.raw");
+    for (const [path, error] of [
+      [batchReceipt!, "durable publication receipt is invalid JSON"],
+      [join(run, "requests", `${second!.authority.slotId}:2.json`), "cannot inspect issued requests safely"],
+    ] as const) expect((await damaged(path, () => writeFileSync(path, "{ junk"))).error).toContain(error);
+    expect((await damaged(transcript(first!), () => symlinkSync(join(project, "whole"), transcript(first!)))).error).toContain("transcript");
+    expect((await damaged(retryReceipt!, () => writeFileSync(retryReceipt!, "{ junk"))).action).toMatchObject({ kind: "blocked",
+      diagnostic: { kind: "architecture-panel-blocked", message: expect.stringContaining("durable publication receipt is invalid JSON") } });
+    expect(await printed(resume())).toEqual(owed);
   });
 
   it("never overwrites a verdict file that says something else", async () => {

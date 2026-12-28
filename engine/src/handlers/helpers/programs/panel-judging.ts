@@ -12,7 +12,7 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { buildContextPacket, encodeByteSection, type ContextPacket } from "../../../core/context-packets";
 import { sha256Bytes } from "../../../core/digest";
-import { parseRequestId } from "../../../core/orchestration-contract";
+import { parseRequestId, type DomainResult } from "../../../core/orchestration-contract";
 import { serializeJudgeVerdict, type AdmittedPanelRun, type JudgeVerdict } from "../../../core/panel-contract";
 import {
   decidePanelJudgeSlot,
@@ -127,36 +127,31 @@ export async function startPanelJudgingFacade(
   return stored.ok ? resumePanelJudgingFacade(handle, registration) : failed(stored.error.message);
 }
 
-/** What one attempt reads: its brief, then every candidate as a section named as its file. */
-function judgePacket({ run, candidates }: PanelSnapshot, slot: PanelJudgeSlot, attempt: 1 | 2): ProgramParse<ContextPacket> {
-  const requestId = parseRequestId(slotRequestIds(slot.slotId)[attempt - 1]);
-  if (!requestId.ok) return { ok: false, message: requestId.error.message };
-  const sections = [];
-  for (const [label, text] of [
-    [PANEL_JUDGE_BRIEF_SECTION, panelJudgeBriefText({ slot, run, requestId: requestId.value, attempt })] as const,
-    ...candidates.map(({ filename, text }) => [filename, text] as const),
-  ]) {
-    const section = encodeByteSection(label, text);
-    if (!section.ok) return { ok: false, message: section.error.message };
-    sections.push(section.value);
-  }
-  const packet = buildContextPacket({ requestId: requestId.value, role: PANEL_JUDGE_ROLE, requiredSkill: "none",
-    outputContract: OUTPUT_CONTRACT, fixedContext: sections, variableContext: [] });
-  return packet.ok ? { ok: true, value: packet.value } : { ok: false, message: packet.error.message };
+/** A value this program derives from an admitted panel run. No panel run makes
+ *  one invalid, so a refusal is a defect: it ends the drive with its message. */
+function derived<T>(result: DomainResult<T, Readonly<{ message: string }>>): T {
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
 }
 
-function judgingProgram(registration: RegisteredPanelJudgingProgram, snapshot: PanelSnapshot): ProgramParse<TwoAttemptProgram<PanelJudgeSlot, JudgeVerdict>> {
-  const plans: SlotPlan<PanelJudgeSlot>[] = [];
-  for (const slot of panelJudgeSlots(registration, snapshot.run.criteria)) {
-    const first = judgePacket(snapshot, slot, 1);
-    if (!first.ok) return first;
-    const retry = judgePacket(snapshot, slot, 2);
-    if (!retry.ok) return retry;
-    plans.push({ slot, packets: [first.value, retry.value],
-      identities: panelJudgeIdentities(registration.runId, slot, [first.value.digest, retry.value.digest]) });
-  }
-  return { ok: true, value: { label: LABEL, plans, decide: decidePanelJudgeSlot(snapshot.run.candidates), blockedAs: BLOCKED,
-    retryAppendix: (diagnostic) => ({ kind: "panel-judge-retry", diagnostic }) } };
+/** What one attempt reads: its brief, then every candidate as a section named as its file. */
+function judgePacket({ run, candidates }: PanelSnapshot, slot: PanelJudgeSlot, attempt: 1 | 2): ContextPacket {
+  const requestId = derived(parseRequestId(slotRequestIds(slot.slotId)[attempt - 1]));
+  const fixedContext = [
+    { filename: PANEL_JUDGE_BRIEF_SECTION, text: panelJudgeBriefText({ slot, run, requestId, attempt }) },
+    ...candidates,
+  ].map(({ filename, text }) => derived(encodeByteSection(filename, text)));
+  return derived(buildContextPacket({ requestId, role: PANEL_JUDGE_ROLE, requiredSkill: "none",
+    outputContract: OUTPUT_CONTRACT, fixedContext, variableContext: [] }));
+}
+
+function judgingProgram(registration: RegisteredPanelJudgingProgram, snapshot: PanelSnapshot): TwoAttemptProgram<PanelJudgeSlot, JudgeVerdict> {
+  const plans = panelJudgeSlots(registration, snapshot.run.criteria).map((slot): SlotPlan<PanelJudgeSlot> => {
+    const packets = [judgePacket(snapshot, slot, 1), judgePacket(snapshot, slot, 2)] as const;
+    return { slot, packets, identities: panelJudgeIdentities(registration.runId, slot, [packets[0].digest, packets[1].digest]) };
+  });
+  return { label: LABEL, plans, decide: decidePanelJudgeSlot(snapshot.run.candidates), blockedAs: BLOCKED,
+    retryAppendix: (diagnostic) => ({ kind: "panel-judge-retry", diagnostic }) };
 }
 
 /** Write each verdict where `helper panel-contract aggregate` reads it, then the run's own result. */
@@ -182,10 +177,9 @@ export async function resumePanelJudgingFacade(
     const moved = movedPanelFiles(registration.files, snapshot.value.files);
     if (moved !== null) return blockedRun(handle, BLOCKED, [moved]);
     const program = judgingProgram(registration, snapshot.value);
-    if (!program.ok) return program;
-    const outcome = await deriveSlotsOutcome(handle, program.value);
+    const outcome = await deriveSlotsOutcome(handle, program);
     if (!outcome.ok) return outcome;
-    return await driveSlots(handle, program.value, outcome.value, (answers) => publishVerdicts(handle, panelDirectory, answers));
+    return await driveSlots(handle, program, outcome.value, (answers) => publishVerdicts(handle, panelDirectory, answers));
   } catch (error) {
     return failed(describeCause(error));
   }
