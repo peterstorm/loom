@@ -377,8 +377,10 @@ export type TaskSurvivor = Readonly<{
   coverage: "tested" | "untested";
 }>;
 
-/** What one mutant of a run came to, once its file's baseline was green or untested. */
-export type TaskMutantRun = Readonly<{ mutant: TaskMutant; outcome: "killed" | "invalid" | "survived" | "untested" }>;
+/** What one mutant of a run came to, once its file's baseline was green or untested. `by` is the test file that killed it when that was run alone. */
+export type TaskMutantRun =
+  | Readonly<{ mutant: TaskMutant; outcome: "killed"; by?: string }>
+  | Readonly<{ mutant: TaskMutant; outcome: "invalid" | "survived" | "untested" }>;
 
 /**
  * A run that ended before it judged every mutant: why, and the mutants it had

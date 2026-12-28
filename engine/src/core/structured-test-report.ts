@@ -1200,6 +1200,34 @@ export function reportedTestFiles(read: TestReportRead): readonly string[] | nul
   return Object.freeze([...new Set(report.testcases.map(({ file }) => file))]);
 }
 
+/** One file of a JUnit report, named as `ReportTestcase.file` is, and how long its testcases took together; null when one of them gives no time. */
+export type ReportedFileTime = Readonly<{ file: string; tookMs: number | null }>;
+
+/** A testcase's `time`, seconds as every JUnit writer gives them, in milliseconds; null when it is no plain decimal. */
+function testcaseMs({ attributes: { time } }: ReportElement): number | null {
+  return time !== undefined && /^\d+(?:\.\d+)?$/u.test(time) ? Number(time) * 1_000 : null;
+}
+
+/**
+ * The files of a JUnit report, each once in report order, with how long each
+ * took. A time is a hint for ordering runs, never evidence, so it is read here
+ * and not kept on `ReportTestcase`. Empty for bytes that are no JUnit report.
+ */
+export function reportedFileTimes(bytes: Uint8Array): readonly ReportedFileTime[] {
+  if (bytes.byteLength > MAX_STRUCTURED_REPORT_BYTES) return [];
+  const document = parseJunitDocument(new TextDecoder().decode(bytes));
+  if (document.kind !== "report") return [];
+  const times = new Map<string, number | null>();
+  for (const element of testcaseElements(document.root)) {
+    const file = projectTestcase(element)?.file;
+    if (file === undefined) continue;
+    const before = times.get(file) ?? (times.has(file) ? null : 0);
+    const tookMs = testcaseMs(element);
+    times.set(file, before === null || tookMs === null ? null : before + tookMs);
+  }
+  return [...times].map(([file, tookMs]) => ({ file, tookMs }));
+}
+
 /** Per-file results of a merged run: recorded only when every part recorded
  *  them (a partial list would claim files the run's other reports never
  *  attributed), with a file reported by several parts listed once, summed. */

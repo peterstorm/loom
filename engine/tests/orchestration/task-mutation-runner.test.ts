@@ -31,6 +31,7 @@ import {
 } from "../../src/core/task-mutation-check";
 import { createMutationCheckHandler, type MutationCheckPorts } from "../../src/handlers/helpers/mutation-check";
 import { PRODUCTION_STOP_CHECK_PORTS } from "../../src/handlers/subagent-stop/acceptance-stop-check";
+import type { DirectTests } from "../../src/orchestration/direct-test-stage";
 import { runOnce, type ExecuteMatrixTest } from "../../src/orchestration/mutation-run-steps";
 import type { OwnerVariant } from "../../src/orchestration/owner-mutation-workspace";
 import {
@@ -40,7 +41,7 @@ import {
   taskMutationRecordPath,
   writeTaskMutationRecord,
 } from "../../src/orchestration/task-mutation-record";
-import { admitQuickTests, runChangedLineMutation, runFileMutants, runFileMutantsQuickFirst, runTaskMutationCheck, type ChangedLineMutation, type MutationOrder, type TaskMutationBudget } from "../../src/orchestration/task-mutation-runner";
+import { admitQuickTests, runChangedLineMutation, runFileMutants, runFileMutantsQuickFirst, runTaskMutationCheck, type ChangedLineAnswer, type ChangedLineMutation, type MutationOrder, type TaskMutationBudget } from "../../src/orchestration/task-mutation-runner";
 import { taskIdFileSegment } from "../../src/orchestration/task-record-file";
 import type { HookResult } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -230,6 +231,29 @@ describe("runFileMutantsQuickFirst", () => {
     const [slow, second] = [scripted(() => GREEN, 500), killsNone()];
     expect(await quickFirst([slow, second], unseen(), slow.budget(1_500, 1_000))).toMatchObject({ ok: false, error: { letLive: [first] } });
     expect([slow.variants.length, second.variants.length]).toEqual([2, 1]);
+  });
+
+  it("asks the direct tests about exactly what the quick runs left open, and the wide run about the rest", async () => {
+    const [direct, ...rest] = others;
+    if (direct === undefined) throw new Error("the fixture file holds several mutants");
+    const quick = scripted((variant) => isFirst(variant) ? KILLED : GREEN);
+    const asked: unknown[] = [];
+    const wide = scripted(() => TIMED_OUT);
+    const answer = await runFileMutantsQuickFirst({
+      quick: [{ path: "changed.test.ts", run: quick.run, limitMs: 1_000 }], affected: wide.run,
+      direct: async (open) => { asked.push(open); return new Map([[direct, "direct.test.ts"]]); },
+    }, FILE, SOURCE, NO_CONTRACTS, AMPLE(wide));
+    expect(asked).toEqual([{ path: FILE.path, mutants: others }]);
+    expect(answer).toMatchObject({ ok: false, error: {
+      judged: [{ mutant: first, outcome: "killed", by: "changed.test.ts" }, { mutant: direct, outcome: "killed", by: "direct.test.ts" }],
+      letLive: rest,
+    } });
+  });
+
+  it("asks no direct test once the quick runs settled every mutant", async () => {
+    const wide = killsNone();
+    await runFileMutantsQuickFirst({ quick: [{ run: killsAll().run, limitMs: 1_000 }], affected: wide.run, direct: () => { throw new Error("not needed"); } }, FILE, SOURCE, NO_CONTRACTS, AMPLE(wide));
+    expect(wide.variants).toEqual([]);
   });
 
   it("keeps the mutants judged before the deadline", async () => {
@@ -510,7 +534,12 @@ const standingOf = (at: TaskMutationRepo, records: string) => {
 };
 
 /** Mutate the change `at` holds with no Task named, as the Change Gate does, under what `overrides` sets. */
-function mutateChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutation> = {}, execute: ExecuteMatrixTest = runOnce): Promise<TaskMutationResult> {
+async function mutateChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutation> = {}, execute: ExecuteMatrixTest = runOnce): Promise<TaskMutationResult> {
+  return (await answerChange(at, overrides, execute)).result;
+}
+
+/** `mutateChange`, with what the test files run alone said. */
+function answerChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutation> = {}, execute: ExecuteMatrixTest = runOnce): Promise<ChangedLineAnswer> {
   const duty = taskMutationDuty(at.graph, LEDGER.taskId);
   if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
   return runChangedLineMutation({
@@ -521,7 +550,74 @@ function mutateChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutati
 }
 
 /** The changed tests asked first, by the fixture's own runner unless another is named. */
-const quickFirst = (quickLimitMs: number, fileRunner: FileRunner = ledgerRunner()): MutationOrder => ({ kind: "quick-tests-first", fileRunner, quickLimitMs, togetherMs: 60_000 });
+const quickFirst = (quickLimitMs: number, fileRunner: FileRunner = ledgerRunner()): MutationOrder => ({ kind: "quick-tests-first", fileRunner, quickLimitMs, togetherMs: 60_000, direct: null });
+
+describe("the tests that import the mutated file (ADR-0208)", () => {
+  const DIRECT = "src/rules.test.mjs";
+  /** A change whose own test is weak, beside an unchanged test that imports the ledger; and the order that may ask it. */
+  const besides = (text: string, direct: Partial<DirectTests> = {}) => {
+    const at = taskMutationRepo({ tests: "weak" });
+    at.write(DIRECT, text);
+    const order: MutationOrder = {
+      kind: "quick-tests-first", fileRunner: ledgerRunner(), quickLimitMs: 20_000, togetherMs: 60_000,
+      direct: { found: [{ path: DIRECT, tookMs: 5 }], trialLimitMs: 20_000, budgetMs: 300_000, perFile: 5, ...direct },
+    };
+    return { at, order };
+  };
+  /** Runs everything, and records which files each run was handed. */
+  const recorded = () => {
+    const runs: string[] = [];
+    const execute: ExecuteMatrixTest = (workspace, command, variant) => { runs.push(command.args.slice(1).join(" ")); return runOnce(workspace, command, variant); };
+    return { runs, execute };
+  };
+  const WIDE = `${LEDGER.impl} ${LEDGER.test}`;
+
+  it("settles what the changed test lets live, names each killer, and never needs the affected run", async () => {
+    const { at, order } = besides(ledgerTestText("strong"));
+    const { runs, execute } = recorded();
+    const { result, evidence } = await answerChange(at, { order }, execute);
+    expect(result.kind).toBe("clean");
+    expect(runs).not.toContain(WIDE);
+    expect(evidence.notAsked).toEqual([]);
+    expect(evidence.kills).toHaveLength(taskMutationMutants(result));
+    expect(evidence.kills).toContainEqual({ by: DIRECT, mutant: expect.objectContaining({ line: 2, operator: "guard-removal" }) });
+    // The changed test is asked first: what it kills carries its name.
+    expect(new Set(evidence.kills.map(({ by }) => by))).toEqual(new Set([LEDGER.test, DIRECT]));
+  });
+
+  it.each([
+    ["lets the mutant live", ledgerTestText("weak"), []],
+    ["fails alone", ledgerTestText("red"), [`${DIRECT} (fails alone)`]],
+  ])("changes no answer when the direct test %s", async (_how, text, notAsked) => {
+    const { at, order } = besides(text);
+    const { result, evidence } = await answerChange(at, { order });
+    expect(result).toEqual(await mutateChange(at));
+    expect(result.kind).toBe("survivors");
+    expect(evidence.notAsked).toEqual(notAsked);
+  });
+
+  it("takes no time from the affected run: the step's clock stands still while the direct tests are asked", async () => {
+    const { at, order } = besides(ledgerTestText("weak"));
+    let ms = 0;
+    // The step has 35 s; each run of the direct test takes 20 s, and every other run none.
+    const execute: ExecuteMatrixTest = async (workspace, command, variant) => {
+      if (command.args.includes(DIRECT)) ms += 20_000;
+      return runOnce(workspace, command, variant);
+    };
+    expect((await answerChange(at, { order, budgetMs: 35_000, now: () => ms }, execute)).result.kind).toBe("survivors");
+    expect(ms).toBeGreaterThan(35_000);
+  });
+
+  it("still names a killer, and who could not be asked, when the affected run gives no answer", async () => {
+    const { at, order } = besides(ledgerTestText("strong"), { budgetMs: 1 });
+    const { result, evidence } = await answerChange(at, { order }, (workspace, command, variant) =>
+      command.args.includes(LEDGER.impl) ? Promise.resolve(NO_REPORT) : runOnce(workspace, command, variant));
+    expect(result.kind).toBe("unavailable");
+    expect(evidence.kills.every(({ by }) => by === LEDGER.test)).toBe(true);
+    expect(evidence.kills.length).toBeGreaterThan(0);
+    expect(evidence.notAsked).toEqual([`${DIRECT} (no time left to try it alone)`]);
+  });
+});
 
 describe("helper mutation-check over a real repository", () => {
   it("names the guard a weak test leaves standing, with the test that kills it, and records the survivors", async () => {
