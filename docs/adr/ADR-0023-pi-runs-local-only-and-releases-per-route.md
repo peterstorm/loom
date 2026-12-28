@@ -34,6 +34,15 @@ Amended (2026-12-25) by [ADR-0180](ADR-0180-a-routing-target-may-list-backends-t
 operator may write a `firstAvailable` list, whose first available backend is the launch route, and a provider Pi is signed
 in to is admitted without a listing. Without such a list or rule, Pi still runs local models only.
 
+Amended (2026-12-28): decisions 1, 2 and 5. The one local route now names `deepseek-v4.1-flash-1214-duo-tp2`, chosen by the
+operator and qualified under [ADR-0012](ADR-0012-preferred-strict-sampling-with-exact-route-qualification.md). Its predecessor `glm-5.3-flash-spark-tp2-v14` is a `RetiredPiTarget`: a
+stored run recorded on it still parses, and resuming it from Pi is refused as `retired` like a cloud one,
+and so is every run of a profile the catalog no longer carries. A child already launched with the emission tool when
+the catalog moves is still captured by its recorded admission (decision 6).
+Decision 5 names judges and refutation verifiers; at runtime only reviewers are issued an emission tool so far.
+Decision 5's figures were measured on the predecessor and say nothing about the new model, for which AS-015
+and AS-016 are just as unmeasured; runtime behaviour does not depend on the release.
+
 ## Context
 
 Grammar-constrained emission is Pi-only: Claude Code has no Loom extension seam for the frozen emission

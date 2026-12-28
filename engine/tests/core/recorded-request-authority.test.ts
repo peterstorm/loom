@@ -35,7 +35,7 @@ import { deriveRefutationVerifierBinding, issueRefutationPanelAuthority, parseRe
 import { parseWaveFindingId } from "../../src/core/review-panel";
 import { prepareFreshStandaloneReview } from "../../src/core/standalone-review-preparation";
 import { agentRequestIdentity } from "../fixtures/agent-request-identity";
-import { LOCAL_PI_BINDING, RECORDED_PI_VOCABULARY, RETIRED_CLOUD_PI_BINDING, RETIRED_REFUTATION_PI_BINDING } from "../fixtures/local-pi-binding";
+import { LOCAL_PI_BINDING, RECORDED_PI_VOCABULARY, RETIRED_CLOUD_PI_BINDING, RETIRED_LOCAL_PI_BINDING, RETIRED_REFUTATION_PI_BINDING } from "../fixtures/local-pi-binding";
 
 /**
  * A request authority is issued against today's catalog and read back as
@@ -86,9 +86,23 @@ describe("stored request authority is history", () => {
   });
 
   it("reads back a reviewer issued under the retired qualified-local-review profile", () => {
-    const stored = parseStoredAgentRequestAuthority(request("qualified-local-review", LOCAL_PI_BINDING));
+    const stored = parseStoredAgentRequestAuthority(request("qualified-local-review", RETIRED_LOCAL_PI_BINDING));
     expect(stored.ok).toBe(true);
     if (stored.ok) expect(stored.value.modelProfile).toBe("qualified-local-review");
+  });
+
+  it("reads back every catalog profile's request on the retired local model, and never issues one", () => {
+    expect(RETIRED_LOCAL_PI_BINDING.provider).toBe(LOCAL_PI_BINDING.provider);
+    for (const { agent, profile } of AGENT_POLICIES) {
+      const recorded = request(profile, RETIRED_LOCAL_PI_BINDING, agent);
+      const stored = parseStoredAgentRequestAuthority(recorded);
+      expect(stored.ok && stored.value.harnessBinding.pi, agent).toEqual(RETIRED_LOCAL_PI_BINDING);
+      expect(kinds(parseAgentRequestAuthority(recorded)), agent).toContain("model-binding-mismatch:harnessBinding.pi.model");
+    }
+  });
+
+  it("refuses a stored qualified-local-review request on a local model the profile never issued", () => {
+    expect(piViolations(parseStoredAgentRequestAuthority(request("qualified-local-review", LOCAL_PI_BINDING)))).toHaveLength(1);
   });
 
   it("reports the set-level refusal even for a profile with a single recorded binding", () => {
@@ -110,7 +124,7 @@ describe("issued request authority is today's catalog", () => {
   });
 
   it("refuses the retired qualified-local-review profile at issuance", () => {
-    expect(kinds(parseAgentRequestAuthority(request("qualified-local-review", LOCAL_PI_BINDING))))
+    expect(kinds(parseAgentRequestAuthority(request("qualified-local-review", RETIRED_LOCAL_PI_BINDING))))
       .toContain("invalid-agent-request-field:modelProfile");
   });
 

@@ -58,6 +58,8 @@ import {
   type FixtureLaunch,
 } from "../fixtures/emission-launch-port";
 import { value } from "../fixtures/parse-result";
+import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
+import { LOCAL_PI_ROUTE } from "../fixtures/local-pi-binding";
 
 type PublishedParentSpawnFixture = Readonly<{
   root: string;
@@ -336,7 +338,7 @@ const emptyRoutingSnapshot = (installed: InstalledLauncherModules, policyDigest:
 const fixtureReviewerAgent = (root: string) => Object.freeze({
   name: "code-reviewer",
   description: "fixture reviewer",
-  model: "desktop-vllm/glm-5.3-flash-spark-tp2-v14",
+  model: LOCAL_PI_ROUTE,
   declaredSkills: [],
   systemPrompt: "",
   source: "user",
@@ -442,8 +444,8 @@ process.stdin.on("data", (chunk) => {
       response(true, { provider: request.provider, id: request.modelId });
     } else if (request.type === "get_state") {
       response(true, { model: {
-        provider: "desktop-vllm",
-        id: "glm-5.3-flash-spark-tp2-v14",
+        provider: "${DESKTOP_VLLM_ROUTE.provider}",
+        id: "${DESKTOP_VLLM_ROUTE.model}",
       } });
     } else if (request.type === "prompt") {
       if (log) appendFileSync(log, "emission-task\\n");

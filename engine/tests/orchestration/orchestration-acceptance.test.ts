@@ -48,6 +48,7 @@ import {
   REQUIRED_CALL_REDUCTION,
   REQUIRED_CHARACTER_REDUCTION,
 } from "./benchmark-fixtures";
+import { LOCAL_PI_BINDING, RETIRED_CLOUD_PI_BINDING } from "../fixtures/local-pi-binding";
 
 const cleanup: string[] = [];
 
@@ -1622,17 +1623,11 @@ describe("the engine capture seam selects the canonical emission source", () => 
     if (!(await created.value.publishContext(packet.value)).ok) throw new Error("context publication failed");
     const request = authority({
       runId: "run.emission-seam" as AgentRequestAuthority["runId"],
-      // The model profile resolves the harness binding: the qualified-local
-      // review profile is the one whose pi target IS the qualified desktop
-      // route, so the emission-enabled request must carry it.
-      modelProfile: qualifiedRoute ? "qualified-local-review" : "general-review",
+      modelProfile: "general-review",
       contextDigest: packet.value.digest,
       harnessBinding: {
-        pi: qualifiedRoute
-          ? { harness: "pi" as const, provider: "desktop-vllm" as const,
-              model: "glm-5.3-flash-spark-tp2-v14" as const, thinking: "high" as const }
-          : { harness: "pi" as const, provider: "openai-codex" as const,
-              model: "gpt-5.6-sol" as const, thinking: "high" as const },
+        // The catalog's local route is the qualified one; a recorded cloud route is not.
+        pi: qualifiedRoute ? LOCAL_PI_BINDING : RETIRED_CLOUD_PI_BINDING,
         claude: { harness: "claude-code" as const, model: "sonnet" as const },
       },
     });

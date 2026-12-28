@@ -27,6 +27,7 @@ import {
   repoRoot,
   type PiEmissionRpcDirective,
 } from "./emission-child-harness";
+import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 import { mintedBindingFor, type RegistryCell } from "./emission-registry-cells";
 
 export type FakeExtensionHandler = (...args: readonly unknown[]) => unknown;
@@ -129,10 +130,7 @@ export const bridgeLaunchExpectation = (
       kind: "emission-enabled" as const,
       binding,
       contextDigest,
-      route: Object.freeze({
-        provider: "desktop-vllm",
-        model: "glm-5.3-flash-spark-tp2-v14",
-      }),
+      route: DESKTOP_VLLM_ROUTE,
     }),
   });
 };
