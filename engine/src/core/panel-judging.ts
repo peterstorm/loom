@@ -98,7 +98,8 @@ export function parseRegisteredPanelJudgingProgram(raw: unknown): DomainResult<R
   if (!start.ok) return start;
   if (!Array.isArray(files) || files.length === 0) return failure("architecture-panel registration.files must be a non-empty array");
   const parsedFiles: PanelFile[] = [];
-  for (const entry of files as readonly unknown[]) {
+  const entries: readonly unknown[] = files;
+  for (const entry of entries) {
     const file = parsePanelFile(entry);
     if (!file.ok) return file;
     parsedFiles.push(file.value);

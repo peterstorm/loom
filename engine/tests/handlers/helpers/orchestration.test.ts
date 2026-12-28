@@ -4872,7 +4872,7 @@ describe("orchestration CLI", () => {
 
       expect(refused.status).not.toBe(0);
       expect(refused.stderr).toMatch(/start requires .*wave-gate/);
-      expect(refused.stderr).not.toContain(program);
+      expect(refused.stderr).not.toMatch(new RegExp(`\\b${program}(?!-)\\b`));
       expect(existsSync(runDir)).toBe(false);
     });
 

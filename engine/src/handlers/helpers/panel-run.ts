@@ -259,6 +259,22 @@ export function realRunDir(runDir: string): ParseResult<string> {
   }
 }
 
+/** The verdict files a run holds, in the order of the criteria they are numbered by. */
+export function verdictFiles(verdictsDir: string): ParseResult<readonly Readonly<{ name: string; index: number }>[]> {
+  let names: readonly string[];
+  try {
+    names = readdirSync(verdictsDir);
+  } catch (error) {
+    return fail([`cannot list verdict directory ${verdictsDir}: ${error instanceof Error ? error.message : String(error)}`]);
+  }
+  return ok(names
+    .flatMap((name) => {
+      const match = /^verdict-(\d+)\.json$/.exec(name);
+      return match ? [{ name, index: Number(match[1]) }] : [];
+    })
+    .sort((a, b) => a.index - b.index));
+}
+
 /**
  * Verdict files numbered past the criteria set, which the read loop below would
  * otherwise never open.
@@ -269,23 +285,10 @@ export function realRunDir(runDir: string): ParseResult<string> {
  * ignoring it is what let a 5-lens run be adjudicated as a 3-lens one with a lower absolute refutation
  * bar. Reported, never silently skipped.
  */
-function surplusVerdictErrors(verdictsDir: string, expected: number): string[] {
-  let names: readonly string[];
-  try {
-    names = readdirSync(verdictsDir);
-  } catch (error) {
-    return [
-      `cannot list verdict directory ${verdictsDir}: ${error instanceof Error ? error.message : String(error)}`,
-    ];
-  }
-  const surplus = names
-    .flatMap((name) => {
-      const match = /^verdict-(\d+)\.json$/.exec(name);
-      const index = match ? Number(match[1]) : 0;
-      return match && index > expected ? [{ name, index }] : [];
-    })
-    .sort((a, b) => a.index - b.index)
-    .map((entry) => entry.name);
+function surplusVerdictErrors(verdictsDir: string, expected: number): readonly string[] {
+  const listed = verdictFiles(verdictsDir);
+  if (!listed.ok) return listed.errors;
+  const surplus = listed.value.filter(({ index }) => index > expected).map(({ name }) => name);
 
   return surplus.length === 0
     ? []
@@ -314,7 +317,7 @@ export function readVerdicts<T, Criterion extends string>(
   parse: (raw: string, criterion: Criterion) => ParseResult<T>,
 ): ParseResult<readonly T[]> {
   const verdicts: T[] = [];
-  const errors: string[] = surplusVerdictErrors(verdictsDir, criteria.length);
+  const errors: string[] = [...surplusVerdictErrors(verdictsDir, criteria.length)];
   for (const [index, criterion] of criteria.entries()) {
     const path = verdictPath(runDir, layout, index);
     const fileError = artifactError(path, verdictsDir);

@@ -350,7 +350,6 @@ type IssuedTaskRenderInput = Readonly<{ handle: RunDirHandle }> & IssuedRequestR
  *  unrepresentable, so a parent caller cannot select or supply the route (the descriptor decision stays inside the programs volume —
  *  FR-001/FR-020). */
 type ExtractionOnlyRenderInput = Omit<IssuedTaskRenderInput, "emissionAuthority">;
-type ExtractionOnlyRequestRender = Omit<IssuedRequestRender, "emissionAuthority">;
 
 /** A request as the composition takes it: every default already resolved. */
 type ComposedRequest = Readonly<{
@@ -555,17 +554,8 @@ export function renderIssuedRequestHeads(
  * the tool where the route offers one; an ineligible one carries no
  * descriptor at all. Production callers: Pi's dispatch check
  * (pi/review-run-authority.ts, through `renderIssuedRequestHead`) and the
- * engine's ineligible spec-check-retry path (wave-review-retries.ts) —
- * through this wrapper or its batch form.
+ * engine's ineligible spec-check-retry path (wave-review-retries.ts).
  */
 export function renderExtractionOnlyTask({ handle, ...request }: ExtractionOnlyRenderInput): ReviewProgramSpawn {
-  return renderExtractionOnlyBatch(handle, [request])[0];
-}
-
-/** That render of one batch of a run's requests, under one read of its program. */
-export function renderExtractionOnlyBatch(
-  handle: RunDirHandle,
-  requests: readonly ExtractionOnlyRequestRender[],
-): readonly ReviewProgramSpawn[] {
-  return renderIssuedRequestBatch(handle, requests.map((request) => Object.freeze({ ...request, emissionAuthority: null })));
+  return renderIssuedRequestTask({ handle, ...request, emissionAuthority: null });
 }

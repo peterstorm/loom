@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 import { parseRegisteredFacadeProgram, type RegisteredFacadeProgram } from "../../../../src/handlers/helpers/programs/registration";
 import {
-  renderExtractionOnlyBatch,
+  renderExtractionOnlyTask,
   renderIssuedRequestBatch,
   renderIssuedRequestHead,
   renderIssuedRequestHeads,
@@ -289,7 +289,7 @@ describe("a batch of one run's requests is classified from one read of its regis
     const { handle } = await standaloneRun();
     const counted = countingRegistrationReads(handle);
     const heads = renderIssuedRequestHeads(counted.handle, judges.map((authority) => ({ authority, emissionAuthority: null })));
-    const tasks = renderExtractionOnlyBatch(counted.handle, judges.map((authority) => ({ authority })));
+    const tasks = renderIssuedRequestBatch(counted.handle, judges.map((authority) => ({ authority, emissionAuthority: null })));
     expect(counted.reads()).toBe(2);
     for (const { task } of [...heads, ...tasks]) expect(task.startsWith(`${MARKER}\n`)).toBe(true);
   });
@@ -312,7 +312,7 @@ describe("a batch of one run's requests is classified from one read of its regis
       .toEqualTypeOf<"authority" | "emissionAuthority" | "appendix">();
     expectTypeOf<keyof Parameters<typeof renderIssuedRequestHeads>[1][number]>()
       .toEqualTypeOf<"authority" | "emissionAuthority">();
-    expectTypeOf<keyof Parameters<typeof renderExtractionOnlyBatch>[1][number]>()
-      .toEqualTypeOf<"authority" | "appendix">();
+    expectTypeOf<keyof Parameters<typeof renderExtractionOnlyTask>[0]>()
+      .toEqualTypeOf<"handle" | "authority" | "appendix">();
   });
 });

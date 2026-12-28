@@ -29,8 +29,8 @@
  * spec-check record), and this module only writes the words those facts select.
  * That is what makes Pi's dispatch check an equality rather than a guess for the
  * words-licensed programs: the tail Pi proves is composed from the same record
- * the engine composed it from. The two frame-only licenses (spec-check, security
- * verifier) are the deliberate exception — their rejection is a decision under
+ * the engine composed it from. The three frame-only licenses (spec-check, security
+ * verifier, architecture judge) are the deliberate exception — their rejection is a decision under
  * state a spawn boundary may not re-read, so Pi proves the licensed frame around
  * one line of facts instead of the record's words.
  *

@@ -637,7 +637,8 @@ async function provenDispatch(
  * retry packet, the Refutation Panel's journal event. A spec-check rejection is
  * a decision under the Wave's epoch floor (the project state file) and a
  * security verifier's is a parse of its parent-supplied brief — neither is a
- * fact this spawn boundary may re-read — so those two license their FRAME, and
+ * fact this spawn boundary may re-read — so those two license their FRAME, as an
+ * architecture judge's does (a parse against the panel run's own files), and
  * the check proves the frame around one line of facts it cannot name.
  *
  * Absence is a refusal, never a weaker check: a retry with no durable rejection

@@ -36,12 +36,14 @@ behaviours it did not have.
 
 ## Decision
 - `helper orchestration start architecture-panel` issues one `arch-judge-agent` request for each derived criterion. Its input
-  names the panel run's manifest and the number of designers. The run is `judge-runs/<panel run id>` inside the panel run
-  it judges, and nowhere else.
+  names the panel run's manifest and the number of designers. The run is a child of `judge-runs` inside the panel run
+  it judges, and nowhere else; the runbook names it after the panel run. A panel run that already holds verdict files is
+  refused before any judge is spawned.
 - Each judge's packet holds a `panel-judge-brief` section (its criterion, the interview, the candidates' names) and every
   candidate's text as a section named as its file. A judge reads its packet and nothing else of the run.
 - The registration records the digest of every file the judges are issued over. Each drive reads them again and stops,
-  naming the file, when one differs. Put back as it was, the run goes on.
+  naming the file, when one differs. Put back as it was, the run goes on. A file changed on purpose is judged by a new run
+  under another id.
 - A verdict is admitted by the parser the runbook's helper used. A refused one is retried once, told why. A second refusal
   blocks the run.
 - An answered run writes `verdicts/verdict-N.json` for `helper panel-contract aggregate`, which is unchanged, and the array
@@ -55,6 +57,8 @@ behaviours it did not have.
 - A judge may be sent to a CLI backend like a verifier. The check that a worker can see the source its packet cites does not apply to one: a
   candidate names files that are yet to be written.
 - `helper panel-contract verdict` and the judge's prompt template retire. The runbook was their only caller.
+- `helper orchestration submit` takes a judge's answer as it takes a reviewer's, for a harness that cannot capture one.
+  There the parent still carries the bytes, but it names the issued request they answer.
 
 ## Consequences
 
@@ -64,7 +68,10 @@ behaviours it did not have.
 
 **Negative:**
 - A panel stopped halfway through its judging by an older engine does not continue. Its journal holds judge outcomes the
-  Panel Program no longer takes. Remove those outcomes from the journal's events and start the judging run.
+  Panel Program no longer takes, and its run has no `judge-runs`. Start the panel again.
 - A judge's packet repeats every candidate. A candidate too large for a packet section now stops the start, where a judge
   could read a file of any size before.
+- On Pi, the check before a judge's retry is dispatched proves the engine's text around the one line that says why it was
+  refused, not that line itself, as for a security verifier. The bytes it would be derived from are parsed against the
+  panel run's files, which that check does not read.
 - What ADR-0212 says of a failed or doubled tool call holds for a judge too.

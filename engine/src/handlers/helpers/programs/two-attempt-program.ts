@@ -33,7 +33,7 @@ import {
 } from "../../../core/two-attempt-slots";
 import type { RunDirHandle } from "../../../orchestration/run-directory-handle";
 import { describeCause } from "../../../utils/describe-cause";
-import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from "../../../utils/no-follow-fs";
+import { publishRunBytesExclusiveNoFollow, readRunBytesNoFollow } from "../../../utils/no-follow-fs";
 import { durableCaptureRejection, durablePublishedReceipt, durableRefutationRequests, publicationResolver, refutationBatchEffectId } from "./durable-requests";
 import { failed, type FacadeBlockedDiagnostic, type FacadeDriveResult, type FacadeSpawnRequest, type ProgramParse } from "./program-result";
 import { recoverOrPublishRefutationRetry } from "./refutation-requests";
@@ -242,7 +242,7 @@ async function emitOwedSpawns<Slot, Answer>(
   return { ok: true, action: { kind: "spawn-batch", runId: handle.runId, requests: spawnRequests(handle, owed) } };
 }
 
-/** The run can never be complete, and why. */
+/** The run does not go on as it stands, and why. */
 export const blockedRun = (
   handle: RunDirHandle,
   kind: TwoAttemptProgram<unknown, unknown>["blockedAs"],
@@ -268,10 +268,10 @@ export async function driveSlots<Slot, Answer>(
     .exhaustive();
 }
 
-/** Write `bytes` at `path` exactly once: a repeat with identical bytes converges, different bytes are a collision. */
+/** Write `bytes` at `path` exactly once and whole: a repeat with identical bytes converges, different bytes are a collision. */
 export function writeOnce(path: string, bytes: Buffer): ProgramParse<void> {
   try {
-    writeRunBytesExclusiveNoFollow(path, bytes);
+    publishRunBytesExclusiveNoFollow(path, bytes);
     return { ok: true, value: undefined };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") return { ok: false, message: describeCause(error) };

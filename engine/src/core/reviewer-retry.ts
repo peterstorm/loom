@@ -177,12 +177,16 @@ export function standaloneRestartAppendixFrame(protocolVersion: StandaloneRetryP
 export const refutationRetryAppendixFrame = (route: IssuedSpawnEmissionRoute): DiagnosticFrame =>
   verdictRetryAppendixFrame(route, "criterion covering every finding id you were given.");
 
-/** The same for an architecture judge (ADR-0213): its verdict ranks candidates. */
+/** The same for an architecture judge (ADR-0213): its verdict ranks candidates.
+ *  The reason quotes the judge's own words, so it is encoded: Pi proves this
+ *  frame around exactly one line. */
 export const panelJudgeRetryAppendixFrame = (route: IssuedSpawnEmissionRoute): DiagnosticFrame =>
-  verdictRetryAppendixFrame(route, "criterion ranking every candidate you were given exactly once.");
+  verdictRetryAppendixFrame(route, "criterion ranking every candidate you were given exactly once.", boundedRetryReason);
 
 /** A verdict's retry, closing on what the verdict must `cover`. */
-function verdictRetryAppendixFrame(route: IssuedSpawnEmissionRoute, cover: string): DiagnosticFrame {
+function verdictRetryAppendixFrame(
+  route: IssuedSpawnEmissionRoute, cover: string, encode?: DiagnosticFrame["encode"],
+): DiagnosticFrame {
   return lineFrame(["", "Your previous attempt was rejected:", ""], route.kind === "emission"
     ? ["", "Re-emit the verdict for the same", cover, reviewerRetryInstruction(route)]
     : [
@@ -190,7 +194,7 @@ function verdictRetryAppendixFrame(route: IssuedSpawnEmissionRoute, cover: strin
       "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
       "no postscript, no code fences, no second object. Re-emit the verdict for the same",
       cover,
-    ]);
+    ], encode);
 }
 
 /** Deterministic rejection detail recovered from the Refutation Panel event prefix. */

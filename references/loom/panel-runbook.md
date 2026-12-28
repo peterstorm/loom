@@ -140,7 +140,8 @@ bun "{LOOM_DIR}/engine/src/cli.ts" helper orchestration resume \
 
 - `spawn-batch`: spawn what it returns, a judge's one retry, and resume again. A judge that ended without an answer the engine captured is returned as it was.
 - `done`: `<panel-run-dir>/verdicts/verdict-N.json` holds criterion N, and `<panel-run-dir>/judge-runs/<panel-run-id>/result.json` is the JSON array of all of them, in criterion order. That array is `{judge_verdicts}`. Report `architecture-judge` to the Panel Program as `succeeded`.
-- `blocked`: a judge's retry was refused too, or a file of the panel run changed while it was judged. Report `architecture-judge` as `failed` with the message.
+- `blocked`: a judge's retry was refused too, or a file of the panel run changed while it was judged. For a changed file, put it back as it was and resume; if the change was meant, start a new judging run instead, with `--run "<panel-run-dir>/judge-runs/<panel-run-id>-2"`, and read its paths under that id. Otherwise report `architecture-judge` as `failed` with the message.
+- An error exit writes no verdict it had not written before. Do what the message says, then repeat the same command. If it still fails, report `failed` with the message.
 
 Never write a judge's task or a verdict file yourself.
 

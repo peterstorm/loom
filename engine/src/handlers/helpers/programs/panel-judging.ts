@@ -8,7 +8,8 @@
  * were issued over has moved, and hands the criteria to the shared drive of a
  * two-attempt program.
  */
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { buildContextPacket, encodeByteSection, type ContextPacket } from "../../../core/context-packets";
 import { sha256Bytes } from "../../../core/digest";
 import { parseRequestId } from "../../../core/orchestration-contract";
@@ -32,9 +33,10 @@ import {
 } from "../../../core/panel-judging";
 import { slotRequestIds } from "../../../core/two-attempt-slots";
 import { parseRunDirectoryReference, type RunDirHandle } from "../../../orchestration/run-directory-handle";
+import { CONTEXT_PACKET_MAX_BYTES } from "../../../orchestration/stored-context-packets";
 import { describeCause } from "../../../utils/describe-cause";
 import { readRunBytesNoFollow } from "../../../utils/no-follow-fs";
-import { ARCHITECTURE_LAYOUT, contractError, parseRunBoundary, readPanelRun, verdictPath } from "../panel-run";
+import { ARCHITECTURE_LAYOUT, contractError, parseRunBoundary, readPanelRun, realRunDir, verdictFiles, verdictPath } from "../panel-run";
 import { failed, type FacadeDriveResult, type ProgramParse } from "./program-result";
 import { blockedRun, deriveSlotsOutcome, driveSlots, publishRunResult, writeOnce, type AnsweredSlot, type SlotPlan, type TwoAttemptProgram } from "./two-attempt-program";
 
@@ -53,16 +55,21 @@ type PanelSnapshot = Readonly<{
   files: readonly PanelFile[];
 }>;
 
-/** Read the panel run in `directory`; its manifest names its files from where the panel was started. */
+/** Read the panel run in `directory`; its manifest names its files from where the panel was started.
+ *  A file no packet could carry is refused here, before a run is claimed for it. */
 function readSnapshot({ manifest, designers }: PanelJudgingStart, directory: string): ProgramParse<PanelSnapshot> {
   const admitted = readPanelRun(directory, dirname(manifest), designers, "with-candidates");
   if (!admitted.ok) return { ok: false, message: contractError(admitted.failure.contract, admitted.failure.errors).message };
   const run = admitted.value;
-  try {
-    const read = (path: string) => {
-      const bytes = readRunBytesNoFollow(join(directory, path));
+  const read = (path: string) => {
+    try {
+      const bytes = readRunBytesNoFollow(join(directory, path), CONTEXT_PACKET_MAX_BYTES);
       return { file: { path, digest: sha256Bytes(bytes) }, text: bytes.toString("utf8") };
-    };
+    } catch (cause) {
+      throw new Error(`cannot read ${path} of the panel run: ${describeCause(cause)}`, { cause });
+    }
+  };
+  try {
     const authority = ["manifest.json", ARCHITECTURE_LAYOUT.contextJson, ARCHITECTURE_LAYOUT.contextMd].map(read);
     const candidates = run.candidates.map((filename) => ({ filename, ...read(`${ARCHITECTURE_LAYOUT.itemDir}/${filename}`) }));
     return { ok: true, value: { run, candidates, files: [...authority, ...candidates].map(({ file }) => file) } };
@@ -72,10 +79,10 @@ function readSnapshot({ manifest, designers }: PanelJudgingStart, directory: str
 }
 
 /**
- * Prepare a fresh run: the panel run must be a direct child of its runs root
- * inside the working directory, whole and valid, and the destination the one
- * place its judging has, `judge-runs/<panel run id>` inside it. Nothing is
- * written, so a refused start leaves no claimed directory behind.
+ * Prepare a run: the panel run must be a direct child of its runs root inside
+ * the working directory, whole and valid, and the destination a child of its own
+ * `judge-runs`. Nothing is written, so a refused start leaves no claimed
+ * directory behind.
  */
 export function preparePanelJudgingFacadeStart(
   input: PanelJudgingStart,
@@ -88,14 +95,29 @@ export function preparePanelJudgingFacadeStart(
   const boundary = parseRunBoundary(dirname(named), input.manifest);
   if (!boundary.ok) return { ok: false, message: contractError("panel run boundary", boundary.errors).message };
   const directory = resolve(named);
-  const place = join(directory, PANEL_JUDGE_RUNS_DIRECTORY, basename(directory));
-  if (destination.value.runDirectory !== place) {
-    return { ok: false, message: `the judging of ${named} runs in ${place}, not ${destination.value.runDirectory}` };
+  const place = join(directory, PANEL_JUDGE_RUNS_DIRECTORY);
+  const real = realRunDir(place);
+  if (!real.ok) return { ok: false, message: real.errors.join("; ") };
+  if (dirname(destination.value.runDirectory) !== place || real.value !== place) {
+    return { ok: false, message: `the judging of ${named} runs in ${place}, which no symbolic link may stand for, not in ${destination.value.runDirectory}` };
   }
+  const judged = verdictsBeforeStart(directory, destination.value.runDirectory);
+  if (judged !== null) return { ok: false, message: judged };
   const snapshot = readSnapshot(input, directory);
   if (!snapshot.ok) return snapshot;
   const registration = registerPanelJudging(destination.value.runId, input, snapshot.value.files);
   return registration.ok ? { ok: true, value: registration.value } : { ok: false, message: registration.error };
+}
+
+/** Why a run that does not exist yet may not start: the panel run already holds
+ *  verdicts, which the new judges' would collide with only once all had answered. */
+function verdictsBeforeStart(directory: string, runDirectory: string): string | null {
+  if (existsSync(runDirectory)) return null;
+  const listed = verdictFiles(join(directory, ARCHITECTURE_LAYOUT.verdictDir));
+  if (!listed.ok) return listed.errors.join("; ");
+  return listed.value.length === 0 ? null
+    : `the panel run already holds ${listed.value.map(({ name }) => name).join(", ")} in ${ARCHITECTURE_LAYOUT.verdictDir}/: ` +
+      "remove them to have it judged again";
 }
 
 export async function startPanelJudgingFacade(
@@ -124,9 +146,7 @@ function judgePacket({ run, candidates }: PanelSnapshot, slot: PanelJudgeSlot, a
   return packet.ok ? { ok: true, value: packet.value } : { ok: false, message: packet.error.message };
 }
 
-function judgingProgram(
-  handle: RunDirHandle, registration: RegisteredPanelJudgingProgram, snapshot: PanelSnapshot,
-): ProgramParse<TwoAttemptProgram<PanelJudgeSlot, JudgeVerdict>> {
+function judgingProgram(registration: RegisteredPanelJudgingProgram, snapshot: PanelSnapshot): ProgramParse<TwoAttemptProgram<PanelJudgeSlot, JudgeVerdict>> {
   const plans: SlotPlan<PanelJudgeSlot>[] = [];
   for (const slot of panelJudgeSlots(registration, snapshot.run.criteria)) {
     const first = judgePacket(snapshot, slot, 1);
@@ -134,7 +154,7 @@ function judgingProgram(
     const retry = judgePacket(snapshot, slot, 2);
     if (!retry.ok) return retry;
     plans.push({ slot, packets: [first.value, retry.value],
-      identities: panelJudgeIdentities(handle.runId, slot, [first.value.digest, retry.value.digest]) });
+      identities: panelJudgeIdentities(registration.runId, slot, [first.value.digest, retry.value.digest]) });
   }
   return { ok: true, value: { label: LABEL, plans, decide: decidePanelJudgeSlot(snapshot.run.candidates), blockedAs: BLOCKED,
     retryAppendix: (diagnostic) => ({ kind: "panel-judge-retry", diagnostic }) } };
@@ -156,13 +176,13 @@ export async function resumePanelJudgingFacade(
   registration: RegisteredPanelJudgingProgram,
 ): Promise<FacadeDriveResult> {
   try {
-    // <panel run>/judge-runs/<run>: wherever the drive is called from.
+    // The run is <panel run>/judge-runs/<run id>: wherever the drive is called from.
     const panelDirectory = dirname(dirname(handle.runDirectory));
     const snapshot = readSnapshot(registration.input, panelDirectory);
     if (!snapshot.ok) return blockedRun(handle, BLOCKED, [snapshot.message]);
     const moved = movedPanelFiles(registration.files, snapshot.value.files);
     if (moved !== null) return blockedRun(handle, BLOCKED, [moved]);
-    const program = judgingProgram(handle, registration, snapshot.value);
+    const program = judgingProgram(registration, snapshot.value);
     if (!program.ok) return program;
     const outcome = await deriveSlotsOutcome(handle, program.value);
     if (!outcome.ok) return outcome;
