@@ -3,7 +3,9 @@
  * Pi child that reads (ADR-0192), end to end but for the model. What must hold for both is said once, for each of them: a real parent hands out the Task with its worktree and write grant, the
  * real extension judges the stand-in's calls, and the parent settles its run.
  */
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -131,6 +133,26 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi implementer", (program) => 
     } finally { undo(); }
   });
 
+  it("does not start the program when the parent aborts while the judging process gets ready", async () => {
+    // That process reads Pi's settings on the way; from a pipe it reads them once the parent has given up.
+    const settings = join(at("agent"), "settings.json");
+    mkdirSync(at("agent"));
+    execFileSync("mkfifo", [settings]);
+    const undo = applyEnvOverlayUntilRestored({ PI_CODING_AGENT_DIR: at("agent") });
+    try {
+      const stop = new AbortController();
+      const ended = work([], { signal: stop.signal });
+      const pipe = await open(settings, "w");
+      rmSync(settings);
+      writeFileSync(settings, "{}");
+      stop.abort();
+      await pipe.writeFile("{}");
+      await pipe.close();
+      expect(await ended).toMatchObject({ end: { stopped: "aborted" }, report: { kind: "fault", reason: "the run was stopped before it began" } });
+      expect(existsSync(at("log"))).toBe(false);
+    } finally { undo(); }
+  });
+
   it("is refused what a Pi child is refused, and told why", async () => {
     const outside: FakeCall = { does: "write", path: join(root, "src/two.ts"), content: "x" };
     const scratch: FakeCall = { does: "write", path: at("scratch.md"), content: "x" };
@@ -231,6 +253,8 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi child that reads and runs c
     expect(readFileSync(join(root, "src/one.ts"), "utf8")).toBe("one\n");
     expect(heard()).toContain("this Agent only reads");
     const { args, instructions } = logged();
+    // agy shows its model less than a page of a packet at once, so it is told how to ask for less.
+    if (program === "agy") expect(instructions).toMatch(/--limit 4096.*nextOffset/s);
     expect([...args, instructions].join(" ")).not.toMatch(/\bEdit\b|\bWrite\b|edit_file|write_file\b(?=\s*\n\s*-)/);
   });
 

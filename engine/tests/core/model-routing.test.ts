@@ -92,10 +92,17 @@ describe("parseModelRef", () => {
     if (result.ok) expect(Object.isFrozen(result.value)).toBe(true);
   });
 
+  it("takes everything after the first slash for the id, and gives the name back (property)", () => {
+    const part = fc.string({ minLength: 1 }).filter((text) => !/[\s*/]/u.test(text));
+    fc.assert(fc.property(part, fc.array(part, { minLength: 1, maxLength: 4 }), (provider, ids) => {
+      const model = ids.join("/");
+      expect(parseModelRef(`${provider}/${model}`)).toEqual({ ok: true, value: { provider, model } });
+    }));
+  });
+
   it.each([
     ["not a string", 42],
     ["no slash", "qwen3.8-27b"],
-    ["two slashes", "a/b/c"],
     ["empty provider", "/model"],
     ["empty model", "provider/"],
     ["whitespace", "provider/ model"],
@@ -166,8 +173,8 @@ describe("parseModelRoutingConfig", () => {
   });
 
   it.each([
-    ["a lone segment can never match a two-segment ref", "desktop-vllm"],
-    ["three segments can never match a two-segment ref", "a/b/c"],
+    ["a name without a provider can never match", "desktop-vllm"],
+    ["a star for part of a name can never match", "desktop-vllm/qwen*"],
     ["an empty provider segment can never match", "/model"],
     ["an empty model segment can never match", "provider/"],
     ["a whitespace provider segment can never match a whitespace-free ref", " desktop-vllm/*"],
@@ -183,7 +190,7 @@ describe("parseModelRoutingConfig", () => {
   });
 
   it("accepts every pattern shape that can match", () => {
-    for (const pattern of ["desktop-vllm/*", "desktop-vllm/qwen3.8-27b", "*/m", "*/*"]) {
+    for (const pattern of ["desktop-vllm/*", "desktop-vllm/qwen3.8-27b", "openrouter/qwen/qwen4", "*/m", "*/*"]) {
       const result = parseModelRoutingConfig({ ...localConfigRaw, modelClasses: { local: [pattern] } });
       expect(result.ok, pattern).toBe(true);
     }
@@ -198,9 +205,9 @@ describe("unmatchablePatternReason", () => {
   });
 
   it("names the defect for dead patterns", () => {
-    expect(unmatchablePatternReason("desktop-vllm")).toContain("two '/'-separated segments");
-    expect(unmatchablePatternReason("a/b/c")).toContain("two '/'-separated segments");
-    expect(unmatchablePatternReason("/m")).toContain("empty segment");
+    expect(unmatchablePatternReason("desktop-vllm")).toContain("with neither empty");
+    expect(unmatchablePatternReason("/m")).toContain("with neither empty");
+    expect(unmatchablePatternReason("a/b*")).toContain("a whole model");
     expect(unmatchablePatternReason("a /b")).toContain("whitespace");
   });
 });

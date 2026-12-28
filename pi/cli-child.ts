@@ -1,8 +1,5 @@
 /** Runs a task on the operator's own `claude` or `agy`, judged as a Pi child is (imperative shell over `pi/cli-child-host.ts`). ADR-0184, ADR-0186, ADR-0192. */
 
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCliChildReport, type CliChildJob, type CliChildReport } from "../engine/src/core/cli-child-report";
 import type { CliBackend } from "../engine/src/core/cli-backend";
@@ -10,6 +7,7 @@ import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import type { CliWorkerEnd } from "../engine/src/core/worker-result";
 import { runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd } from "./cli-process";
 import { openQuestionDesk, type DialogsUntil } from "./question-desk";
+import { inRunFolder } from "./run-folder";
 import { PI_SUBAGENT_ENV } from "./subagent-process";
 
 const HOST = fileURLToPath(new URL("./cli-child-host.ts", import.meta.url));
@@ -19,7 +17,7 @@ const limitsWith = (silenceMs: number): CliLimits => Object.freeze({ firstAnswer
 /**
  * A program says nothing while a command runs, nor while the call after it is
  * judged, for up to 5 minutes. `claude` ends a command after 10 minutes; `agy` lets
- * it run as long as it takes, as a Pi child does, which has no limit at all.
+ * it run as long as it takes, as a child of the launcher does, which has no limit at all.
  */
 export const CLI_CHILD_LIMITS: Readonly<Record<CliBackend, CliLimits>> = Object.freeze({ agy: limitsWith(3_600_000), claude: limitsWith(1_200_000) });
 
@@ -38,17 +36,14 @@ export type CliChildEnd = Readonly<{ end: CliProcessEnd; report: CliChildReport 
 
 export async function runCliChild(request: CliChildRequest): Promise<CliChildEnd> {
   if (request.work === "implement" && projectOfAgentWorktree(request.cwd) === null) throw new Error(`${request.backend} writes only in an attempt's own worktree, and ${request.cwd} is none`);
-  const directory = mkdtempSync(join(tmpdir(), "loom-cli-child-"));
-  try {
+  return inRunFolder("loom-cli-child", async (directory) => {
     const desk = request.dialogs && await openQuestionDesk(directory, request.dialogs, request.signal);
     try {
       return await runHost(request, directory, desk?.waitedMs);
     } finally {
       await desk?.close();
     }
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  });
 }
 
 const unreported = (backend: string, { spawnError }: CliProcessEnd): CliChildReport => Object.freeze(spawnError === null

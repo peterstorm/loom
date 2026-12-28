@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Read by the bash that starts a command of an implementing agy (LOOM_OUTER_BASH_ENV,
-# ADR-0186). agy runs commands in a terminal, where a test runner would wait for
+# Read by the bash that starts a command of an agy whose calls Loom judges (LOOM_OUTER_BASH_ENV,
+# ADR-0186, ADR-0192). agy runs commands in a terminal, where a test runner would wait for
 # changes and a pager for a key. This runs the command again as Pi would: with
 # nothing to read, with a pipe to write to, and in a session of its own, where no
 # program can ask for a password at the terminal. Only the outermost shell does so;

@@ -11,7 +11,7 @@
 import { match } from "ts-pattern";
 import type { BashToolOutcome } from "../machine/harness-tool-call-types";
 import { WORK_ALLOWS, type CliBackend, type JudgedWork } from "./cli-backend";
-import type { DomainResult } from "./orchestration-contract/identity";
+import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import type { UnknownRecord } from "./plain-record";
 
 export type PiChildCall = Readonly<{ type: "tool_call"; toolName: string; toolCallId: string; input: UnknownRecord }>;
@@ -43,6 +43,17 @@ export type EndedCall = Readonly<{
 
 /** A tool of Pi and what it is called with, before a call of it has an id. */
 export type PiChildAct = Pick<PiChildCall, "toolName" | "input">;
+
+/**
+ * A call of Pi's `toolName` on one file. Refused is a path for which the program
+ * could open another file than the one Loom reads in the text: one that goes up,
+ * after a link, and one with a space around it, which a program may cut off.
+ */
+export function onFile(toolName: string, path: string, rest: UnknownRecord): DomainResult<PiChildAct, string> {
+  if (path.split("/").includes("..")) return failure(`${path} goes up with "..": name the file by its plain path`);
+  if (path !== path.trim()) return failure(`${JSON.stringify(path)} begins or ends with a space: name the file by its plain path`);
+  return success(Object.freeze({ toolName, input: Object.freeze({ path, ...rest }) }));
+}
 
 /**
  * The program asks whether it may do what one of its own rules holds back. It

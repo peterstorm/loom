@@ -3,6 +3,7 @@
 ## Status
 Accepted (2026-12-26). Amends [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md), which keeps an Agent
 that asks the user questions on a Pi model.
+Amended by [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md): the launcher records the outage an interview met.
 
 ## Context
 Four planning Agents ask the user before they write: `specify-agent`, `clarify-agent`, `architecture-agent` and
@@ -37,8 +38,8 @@ Loom gives the program.** It is a judged run that writes its phase's document, a
 - **A question closes with its asker.** When the call is cancelled, the program ends, the user aborts or the session shuts
   down, the dialog goes away. A dialog the user cancels is an answer, and the Agent is told so.
 - **What is needed is known before the start.** The Agent holds a write grant, there is a user to ask, and its definition
-  gives it commands. The grant is spent at the start, so a failed run goes to no other backend. An outage it met is recorded,
-  and the Agent's next start then goes elsewhere.
+  gives it commands. The grant is spent at the start, so a failed run goes to no other backend. An outage it met is recorded
+  by the launcher ([ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md)), and the Agent's next start then goes elsewhere.
 
 ## Consequences
 - `/backends only claude` and `/backends only gemini` cover all of planning.
