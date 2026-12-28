@@ -63,6 +63,13 @@ describe("running a CLI worker's process", () => {
     expect(end.stdout.length).toBeLessThanOrEqual(300_000);
   });
 
+  it("lets one that prints without end still end work of its own, whose output it can go on writing", async () => {
+    const script = `process.stdout.on("error", () => process.exit(9));
+      const more = setInterval(() => console.log("x".repeat(9_999)), 1);
+      process.on("SIGTERM", () => setTimeout(() => { clearInterval(more); process.exit(0); }, 500));`;
+    expect(await run(script, { maxOutput: 300_000, endsItsOwn: true })).toMatchObject({ stopped: "overflow", exitCode: 0 });
+  });
+
   it("keeps the start and the end of what a program complains about, however long that is", async () => {
     const { stderr } = await run(`process.stderr.write("the cause\\n" + "y".repeat(5_000_000) + "\\nthe last word\\n")`);
     expect(stderr.startsWith("the cause\n")).toBe(true);

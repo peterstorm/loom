@@ -71,12 +71,12 @@ async function runJob(job: CliChildJob, stopping: AbortSignal): Promise<CliChild
   try {
     const bridge = await openCliChildBridge(within(work, session.judge), dialect, directory);
     try {
-      // A signal is heard only once the event loop turns.
-      await setImmediate();
-      if (stopping.aborted) return { kind: "fault", reason: "the run was stopped before it began" };
       const prompt = [asked, ...session.notes].join("\n\n");
       const launched = launchable(() => launch({ job, root, project, prompt, hookCommand: bridge.hookCommand }));
       if (!launched.ok) return { kind: "unable", reason: launched.error };
+      // A signal is heard only once the event loop turns, and one that came before the program is there does not reach it.
+      await setImmediate();
+      if (stopping.aborted) return { kind: "fault", reason: "the run was stopped before it began" };
       const end = await runCliProcess({
         ...launched.value,
         cwd: root, limits: LIMITS, sharesGroup: true, onLine: passingOn(lineShows),
@@ -101,6 +101,8 @@ async function runJob(job: CliChildJob, stopping: AbortSignal): Promise<CliChild
  * parent is gone by then.
  */
 const stopping = new AbortController();
+// The parent may be gone, and what is left to end here is to be ended all the same.
+process.stdout.on("error", () => undefined);
 process.on("SIGTERM", () => {
   stopping.abort();
   setTimeout(() => process.kill(-process.pid, "SIGKILL"), END_MS).unref();

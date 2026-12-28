@@ -1,35 +1,18 @@
-/**
- * What a run leaves on disk, and who takes it away (imperative shell). The run
- * itself does, when it ends. Pi can end first, as on a Ctrl-C without a display:
- * then nobody waits for the run any more, and it is done on the way out.
- */
+/** What a run leaves on disk, and who takes it away (imperative shell): the run itself when it ends, or this process when that ends first. */
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describeCause } from "../engine/src/utils/describe-cause";
-
-const owed = new Set<() => void>();
-
-function undoAll(): void {
-  for (const undo of owed) {
-    try {
-      undo();
-    } catch {
-      // The process ends, and the others are still to be done.
-    }
-  }
-}
+import { undoneAtEnd } from "./process-end";
 
 /** Does `work`, and `undo` only when this process ends before that is over. */
 export async function undoneAtExit<T>(undo: () => void, work: () => Promise<T>): Promise<T> {
-  if (owed.size === 0) process.on("exit", undoAll);
-  owed.add(undo);
+  const callOff = undoneAtEnd(undo);
   try {
     return await work();
   } finally {
-    owed.delete(undo);
-    if (owed.size === 0) process.off("exit", undoAll);
+    callOff();
   }
 }
 

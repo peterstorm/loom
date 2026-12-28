@@ -13,6 +13,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { stoppedAtEnd } from "./process-end";
 import { countDown } from "./run-clock";
 
 /** Why this module stopped the process itself. */
@@ -109,50 +110,34 @@ export const planEnvironment = (env: Environment): Environment =>
 /** The environment of a worker that only answers: also without what belongs to the Pi session that starts it. */
 export const cliEnvironment = (env: Environment): Environment => without(planEnvironment(env), /^(?:PI_|LOOM_)/);
 
-/** The running workers. Pi stops them itself when it shuts down; one it had no time for must not run on, on the operator's plan, with nobody to stop it. */
-const running = new Map<ChildProcess, NodeJS.Signals>();
-const killRunning = (): void => running.forEach((lastSignal, child) => signalGroup(child, lastSignal));
-
-/** Workers a Ctrl-C ended. Pi may live on, and must not take that for a program that failed and start the task again elsewhere. */
-const interrupted = new WeakSet<ChildProcess>();
+type Worker<Child extends ChildProcess> = Readonly<{
+  child: Child;
+  /** This process ended it on its own way out. */
+  wasStopped: () => boolean;
+  forget: () => void;
+}>;
 
 /**
- * Ctrl-C in a Pi without a display ends it at once, and does not reach the
- * workers, which have a process group of their own. Listening takes away the
- * signal's own effect, so this stops listening before anyone else hears it: the
- * library that cleans up Pi's file locks (signal-exit) listens as well, and
- * ends Pi only when no listener but its own is left.
+ * Starts a program that must not run on after this process, on the operator's
+ * plan, with nobody to stop it. It is answered for before it starts: a Ctrl-C
+ * between the two would leave it running. That does not reach the program itself,
+ * which has a process group of its own.
  */
-function onInterrupt(): void {
-  running.forEach((_lastSignal, child) => interrupted.add(child));
-  killRunning();
-  process.off("SIGINT", onInterrupt);
-  if (process.listenerCount("SIGINT") === 0) process.kill(process.pid, "SIGINT");
-}
-
-function stopListeningWhenIdle(): void {
-  if (running.size === 0) process.off("exit", killRunning).off("SIGINT", onInterrupt);
-}
-
-/** Listens before the program starts: a Ctrl-C between the two would end Pi and leave the program running. */
-function startWorker<Child extends ChildProcess>(lastSignal: NodeJS.Signals, start: () => Child): Child {
-  // Before what a run leaves on disk is taken away: the program still writes there.
-  if (running.size === 0) process.prependListener("exit", killRunning);
-  // First in line, and again after a Ctrl-C that Pi survived while a worker was still ending.
-  process.off("SIGINT", onInterrupt).prependListener("SIGINT", onInterrupt);
+function startWorker<Child extends ChildProcess>(lastSignal: NodeJS.Signals, start: () => Child): Worker<Child> {
+  let started: Child | undefined;
+  let wasStopped = false;
+  const forget = stoppedAtEnd(() => {
+    wasStopped = true;
+    if (started !== undefined) signalGroup(started, lastSignal);
+  });
   try {
     const child = start();
-    running.set(child, lastSignal);
-    return child;
-  } finally {
-    // Nothing runs when `start` threw, and a listener left behind would take Ctrl-C from Pi.
-    stopListeningWhenIdle();
+    started = child;
+    return Object.freeze({ child, wasStopped: () => wasStopped, forget });
+  } catch (cause) {
+    forget();
+    throw cause;
   }
-}
-
-function forgetWorker(child: ChildProcess): void {
-  running.delete(child);
-  stopListeningWhenIdle();
 }
 
 type RunGuard = Readonly<{
@@ -223,16 +208,17 @@ export function runCliProcess(request: CliProcessRequest): Promise<CliProcessEnd
   }
   return new Promise((resolve) => {
     const { command, args, cwd, env, input = "", sharesGroup = false, endsItsOwn = false, maxOutput = MAX_OUTPUT } = request;
-    const child = startWorker(endsItsOwn ? "SIGTERM" : "SIGKILL", () => spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: !sharesGroup && process.platform !== "win32" }));
+    const { child, wasStopped, forget } = startWorker(endsItsOwn ? "SIGTERM" : "SIGKILL", () => spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: !sharesGroup && process.platform !== "win32" }));
     const guard = guardRun(child, request);
     let stdout = "";
     let stderr = "";
+    let isFull = false;
     let pipeTimer: NodeJS.Timeout | undefined;
     const lines = lineReader((line) => guard.heard(request.onLine(line)));
     const settle = (end: Pick<CliProcessEnd, "exitCode" | "exitSignal" | "spawnError">): void => {
       clearTimeout(pipeTimer);
-      forgetWorker(child);
-      resolve(Object.freeze({ stdout, stderr, stopped: guard.release() ?? (interrupted.has(child) ? "aborted" : null), ...end }));
+      forget();
+      resolve(Object.freeze({ stdout, stderr, stopped: guard.release() ?? (wasStopped() ? "aborted" : null), ...end }));
     };
     child.on("error", (error) => settle({ exitCode: null, exitSignal: null, spawnError: error.message }));
     // One that did not start may have no pipes at all; the error that says so is on its way.
@@ -241,11 +227,9 @@ export function runCliProcess(request: CliProcessRequest): Promise<CliProcessEnd
     child.stdin.on("error", () => undefined);
     child.stdin.end(input);
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      if (stdout.length + chunk.length > maxOutput) {
-        guard.stop("overflow");
-        child.stdout.destroy();
-        return;
-      }
+      isFull ||= stdout.length + chunk.length > maxOutput;
+      // The rest is still read: a program that ends its own work may break on a closed pipe.
+      if (isFull) return guard.stop("overflow");
       stdout += chunk;
       lines.add(chunk);
     });

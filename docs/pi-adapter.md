@@ -79,7 +79,7 @@ A root containing characters that cannot be interpolated safely into the shared 
 | Emission launch and readiness | `emission-launch-bridge.ts`, `emission-readiness-sequence.ts`, `emission-readiness-gate.ts` (pure), `emission-readiness-protocol.ts`, `emission-readiness.ts`, `emission-tool.ts` |
 | Run a task on `claude` or `agy` (ADR-0183, ADR-0184, ADR-0186, ADR-0192) | `cli-worker-port.ts` (what the launcher is given), `cli-worker.ts`; `claude-task.ts`, `claude-worker.ts`; `agy-task.ts`, `agy-worker.ts` and its `agy-worker-*` modules, `agy-workspace.ts` |
 | Judge such a program's calls as a Pi child's are | `cli-child.ts`, `cli-child-host.ts` (a process of its own), `cli-child-session.ts`, `cli-child-bridge.ts`, and `cli-child-program.ts` with one adapter per program |
-| End a program at its limits and leave nothing behind, also when Pi ends first | `cli-process.ts`, `run-clock.ts`, `run-folder.ts` |
+| End a program at its limits and leave nothing behind, also when Pi ends first | `cli-process.ts`, `run-clock.ts`, `run-folder.ts`, `process-end.ts` |
 | Keep the routing environment equal to the session's live model | `session-model-env.ts` |
 | Release everything a session still holds at shutdown | `session-shutdown.ts` |
 | Interactive phase Agents | `interactive-subagent.ts`, `interactive-rpc.ts`, `ask-user-question.ts`, `user-questions.ts` |
