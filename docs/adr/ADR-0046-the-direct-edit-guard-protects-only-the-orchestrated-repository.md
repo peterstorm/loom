@@ -83,10 +83,10 @@ them is allowed before any admission runs.**
   too. No armed graph also answers `unresolved`, silently, because nothing failed. Either way every target
   stays guarded. `sessionOrchestratedRepository` is the one rule both harnesses use for which graphs armed
   the session: the cwd-resolved TaskGraph when it exists, plus the graph the session's pointer names,
-  read through a `SessionGraphPointerSource` port. `liveSessionRepository` fills the live TaskGraph path and
-  protected directories, so each harness names only its `SessionGraphHarness`: Claude Code passes
-  `noSessionGraphPointer` (it arms only on `taskGraphPath()`, the same path the arming probe checked), Pi passes
-  `sessionGraphPointerFile`, and each passes its own announcement sink (`block-direct-edits:` or `loom(pi):`). An
+  read through a `SessionGraphPointerSource` port. `liveSessionRepository` fills the live
+  protected directories, so each harness names only the TaskGraph path its arming probe checked and its
+  `SessionGraphHarness`: Claude Code passes `taskGraphPath()` and `noSessionGraphPointer`, Pi passes
+  `sessionTaskGraphPath(ctx.cwd)` (loom#573) and `sessionGraphPointerFile`, and each passes its own announcement sink (`block-direct-edits:` or `loom(pi):`). An
   unreadable pointer answers `unresolved`, announced through that sink.
 - **`LOOM_STATE_PATH`**. The override is judged by the same boundary rule as a discovered graph, probed from
   the State File's own directory, never from the caller's cwd. Inside a Git working tree, that working tree

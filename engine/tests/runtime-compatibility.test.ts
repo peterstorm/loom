@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
+import { withEnvOverlay } from "./fixtures/env-overlay";
 import { afterEach, describe, expect, it } from "vitest";
 import { piRuntimeHandshakeRequired } from "../src/handler-routes";
 import {
@@ -246,5 +247,29 @@ describe("protected-state write backstop", () => {
       if (previous.revision === undefined) delete process.env[PI_EXTENSION_RUNTIME_REVISION_ENV];
       else process.env[PI_EXTENSION_RUNTIME_REVISION_ENV] = previous.revision;
     }
+  });
+
+  it("judges a write by the boundary withWriteBoundary gave the same graph's manager, and leaves the first one's alone", async () => {
+    const root = canonicalTempDir("loom-write-boundary-");
+    cleanup.push(root);
+    const statePath = join(root, "active_task_graph.json");
+    writeFileSync(statePath, JSON.stringify({
+      current_phase: "init", phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null, tasks: [], wave_gates: {},
+    }));
+    const current = captureLoomRuntimeIdentity(ROOT);
+    const strict = new StateManager(statePath);
+    // Leaves one runtime file out, so its revision is not the one Pi loaded.
+    const restoring = strict.withWriteBoundary({ kind: "restoring", baseline: new Map([["engine/src/state-manager.ts", null]]) });
+    const touch = (manager: StateManager) => manager.update((state) => ({ ...state, updated_at: "2026-12-28T00:00:00.000Z" }));
+
+    await withEnvOverlay({
+      PI_CODING_AGENT: "true",
+      [PI_EXTENSION_RUNTIME_ROOT_ENV]: current.packageRoot,
+      [PI_EXTENSION_RUNTIME_REVISION_ENV]: current.revision,
+    }, async () => {
+      expect(restoring.getPath()).toBe(statePath);
+      await expect(touch(restoring)).rejects.toThrow("no CLI mutation was performed");
+      await expect(touch(strict)).resolves.not.toThrow();
+    });
   });
 });

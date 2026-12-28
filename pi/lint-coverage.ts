@@ -67,30 +67,19 @@ export function createPiLintCoverageReminder(ports: PiLintCoveragePorts = PRODUC
   });
 }
 
-/** What the registration reads from the process: its directory and stderr. */
-export type PiLintCoverageProcess = Readonly<{
-  cwd: () => string;
-  writeStderrLine: (line: string) => void;
-}>;
-
-const PRODUCTION_PROCESS: PiLintCoverageProcess = Object.freeze({
-  cwd: () => process.cwd(),
-  writeStderrLine: (line: string) => { process.stderr.write(`${line}\n`); },
-});
-
 /**
  * Register the reminder on its own handlers, so a failed startup sweep cannot
- * silence it, nor it a sweep. The project is the one this process runs in, as
+ * silence it, nor it a sweep. The project is the one the session works in, as
  * for the task graph: at session start no edited file exists yet to find it
  * from, unlike the post-edit lint.
  */
 export function registerPiLintCoverage(
   pi: ExtensionAPI,
   reminder: PiLintCoverageReminder = createPiLintCoverageReminder(),
-  host: PiLintCoverageProcess = PRODUCTION_PROCESS,
+  writeStderrLine: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
 ): void {
   pi.on("session_start", async (_event, ctx) => {
-    reminder.sessionStarted(ctx.sessionManager.getSessionId() ?? "", host.cwd(), piOperatorNoteSink(ctx, host.writeStderrLine));
+    reminder.sessionStarted(ctx.sessionManager.getSessionId() ?? "", ctx.cwd, piOperatorNoteSink(ctx, writeStderrLine));
   });
   pi.on("before_agent_start", async (_event, ctx) => {
     const message = reminder.takeModelMessage(ctx.sessionManager.getSessionId() ?? "");

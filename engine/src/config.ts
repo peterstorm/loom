@@ -682,7 +682,8 @@ function locateTaskGraphFrom(base: ResolvedBaseDirectory): DomainResult<string, 
  * (ADR-0116): resolve the directory once to its real base, then locate the
  * graph from that base. Spawn registration and its rollback
  * (`registerTaskExecutionBatch`, `rollbackTaskExecutionRegistration`), Pi's
- * batch observation (`observeSpawnBatchGraph`) and the runtime's own graph
+ * batch observation (`observeSpawnBatchGraph`), a Pi session's graph
+ * (`sessionTaskGraphPath`) and the runtime's own graph
  * (`locateRuntimeTaskGraph`) all ask it, so one declared directory names one
  * graph in every stage. A symlink in the caller's spelling is legitimate; one
  * below the base is not. Every failure is a typed refusal on one channel:
@@ -736,13 +737,22 @@ export function locateRuntimeTaskGraph(): DomainResult<string, TaskGraphLocation
   return success(underCwd.startsWith("..") ? located.value.graphPath : underCwd);
 }
 
-/** The runtime TaskGraph for the many callers that take a plain path: a
- *  refusal is thrown here, at the shell boundary, naming its cause. */
-function findTaskGraphPath(): string {
-  const located = locateRuntimeTaskGraph();
+/** A located TaskGraph for the many callers that take a plain path: a refusal
+ *  is thrown here, at the shell boundary, naming its cause. */
+function locatedOrThrow<T>(located: DomainResult<T, TaskGraphLocationRefusal>): T {
   if (!located.ok) throw new Error(`loom: cannot locate the TaskGraph: ${located.error.reason}`);
   return located.value;
 }
+
+const findTaskGraphPath = (): string => locatedOrThrow(locateRuntimeTaskGraph());
+
+/**
+ * The TaskGraph of a session that works in `directory`, for a harness whose
+ * process may run elsewhere: Pi opens a session of another project without
+ * changing its own directory (loom#573). `locateDeclaredTaskGraph` places it,
+ * as it does for a spawn, so `LOOM_STATE_PATH` still comes first.
+ */
+export const sessionTaskGraphPath = (directory: string): string => locatedOrThrow(locateDeclaredTaskGraph(directory)).graphPath;
 
 /**
  * Task graph path, resolved lazily — reads LOOM_STATE_PATH at call time so

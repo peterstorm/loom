@@ -79,11 +79,12 @@ export const inertEmissionLaunchBridge: PiEmissionLaunchBridge = Object.freeze({
 });
 
 /** Settle `toolCallId`'s batch on `sessionId` with an empty, well-formed
- *  `tool_result`: only the batch's held claims are released. */
-export const settleEmptyBatch = (sessionId: string, toolCallId: string, ports: PiSubagentStopPorts) =>
+ *  `tool_result`: only the batch's held claims are released. The session works
+ *  in `cwd`. */
+export const settleEmptyBatch = (sessionId: string, toolCallId: string, ports: PiSubagentStopPorts, cwd: string = process.cwd()) =>
   dispatchPiSubagentStop(
     { toolName: "subagent", toolCallId, input: {}, content: [], details: { results: [] }, isError: false } as
       unknown as ToolResultEvent,
-    { sessionManager: { getSessionId: () => sessionId } },
+    { cwd, sessionManager: { getSessionId: () => sessionId } },
     ports,
   );
