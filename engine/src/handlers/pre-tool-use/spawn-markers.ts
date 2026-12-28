@@ -7,7 +7,9 @@
  * (`LOOM_REVIEW_REQUEST: <id>`, `review-request-marker.ts`) or an owed
  * implementation (`LOOM_IMPLEMENTATION_BRIEF: T5`,
  * `implementation-brief-marker.ts`). The stages run in that order, the second
- * on the first's result, and the first refusal blocks.
+ * on the first's result, and the first refusal blocks. A role whose prompt the
+ * parent writes itself, and whose answer the engine parses, then gets its
+ * answer format appended (`withAnswerFormat`, ADR-0211).
  *
  * Hooks on one matcher run in parallel on the ORIGINAL input, so each hook
  * expands once, here:
@@ -23,6 +25,7 @@
  *   expands twice in one hook.
  */
 
+import { withAnswerFormat } from "../../core/answer-formats";
 import { parseImplementationBriefRequest, type RenderTaskBrief } from "../../core/implementation-brief";
 import { parseReviewRequestMarker } from "../../core/review-request-marker";
 import { SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
@@ -59,7 +62,15 @@ const NO_MARKER: SpawnMarkerExpansion = Object.freeze({ kind: "no-marker" });
 const withPrompt = (input: PreToolUseInput, prompt: string): PreToolUseInput =>
   Object.freeze({ ...input, tool_input: Object.freeze({ ...input.tool_input, prompt }) });
 
-/** Expand every marker `input`'s prompt carries: the review request, then the brief. */
+/** The call with its role's answer format appended to the prompt the parent wrote (ADR-0211); the same call when there is none to add. */
+function withStatedFormat(input: PreToolUseInput): PreToolUseInput {
+  const { prompt, subagent_type: agent } = input.tool_input;
+  if (typeof prompt !== "string") return input;
+  const told = withAnswerFormat(agent, prompt);
+  return told === prompt ? input : withPrompt(input, told);
+}
+
+/** Expand every marker `input`'s prompt carries, the review request, then the brief, and state the role's answer format. */
 export async function expandSpawnMarkers(
   input: PreToolUseInput,
   expanders: SpawnMarkerExpanders = SPAWN_MARKER_EXPANDERS,
@@ -69,8 +80,8 @@ export async function expandSpawnMarkers(
   const reviewed = review.kind === "expanded" ? withPrompt(input, review.prompt) : input;
   const brief = expandBriefMarker(reviewed, expanders.brief);
   if (brief.kind === "refused") return brief;
-  if (review.kind === "no-marker" && brief.kind === "no-marker") return NO_MARKER;
-  return Object.freeze({ kind: "expanded", input: brief.kind === "expanded" ? withPrompt(reviewed, brief.prompt) : reviewed });
+  const told = withStatedFormat(brief.kind === "expanded" ? withPrompt(reviewed, brief.prompt) : reviewed);
+  return told === input ? NO_MARKER : Object.freeze({ kind: "expanded", input: told });
 }
 
 /**

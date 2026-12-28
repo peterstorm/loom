@@ -16,6 +16,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ANSWER_FORMATS, withAnswerFormat } from "../../../src/core/answer-formats";
 import type { AgentRequestAuthority, RequestId } from "../../../src/core/orchestration-contract";
 import { expectedSpawnModel } from "../../../src/core/model-profiles";
 import {
@@ -561,6 +562,61 @@ describe("Claude PostToolUse correlates a marker spawn with the request it names
 });
 
 /**
+ * ADR-0211: the engine states the answer format in the request. A run may have
+ * printed a request before the engine that states it was adopted.
+ */
+describe("a request printed before the engine stated its format", () => {
+  const format = (): string => {
+    const answer = ANSWER_FORMATS[VERIFIER];
+    if (answer.kind !== "issued") throw new Error("the verifier's format is issued");
+    return answer.format;
+  };
+
+  it("expands its marker to the text of the engine that runs now: same request, same packet, format included", async () => {
+    const request = verifier();
+    const staged = await boundRun("adopted-marker", request);
+    const result = await createValidateTaskExecutionHandler([])(stdinOf(renderReviewRequestMarker(request.requestId)), []);
+    if (result.kind !== "pre-tool-use-rewrite") throw new Error(`expected a rewrite, got ${result.kind}`);
+    const prompt = String(result.updatedInput.prompt);
+    expect(prompt).toContain(format());
+    expect(prompt).toContain(`LOOM_REQUEST_ID: ${request.requestId}`);
+    expect(prompt).toContain(`LOOM_CONTEXT_DIGEST: ${request.contextDigest}`);
+    expect(prompt).toBe(issuedText(staged, request));
+  });
+
+  it("spawns a full text printed earlier as it was given, and still correlates its child", async () => {
+    const request = verifier();
+    const staged = await boundRun("adopted-text", request);
+    const earlier = issuedText(staged, request).replace(`\n${format()}`, "");
+    expect(earlier).not.toBe(issuedText(staged, request));
+    expect(await createValidateTaskExecutionHandler([])(stdinOf(earlier), [])).toEqual({ kind: "allow" });
+    expect(await recordClaudeSpawnCorrelation({
+      session_id: SESSION, tool_name: "Agent",
+      tool_input: { subagent_type: `loom:${VERIFIER}`, prompt: earlier }, tool_response: { status: "async_launched", agentId: "agent-earlier" },
+    }, bindingDirectory)).toEqual({ kind: "allow" });
+    expect(staged.handle.readHarnessCorrelator("claude", "agent-earlier")).toMatchObject({ ok: true, value: { requestId: request.requestId } });
+  });
+});
+
+describe("a role the parent spawns itself is told its answer format", () => {
+  it("rewrites the call with the format appended, whatever TaskGraph there is", async () => {
+    const { seen, veto } = recordingVeto();
+    const told = withAnswerFormat("security-hunter-agent", "Hunt this unit.");
+    expect(told).not.toBe("Hunt this unit.");
+    const result = await createValidateTaskExecutionHandler([veto])(stdinOf("Hunt this unit.", "security-hunter-agent"), []);
+    expect(result).toEqual(preToolUseRewriteResult({ ...spawnInput(told, "security-hunter-agent").tool_input }));
+    expect(seen.map(promptOf)).toEqual([told]);
+  });
+
+  it("leaves the call as sent when it already states the format, or carries no prompt", async () => {
+    const told = withAnswerFormat("arch-judge-agent", "Judge.");
+    expect(await expandSpawnMarkers(spawnInput(told, "arch-judge-agent"))).toEqual({ kind: "no-marker" });
+    const { prompt: _omitted, ...toolInput } = spawnInput("", "arch-judge-agent").tool_input;
+    expect(await expandSpawnMarkers({ session_id: SESSION, tool_name: "Agent", tool_input: toolInput })).toEqual({ kind: "no-marker" });
+  });
+});
+
+/**
  * End to end on Claude Code: the façade prints the marker to an announced
  * Claude Code parent and publishes its session binding; the real
  * `validate-task-execution` hook expands the marker the orchestrator sends and
@@ -617,21 +673,33 @@ describe("validate-task-execution.sh without a TaskGraph", () => {
   const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
   const SHIM = join(PACKAGE_ROOT, "hooks", "scripts", "validate-task-execution.sh");
 
+  const runShim = (name: string, stdin: string) => {
+    const project = join(base, name);
+    mkdirSync(project, { recursive: true });
+    return spawnSync("bash", [SHIM], {
+      input: stdin,
+      encoding: "utf-8",
+      cwd: project,
+      env: {
+        PATH: process.env.PATH, HOME: process.env.HOME, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_ROOT: PACKAGE_ROOT,
+        LOOM_STATE_PATH: join(project, ".claude", "state", "active_task_graph.json"), LOOM_SUBAGENT_DIR: bindingDirectory,
+      },
+    });
+  };
+
   it("hands a review request marker to the engine, which refuses one it cannot expand", () => {
-    const project = join(base, "shim-project");
-    mkdirSync(project);
     for (const stdin of [stdinOf(renderReviewRequestMarker("request:elsewhere:1" as RequestId)), JSON.stringify(spawnInput(` ${renderReviewRequestMarker("request:elsewhere:1" as RequestId)}`), null, 2)]) {
-      const result = spawnSync("bash", [SHIM], {
-        input: stdin,
-        encoding: "utf-8",
-        cwd: project,
-        env: {
-          PATH: process.env.PATH, HOME: process.env.HOME, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_ROOT: PACKAGE_ROOT,
-          LOOM_STATE_PATH: join(project, ".claude", "state", "active_task_graph.json"), LOOM_SUBAGENT_DIR: bindingDirectory,
-        },
-      });
+      const result = runShim("shim-project", stdin);
       expect(result.status, result.stderr).toBe(2);
       expect(result.stderr).toContain("review request request:elsewhere:1 refused: unknown request");
     }
+  });
+
+  it("tells a security hunter its answer format, and lets every other spawn through unread", () => {
+    const hunter = runShim("shim-hunter", stdinOf("Hunt this unit.", "security-hunter-agent"));
+    expect(hunter.status, hunter.stderr).toBe(0);
+    const output = JSON.parse(hunter.stdout) as { hookSpecificOutput: { updatedInput: { prompt: string } } };
+    expect(output.hookSpecificOutput.updatedInput.prompt).toBe(withAnswerFormat("security-hunter-agent", "Hunt this unit."));
+    expect(runShim("shim-other", stdinOf("Look around.", "deepen-agent"))).toMatchObject({ status: 0, stdout: "" });
   });
 });

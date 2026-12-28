@@ -118,6 +118,21 @@ const INTERVIEW_FIELDS = [
 
 type InterviewField = (typeof INTERVIEW_FIELDS)[number][0];
 
+/** The fields whose value the parser holds to a vocabulary. */
+const INTERVIEW_CHOICES: Readonly<Partial<Record<InterviewField, readonly string[]>>> = Object.freeze({
+  primaryAxis: PRIMARY_AXES,
+  testabilityBar: TESTABILITY_BARS,
+  sensitiveBoundaries: SENSITIVE_BOUNDARY_STATUSES,
+  codebaseMaturity: CODEBASE_MATURITIES,
+});
+
+/** The digest `parseInterviewDigest` reads, as the interviewer's spawn states it (ADR-0211). */
+export const INTERVIEW_DIGEST_FORMAT: string = [
+  "The digest carries each of these lines exactly once, at column 0, spelled exactly, with one value in place of <…>:",
+  ...INTERVIEW_FIELDS.map(([key, label]) => `${label} <${INTERVIEW_CHOICES[key]?.join(" | ") ?? "text"}>`),
+  "No value may be empty: write none where a <text> line has nothing to say. The Sensitive boundaries value may go on after its first word.",
+].join("\n");
+
 type InterviewValues = Readonly<Record<InterviewField, string>>;
 
 export type InterviewDigest = Omit<

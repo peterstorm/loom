@@ -319,6 +319,12 @@
           ],
           "reason": "the one ParseJsonc adapter: a tsconfig or jsconfig text as a value through the audited jsonc-parser, shared by owner verification (ADR-0035) and the File Reference rule (ADR-0143)"
         },
+        "engine/src/core/answer-shape.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "an answer's stated format is walked from the zod schema its parser runs (ADR-0211)"
+        },
         "engine/src/core/panel-contract.ts": {
           "allow": [
             "zod/v4"

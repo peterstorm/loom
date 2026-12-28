@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseSpecCheckOutput } from "../../../src/core/spec-check";
-import { frameText, SPEC_CHECK_RETRY_TAIL, specCheckRetryAppendixFrame, WAVE_RETRY_PREAMBLE } from "../../../src/core/reviewer-retry";
+import { frameText, specCheckRetryAppendixFrame, WAVE_RETRY_PREAMBLE } from "../../../src/core/reviewer-retry";
+import { SPEC_CHECK_FOOTER_FORMAT } from "../../../src/core/spec-check-footer";
 
 describe("specCheckRetryAppendixFrame", () => {
   it("names the exact attempt-1 complaint and the footer order the parser reads", () => {
@@ -11,7 +12,7 @@ describe("specCheckRetryAppendixFrame", () => {
     const text = frameText(specCheckRetryAppendixFrame(), reason);
     expect(text.startsWith(WAVE_RETRY_PREAMBLE)).toBe(true);
     expect(text).toContain(JSON.stringify(reason));
-    expect(text.endsWith(SPEC_CHECK_RETRY_TAIL)).toBe(true);
+    expect(text.endsWith(SPEC_CHECK_FOOTER_FORMAT)).toBe(true);
   });
 
   it("bounds an oversized complaint to the shared retry byte budget", () => {

@@ -151,7 +151,7 @@ Use only these agents; validation rejects any other name. Never assign `distill-
 
 Your entire final message is exactly ONE physical line of pure JSON: no newline characters anywhere inside it, no markdown fences, no prose before or after. A multi-line final message is dropped by the agent transport and the run is lost. Single-line output returns even at about 100KB, so emit a long graph as one line too. The shape example below is pretty-printed only for reading.
 
-The engine admits your final message when you stop. If it refuses it, you receive a `## Refused decomposition` block listing every defect: reply again with the whole corrected graph, fixing each one, in the same one-line form. When this prompt already ends with such a block, the previous decomposition was refused: answer every defect it lists.
+The engine admits your final message when you stop. If it refuses it, you receive a `## Refused decomposition` block listing every defect: reply again with the whole corrected graph, fixing each one, in the same one-line form. When this prompt already carries such a block, the previous decomposition was refused: answer every defect it lists.
 
 In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` with the absolute spec and plan paths given at the top of this prompt.
 

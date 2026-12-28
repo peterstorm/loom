@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 233 docs incl. **204 ADRs** (index test-enforced) | — |
+| `docs/` | 234 docs incl. **205 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -177,12 +177,13 @@ Fail-closed on crash.
 
 All five are fail-closed. Active only while a State File exists, with one exception: without one,
 `validate-task-execution`'s shim still forwards any payload that names a spawn marker, because a
-standalone review spawns its review requests with no State File at all.
+standalone review spawns its review requests with no State File at all, or a role whose answer
+format the spawn states, because a security audit has none either (ADR-0211).
 
 | Gate | Mechanism | Why it exists |
 |---|---|---|
 | `validate-phase-order` | Phase sequencing: refuses a phase agent whose prerequisite phase is incomplete; refuses decompose until the plan design review is accepted for the **plan's current bytes** (digest via the `ArtifactProbe.sha256` port) or skipped; while the **Decompose Capture** is refused, refuses a decompose-agent spawn whose prompt lacks its retry block verbatim (ADR-0129) | Order is authority: a phase completed out of order forges every later artifact's premise |
-| `validate-task-execution` | Expands every spawn marker (a review request, then an implementation brief) and rewrites the call to carry the expanded text, refuses a duplicate spawn of an issued request, checks Wave order + dependency order + path ownership, reclaims a reservation only when its agent is proven gone and records why (ADR-0123), writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
+| `validate-task-execution` | Expands every spawn marker (a review request, then an implementation brief), appends the answer format of a role whose prompt the parent wrote (ADR-0211) and rewrites the call to carry that text, refuses a duplicate spawn of an issued request, checks Wave order + dependency order + path ownership, reclaims a reservation only when its agent is proven gone and records why (ADR-0123), writes skeletons, captures byte baselines, registers attempt + retry authority **atomically** | One hook owns the entire "may this Task spawn, and what exactly is it" decision |
 | `validate-template-substitution` | Refuses a parent-assembled prompt still holding an unfilled **Loom template variable**: a `{name}` whose name one of `commands/templates/*.md` declares (`LOOM_TEMPLATE_VARIABLES` in `engine/src/core/validate-template-substitution.ts`, pinned to that corpus by a test). Any other `{word}` (a key pattern `ab:outcome:{incidentId}`, a URL or path template, JSX) is the prompt's own text. On Claude Code a spawn marker is judged as the request: the marker must expand, and the text it expands to is not re-judged. A brief is exempt because its renderer proved its template filled before splicing in protected Task, plan, Spec and rule text; a review request because its text is the extraction-only render of the issued request, composed by the engine with no parent-filled variable. In `validate-task-execution`'s veto composition this gate therefore receives the request, not the expanded prompt. On Pi the admission is told which tasks are briefs it just rendered; an expanded review request is judged as text, and its render holds no Loom template variable. Operator notes, the parent's only text in a brief, are checked at parse | An unsubstituted variable means the parent skipped protocol assembly — the child would act on a half-specified prompt. Protected text the engine rendered is not a variable anyone forgot to fill, and refusing it made the Task undispatchable, since protected plan context has no operator edit path |
 | `validate-agent-model` | Model must match the Agent's LLM Profile | Model choice is policy, not improvisation; also blocks silently inheriting the (expensive) orchestrator model |
 | `validate-agent-skill` | Prompt must name the agent's required Skill | Skill preload is part of the agent's contract |
@@ -1396,7 +1397,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (204 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (205 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

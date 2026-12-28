@@ -9,7 +9,7 @@ Hooks act only while a run is active: most shims read the run's State File first
 | Matcher | Script → handler | What it does | Crash |
 |---|---|---|---|
 | `Task\|Agent\|subagent` | `validate-phase-order.sh` → `pre-tool-use validate-phase-order` | A spawn must name the active phase's agent and meet the phase's artifact prerequisites | blocks |
-| `Task\|Agent\|subagent` | `validate-task-execution.sh` → `pre-tool-use validate-task-execution` | Expands the implementation-brief marker into the rendered brief and runs every spawn veto and the reservation | blocks |
+| `Task\|Agent\|subagent` | `validate-task-execution.sh` → `pre-tool-use validate-task-execution` | Expands the implementation-brief marker into the rendered brief, states the answer format of a role whose prompt the parent wrote ([ADR-0211](../docs/adr/ADR-0211-a-request-states-the-format-of-the-answer-the-engine-parses.md)) and runs every spawn veto and the reservation | blocks |
 | `Task\|Agent\|subagent` | `validate-template-substitution.sh` → `pre-tool-use validate-template-substitution` | Enforces the template-substitution rules on the spawn's prompt | blocks |
 | `Task\|Agent\|subagent` | `validate-agent-model.sh` → `pre-tool-use validate-agent-model` | The spawn's model must match the Task's declared model profile | blocks |
 | `Task\|Agent\|subagent` | `validate-agent-skill.sh` → `pre-tool-use validate-agent-skill` | The spawn must carry its required Skill | blocks |

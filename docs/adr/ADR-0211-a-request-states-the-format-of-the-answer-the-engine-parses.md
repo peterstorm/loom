@@ -1,0 +1,76 @@
+# ADR-0211: A request states the format of the answer the engine parses
+
+## Status
+Accepted (2026-12-28). Closes loom#377. Leaves the decision of 2 December in
+[ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) as it is.
+
+## Context
+A pinned run executes the engine of one revision. The definitions of its agents come from the installed plugin, which
+follows the live checkout and may be older or newer. ADR-0115 accepted that mix because "it can only change the prose a
+model reads". For some roles that was not true: the format of an answer the engine parses was stated only in the
+agent's definition. When the parser and the definition came from different revisions, the agent followed its
+instructions and the engine refused the answer. The attempt was spent, and the retry often met the same definition.
+
+Reviewers do not have the problem. Their Context Packet carries the payload schema and the rubric. These roles did:
+
+| Role | What the engine parses |
+|---|---|
+| spec-check | the footer; its format was stated only on the retry |
+| Refutation Panel verifier, security verifier | a JSON verdict |
+| architecture judge | a JSON verdict |
+| architecture interviewer | the labelled lines of the digest |
+| decompose | the Task graph JSON |
+| security hunter, security critic | a JSON result |
+
+Owner verification parses no agent's answer. A phase document is judged when its phase ends, and the refusal names what
+is wrong ([ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md)).
+
+## Options Considered
+1. **State the format in the request, from the value the parser uses (chosen).**
+   - Pros: the text and the parser come from one engine, so they cannot disagree. Nothing is refused.
+   - Cons: some requests grow by a few lines.
+2. **Resolve definitions from the pinned revision.** Rejected: Claude Code resolves `loom:<role>` from the installed
+   plugin, and Loom cannot redirect it. Pointing the plugin at a revision is the user's install choice (ADR-0115).
+3. **Refuse a spawn whose definition differs from the pin**, by revision or by content. Rejected: the checkout moves
+   many times a day, so every running orchestration would stop at each update, mostly over prose that changes no
+   answer. The operator would have to adopt the new engine each time.
+
+## Decision
+- `core/answer-formats.ts` holds `ANSWER_FORMATS`, a record over the Agent Catalog. Each role says where its format is
+  stated: `issued`, `spawned`, `carried` (a packet or an implementation brief has it), `document`, or `unparsed`. A new
+  role does not compile without an entry, and a test refuses a kind of role that is parsed and says nothing.
+- **An `issued` format is part of the request's instruction**, on the first attempt too. A spec-check retry states it in
+  its appendix, once.
+- **A `spawned` format is appended at the spawn boundary**, because the parent writes those prompts. Claude Code
+  rewrites the call in `validate-task-execution`; Pi rewrites the task before its gates read it. A prompt that already
+  has the format is left alone.
+- **The text is built from what the parser runs.** `answerShape` writes a zod schema in a short notation, and a field it
+  cannot describe is an error. The spec-check footer, the digest labels and the Task keys come from the constants their
+  parsers read. Rules a type cannot say, such as "highest score first", are one sentence beside the shape.
+- **A reviewer's request does not change.** Its packet already states the format.
+- The hook script of `validate-task-execution` now also calls the engine for the `spawned` roles when there is no
+  TaskGraph. A security audit has none, so its hunters and critic would otherwise not be told.
+
+### Requests printed before the update
+- **A marker** (`LOOM_REVIEW_REQUEST: <id>`) names the request, not its words. Both harnesses compose the text when the
+  request is spawned, so it carries the format. The request id and the packet digest stay the same.
+- **A full text** is printed where a marker is not allowed: the retry of a spec-check and of a security verifier.
+  - Claude Code does not compare it. The agent runs with the text it was given, as before this change.
+  - Pi compares it with a fresh render and refuses the spawn: `cannot dispatch issued request <id> (<role>, attempt 2):`,
+    followed by the first line that differs, or by the retry frame it expected. This happens before anything is
+    reserved, so no attempt is spent. `orchestration resume` for that run prints the request again, and that text is
+    accepted. Accepting the earlier words too was rejected: the comparison is what proves that the engine wrote the
+    prompt, and a list of old wordings would have to be kept for a case that ends with one command.
+
+## Consequences
+
+**Positive:**
+- An older or newer agent definition can no longer make a correct answer unreadable.
+- Changing a schema changes what the agent is told, with no second text to edit.
+
+**Negative:**
+- The hunter's prompt grows most, because its result has three kinds of finding.
+- A definition and a request can now state one format twice. When they differ, the request is right, and the definition
+  misleads until the plugin and the engine agree again.
+- What a definition says beyond the format, such as how to judge, still follows the installed plugin (ADR-0115).
+- A Pi run that has one of the two full-text retries open during the update needs one resume.

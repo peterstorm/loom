@@ -1,0 +1,200 @@
+/**
+ * Every role whose answer the engine parses is told its format by the engine
+ * (ADR-0211), from the value its parser runs. An agent definition may be older
+ * or newer than the engine that reads the answer, so it is never the only
+ * place a format is stated.
+ */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { ANSWER_FORMATS, withAnswerFormat } from "../../src/core/answer-formats";
+import { AGENT_CATALOG, AGENT_POLICIES, type AgentKind, type LoomAgentName } from "../../src/core/model-profiles";
+import { appendixText, issuedRequestInstruction, licensedAppendixKind, type RetryAppendix } from "../../src/core/issued-request-task";
+import { parseInterviewDigest } from "../../src/core/panel-contract";
+import { reconcileSpecCheck, parseSpecCheckOutput } from "../../src/core/spec-check";
+import { manualOverrideFloor } from "../../src/core/requirement-coverage";
+import { SPEC_CHECK_FOOTER_FORMAT } from "../../src/core/spec-check-footer";
+import { REVIEWER_RESULT_INSTRUCTION } from "../../src/core/spawn-task-text";
+import { DECOMPOSE_TASK_FIELDS } from "../../src/core/decompose-payload";
+import { findResidualPlaceholders } from "../../src/core/validate-template-substitution";
+import { agentRequestAuthority } from "../fixtures/agent-request-authority";
+import { emissionRouteFor, REVIEWER_V2 } from "../fixtures/issued-emission";
+import { governedExamples, readGovernedDocs } from "../support/doc-wire-examples";
+import { documentedValue, WIRE_SHAPES } from "../support/doc-wire-shapes";
+import type { WireShapeId } from "../support/doc-wire-shape-ids";
+
+const formatOf = (agent: LoomAgentName): string => {
+  const answer = ANSWER_FORMATS[agent];
+  if (answer.kind !== "issued" && answer.kind !== "spawned") throw new Error(`${agent} states no format`);
+  return answer.format;
+};
+const statedBy = (kind: "issued" | "spawned"): readonly LoomAgentName[] =>
+  AGENT_POLICIES.map(({ agent }) => agent).filter((agent) => ANSWER_FORMATS[agent].kind === kind);
+
+/** Where the format of each catalog kind's answer may be stated; any other place is a role nobody told. */
+const ALLOWED: Readonly<Record<AgentKind["kind"], readonly (typeof ANSWER_FORMATS)[LoomAgentName]["kind"][]>> = {
+  reviewer: ["carried"],
+  impl: ["carried"],
+  "spec-check": ["issued"],
+  "review-verifier": ["issued"],
+  "security-verdict": ["issued", "spawned"],
+  "arch-panel": ["spawned", "document"],
+  phase: ["spawned", "document"],
+  utility: ["unparsed"],
+};
+
+describe("every catalog role has an answer format", () => {
+  it("answers for exactly the roles of the catalog", () => {
+    expect(Object.keys(ANSWER_FORMATS).sort()).toEqual(Object.keys(AGENT_CATALOG).sort());
+  });
+
+  it.each(AGENT_POLICIES.map(({ agent, kind }) => [agent, kind.kind] as const))("%s (%s) is told where its kind allows", (agent, kind) => {
+    expect(ALLOWED[kind]).toContain(ANSWER_FORMATS[agent].kind);
+  });
+
+  it("states a format for each role whose final message is parsed", () => {
+    expect(statedBy("issued")).toEqual(["review-verifier-agent", "security-verifier-agent", "spec-check-invoker"]);
+    expect(statedBy("spawned")).toEqual([
+      "arch-interviewer-agent", "arch-judge-agent", "decompose-agent", "security-hunter-agent", "security-critic-agent",
+    ]);
+  });
+
+  it("keeps the reviewers' format in their packet and the implementers' in their brief", () => {
+    for (const { agent, kind } of AGENT_POLICIES) {
+      if (kind.kind === "reviewer") expect(ANSWER_FORMATS[agent]).toEqual({ kind: "carried", by: "context-packet" });
+      if (kind.kind === "impl") expect(ANSWER_FORMATS[agent]).toEqual({ kind: "carried", by: "implementation-brief" });
+    }
+  });
+
+  it.each([...statedBy("issued"), ...statedBy("spawned")].map((agent) => [agent] as const))("%s: is no unfilled template and stays short", (agent) => {
+    expect(findResidualPlaceholders(formatOf(agent))).toEqual([]);
+    expect(formatOf(agent).length).toBeLessThan(agent === "security-hunter-agent" ? 4_096 : 1_024);
+  });
+});
+
+/** Every key of a JSON value, at any depth. */
+const keysOf = (value: unknown): readonly string[] => {
+  if (Array.isArray(value)) return value.flatMap(keysOf);
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([key, entry]) => [key, ...keysOf(entry)]);
+};
+
+describe("a stated format is the one its parser admits", () => {
+  const examples = governedExamples(readGovernedDocs());
+  it.each([
+    ["arch-judge-agent", "judge-verdict"],
+    ["review-verifier-agent", "refutation-verdict"],
+    ["security-verifier-agent", "security-verification-result"],
+    ["security-hunter-agent", "security-hunter-result"],
+    ["security-critic-agent", "security-critic-result"],
+  ] as const satisfies readonly (readonly [LoomAgentName, WireShapeId])[])("%s: names every key of an answer the parser admits", (agent, shapeId) => {
+    const documented = examples.filter((example) => example.shapeId === shapeId);
+    expect(documented.length).toBeGreaterThan(0);
+    for (const { text } of documented) {
+      const answer = documentedValue(shapeId, text);
+      expect(WIRE_SHAPES[shapeId].parse(answer)).toEqual({ ok: true });
+      for (const key of keysOf(answer)) expect(formatOf(agent)).toContain(`"${key}"`);
+    }
+  });
+
+  it("tells the judge the score range and the order its parser enforces", () => {
+    expect(formatOf("arch-judge-agent")).toContain('"score": integer 0..10, "fatal_flaw": string|null');
+    expect(formatOf("arch-judge-agent")).toContain("highest score first");
+  });
+
+  it("tells the hunter all three verdicts, and what it may leave out", () => {
+    for (const text of ['"verdict": "confirmed"', '"verdict": "needs_validation"', '"verdict": "rejected"', '"lifecycle"?', '"findings"?', '"unresolved"?']) {
+      const agent = text === '"lifecycle"?' ? "security-critic-agent" : "security-hunter-agent";
+      expect(formatOf(agent)).toContain(text);
+    }
+  });
+
+  it("tells the security roles the form of the fields only a hand-written check reads", () => {
+    expect(formatOf("security-hunter-agent")).toContain('"wave": positive integer');
+    expect(formatOf("security-critic-agent")).toMatch(/\{("\w+": string, )+"lifecycle"\?: string\}/);
+  });
+
+  it("counts neither an empty finding line nor one that says none", () => {
+    const { critical, high, medium } = parseSpecCheckOutput("SPEC_CHECK_WAVE: 3\nCRITICAL: none\nHIGH:\nMEDIUM: drift\nSPEC_CHECK_VERDICT: PASSED");
+    expect({ critical, high, medium }).toEqual({ critical: [], high: [], medium: ["drift"] });
+  });
+
+  it("names every field of a decompose Task, and the trace version", () => {
+    for (const field of DECOMPOSE_TASK_FIELDS) expect(formatOf("decompose-agent")).toContain(field);
+    expect(formatOf("decompose-agent")).toContain("spec_trace_version (2)");
+  });
+
+  it("states interview lines that, once filled in, are a digest", () => {
+    const lines = formatOf("arch-interviewer-agent").split("\n").filter((line) => line.startsWith("**"));
+    expect(lines).toHaveLength(14);
+    const filled = lines.map((line) => line.replace(/<([^>]*)>/, (_match, choice: string) => choice.split(" | ")[0] ?? "")).join("\n");
+    expect(parseInterviewDigest(filled)).toMatchObject({
+      ok: true, value: { primaryAxis: "simplicity", testabilityBar: "pure functional core", codebaseMaturity: "greenfield" },
+    });
+  });
+
+  it("states a spec-check footer that, once filled in, reconciles", () => {
+    const answer = (critical: readonly string[], verdict: string): string => [
+      "SPEC_CHECK_WAVE: 3", ...critical.map((line) => `CRITICAL: ${line}`), "HIGH: drift",
+      `SPEC_CHECK_CRITICAL_COUNT: ${critical.length}`, "SPEC_CHECK_HIGH_COUNT: 1", "SPEC_CHECK_MEDIUM_COUNT: 0", `SPEC_CHECK_VERDICT: ${verdict}`,
+    ].join("\n");
+    for (const [critical, verdict] of [[[], "PASSED"], [["FR-001 missing"], "BLOCKED"]] as const) {
+      const settled = reconcileSpecCheck(parseSpecCheckOutput(answer(critical, verdict)), 3, "now", manualOverrideFloor("format test"));
+      expect(settled.kind).toBe("captured");
+      expect(SPEC_CHECK_FOOTER_FORMAT).toContain(verdict);
+    }
+    const order = ["SPEC_CHECK_WAVE:", "CRITICAL:", "HIGH:", "MEDIUM:", "SPEC_CHECK_CRITICAL_COUNT", "SPEC_CHECK_HIGH_COUNT", "SPEC_CHECK_MEDIUM_COUNT", "SPEC_CHECK_VERDICT"];
+    const at = order.map((name) => SPEC_CHECK_FOOTER_FORMAT.indexOf(name));
+    expect(at).toEqual([...at].sort((left, right) => left - right));
+    expect(at[0]).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("an issued request states its format from the first attempt", () => {
+  const route = emissionRouteFor(REVIEWER_V2);
+  const PROGRAM = {
+    "review-verifier-agent": "refutation-panel", "security-verifier-agent": "security-verification", "spec-check-invoker": "wave-gate",
+  } as const;
+  const request = (role: keyof typeof PROGRAM, attempt: 1 | 2) =>
+    agentRequestAuthority("run.answer-formats", { program: PROGRAM[role], role, attempt });
+  const APPENDIX = {
+    "review-verifier-agent": { kind: "refutation-retry", diagnostic: "refused" },
+    "security-verifier-agent": { kind: "security-verifier-retry", diagnostic: "refused" },
+    "spec-check-invoker": { kind: "spec-check-retry", reason: "refused" },
+  } as const satisfies Record<keyof typeof PROGRAM, RetryAppendix>;
+
+  it.each(Object.keys(PROGRAM).map((role) => [role as keyof typeof PROGRAM] as const))("%s: exactly once, on both attempts", (role) => {
+    expect(issuedRequestInstruction(request(role, 1)).split(formatOf(role))).toHaveLength(2);
+    const retry = request(role, 2);
+    expect(licensedAppendixKind(retry)).toBe(APPENDIX[role].kind);
+    expect(`${issuedRequestInstruction(retry)}\n${appendixText(route, APPENDIX[role])}`.split(formatOf(role))).toHaveLength(2);
+  });
+
+  it("does not grow a reviewer's request: its packet already states the format", () => {
+    for (const program of ["wave-gate", "standalone-review"] as const) {
+      expect(issuedRequestInstruction(agentRequestAuthority("run.answer-formats", { program, role: "code-reviewer", attempt: 1 }))).toBe(REVIEWER_RESULT_INSTRUCTION);
+    }
+  });
+});
+
+describe("withAnswerFormat", () => {
+  it.each(statedBy("spawned").map((agent) => [agent] as const))("%s: appends its format once, under either name", (agent) => {
+    const told = withAnswerFormat(agent, "Do the work.");
+    expect(told).toBe(`Do the work.\n\n${formatOf(agent)}`);
+    expect(withAnswerFormat(`loom:${agent}`, "Do the work.")).toBe(told);
+    expect(withAnswerFormat(agent, told)).toBe(told);
+  });
+
+  it("changes no other spawn", () => {
+    for (const agent of ["code-reviewer", "review-verifier-agent", "brainstorm-agent", "Explore", "other:arch-judge-agent", null, undefined]) {
+      expect(withAnswerFormat(agent, "Do the work.")).toBe("Do the work.");
+    }
+  });
+});
+
+describe("Claude Code's spawn shim", () => {
+  it("hands every role told at the spawn to the engine when no TaskGraph exists: a security audit has none", () => {
+    const shim = readFileSync(fileURLToPath(new URL("../../../hooks/scripts/validate-task-execution.sh", import.meta.url)), "utf8");
+    for (const agent of statedBy("spawned")) expect(shim).toContain(`*${agent}*`);
+  });
+});

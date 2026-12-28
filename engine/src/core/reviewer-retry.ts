@@ -14,6 +14,7 @@ import { canonicalRecord, type DomainResult } from "./orchestration-contract";
 import type { PersistentRefutationPanelEvent } from "./persistent-panel";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "./issued-emission-capability";
 import { VERIFICATION_RESULT_KIND } from "./security-verification";
+import { SPEC_CHECK_FOOTER_FORMAT } from "./spec-check-footer";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "./standalone-lineage-contract";
 import { frameText, type DiagnosticFrame } from "./retry-appendix-frame";
 import { escapedPrefix } from "./json-escaped-bytes";
@@ -289,25 +290,14 @@ const boundedJsonReason = (budget: number) => (reason: string): string => JSON.s
 const boundedRetryReason = boundedJsonReason(RETRY_REASON_BYTES);
 const boundedWaveReviewerReason = boundedJsonReason(WAVE_REVIEWER_RETRY_REASON_BYTES);
 
-/** The fixed footer contract a rejected spec-check must follow on retry: the
- *  parser reads finding lines only inside the WAVE…VERDICT block, so findings
- *  written above `SPEC_CHECK_WAVE` never count and the totals cannot match. */
-export const SPEC_CHECK_RETRY_TAIL = [
-  "Emit the spec-check footer in exactly this order:",
-  "SPEC_CHECK_WAVE: <wave>",
-  "then every CRITICAL:, HIGH: and MEDIUM: finding line,",
-  "then SPEC_CHECK_CRITICAL_COUNT, SPEC_CHECK_HIGH_COUNT, SPEC_CHECK_MEDIUM_COUNT and SPEC_CHECK_VERDICT last.",
-  "Finding lines above SPEC_CHECK_WAVE are not read, and each count must equal its finding lines.",
-  "Begin each CRITICAL: line you add yourself with the FR-, AS- or OOS- id it is about.",
-].join("\n");
-
 /** The attempt-2 instruction a rejected spec-check sees. Like the reviewer
  *  retry, it names the exact complaint: without it the final attempt is a
- *  blind repeat that reproduces the same defect. */
+ *  blind repeat that reproduces the same defect. It closes on the footer
+ *  format the first attempt was given. */
 export function specCheckRetryAppendixFrame(): DiagnosticFrame {
   return Object.freeze({
     before: WAVE_RETRY_PREAMBLE,
-    after: `\n\n${SPEC_CHECK_RETRY_TAIL}`,
+    after: `\n\n${SPEC_CHECK_FOOTER_FORMAT}`,
     encode: boundedRetryReason,
   });
 }

@@ -8,7 +8,6 @@ import {
   REVIEWER_EXTRACTION_RETRY_INSTRUCTION,
   reviewerRetryInstruction,
   securityVerifierRetryAppendixFrame,
-  SPEC_CHECK_RETRY_TAIL,
   specCheckRetryAppendixFrame,
   standaloneRestartAppendixFrame,
   standaloneRetryAppendixFrame,
@@ -21,6 +20,7 @@ import {
   waveReviewerRetryAppendixFrame,
 } from "../../src/core/reviewer-retry";
 import { appendixText } from "../../src/core/issued-request-task";
+import { SPEC_CHECK_FOOTER_FORMAT } from "../../src/core/spec-check-footer";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "../../src/core/issued-emission-capability";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
 import { emissionRouteFor, REVIEWER_V2 } from "../fixtures/issued-emission";
@@ -102,7 +102,7 @@ describe("specCheckRetryAppendixFrame", () => {
     fc.assert(fc.property(fc.string({ maxLength: 200 }), (reason) => {
       const diagnostic = frameText(specCheckRetryAppendixFrame(), reason);
       expect(diagnostic.startsWith(WAVE_RETRY_PREAMBLE)).toBe(true);
-      expect(diagnostic.endsWith(`\n\n${SPEC_CHECK_RETRY_TAIL}`)).toBe(true);
+      expect(diagnostic.endsWith(`\n\n${SPEC_CHECK_FOOTER_FORMAT}`)).toBe(true);
     }));
   });
 });

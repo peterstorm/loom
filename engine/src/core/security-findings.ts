@@ -28,6 +28,7 @@
  */
 
 import { z } from "zod/v4";
+import { wireForm } from "./answer-shape";
 import { compareStrings } from "./ordering";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import {
@@ -94,10 +95,10 @@ function canonicalKey(value: unknown): string {
 
 /** Upstream's `visibleContent`: at least one character a reader can see. Not
  *  trimmed and not length-bounded — upstream's report schema bounds neither. */
-const proseSchema = z.custom<string>(
+const proseSchema = wireForm("string", z.custom<string>(
   (value) => typeof value === "string" && value.length > 0 && hasVisibleProse(value),
   expecting("expected visible prose"),
-);
+));
 
 const enumOf = <const Values extends readonly [string, ...string[]]>(values: Values) =>
   z.enum(values, expecting(`expected one of ${values.join(", ")}`));
