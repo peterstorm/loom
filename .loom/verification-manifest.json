@@ -470,5 +470,8 @@
       "kind": "required-file",
       "path": ".loom/completion-reports/affected.junit.xml"
     }
-  }
+  },
+  "testSupportRoots": [
+    "engine/tests"
+  ]
 }

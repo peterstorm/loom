@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFile, type ExecFileException } from "node:child_process";
 import vitestConfig from "../vitest.config";
-import { freezeVerificationManifest } from "../src/core/verification-manifest";
+import { changeScopeOf } from "../src/core/change-gate";
+import { freezeVerificationManifest, type FrozenVerificationManifest } from "../src/core/verification-manifest";
 import { MAX_STRUCTURED_REPORT_BYTES, readTestReport, reportCounts } from "../src/core/structured-test-report";
 import { ENGINE, REPOSITORY as repository } from "./fixtures/repository-roots";
 
@@ -208,20 +209,31 @@ describe("canonical verification command", () => {
     expect(() => readFileSync(join(directory, "stages"))).toThrow();
   });
 
-  it("the repository manifest freezes the same root command through the real parser", () => {
+  const repositoryManifest = (): FrozenVerificationManifest => {
     const parsed = freezeVerificationManifest(readFileSync(join(repository, ".loom/verification-manifest.json")));
-    expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error(parsed.error.errors.join("\n"));
+    return parsed.value;
+  };
+
+  it("the repository manifest freezes the same root command through the real parser", () => {
     // The root command is frozen exactly. Repair enrollments (docs/verification.md
     // "Enrolling a critical-repair check") join the same manifest as further
     // checks — the parser holds their shape and unique ids — so the pin freezes
     // the one canonical verify entry rather than the manifest's length.
-    const verify = parsed.value.projectChecks.filter((check) => check.checkId === "project:verify");
+    const verify = repositoryManifest().projectChecks.filter((check) => check.checkId === "project:verify");
     expect(verify).toHaveLength(1);
     expect(verify[0]).toEqual({
       kind: "project-command", checkId: "project:verify", executable: "npm", args: ["run", "verify"], cwd: ".", scope: "wave", timeoutMs: 1_800_000,
       reportPolicy: { kind: "required-file", path: ".loom/completion-reports/verify.junit.xml" },
     });
+  });
+
+  it("the Change Gate mutates this repository's source, never the helpers its tests share, and still runs what those helpers affect (ADR-0152)", () => {
+    const paths = ["engine/src/config.ts", "engine/tests/fixtures/repository-roots.ts", "engine/tests/setup/isolated-home.ts", "engine/tests/types.test.ts"];
+    const scope = changeScopeOf(paths.map((path) => ({ path, standing: "file" })), paths, repositoryManifest());
+    expect(scope.mutable).toEqual(["engine/src/config.ts"]);
+    expect(scope.tests).toEqual(["engine/tests/types.test.ts"]);
+    expect(scope.affecting).toEqual(paths);
   });
 
   it.each([
