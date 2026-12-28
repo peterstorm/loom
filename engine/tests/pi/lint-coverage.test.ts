@@ -74,18 +74,16 @@ describe("registerPiLintCoverage — the extension's wiring", () => {
   type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 
   /** The registration on a fake Pi, its handlers by event name. */
-  const registered = (reminderAt: PiLintCoveragePorts["reminderAt"], cwd = "/repo") => {
+  const registered = (reminderAt: PiLintCoveragePorts["reminderAt"]) => {
     const handlers = new Map<string, Handler>();
     const stderr: string[] = [];
     const pi = { on: (name: string, handler: Handler) => void handlers.set(name, handler) };
-    registerPiLintCoverage(pi as never, createPiLintCoverageReminder(ports({ reminderAt })), {
-      cwd: () => cwd,
-      writeStderrLine: (line) => stderr.push(line),
-    });
+    registerPiLintCoverage(pi as never, createPiLintCoverageReminder(ports({ reminderAt })), (line) => stderr.push(line));
     return { handlers, stderr };
   };
 
   const ctx = (sessionId: string, notified: string[] | null) => ({
+    cwd: "/work/repo",
     hasUI: notified !== null,
     ui: { notify: (message: string) => notified?.push(message) },
     sessionManager: { getSessionId: () => sessionId },
@@ -95,10 +93,10 @@ describe("registerPiLintCoverage — the extension's wiring", () => {
     expect([...registered(() => REMINDER).handlers.keys()]).toEqual(["session_start", "before_agent_start"]);
   });
 
-  it("session start asks about this process's directory and tells the UI; the first turn carries the model's copy, once", async () => {
+  it("session start asks about the session's directory, not this process's, and tells the UI; the first turn carries the model's copy, once", async () => {
     const asked: string[] = [];
     const notified: string[] = [];
-    const { handlers } = registered((dir) => { asked.push(dir); return REMINDER; }, "/work/repo");
+    const { handlers } = registered((dir) => { asked.push(dir); return REMINDER; });
     await handlers.get("session_start")?.({}, ctx("s1", notified));
     expect(asked).toEqual(["/work/repo"]);
     expect(notified).toEqual(["operator: lint is off"]);

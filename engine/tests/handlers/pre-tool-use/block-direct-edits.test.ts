@@ -49,7 +49,7 @@ import blockDirectEdits, {
   type SessionGraphPointer,
   type SessionGraphPorts,
 } from "../../../src/handlers/pre-tool-use/block-direct-edits";
-import { SUBAGENT_DIR, pathExistsFailClosed, taskGraphPath } from "../../../src/config";
+import { SUBAGENT_DIR, pathExistsFailClosed } from "../../../src/config";
 import { parseSessionId } from "../../../src/machine/evidence";
 import type { ImplementationBinding } from "../../../src/core/implementation-binding";
 import { reportingAttempt } from "../../fixtures/problem-report";
@@ -1114,11 +1114,12 @@ describe("sessionOrchestratedRepository — which graphs armed this session (sha
     expect(pointer).toHaveBeenCalledWith(session);
   });
 
-  it("liveSessionRepository fills the live TaskGraph path and protected dirs, leaving the harness its differences", () => {
+  it("liveSessionRepository asks about the TaskGraph its harness names, not this process's", () => {
     const graphExists = vi.fn(() => false);
-    const repository = liveSessionRepository(session, { graphExists, sessionPointer: noSessionGraphPointer, announce: () => {} });
+    const taskGraph = "/session/.pi/state/active_task_graph.json";
+    const repository = liveSessionRepository(session, taskGraph, { graphExists, sessionPointer: noSessionGraphPointer, announce: () => {} });
     expect(repository).toBe(UNRESOLVED);
-    expect(graphExists).toHaveBeenCalledWith(taskGraphPath());
+    expect(graphExists.mock.calls).toEqual([[taskGraph]]);
   });
 
   describe("against real Git working trees", () => {

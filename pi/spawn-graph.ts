@@ -40,17 +40,14 @@ import { isRecord } from "../engine/src/core/plain-record";
  *  the input is not an object, populates no mode or several, or holds an
  *  entry that is not a record; the admission's parse refuses those batches,
  *  so the runtime graph polarity applies and nothing is gated that the
- *  admission would not already have refused. A non-string `defaultCwd` is a
- *  malformed CALL (a harness context that omits cwd), not a malformed batch:
- *  resolve() would crash on the undefined parent instead of answering, so the
- *  runtime graph polarity applies there too. */
+ *  admission would not already have refused. */
 export type SpawnBatchCwds =
   | Readonly<{ kind: "resolved"; cwds: readonly string[] }>
   | Readonly<{ kind: "unresolved" }>;
 
-export function extractSpawnBatchCwds(raw: unknown, defaultCwd?: string): SpawnBatchCwds {
+export function extractSpawnBatchCwds(raw: unknown, defaultCwd: string): SpawnBatchCwds {
   const mode = selectPiSpawnMode(raw);
-  if (mode === null || typeof defaultCwd !== "string") return Object.freeze({ kind: "unresolved" });
+  if (mode === null) return Object.freeze({ kind: "unresolved" });
   const batchCwd = typeof mode.input.cwd === "string" ? mode.input.cwd : undefined;
   const cwds: string[] = [];
   for (const { value: entry } of mode.entries) {
@@ -65,8 +62,8 @@ export function extractSpawnBatchCwds(raw: unknown, defaultCwd?: string): SpawnB
  * Which task graph one spawn batch targets, when one can be observed.
  *
  * `runtime` — no spawn-cwd graph governs the batch (or the input is
- * malformed): the orchestrator runtime's own graph applies exactly as before,
- * which for a session with no runtime graph means the ad-hoc behavior.
+ * malformed): the parent session's own graph applies (`sessionTaskGraphPath`,
+ * loom#573), which for a session with no graph means the ad-hoc behavior.
  *
  * `spawn` — every item's declared cwd resolves to this graph: the batch is an
  * orchestration dispatch against the spawn's repository, and the whole chain
@@ -123,7 +120,7 @@ const RUNTIME: SpawnBatchGraphObservation = success({ kind: "runtime" });
  *  registration does (ADR-0116): it is resolved to its real base first, so two
  *  spellings of one repository observe one graph and the graph path every
  *  later stage records is the physical one, and its refusal is the batch's. */
-export function observeSpawnBatchGraph(raw: unknown, defaultCwd?: string): SpawnBatchGraphObservation {
+export function observeSpawnBatchGraph(raw: unknown, defaultCwd: string): SpawnBatchGraphObservation {
   const cwds = extractSpawnBatchCwds(raw, defaultCwd);
   if (cwds.kind === "unresolved") return RUNTIME;
   let seen = false;

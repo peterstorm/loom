@@ -94,11 +94,10 @@ export const activeRosterProbe: ActiveRosterProbe = (sessionId) => {
  * Graph activity, observed LAZILY at decision time through the shared
  * `taskGraphPath()` resolver rather than the import-frozen `TASK_GRAPH_PATH`
  * default. For a real hook process the two are identical (the environment is
- * fixed before this module loads), but the lazy resolver is what the Pi
- * adapter already probes, and it is what lets a test arm the guard by
- * re-pointing `LOOM_STATE_PATH` at decision time without reloading the module
- * graph — the re-pointing doctrine every other config path here follows. The
- * probe itself stays fail-closed (`pathExistsFailClosed`): only a proven
+ * fixed before this module loads), but the lazy resolver is what lets a test
+ * arm the guard by re-pointing `LOOM_STATE_PATH` at decision time without
+ * reloading the module graph — the re-pointing doctrine every other config
+ * path here follows. The probe itself stays fail-closed (`pathExistsFailClosed`): only a proven
  * ENOENT disarms the gate.
  */
 const graphActiveProbe = (): boolean => pathExistsFailClosed(taskGraphPath());
@@ -245,7 +244,8 @@ export type SessionGraphHarness = Readonly<{
 
 /** How a harness observes the TaskGraphs that armed one session. */
 export type SessionGraphPorts = SessionGraphHarness & Readonly<{
-  /** The cwd-resolved TaskGraph path (`taskGraphPath()`). */
+  /** The session's cwd-resolved TaskGraph path: a Claude Code hook runs in the
+   *  session's directory (`taskGraphPath()`), Pi may not (`sessionTaskGraphPath`). */
   taskGraph: string;
   protectedDirectories: readonly [string, ...string[]];
 }>;
@@ -275,12 +275,12 @@ export function sessionOrchestratedRepository(
 }
 
 /**
- * `sessionOrchestratedRepository` over the live configuration — the
- * cwd-resolved `taskGraphPath()` and `protectedDirs()` — so each harness
- * names only what differs (`SessionGraphHarness`).
+ * `sessionOrchestratedRepository` over the live `protectedDirs()`, so each
+ * harness names only what differs: its session's cwd-resolved TaskGraph, the
+ * path its guard armed on, and its `SessionGraphHarness`.
  */
-export const liveSessionRepository = (sessionId: SessionId | null, harness: SessionGraphHarness): OrchestratedRepository =>
-  sessionOrchestratedRepository(sessionId, { ...harness, taskGraph: taskGraphPath(), protectedDirectories: protectedDirs() });
+export const liveSessionRepository = (sessionId: SessionId | null, taskGraph: string, harness: SessionGraphHarness): OrchestratedRepository =>
+  sessionOrchestratedRepository(sessionId, { ...harness, taskGraph, protectedDirectories: protectedDirs() });
 
 /** Claude Code arms only on the cwd-resolved graph, the path `graphActiveProbe` checks. */
 const CLAUDE_SESSION_GRAPHS: SessionGraphHarness = Object.freeze({
@@ -315,7 +315,7 @@ const claudeFilePath = (input: PreToolUseInput): string | null => {
 const claudeEditSite = (input: PreToolUseInput, sessionId: SessionId | null) => (): EditSite => {
   const filePath = claudeFilePath(input);
   return {
-    repository: liveSessionRepository(sessionId, CLAUDE_SESSION_GRAPHS),
+    repository: liveSessionRepository(sessionId, taskGraphPath(), CLAUDE_SESSION_GRAPHS),
     targets: filePath === null
       ? unresolvedTargets("the call names no file_path")
       : canonicalEditTargets([filePath], input.cwd ?? process.cwd()),

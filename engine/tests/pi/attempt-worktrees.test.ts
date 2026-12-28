@@ -199,10 +199,9 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
 
   it("tells the parent session to dispatch the Wave, and never a child", async () => {
     plan();
-    // The process's directory holds no graph, so LOOM_STATE_PATH names the project's graph for the resume text.
     const context = expect.objectContaining({ message: expect.objectContaining({ customType: "loom-context" }) });
     const answersTo = (prompt: string, marker?: string) => withEnvOverlay(
-      { LOOM_STATE_PATH: statePath(), [PI_SUBAGENT_ENV]: marker },
+      { [PI_SUBAGENT_ENV]: marker },
       () => piProcess().emit("before_agent_start", { prompt, systemPrompt: "" }, session(CHILD)),
     );
     expect(await answersTo("continue")).toContainEqual(context);

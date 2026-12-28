@@ -1046,12 +1046,10 @@
     "engine/tests/pi/evidence-recorder.test.ts::engine/tests/pi/child-write-grant.test.ts@d26acf36",
     "engine/tests/pi/reserved-slot.test.ts::engine/tests/pi/attempt-authority-correlation.test.ts@7a9098a8",
     "engine/tests/pi/rules-gate-parity.test.ts::engine/tests/core/rules-gate.test.ts@54c4f226",
-    "engine/tests/pi/spawn-lifecycle.test.ts::engine/tests/pi/subagent-stop.test.ts@2fbd34be",
     "engine/tests/pi/subagent-result.test.ts::engine/tests/pi/attempt-authority-correlation.test.ts@9a047310",
     "engine/tests/pi/subagent-result.test.ts::engine/tests/pi/subagent-result.test.ts@05df86b2",
     "engine/tests/pi/subagent-result.test.ts::engine/tests/pi/subagent-result.test.ts@0afd2aeb",
     "engine/tests/pi/subagent-settlement.test.ts::engine/tests/pi-reserved-results.test.ts@94cbbb9c",
-    "engine/tests/pi/subagent-stop.test.ts::engine/tests/pi/spawn-lifecycle.test.ts@2fbd34be",
     "engine/tests/spec-check-command-contract.test.ts::engine/tests/core/requirement-coverage.property.test.ts@4a085f89",
     "engine/tests/spec-check-command-contract.test.ts::engine/tests/core/requirement-coverage.test.ts@4a085f89",
     "engine/tests/utils/find-file.test.ts::engine/tests/handlers/subagent-stop/advance-phase.test.ts@b2d8255c"

@@ -114,7 +114,9 @@ Output is deduplicated in declaration order. Any other name (a Pi name written i
 
 Shared core functions decide phase order; Wave, dependency and review order; unresolved prompt-template variables; the expected model and Skill; direct-edit policy; and state-path Bash policy. Claude Code handlers adapt hook JSON to those inputs, and Pi `tool_call` handlers adapt Pi input. Both use the same protected-state read seam, so "no active orchestration" and malformed-state behaviour cannot drift.
 
-When `LOOM_STATE_PATH` names an existing graph, that graph orders every Pi batch. Otherwise a batch whose items' `cwd` leads to a graph is ordered by that graph, and an item that names no `cwd` has the batch's, else the session's. When no item's `cwd` leads to one, the graph found from the directory the Pi process runs in applies. In every case, the relative spec and plan paths a graph records are read in the project that owns it.
+When `LOOM_STATE_PATH` names an existing graph, that graph orders every Pi batch. Otherwise a batch whose items' `cwd` leads to a graph is ordered by that graph, and an item that names no `cwd` has the batch's, else the session's. When no item's `cwd` leads to one, the session's own graph applies. In every case, the relative spec and plan paths a graph records are read in the project that owns it.
+
+The session's own graph is the one found from the session's directory (`ctx.cwd`, by `sessionTaskGraphPath`), `LOOM_STATE_PATH` first. The directory the Pi process runs in is not asked: `--session` and `--resume` can open a session of another project. Task registration, the direct-edit check, the state-file guard, the resume text and `/loom-status` all read that graph, and so does settlement when the session pointer is gone. If the session's directory cannot be resolved, every tool call is refused by name, and the resume text and `/loom-status` say why.
 
 A guard shared by both harnesses needs:
 

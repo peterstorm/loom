@@ -57,6 +57,9 @@ import { RETIRED_LOCAL_PI_BINDING } from "./fixtures/local-pi-binding";
 
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
 
+/** A context as Pi hands it over: it names the session's directory, this process's unless the test says otherwise. */
+const inSession = (context: Record<string, unknown>): Record<string, unknown> => ({ cwd: process.cwd(), ...context });
+
 class FakePi {
   readonly handlers = new Map<string, Handler[]>();
   readonly commands = new Map<string, { handler: Handler }>();
@@ -67,7 +70,7 @@ class FakePi {
   }
 
   registerCommand(name: string, command: { handler: Handler }): void {
-    this.commands.set(name, command);
+    this.commands.set(name, { handler: (args, context) => command.handler(args, inSession(context)) });
   }
 
   registerTool(tool: Record<string, unknown> & { name: string }): void {
@@ -76,7 +79,7 @@ class FakePi {
 
   async emit(event: string, payload: Record<string, unknown>, context: Record<string, unknown>): Promise<unknown[]> {
     const results: unknown[] = [];
-    for (const handler of this.handlers.get(event) ?? []) results.push(await handler(payload, context));
+    for (const handler of this.handlers.get(event) ?? []) results.push(await handler(payload, inSession(context)));
     return results;
   }
 }

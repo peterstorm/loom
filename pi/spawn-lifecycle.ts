@@ -350,8 +350,9 @@ async function reserveFromLedger(
     parentSessions.retainSpawnCleanupDebt(safeSessionId, toolCallId, debt.reservation);
     return errors;
   };
-  // The batch registers in the graph its items declared, whatever worktrees they are given below.
-  const registrationCwd = spawnGraphPath === null ? undefined : piSpawnCwd(event.input, 0, cwd);
+  // The batch registers in the graph its items declared, else in the session's
+  // own (loom#573), whatever worktrees they are given below.
+  const registrationCwd = spawnGraphPath === null ? cwd : piSpawnCwd(event.input, 0, cwd);
   // Observe the graph's agents before this prospective batch writes its own
   // roster rows (ADR-0123). Those rows prove only that admission is in
   // progress: untyped and hosted by this live parent, read afterwards they
@@ -415,7 +416,7 @@ async function reserveFromLedger(
       if (unboundSpecChecks.length !== 1) {
         throw new Error("a protected Pi spawn may reserve exactly one unbound spec-check slot");
       }
-      const manager = StateManager.fromLocalSession(safeSessionId);
+      const manager = StateManager.fromLocalSession(safeSessionId, cwd);
       if (manager === null) throw new Error("protected Pi spec-check spawn has no TaskGraph authority");
       specCheckAuthority = currentPiSpecCheckAuthority(manager.load());
       if (specCheckAuthority === null) {
@@ -427,7 +428,7 @@ async function reserveFromLedger(
           isReviewAgent(admission.item.agent) && admission.taskExecutionSpawn.kind !== "standalone")
       : [];
     if (orchestrationGraphActive && unboundReviewers.length > 0) {
-      const manager = StateManager.fromLocalSession(safeSessionId);
+      const manager = StateManager.fromLocalSession(safeSessionId, cwd);
       if (manager === null) throw new Error("protected Pi reviewer spawn has no TaskGraph authority");
       const reviewGraph = manager.load();
       spawnLifecycle = Object.freeze(spawnLifecycle.map((state) => {

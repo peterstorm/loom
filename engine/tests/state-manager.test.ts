@@ -1120,7 +1120,7 @@ describe("resolveTaskGraph — session ids are parsed before naming SUBAGENT_DIR
       expect(resolveTaskGraph()).toBe(latePath);
       expect(() => StateManager.fromSession("sm-late-binding"))
         .toThrow("refusing local task-graph fallback");
-      expect(StateManager.fromLocalSession("sm-late-binding")?.getPath()).toBe(latePath);
+      expect(StateManager.fromLocalSession("sm-late-binding", dir)?.getPath()).toBe(latePath);
     } finally {
       if (previous === undefined) delete process.env.LOOM_STATE_PATH;
       else process.env.LOOM_STATE_PATH = previous;
@@ -1164,7 +1164,7 @@ describe("resolveTaskGraph — session ids are parsed before naming SUBAGENT_DIR
     writeFileSync(pointer, raw);
     try {
       expect(() => resolveTaskGraph(s)).toThrow(/session pointer .* is malformed/i);
-      expect(() => StateManager.fromLocalSession(s)).toThrow(/session pointer .* is malformed/i);
+      expect(() => StateManager.fromLocalSession(s, dir)).toThrow(/session pointer .* is malformed/i);
     } finally {
       rmSync(pointer, { force: true });
       rmSync(dir, { recursive: true, force: true });
