@@ -13,8 +13,12 @@
  *  attestation and the verification wire narrow their `program` field to. */
 export const SECURITY_VERIFICATION_PROGRAM = "security-verification" as const;
 
+/** ADR-0213: the program that issues the architecture panel's judge spawns, one
+ *  per derived criterion. */
+export const ARCHITECTURE_PANEL_PROGRAM = "architecture-panel" as const;
+
 export const ORCHESTRATION_PROGRAMS = Object.freeze([
-  "architecture-panel",
+  ARCHITECTURE_PANEL_PROGRAM,
   "refutation-panel",
   "wave-gate",
   "standalone-review",

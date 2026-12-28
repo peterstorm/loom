@@ -153,6 +153,14 @@ describe("the refutation verifier carries the exact stamped lens sections", () =
     expect(markdown).toContain(`\n## Lenses\n\n${REVIEW_LENSES_REGION.start}\n### ${REVIEW_LENSES[0]}\n`);
   });
 
+  it("tells the verifier to answer through the tool its task names, in the template the engine renders (ADR-0212)", () => {
+    const [, output] = reviewerFile("review-verifier-agent").split("\n## Output");
+    expect(output).toContain(
+      `If your task names an emission tool, this wording applies instead, with that tool's name in place of ${REVIEWER_EMISSION_TOOL_CONTRACT_PLACEHOLDER}:\n\n` +
+      `\`\`\`\n${REVIEWER_EMISSION_TOOL_CONTRACT_TEMPLATE}\n\`\`\``,
+    );
+  });
+
   it("takes the lens sections only, demoted one level, and nothing of the header", () => {
     const source = "# Lenses\n\nHeader.\n\n## The standing rule\n\nRule.\n\n---\n\n## a\n\nA body.\n\n---\n\n## b\n\nB body.\n";
     expect(reviewLensSections(source, ["a", "b"]))

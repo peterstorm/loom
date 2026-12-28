@@ -844,28 +844,6 @@ export function serializeCriteria(run: AdmittedPanelRun): string {
   return JSON.stringify(run.criteria, null, 2);
 }
 
-/**
- * Admit one judge's raw output for a CLI-supplied criterion. The criterion is
- * minted through the closed vocabulary — never asserted into the brand — and
- * must be one this run's digest derives, so a typo'd or stale criterion cannot
- * produce a verdict that aggregation later rejects as "unexpected". Returns the
- * canonical serialized verdict.
- */
-export function admitJudgeVerdict(
-  run: AdmittedPanelRun,
-  criterion: string,
-  rawJson: string,
-): PanelContractResult<string> {
-  const expectedCriterion = architectureCriterion(criterion);
-  if (expectedCriterion === null || !run.criteria.includes(expectedCriterion)) {
-    return refused("judge verdict", [
-      `criterion must be one of the derived criteria: ${run.criteria.join(", ")}; received: ${criterion}`,
-    ]);
-  }
-  const verdict = parseJudgeVerdict(rawJson, expectedCriterion, run.candidates);
-  return verdict.ok ? admitted(serializeJudgeVerdict(verdict.value)) : refused("judge verdict", verdict.errors);
-}
-
 /** Rank an admitted run's re-validated verdicts; returns the canonical ranking. */
 export function rankPanelVerdicts(
   run: AdmittedPanelRun,

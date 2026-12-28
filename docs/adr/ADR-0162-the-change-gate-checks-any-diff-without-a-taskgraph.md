@@ -1,8 +1,9 @@
 # ADR-0162: The Change Gate checks any diff, without a TaskGraph
 
 ## Status
-Accepted (2026-12-21). First slice of loom#420. Amended by ADR-0163, which makes a remediation require the gate, and
-by ADR-0165, which makes a pull request require it.
+Accepted (2026-12-21). First slice of loom#420. Amended by ADR-0163, which makes a remediation require the gate, by
+ADR-0165, which makes a pull request require it, and by ADR-0208, which asks a mutated file's own tests before the
+whole affected run.
 
 ## Context
 Loom's implementation checks (red-then-green, changed-line mutation, owner verification) run at the stop of a Task in
@@ -44,7 +45,9 @@ committed or not. The base is the merge base of HEAD and the named ref, or the m
 - **A fix proof needs an assertion.** Changed tests that only fail to load against the base, or that hang, asserted
   nothing, so the step is undecided.
 - **Isolation.** Test steps run in a detached worktree holding the working tree's bytes. They write no report in the
-  repository and need no runner lock. A run may take 30 minutes: the manifest's own limit fits the stop hook's budget.
+  repository and need no runner lock. A run may take 45 minutes: the manifest's own limit fits the stop hook's budget.
+  (Amended 2026-12-28, from 30: a change that affects most tests normally takes 20 to 27 minutes in CI, and three such
+  runs were cut off at 30, with no answer.)
 - **The receipt.** Each run leaves one JSON receipt with the base, a digest of the base and every changed file's
   bytes, and each step's verdict and duration. A change edited while the gate ran gets no receipt. Receipts live under
   `$XDG_STATE_HOME/loom/change-gate`, outside the repository, because a file inside it would be part of the next diff.

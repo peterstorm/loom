@@ -36,6 +36,7 @@ import {
   type RemediationStartRequest,
 } from './remediation-registration';
 import type { ProgramParse } from './program-result';
+import { parseRegisteredPanelJudgingProgram, type RegisteredPanelJudgingProgram } from '../../../core/panel-judging';
 import { parseRegisteredSecurityVerificationProgram, type RegisteredSecurityVerificationProgram } from '../../../core/security-verification';
 
 /**
@@ -86,7 +87,7 @@ export const readObligated = (registration: RegisteredStandaloneProgram): boolea
   registration.schemaVersion === 2 && registration.readCoverage !== undefined;
 
 export type RegisteredFacadeProgram = RegisteredStandaloneProgram | RegisteredRemediationProgram | RegisteredWaveGateProgram |
-  RegisteredStandaloneDispositionProgram | RegisteredSecurityVerificationProgram;
+  RegisteredStandaloneDispositionProgram | RegisteredSecurityVerificationProgram | RegisteredPanelJudgingProgram;
 
 /**
  * The registered review program whose ISSUED protocol descriptor names a
@@ -370,13 +371,18 @@ function parseFacadeRegistration(raw: unknown): FacadeRegistrationParse {
   if (kindDescriptor !== undefined && !("value" in kindDescriptor)) return invalidRegistration("program kind must be own data");
   const kind: unknown = kindDescriptor?.value;
   if (kind !== "standalone-review" && kind !== "remediation" && kind !== "wave-gate" && kind !== "standalone-disposition" &&
-      kind !== "security-verification") {
+      kind !== "security-verification" && kind !== "architecture-panel") {
     return Object.freeze({ kind: "unclaimed" });
   }
 
   if (kind === "security-verification") {
     const verification = parseRegisteredSecurityVerificationProgram(raw);
     return verification.ok ? registeredProgram(verification.value) : invalidRegistration(verification.error);
+  }
+
+  if (kind === "architecture-panel") {
+    const judging = parseRegisteredPanelJudgingProgram(raw);
+    return judging.ok ? registeredProgram(judging.value) : invalidRegistration(judging.error);
   }
 
   if (kind === "standalone-disposition") {

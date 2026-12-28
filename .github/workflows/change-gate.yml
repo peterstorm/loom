@@ -24,8 +24,8 @@ jobs:
   change-gate:
     runs-on: ubuntu-24.04
     name: change gate
-    # Two test runs and the mutants take at most 30 minutes each. The rest is for installing, lint and typecheck.
-    timeout-minutes: 120
+    # Two test runs take at most 45 minutes each, and the mutants 40. The rest is for installing, lint and typecheck.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:

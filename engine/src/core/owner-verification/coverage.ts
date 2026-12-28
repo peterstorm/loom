@@ -64,11 +64,12 @@ const loadedSpecifiers = (edges: ModuleEdges, kinds: readonly EdgeKind[]): reado
   edges.filter((edge) => !edge.typeOnly && kinds.includes(edge.kind)).map((edge) => edge.specifier);
 
 /**
- * The one reach traversal. `edgesOf` is a path's parsed edges, or undefined
+ * The one reach traversal, which the Change Gate's direct tests are found by
+ * too (`core/direct-tests.ts`). `edgesOf` is a path's parsed edges, or undefined
  * when it is absent; each specifier follows its first present candidate, so
  * a lazy `edgesOf` is asked only for the ladder candidates up to that one.
  */
-const walk = (
+export const filesLoadedBy = (
   matrixTest: string,
   edgesOf: (path: string) => ModuleEdges | undefined,
   aliases: PathAliases,
@@ -149,7 +150,7 @@ function boundedEdges(matrixTest: string, read: ReadModule, bound: number) {
  * `COVERAGE_READ_BOUND`.
  */
 export const reachedFiles = (matrixTest: string, files: ReadonlyMap<string, string>, aliases: PathAliases): ReadonlySet<string> =>
-  walk(matrixTest, boundedEdges(matrixTest, readFromMap(files), Number.POSITIVE_INFINITY).edgesOf, aliases);
+  filesLoadedBy(matrixTest, boundedEdges(matrixTest, readFromMap(files), Number.POSITIVE_INFINITY).edgesOf, aliases);
 
 // ---------------------------------------------------------------------------
 // The decision
@@ -169,7 +170,7 @@ export const decideCoverage = (
 /** Coverage of the due paths from `matrixTest` over the port, bounded at `COVERAGE_READ_BOUND` present files. */
 function typescriptCoverage(matrixTest: string, due: NonEmpty<string>, aliases: PathAliases, read: ReadModule): CoverageVerdict {
   const reader = boundedEdges(matrixTest, read, COVERAGE_READ_BOUND);
-  const reached = walk(matrixTest, reader.edgesOf, aliases);
+  const reached = filesLoadedBy(matrixTest, reader.edgesOf, aliases);
   const failure = reader.failure();
   return failure === null ? decideCoverage(reached, due) : { kind: "infrastructure", failure };
 }

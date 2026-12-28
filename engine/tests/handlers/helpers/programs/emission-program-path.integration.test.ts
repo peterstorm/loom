@@ -502,7 +502,7 @@ describe("the legacy publication route fails closed against a current registrati
     expect(runDirectoryFingerprint(handle)).toEqual(before);
   }, 60_000);
 
-  it("still publishes a non-eligible review-verifier-agent refutation panel request on the legacy route", async () => {
+  it("publishes a refutation verifier's request, whose contract is its own, on the legacy route", async () => {
     const handle = await currentProgramRun();
     const requestId = value(parseRequestId("request:legacy-route-panel-1"));
     const note = value(encodeByteSection("fixture-note", "panel retry context"));

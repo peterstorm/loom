@@ -88,8 +88,8 @@ correlator write was idempotent for one child and silent about a second.
   new phase of the pipeline. Each rewrite names its item by the entry address the selection below minted,
   never a bare slot, and the shell writes every rewrite once into Pi's live argument object through
   `livePiSpawnEntry`, so the skill, phase and template gates, the issued-request authentication
-  (`readPiIssuedSpawnRequest`), the correlator and its attempt claim, the extraction-only dispatch proof
-  (`extractionOnlyDispatch`, whose fresh render and licensed tail the expansion's own composition equals) and
+  (`readPiIssuedSpawnRequest`), the correlator and its attempt claim, the dispatch proof
+  (`provenDispatch`, since ADR-0212 of every issued request, whose fresh render and licensed tail the expansion's own composition equals) and
   the launch-bridge task check all read the expanded text: none of them ever sees a marker. The template gate
   judges it as parent-assembled text, as it judged the same bytes when the parent typed them. Every reader of
   a call's items now addresses the one mode Pi dispatches (`selectPiSpawnMode`, `core/pi-spawn-input.ts`),

@@ -17,6 +17,23 @@ const packageRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 type CaptureRequest = { authority: AgentRequestAuthority; task: string };
 
+/** A scripted child's answer: the texts of its final message, or (from a Pi child) one executed call of its emission tool and no text. */
+export type ScriptedAnswer = readonly string[] | Readonly<{ emits: Readonly<{ toolName: string; toolCallId: string; arguments: unknown }> }>;
+
+function piAnswerMessages(answer: ScriptedAnswer): readonly Record<string, unknown>[] {
+  if (!("emits" in answer)) return [{ role: "assistant", content: answer.map(text => ({ type: "text", text })) }];
+  const { toolName, toolCallId, arguments: args } = answer.emits;
+  return [
+    { role: "assistant", content: [{ type: "toolCall", id: toolCallId, name: toolName, arguments: args }] },
+    { role: "toolResult", toolCallId, toolName, isError: false, content: [{ type: "text", text: "accepted" }] },
+  ];
+}
+
+function claudeFinalTexts(answer: ScriptedAnswer): readonly string[] {
+  if ("emits" in answer) throw Error("a Claude child has no emission tool");
+  return answer;
+}
+
 /**
  * What each scripted reviewer read: its whole frozen diff (ADR-0022); empty for runs without a read
  * obligation. A Run whose registration a test deliberately made unreadable gives the reviewer
@@ -32,9 +49,9 @@ async function nativeBatchCapturer(root: string, harness: "claude" | "pi", sessi
   const bindings = await import("../../src/orchestration/session-run-bindings");
   const dispatch = await import("../../src/handlers/subagent-stop/dispatch");
   let ordinal = 0;
-  let redeliver: ((texts?: readonly (readonly string[])[]) => Promise<unknown[]>) | undefined;
+  let redeliver: ((answers?: readonly ScriptedAnswer[]) => Promise<unknown[]>) | undefined;
   /** `backend` is what a Pi result says of the CLI worker that answered in the place of a Pi child. */
-  const capture = async (handle: RunDirHandle, requests: readonly CaptureRequest[], texts: readonly (readonly string[])[],
+  const capture = async (handle: RunDirHandle, requests: readonly CaptureRequest[], answers: readonly ScriptedAnswer[],
     backend: Readonly<{ backend?: "agy"; evidence?: "agy-result" }> = {}) => {
     const toolCallId = `owned-native-${++ordinal}`;
     const reads = scriptedReads(handle, requests);
@@ -46,9 +63,9 @@ async function nativeBatchCapturer(root: string, harness: "claude" | "pi", sessi
       const input = { tasks: requests.map(row => ({ agent: row.authority.role, task: row.task, cwd: root })), agentScope: "user" };
       const calls = await emit("tool_call", { toolName: "subagent", toolCallId, input });
       if (calls.some(result => result !== undefined)) throw Error(`native spawn refused: ${JSON.stringify(calls)}`);
-      redeliver = (observed = texts) => emit("tool_result", { toolName: "subagent", toolCallId, input, isError: false, content: [],
+      redeliver = (observed = answers) => emit("tool_result", { toolName: "subagent", toolCallId, input, isError: false, content: [],
         details: { results: input.tasks.map((item, index) => ({ ...backend, agent: item.agent, task: item.task, exitCode: 0,
-          messages: [...piReadMessages(reads[index]), { role: "assistant", content: observed[index].map(text => ({ type: "text", text })) }] })) } });
+          messages: [...piReadMessages(reads[index]), ...piAnswerMessages(observed[index])] })) } });
       return redeliver();
     }
     // Claude: each request's harness correlator is recorded once; every
@@ -58,13 +75,13 @@ async function nativeBatchCapturer(root: string, harness: "claude" | "pi", sessi
       value(await handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "claude", nativeId: nativeIds[index],
         requestId: authority.requestId, role: authority.role, attempt: authority.attempt }));
     }
-    redeliver = async (observed = texts) => {
+    redeliver = async (observed = answers) => {
       const responses: unknown[] = [];
       for (const [index, { authority }] of requests.entries()) {
         process.env.LOOM_ORCHESTRATION_RUNS_ROOT = handle.identity.runsRoot;
         process.env.LOOM_ORCHESTRATION_RUN_DIR = handle.runDirectory;
         responses.push(await deliverClaudeSubagentStop({ sessionId: session.sessionId, agentId: nativeIds[index],
-          agentType: authority.role, transcriptDirectory: session.directory, finalTexts: observed[index],
+          agentType: authority.role, transcriptDirectory: session.directory, finalTexts: claudeFinalTexts(observed[index]),
           leadingRecords: claudeReadLines(reads[index]) }, (stop) => dispatch.runDispatch(JSON.stringify(stop), [])));
       }
       return responses;
@@ -91,19 +108,18 @@ function snapshotAmbient(): () => void {
   };
 }
 
-/** Load the real Pi extension against `handlers`, with every catalog reviewer's agent definition rendered under `agentDir`. */
+/** Load the real Pi extension against `handlers`, with every issued reviewer's and judge's agent definition rendered under `agentDir`. */
 async function installPiExtension(handlers: Map<string, Handler[]>, agentDir: string): Promise<void> {
   const extension = await import("../../../pi/extension");
   const render = await import("../../src/utils/render-pi-agent");
   const { STANDALONE_REVIEWER_ROLES } = await import("../../src/core/standalone-review-scope");
-  for (const role of [...STANDALONE_REVIEWER_ROLES, "review-verifier-agent"]) {
+  for (const role of [...STANDALONE_REVIEWER_ROLES, "review-verifier-agent", "arch-judge-agent"]) {
     writeFileSync(join(agentDir, "agents", `${role}.md`), render.expectedPiAgentDefinition(role, packageRoot));
   }
   // Every catalog reviewer is issued on the emission-qualified local route,
   // so a Pi parent's reviewer spawn is emission-enabled and needs the
-  // installed launcher's v2 capability on the extension event bus. The
-  // scripted children never call the tool: each final falls back to
-  // extraction, the path these suites drive.
+  // installed launcher's v2 capability on the extension event bus. A
+  // scripted child that answers in text falls back to extraction.
   const events = new SynchronousEventBus();
   advertiseInstalledLaunchPort(events);
   const api = { on: (event: string, handler: Handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
