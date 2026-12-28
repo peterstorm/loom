@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { createRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
+import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 
 const cleanup: string[] = [];
 
@@ -355,7 +356,7 @@ describe("the admitted emission decision a correlator carries", () => {
     role: request.role,
     attempt: request.attempt,
   });
-  const enabled = { kind: "enabled" as const, route: { provider: "desktop-vllm", model: "glm-5.3-flash-spark-tp2-v14" } };
+  const enabled = { kind: "enabled" as const, route: { ...DESKTOP_VLLM_ROUTE } };
 
   it.each([
     ["an enabled decision, with its route", enabled],

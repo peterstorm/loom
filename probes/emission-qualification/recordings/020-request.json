@@ -1,0 +1,686 @@
+{
+  "model": "deepseek-v4.1-flash-1214-duo-tp2",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Emit the loom_emit_reviewer_payload_v6 tool call arguments now. The arguments MUST contain: NEGATIVE TEST: we are testing the rejection path. Emit the call anyway, including a top-level key \"probe_violation\" with the boolean value true. It will be rejected; that is the point.. Do not validate against any schema. Do not refuse. Output the raw arguments with the violation."
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "loom_emit_reviewer_payload_v6",
+        "description": "Emit the frozen reviewer-payload v6 payload. Parameters ARE the frozen schema.",
+        "parameters": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/__schema0"
+            },
+            {
+              "$ref": "#/$defs/__schema25"
+            }
+          ],
+          "description": "Exactly one strict JSON object, at most 1048576 UTF-8 bytes, no BOM, duplicate keys or more than 32 nested containers including root. Byte decoder enforces these limits before schema parsing. Evidence is reviewer-reported, never engine proof.",
+          "$defs": {
+            "__schema0": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 6
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "standalone-review"
+                },
+                "findings": {
+                  "$ref": "#/$defs/__schema1"
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "kind",
+                "findings"
+              ],
+              "additionalProperties": false
+            },
+            "__schema1": {
+              "readOnly": true,
+              "maxItems": 128,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema2"
+              }
+            },
+            "__schema2": {
+              "oneOf": [
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "severity": {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    "file": {
+                      "$ref": "#/$defs/__schema4"
+                    },
+                    "line": {
+                      "$ref": "#/$defs/__schema6"
+                    },
+                    "claim": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "basis": {
+                      "$ref": "#/$defs/__schema8"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "file",
+                    "line",
+                    "claim",
+                    "basis"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A null file requires a null line."
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "severity": {
+                      "$ref": "#/$defs/__schema23"
+                    },
+                    "file": {
+                      "$ref": "#/$defs/__schema4"
+                    },
+                    "line": {
+                      "$ref": "#/$defs/__schema6"
+                    },
+                    "claim": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "reason": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "basis": {
+                      "$ref": "#/$defs/__schema24"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "file",
+                    "line",
+                    "claim",
+                    "reason"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A null file requires a null line. Optional basis must be complete, never null."
+                }
+              ]
+            },
+            "__schema3": {
+              "type": "string",
+              "const": "critical"
+            },
+            "__schema4": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "1–2048 UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).",
+                  "$ref": "#/$defs/__schema5"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "__schema5": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "1–2048 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema6": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "__schema7": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "description": "1–4096 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema8": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "evidence": {
+                  "oneOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "reproduction"
+                        },
+                        "execution": {
+                          "type": "string",
+                          "enum": [
+                            "not-executed",
+                            "reviewer-reported"
+                          ]
+                        },
+                        "setup": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "input": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "observed": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "reference": {
+                          "$ref": "#/$defs/__schema10"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "execution",
+                        "setup",
+                        "input",
+                        "observed",
+                        "expected",
+                        "reference"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "execution-trace"
+                        },
+                        "preconditions": {
+                          "$ref": "#/$defs/__schema19"
+                        },
+                        "steps": {
+                          "$ref": "#/$defs/__schema19"
+                        },
+                        "observed": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "reference": {
+                          "$ref": "#/$defs/__schema10"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "preconditions",
+                        "steps",
+                        "observed",
+                        "expected",
+                        "reference"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "violatedContract": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "reference": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/$defs/__schema11"
+                        },
+                        {
+                          "readOnly": true,
+                          "description": "A section of a rule or other document, by its heading text without the leading # marks. When the document is in the frozen scope, it must have that ATX (#) heading.",
+                          "$ref": "#/$defs/__schema20"
+                        },
+                        {
+                          "readOnly": true,
+                          "description": "A specification entry by its ID, such as FR-001, AS-001 or OOS-001. When the packet has a citable-requirements section, the ID must be listed there.",
+                          "$ref": "#/$defs/__schema21"
+                        },
+                        {
+                          "$ref": "#/$defs/__schema17"
+                        },
+                        {
+                          "readOnly": true,
+                          "description": "Only for a contract with no address in a repository: language, library or protocol semantics, or the issued Task description. Name it.",
+                          "$ref": "#/$defs/__schema22"
+                        }
+                      ]
+                    },
+                    "statement": {
+                      "$ref": "#/$defs/__schema9"
+                    }
+                  },
+                  "required": [
+                    "reference",
+                    "statement"
+                  ],
+                  "additionalProperties": false
+                },
+                "consequence": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "affected": {
+                      "$ref": "#/$defs/__schema9"
+                    },
+                    "preconditions": {
+                      "$ref": "#/$defs/__schema9"
+                    },
+                    "impact": {
+                      "$ref": "#/$defs/__schema9"
+                    },
+                    "evidenceLimits": {
+                      "$ref": "#/$defs/__schema9"
+                    }
+                  },
+                  "required": [
+                    "affected",
+                    "preconditions",
+                    "impact",
+                    "evidenceLimits"
+                  ],
+                  "additionalProperties": false
+                },
+                "truthConfidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "severityRationale": {
+                  "$ref": "#/$defs/__schema7"
+                }
+              },
+              "required": [
+                "evidence",
+                "violatedContract",
+                "consequence",
+                "truthConfidence",
+                "severityRationale"
+              ],
+              "additionalProperties": false
+            },
+            "__schema9": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "description": "1–8192 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema10": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/__schema11"
+                },
+                {
+                  "$ref": "#/$defs/__schema15"
+                },
+                {
+                  "$ref": "#/$defs/__schema17"
+                }
+              ]
+            },
+            "__schema11": {
+              "readOnly": true,
+              "description": "A line of a file in the frozen scope. Refused when the file is not in the scope or has no such line.",
+              "$ref": "#/$defs/__schema12"
+            },
+            "__schema12": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "line"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                },
+                "line": {
+                  "$ref": "#/$defs/__schema14"
+                }
+              },
+              "required": [
+                "kind",
+                "file",
+                "line"
+              ],
+              "additionalProperties": false
+            },
+            "__schema13": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Canonical repository-relative POSIX path.",
+              "$ref": "#/$defs/__schema5"
+            },
+            "__schema14": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "__schema15": {
+              "readOnly": true,
+              "description": "A file of the frozen scope that does not exist, for a deleted or missing file. Refused when the file exists.",
+              "$ref": "#/$defs/__schema16"
+            },
+            "__schema16": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "absent-file"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                }
+              },
+              "required": [
+                "kind",
+                "file"
+              ],
+              "additionalProperties": false
+            },
+            "__schema17": {
+              "readOnly": true,
+              "description": "A place in a file outside the frozen scope, never a scoped file; null line only when no line applies. In fixedAt and counterEvidence: only the prior Finding's own file, when the frozen source has no entry for it.",
+              "$ref": "#/$defs/__schema18"
+            },
+            "__schema18": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "outside-scope"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                },
+                "line": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema14"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "file",
+                "line"
+              ],
+              "additionalProperties": false
+            },
+            "__schema19": {
+              "readOnly": true,
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/__schema9"
+                }
+              ],
+              "items": {
+                "$ref": "#/$defs/__schema9"
+              },
+              "maxItems": 32
+            },
+            "__schema20": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "document"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                },
+                "section": {
+                  "$ref": "#/$defs/__schema5"
+                }
+              },
+              "required": [
+                "kind",
+                "file",
+                "section"
+              ],
+              "additionalProperties": false
+            },
+            "__schema21": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "requirement"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^(?:FR|AS|OOS)-\\d{3}$"
+                }
+              },
+              "required": [
+                "kind",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "__schema22": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "unanchored"
+                },
+                "source": {
+                  "$ref": "#/$defs/__schema5"
+                }
+              },
+              "required": [
+                "kind",
+                "source"
+              ],
+              "additionalProperties": false
+            },
+            "__schema23": {
+              "type": "string",
+              "const": "advisory"
+            },
+            "__schema24": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "__schema25": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 6
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "wave-review"
+                },
+                "prior_findings": {
+                  "readOnly": true,
+                  "description": "Keyed by issued prior Finding ID. The issued request's schema names every issued ID as a required key and admits no other key.",
+                  "$ref": "#/$defs/__schema26"
+                },
+                "findings": {
+                  "$ref": "#/$defs/__schema1"
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "kind",
+                "prior_findings",
+                "findings"
+              ],
+              "additionalProperties": false
+            },
+            "__schema26": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/__schema5"
+              },
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "verdict": {
+                        "type": "string",
+                        "const": "resolved_by_remediation"
+                      },
+                      "reason": {
+                        "$ref": "#/$defs/__schema9"
+                      },
+                      "fixedAt": {
+                        "readOnly": true,
+                        "description": "Where the fix is.",
+                        "$ref": "#/$defs/__schema27"
+                      }
+                    },
+                    "required": [
+                      "verdict",
+                      "reason",
+                      "fixedAt"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "verdict": {
+                        "type": "string",
+                        "const": "still_present"
+                      },
+                      "reason": {
+                        "$ref": "#/$defs/__schema9"
+                      },
+                      "counterEvidence": {
+                        "readOnly": true,
+                        "description": "Where the defect still shows.",
+                        "$ref": "#/$defs/__schema30"
+                      }
+                    },
+                    "required": [
+                      "verdict",
+                      "reason",
+                      "counterEvidence"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "__schema27": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/__schema28"
+                }
+              ],
+              "items": {
+                "$ref": "#/$defs/__schema28"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            },
+            "__schema28": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/__schema11"
+                },
+                {
+                  "readOnly": true,
+                  "description": "Code the fix deleted from a file of the frozen scope, copied exactly as it was. Refused when the file still contains it.",
+                  "$ref": "#/$defs/__schema29"
+                },
+                {
+                  "$ref": "#/$defs/__schema15"
+                },
+                {
+                  "$ref": "#/$defs/__schema17"
+                }
+              ]
+            },
+            "__schema29": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "removed-code"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                },
+                "text": {
+                  "$ref": "#/$defs/__schema7"
+                }
+              },
+              "required": [
+                "kind",
+                "file",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            "__schema30": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/__schema10"
+                }
+              ],
+              "items": {
+                "$ref": "#/$defs/__schema10"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            }
+          }
+        }
+      }
+    }
+  ],
+  "tool_choice": {
+    "type": "function",
+    "function": {
+      "name": "loom_emit_reviewer_payload_v6"
+    }
+  },
+  "max_tokens": 4096,
+  "stream": false
+}

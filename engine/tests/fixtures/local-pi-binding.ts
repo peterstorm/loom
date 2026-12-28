@@ -1,6 +1,6 @@
 /**
  * The catalog's Pi bindings as fixtures and assertions spell them — the one
- * local binding and the retired cloud bindings — all derived from the
+ * local binding and the retired bindings — all derived from the
  * catalog itself, so a requalified local route or an edited history changes
  * the catalog alone. Every catalog profile lowers its Pi binding to the one
  * local route at thinking `high`.
@@ -12,9 +12,9 @@
  * `tests/core/model-profiles.test.ts`, which pins the catalog table and its
  * recorded history.
  *
- * The retired cloud bindings are read from the catalog's own history, so each
- * is always a binding its profile really issued before local-only routing
- * (ADR-0023). `retiredPiCatalog` replays such history: it is the catalog as it
+ * The retired bindings are read from the catalog's own history, so each
+ * is always a binding its profile really issued. `retiredPiCatalog` replays
+ * such history: it is the catalog as it
  * stood when the named profiles still lowered to their retired binding, which
  * a drive passes to the engine (`resumeStandaloneFacade`,
  * `resumeWaveGateFacade`) as the catalog it mints under.
@@ -38,6 +38,13 @@ export const LOCAL_PI_MODEL_ARGUMENT = `${LOCAL_PI_BINDING.provider}/${LOCAL_PI_
 
 /** The local binding's route name, `provider/model`, as the route gate reports it. */
 export const LOCAL_PI_ROUTE = `${LOCAL_PI_BINDING.provider}/${LOCAL_PI_BINDING.model}` as const;
+
+/**
+ * The local Pi binding every profile issued before the current one: recorded
+ * history on the same provider, so only its model tells it from today's.
+ * `qualified-local-review` was retired on it and never issued another.
+ */
+export const RETIRED_LOCAL_PI_BINDING: PiBinding = recordedProfileBindings("qualified-local-review").pi[0];
 
 /** The cloud Pi binding `profile` issued before local-only routing: recorded history, never launchable. */
 export function retiredCloudPiBinding(profile: LlmProfileId): PiBinding {

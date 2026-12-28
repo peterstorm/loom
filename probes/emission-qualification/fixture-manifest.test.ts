@@ -34,9 +34,8 @@ describe("fixtures/manifest.json", () => {
 
   it("carries every registry cell's frozen schema bytes, and each fixture passes its own pinned detectors", () => {
     const manifest = buildManifest();
-    expect(manifest.map((entry) => `${entry.kind}/${entry.version}`)).toEqual([
-      "reviewer-payload/v2", "reviewer-payload/v3", "reviewer-payload/v4", "judge-verdict/v1", "refutation-verdict/v1",
-    ]);
+    expect(manifest.map((entry) => `${entry.kind}/${entry.version}`)).toEqual(
+      Object.entries(EMISSION_TOOL_SPECS).flatMap(([kind, spec]) => Object.keys(spec.schemaVersions).map((version) => `${kind}/${version}`)));
     for (const entry of manifest) {
       const versions = Object.entries(EMISSION_TOOL_SPECS[entry.kind as keyof typeof EMISSION_TOOL_SPECS].schemaVersions);
       const frozen = versions.find(([version]) => version === entry.version)?.[1];
@@ -63,6 +62,8 @@ describe("fixtures/manifest.json", () => {
       "loom_emit_reviewer_payload_v2",
       "loom_emit_reviewer_payload_v3",
       "loom_emit_reviewer_payload_v4",
+      "loom_emit_reviewer_payload_v5",
+      "loom_emit_reviewer_payload_v6",
       EMISSION_TOOL_SPECS["judge-verdict"].toolName,
       EMISSION_TOOL_SPECS["refutation-verdict"].toolName,
     ]);

@@ -20,6 +20,7 @@ import type { AdmittedEmission } from "../../src/orchestration/run-directory-han
 import { routedChildLaunchRoute } from "../../src/utils/child-launch-route";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { withEnvOverlaySync } from "../fixtures/env-overlay";
+import { RETIRED_LOCAL_PI_BINDING } from "../fixtures/local-pi-binding";
 import { hostileServedRouting, type HostileServedRouting } from "../fixtures/hostile-served-routing";
 
 const cleanups: (() => void)[] = [];
@@ -54,6 +55,16 @@ describe("capture authority from the recorded admission decision", () => {
     expect(routing.keyCommandRan()).toBe(false);
   });
 
+  it("keeps an enabled child's emission authority when the catalog moved off its route while it ran", () => {
+    const request = agentRequestAuthority("run.capture-authority", {
+      harnessBinding: { pi: RETIRED_LOCAL_PI_BINDING, claude: { harness: "claude-code", model: "sonnet" } },
+    });
+    const { provider, model } = RETIRED_LOCAL_PI_BINDING;
+    expect(reviewerCaptureEmissionAuthority(PROTOCOL, request, "pi", { kind: "enabled", route: { provider, model } }).kind).toBe("emission");
+    // Without a recorded decision only today's qualification can speak, and it no longer names that route.
+    expect(reviewerCaptureEmissionAuthority(PROTOCOL, request, "pi", { kind: "unrecorded" }).kind).toBe("extraction-only");
+  });
+
   it("captures a child admission dispatched without the tool as extraction-only, naming the decision", () => {
     expect(reviewerCaptureEmissionAuthority(PROTOCOL, REQUEST, "pi", { kind: "not-enabled" })).toEqual({
       kind: "extraction-only",
@@ -67,7 +78,7 @@ describe("capture authority from the recorded admission decision", () => {
     expect(routing.keyCommandRan()).toBe(false);
   });
 
-  it("is extraction-only off the qualified route, even when the recorded route claims it", () => {
+  it("is extraction-only when the recorded route is not the request's own", () => {
     const cloud = agentRequestAuthority("run.capture-authority", {
       harnessBinding: { pi: { harness: "pi", provider: "openai-codex", model: "gpt-5.6-sol", thinking: "high" }, claude: { harness: "claude-code", model: "sonnet" } },
     });

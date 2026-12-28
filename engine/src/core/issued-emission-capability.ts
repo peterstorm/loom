@@ -644,6 +644,11 @@ function emissionCapabilityForIssuedRoute(
       "extraction",
     );
   }
+  return registryCellCapability(claim);
+}
+
+/** What the loaded registry provides for a claim, on a route already decided to take it. */
+function registryCellCapability(claim: IssuedProducerClaim): EmissionToolCapability {
   const spec: EmissionToolSpec = EMISSION_TOOL_SPECS[claim.producerKind];
   const cell = spec.schemaVersions[claim.version];
   if (cell === undefined) {
@@ -680,6 +685,27 @@ export function qualifyIssuedSpawnEmissionRoute(
     claim,
     emissionCapabilityForIssuedRoute(claim, request, piParentExists, childRoute),
   );
+}
+
+/**
+ * The route of a child spawn admission already dispatched WITH the emission
+ * tool on `admittedRoute`. That route was qualified when the child launched, so
+ * today's qualified route is not consulted: a catalog that moved to another
+ * model while the child ran must not turn its call into an unexpected one. The
+ * recorded route must still be the request's own frozen route.
+ */
+export function admittedSpawnEmissionRoute(
+  claim: IssuedProducerClaim,
+  request: IssuedRequestPiRoute,
+  admittedRoute: ModelRef,
+): EmissionRouteDecision {
+  const issued = routeName(request.harnessBinding.pi);
+  return decideRequestEmissionRoute(claim, routeName(admittedRoute) === issued
+    ? registryCellCapability(claim)
+    : notProvidedEmissionCapability(
+        `spawn admission recorded this child on ${routeName(admittedRoute)}, not the issued frozen route ${issued}`,
+        "extraction",
+      ));
 }
 
 /**
