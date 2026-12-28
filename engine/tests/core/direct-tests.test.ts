@@ -9,6 +9,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { directTestFinder, fileTurn, foundTestsOf, mayStart, NO_MUTATION_EVIDENCE, mutationEvidenceText, type FoundTest } from "../../src/core/direct-tests";
 import type { MatrixTestRun, ModuleRead } from "../../src/core/owner-verification/types";
+import { MAX_STRUCTURED_REPORT_BYTES } from "../../src/core/structured-test-report";
 import { RUN_ROOT } from "../fixtures/mocha-report";
 
 const produced = (xml: string): MatrixTestRun =>
@@ -38,7 +39,12 @@ describe("foundTestsOf", () => {
   });
 
   it("leaves out what no TypeScript or JavaScript import can lead to", () => {
-    expect(foundTestsOf(produced(suite(["com.acme.LedgerTest", "1"], ["tests/ledger_test.py", "1"])), [], ".")).toEqual([]);
+    expect(foundTestsOf(produced(suite(["com.acme.LedgerTest", "1"], ["src/test/java/LedgerTest.java", "1"], ["tests/ledger_test.py", "1"])), [], ".")).toEqual([]);
+  });
+
+  it("passes over a case that names no file, and keeps the others", () => {
+    const run = produced('<testsuites><testsuite name="s" tests="2"><testcase name="nameless" time="1"/><testcase classname="a.test.ts" name="works" time="1"/></testsuite></testsuites>');
+    expect(foundTestsOf(run, [], ".")).toEqual([{ path: "a.test.ts", tookMs: 1_000 }]);
   });
 
   it.each([undefined, "", "soon", "-1", "1e9"])("does not know how long a test took whose time reads %s", (time) => {
@@ -51,6 +57,7 @@ describe("foundTestsOf", () => {
     ["left no report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }],
     ["left a report that is not JUnit", produced("{}")],
     ["left a report cut short", produced("<testsuites><testsuite")],
+    ["left a report over the byte limit", produced(suite(["a.test.ts", "1"]).padEnd(MAX_STRUCTURED_REPORT_BYTES + 1))],
   ])("finds nothing in a run that %s", (_how, run) => {
     expect(foundTestsOf(run, [], ".")).toEqual([]);
   });

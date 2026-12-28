@@ -98,6 +98,14 @@ describe("the direct tests of a change to several files", () => {
     expect(launches).toContain(testOf(third));
   });
 
+  it("goes to no later file once that run gives no answer, when it is the only run there is to ask", async () => {
+    const [first = "", second = ""] = FILES;
+    const { result, launches } = await step({ mutated: [first, second], tests: {}, overrides: { order: { kind: "affected-only" } } });
+    expect(launches).toEqual([`wide ${first}`]);
+    expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringContaining(first) });
+    expect(result).toMatchObject({ reason: expect.not.stringContaining(second) });
+  });
+
   it("gives a slow first file no more than its turn, so the last one is asked too", async () => {
     const [first = "", second = "", third = ""] = FILES;
     const slow = Object.fromEntries(Array.from({ length: 20 }, (_none, index) => [`src/slow${index}.test.mjs`, { text: importing(first), says: lives, ms: 20_000 }]));
@@ -117,6 +125,17 @@ describe("what a direct test settles, and what it does not", () => {
     expect(result.kind).toBe("survivors");
     expect(evidence.kills).toEqual([]);
     expect(evidence.notAsked).toEqual([expect.stringMatching(/^src\/filea\.test\.mjs \(still running after 30000 ms over src\/filea\.mjs:\d+:\d+/)]);
+  });
+
+  it("names no test for a mutant that only the whole affected run kills", async () => {
+    const { result, evidence } = await step({ mutated: [file], tests: { [testOf(file)]: { text: importing(file), says: lives } }, wide: kills });
+    expect(result.kind).toBe("clean");
+    expect(evidence.kills).toEqual([]);
+  });
+
+  it("is unavailable, naming the cause, when the step itself throws", async () => {
+    const { result } = await step({ mutated: [file], tests: {}, overrides: { now: () => { throw new Error("the clock stopped"); } } });
+    expect(result).toMatchObject({ kind: "unavailable", reason: "the check failed while it ran: the clock stopped" });
   });
 
   it("keeps the kills it has when a later run throws, names that test and why, and goes on", async () => {
