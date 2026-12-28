@@ -14,7 +14,7 @@ import { checkoutMoveBetween, type BatchDispatchRefusal, type RefusedSlots } fro
 import { dirname, join } from "node:path";
 import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
 import { FILE_PHASE_END_BLOCK_COUNTER } from "../../src/handlers/subagent-stop/stop-block-counters";
-import { childStopKey, keepChildStop, readChildStop } from "../../../pi/child-stop-record";
+import { childStopKey, childStopPath, keepChildStop, readChildStop } from "../../../pi/child-stop-record";
 import { piGrantedAgentId } from "../../../pi/write-grant";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -280,6 +280,8 @@ describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR
   const agentId = piGrantedAgentId(TOKEN);
   if (agentId === null) throw new Error("the fixture token is a grant's");
   const KEY = childStopKey(owner, agentId);
+  /** What the last settlement printed. */
+  let stderr = "";
 
   /** Settle a specify child that wrote `spec`, after it left `holds` (or no word) and one block count. */
   const settleSpecify = async (spec: string, holds: number | null) => {
@@ -297,7 +299,8 @@ describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR
     FILE_PHASE_END_BLOCK_COUNTER.record(KEY, 1);
     const parentSessions = createPiParentSessions();
     parentSessions.runtimeFor(owner).issuedWriteGrants.set(toolCallId, Object.freeze([Object.freeze({ slot: 0, token: TOKEN })]));
-    const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    stderr = "";
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => { stderr += String(chunk); return true; });
     try {
       return JSON.stringify(await dispatchPiSubagentStop({
         toolName: "subagent", toolCallId, input: {}, content: [], isError: false,
@@ -327,6 +330,13 @@ describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR
   it("says nothing of a child whose phase ended", async () => {
     expect(await settleSpecify(CANONICAL_SPEC, 2)).not.toContain("this child");
     expect(readChildStop(KEY)).toEqual({ kind: "unchecked" });
+    expect(stderr).not.toContain("could not be removed");
+  });
+
+  it("names a stop record that cannot be removed on stderr, and settles all the same", async () => {
+    mkdirSync(childStopPath(KEY), { recursive: true });
+    expect(await settleSpecify(CANONICAL_SPEC, null)).toBe("null");
+    expect(stderr).toMatch(/loom\(pi\): a child's stop record could not be removed: .*\.pi-child-stop\.json/);
   });
 });
 
