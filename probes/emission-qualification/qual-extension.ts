@@ -57,8 +57,8 @@ const TOOL_DEFS: readonly { kind: keyof typeof EMISSION_TOOL_SPECS; version: Emi
 
 export default function (pi: QualProbePi): void {
   pi.on("session_start", async () => {
-    // Route override ONLY — the models catalog (incl. the served v14 id and
-    // its compat flags) stays exactly as configured.
+    // Route override ONLY — the models catalog (incl. the served model's
+    // compat flags) stays exactly as configured.
     pi.registerProvider("desktop-vllm", { baseUrl: proxyBaseUrl });
 
     for (const { kind, version, spec } of TOOL_DEFS) {

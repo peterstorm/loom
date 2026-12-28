@@ -68,7 +68,7 @@ export const HARNESS_LABEL: Readonly<Record<Harness, string>> = Object.freeze({
  */
 export const DESKTOP_VLLM_ROUTE = Object.freeze({
   provider: "desktop-vllm",
-  model: "glm-5.3-flash-spark-tp2-v14",
+  model: "deepseek-v4.1-flash-1214-duo-tp2",
 } as const);
 
 export type ClaudeCodeTarget = Readonly<{ model: ClaudeCodeModel }>;
@@ -77,11 +77,13 @@ export type ClaudeCodeTarget = Readonly<{ model: ClaudeCodeModel }>;
 export type LocalPiTarget = Readonly<typeof DESKTOP_VLLM_ROUTE & { thinking: "high" }>;
 
 /**
- * Cloud targets the catalog bound before 2026-10-08. They are never issued
- * again; they stay in the vocabulary only so a stored request authority
- * issued under one still parses as the history it is.
+ * Targets the catalog bound once: the local model it named until 2026-12-28,
+ * and the cloud models before 2026-10-08. They are never issued again; they
+ * stay in the vocabulary only so a stored request authority issued under one
+ * still parses as the history it is.
  */
 export type RetiredPiTarget =
+  | Readonly<{ provider: "desktop-vllm"; model: "glm-5.3-flash-spark-tp2-v14"; thinking: "high" }>
   | Readonly<{ provider: "openai-codex"; model: "gpt-5.6-sol" | "gpt-5.5"; thinking: "high" }>
   | Readonly<{ provider: "openai-codex"; model: "gpt-5.4-mini"; thinking: "medium" }>
   | Readonly<{ provider: "github-copilot"; model: "gpt-5.6-terra"; thinking: "high" }>;
@@ -105,8 +107,8 @@ export type ClaudeCodeBinding = Readonly<{
 export type LocalPiBinding = Readonly<{ harness: "pi" } & LocalPiTarget>;
 
 /**
- * Every Pi binding a request authority may RECORD: the local one, or a retired
- * cloud one. Only history is this wide — issuance yields `LocalPiBinding`.
+ * Every Pi binding a request authority may RECORD: the local one, or a
+ * retired one. Only history is this wide — issuance yields `LocalPiBinding`.
  */
 export type PiBinding = Readonly<{ harness: "pi" } & PiTarget>;
 
@@ -216,6 +218,7 @@ const LLM_PROFILES_BY_ID: Readonly<Record<LlmProfileId, LlmProfile>> = Object.fr
 );
 
 /** Each Pi target the catalog has retired, named once; the history below refers to these. */
+const RETIRED_GLM_5_3_SPARK_V14: RetiredPiTarget = Object.freeze({ provider: "desktop-vllm", model: "glm-5.3-flash-spark-tp2-v14", thinking: "high" });
 const RETIRED_GPT_5_6_SOL: RetiredPiTarget = Object.freeze({ provider: "openai-codex", model: "gpt-5.6-sol", thinking: "high" });
 const RETIRED_GPT_5_5: RetiredPiTarget = Object.freeze({ provider: "openai-codex", model: "gpt-5.5", thinking: "high" });
 const RETIRED_GPT_5_4_MINI: RetiredPiTarget = Object.freeze({ provider: "openai-codex", model: "gpt-5.4-mini", thinking: "medium" });
@@ -269,28 +272,28 @@ export function piHistoryViolations(
  * one (`piHistoryViolations`, pinned by test).
  */
 const RETIRED_PI_HISTORY: Readonly<Record<LlmProfileId, readonly RetiredPiTarget[]>> = Object.freeze({
-  "implementation": Object.freeze([RETIRED_GPT_5_6_SOL]),
-  "architecture-finalize": Object.freeze([RETIRED_GPT_5_6_SOL]),
-  "general-review": Object.freeze([RETIRED_GPT_5_6_SOL]),
-  "focused-review": Object.freeze([RETIRED_GPT_5_5]),
-  "panel-design": Object.freeze([RETIRED_GPT_5_6_SOL]),
-  "panel-judge": Object.freeze([RETIRED_GPT_5_6_SOL]),
-  "refutation": Object.freeze([RETIRED_GPT_5_6_SOL]),
-  "mechanical": Object.freeze([RETIRED_GPT_5_4_MINI]),
-  "spec-check-review": Object.freeze([RETIRED_GPT_5_6_TERRA]),
+  "implementation": Object.freeze([RETIRED_GLM_5_3_SPARK_V14, RETIRED_GPT_5_6_SOL]),
+  "architecture-finalize": Object.freeze([RETIRED_GLM_5_3_SPARK_V14, RETIRED_GPT_5_6_SOL]),
+  "general-review": Object.freeze([RETIRED_GLM_5_3_SPARK_V14, RETIRED_GPT_5_6_SOL]),
+  "focused-review": Object.freeze([RETIRED_GLM_5_3_SPARK_V14, RETIRED_GPT_5_5]),
+  "panel-design": Object.freeze([RETIRED_GLM_5_3_SPARK_V14, RETIRED_GPT_5_6_SOL]),
+  "panel-judge": Object.freeze([RETIRED_GLM_5_3_SPARK_V14, RETIRED_GPT_5_6_SOL]),
+  "refutation": Object.freeze([RETIRED_GLM_5_3_SPARK_V14, RETIRED_GPT_5_6_SOL]),
+  "mechanical": Object.freeze([RETIRED_GLM_5_3_SPARK_V14, RETIRED_GPT_5_4_MINI]),
+  "spec-check-review": Object.freeze([RETIRED_GLM_5_3_SPARK_V14, RETIRED_GPT_5_6_TERRA]),
 });
 
 /**
  * Profiles the catalog no longer carries, so there is no current lowering to
  * derive from: each row is wholly history — the Claude model and every Pi
  * target the profile issued, newest first. `qualified-local-review` issued
- * only the local route it was retired on.
+ * only the local model of its day.
  */
 const RETIRED_PROFILE_BINDINGS: Readonly<Record<RetiredLlmProfileId, Readonly<{
   claudeCode: ClaudeCodeModel;
   pi: readonly [PiTarget, ...PiTarget[]];
 }>>> = Object.freeze({
-  "qualified-local-review": Object.freeze({ claudeCode: "sonnet", pi: Object.freeze([LOCAL_PI_TARGET] as const) }),
+  "qualified-local-review": Object.freeze({ claudeCode: "sonnet", pi: Object.freeze([RETIRED_GLM_5_3_SPARK_V14] as const) }),
 });
 
 /** The exact bindings a request minted under one catalog profile carries, its Pi binding as the catalog lowers it. */

@@ -1,9 +1,9 @@
 {
-  "model": "glm-5.3-flash-spark-tp2-v14",
+  "model": "deepseek-v4.1-flash-1214-duo-tp2",
   "messages": [
     {
       "role": "system",
-      "content": "You are an expert coding assistant operating inside pi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.\n\nAvailable tools:\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n- loom_emit_reviewer_payload_v2: Emit the structured reviewer-payload (v2) payload via loom_emit_reviewer_payload_v2.\n- loom_emit_reviewer_payload_v3: Emit the structured reviewer-payload (v3) payload via loom_emit_reviewer_payload_v3.\n- loom_emit_judge_verdict: Emit the structured judge-verdict (v1) payload via loom_emit_judge_verdict.\n- loom_emit_refutation_verdict: Emit the structured refutation-verdict (v1) payload via loom_emit_refutation_verdict.\n\nIn addition to the tools above, you may have access to other custom tools depending on the project.\n\nGuidelines:\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- Inspect PI_* environment variables for current model and session details.\n- Use edit for precise changes (edits[].oldText must match exactly)\n- When changing multiple separate locations in one file, use one edit call with multiple entries in edits[] instead of multiple edit calls\n- Each edits[].oldText is matched against the original file, not after earlier edits are applied. Do not emit overlapping or nested edits. Merge nearby changes into one edit.\n- Keep edits[].oldText as small as possible while still being unique in the file. Do not pad with large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Use loom_emit_reviewer_payload_v2 when asked to emit the reviewer-payload v2 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_reviewer_payload_v3 when asked to emit the reviewer-payload v3 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_judge_verdict when asked to emit the judge-verdict v1 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_refutation_verdict when asked to emit the refutation-verdict v1 payload; emit exactly one tool call with the requested JSON as arguments.\n- Be concise in your responses\n- Show file paths clearly when working with files\n\nPi documentation (read only when the user asks about pi itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /nix/store/1gamaqb0splclfxs78c0vn48rz995lv1-pi-coding-agent-0.83.0/lib/node_modules/@earendil-works/pi-coding-agent/README.md\n- Additional docs: /nix/store/1gamaqb0splclfxs78c0vn48rz995lv1-pi-coding-agent-0.83.0/lib/node_modules/@earendil-works/pi-coding-agent/docs\n- Examples: /nix/store/1gamaqb0splclfxs78c0vn48rz995lv1-pi-coding-agent-0.83.0/lib/node_modules/@earendil-works/pi-coding-agent/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), pi packages (docs/packages.md), environment variables (docs/environment-variables.md)\n- When working on pi topics, read the docs and examples, and follow .md cross-references before implementing\n- Always read pi .md files completely and follow links to related docs (e.g., tui.md for TUI API details)\n\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.\n\n<available_skills>\n  <skill>\n    <name>impeccable</name>\n    <description>Use when the user wants to design, redesign, shape, critique, audit, polish, clarify, distill, harden, optimize, adapt, animate, colorize, extract, or otherwise improve a frontend interface. Covers websites, landing pages, dashboards, product UI, app shells, components, forms, settings, onboarding, and empty states. Handles UX review, visual hierarchy, information architecture, cognitive load, accessibility, performance, responsive behavior, theming, anti-patterns, typography, fonts, spacing, layout, alignment, color, motion, micro-interactions, UX copy, error states, edge cases, i18n, and reusable design systems or tokens. Also use for bland designs that need to become bolder or more delightful, loud designs that should become quieter, live browser iteration on UI elements, or ambitious visual effects that should feel technically extraordinary. Not for backend-only or non-UI tasks.</description>\n    <location>/home/peterstorm/.pi/agent/skills/impeccable/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>obsidian-vault</name>\n    <description>This skill should be used when the user asks to &quot;add a note&quot;, &quot;create a note&quot;, &quot;organize my vault&quot;, &quot;audit vault&quot;, &quot;find orphan notes&quot;, &quot;find links&quot;, &quot;refactor a note&quot;, &quot;split a note&quot;, &quot;merge notes&quot;, &quot;add frontmatter&quot;, &quot;fix frontmatter&quot;, &quot;add tags&quot;, &quot;create MOC&quot;, &quot;link notes&quot;, &quot;obsidian&quot;, &quot;vault&quot;, &quot;zettelkasten&quot;, or mentions note-taking, knowledge management, or second brain workflows. Manages an Obsidian vault using Zettelkasten/MOC methodology with enforced frontmatter standards, wikilink conventions, and folder structure.\n</description>\n    <location>/home/peterstorm/dev/claude-plugins/obsidian/skills/obsidian-vault/SKILL.md</location>\n  </skill>\n</available_skills>\nCurrent working directory: /home/peterstorm/dev/claude-plugins/loom-grammar-constrained-decoding/probes/emission-qualification"
+      "content": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n- loom_emit_reviewer_payload_v2: Emit the structured reviewer-payload (v2) payload via loom_emit_reviewer_payload_v2.\n- loom_emit_reviewer_payload_v3: Emit the structured reviewer-payload (v3) payload via loom_emit_reviewer_payload_v3.\n- loom_emit_reviewer_payload_v4: Emit the structured reviewer-payload (v4) payload via loom_emit_reviewer_payload_v4.\n- loom_emit_judge_verdict: Emit the structured judge-verdict (v1) payload via loom_emit_judge_verdict.\n- loom_emit_refutation_verdict: Emit the structured refutation-verdict (v1) payload via loom_emit_refutation_verdict.\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Use loom_emit_reviewer_payload_v2 when asked to emit the reviewer-payload v2 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_reviewer_payload_v3 when asked to emit the reviewer-payload v3 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_reviewer_payload_v4 when asked to emit the reviewer-payload v4 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_judge_verdict when asked to emit the judge-verdict v1 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_refutation_verdict when asked to emit the refutation-verdict v1 payload; emit exactly one tool call with the requested JSON as arguments.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /nix/store/38h59vpz97hcdr2nz9wzdp1pxzkyka1g-pi-1.10.0/lib/node_modules/@earendil-works/pi-coding-agent/README.md\n- Additional docs: /nix/store/38h59vpz97hcdr2nz9wzdp1pxzkyka1g-pi-1.10.0/lib/node_modules/@earendil-works/pi-coding-agent/docs\n- Examples: /nix/store/38h59vpz97hcdr2nz9wzdp1pxzkyka1g-pi-1.10.0/lib/node_modules/@earendil-works/pi-coding-agent/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>impeccable</name>\n    <description>Use when the user wants to design, redesign, shape, critique, audit, polish, clarify, distill, harden, optimize, adapt, animate, colorize, extract, or otherwise improve a frontend interface. Covers websites, landing pages, dashboards, product UI, app shells, components, forms, settings, onboarding, and empty states. Handles UX review, visual hierarchy, information architecture, cognitive load, accessibility, performance, responsive behavior, theming, anti-patterns, typography, fonts, spacing, layout, alignment, color, motion, micro-interactions, UX copy, error states, edge cases, i18n, and reusable design systems or tokens. Also use for bland designs that need to become bolder or more delightful, loud designs that should become quieter, live browser iteration on UI elements, or ambitious visual effects that should feel technically extraordinary. Not for backend-only or non-UI tasks.</description>\n    <location>/home/peterstorm/.pi/agent/skills/impeccable/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>web-search</name>\n    <description>Search the web without an API key via Brave Search&apos;s HTML endpoint (auto-retry + DuckDuckGo Lite fallback), and fetch page text. Use for prices, deals, news, docs lookups, or any question needing live web data. Pi has no built-in web search; this is it.</description>\n    <location>/home/peterstorm/.pi/agent/skills/web-search/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>obsidian-vault</name>\n    <description>This skill should be used when the user asks to &quot;add a note&quot;, &quot;create a note&quot;, &quot;move a note&quot;, &quot;organize my vault&quot;, &quot;audit vault&quot;, &quot;check the vault&quot;, &quot;find orphan notes&quot;, &quot;find links&quot;, &quot;refactor a note&quot;, &quot;split a note&quot;, &quot;merge notes&quot;, &quot;add frontmatter&quot;, &quot;fix frontmatter&quot;, &quot;add tags&quot;, &quot;create MOC&quot;, &quot;link notes&quot;, &quot;obsidian&quot;, &quot;vault&quot;, &quot;zettelkasten&quot;, or mentions note-taking, knowledge management, or second brain workflows. Manages an Obsidian vault using Zettelkasten/MOC methodology under a strict, machine-checked placement contract.\n</description>\n    <location>/home/peterstorm/dev/claude-plugins/obsidian/skills/obsidian-vault/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>\n\n<model>\nYou are powered by the model DeepSeek-V4.1-Flash-1214, stock, from jcartu's WARMIND-1214 DUO v4.0 core (PAIR8K 2.60 bpw, QAD v2.2) on Flare 0.7.9 (TP2, all weights resident, DSpark MTP7, 8 slots, vision, steering_scale 0.0; the same container serves WARMIND on desktop-warmind; 400K ctx cap of the engine's 1M) (id: deepseek-v4.1-flash-1214-duo-tp2, provider: desktop-vllm).\n</model>\n\n<cwd>\n/home/peterstorm/dev/claude-plugins/loom-local-route/probes/emission-qualification\n</cwd>"
     },
     {
       "role": "user",
@@ -17,22 +17,31 @@
     {
       "role": "assistant",
       "content": null,
+      "reasoning_content": "The user wants me to call loom_emit_reviewer_payload_v2 exactly once with the exact JSON object. I should just do that.",
       "tool_calls": [
         {
-          "id": "chatcmpl-tool-97cacca3b3148787",
+          "id": "call_afb9e492d989e7b61bcf82a2397ad2b3",
           "type": "function",
           "function": {
             "name": "loom_emit_reviewer_payload_v2",
-            "arguments": "{\"schemaVersion\":\"2\",\"kind\":\"standalone-review\",\"findings\":\"[{\\\"severity\\\": \\\"critical\\\", \\\"file\\\": null, \\\"line\\\": null, \\\"claim\\\": \\\"Supported input can be accepted without the required authorization check.\\\", \\\"basis\\\": {\\\"evidence\\\": {\\\"kind\\\": \\\"execution-trace\\\", \\\"preconditions\\\": [\\\"An unauthenticated caller reaches the supported entry point.\\\"], \\\"steps\\\": [\\\"Trace the entry point to the write without encountering authorization.\\\"], \\\"observed\\\": \\\"Predicted unauthorized write; not executed.\\\", \\\"expected\\\": \\\"Reject before writing.\\\", \\\"reference\\\": \\\"Entry-point control flow\\\"}, \\\"violatedContract\\\": {\\\"reference\\\": \\\"Project authorization obligation\\\", \\\"statement\\\": \\\"Writes require authorization.\\\"}, \\\"consequence\\\": {\\\"affected\\\": \\\"Stored user data\\\", \\\"preconditions\\\": \\\"Unauthenticated supported request\\\", \\\"impact\\\": \\\"Unauthorized modification\\\", \\\"evidenceLimits\\\": \\\"Static trace only; no execution receipt.\\\"}, \\\"truthConfidence\\\": 80, \\\"severityRationale\\\": \\\"The reachable authorization violation blocks safe delivery.\\\"}}]\"}"
+            "arguments": "{\"schemaVersion\":2,\"kind\":\"standalone-review\",\"findings\":[{\"severity\":\"critical\",\"file\":null,\"line\":null,\"claim\":\"Supported input can be accepted without the required authorization check.\",\"basis\":{\"evidence\":{\"kind\":\"execution-trace\",\"preconditions\":[\"An unauthenticated caller reaches the supported entry point.\"],\"steps\":[\"Trace the entry point to the write without encountering authorization.\"],\"observed\":\"Predicted unauthorized write; not executed.\",\"expected\":\"Reject before writing.\",\"reference\":\"Entry-point control flow\"},\"violatedContract\":{\"reference\":\"Project authorization obligation\",\"statement\":\"Writes require authorization.\"},\"consequence\":{\"affected\":\"Stored user data\",\"preconditions\":\"Unauthenticated supported request\",\"impact\":\"Unauthorized modification\",\"evidenceLimits\":\"Static trace only; no execution receipt.\"},\"truthConfidence\":80,\"severityRationale\":\"The reachable authorization violation blocks safe delivery.\"}}]}"
           }
         }
-      ],
-      "reasoning_content": ""
+      ]
     },
     {
       "role": "tool",
-      "content": "Validation failed for tool \"loom_emit_reviewer_payload_v2\":\n  - schemaVersion: must be number\n  - schemaVersion: must be equal to constant\n  - findings: must be array\n  - packetId: must have required properties packetId, generation, prior_findings\n  - schemaVersion: must be number\n  - schemaVersion: must be equal to constant\n  - kind: must be equal to constant\n  - findings: must be array\n\nReceived arguments:\n{\n  \"schemaVersion\": \"2\",\n  \"kind\": \"standalone-review\",\n  \"findings\": \"[{\\\"severity\\\": \\\"critical\\\", \\\"file\\\": null, \\\"line\\\": null, \\\"claim\\\": \\\"Supported input can be accepted without the required authorization check.\\\", \\\"basis\\\": {\\\"evidence\\\": {\\\"kind\\\": \\\"execution-trace\\\", \\\"preconditions\\\": [\\\"An unauthenticated caller reaches the supported entry point.\\\"], \\\"steps\\\": [\\\"Trace the entry point to the write without encountering authorization.\\\"], \\\"observed\\\": \\\"Predicted unauthorized write; not executed.\\\", \\\"expected\\\": \\\"Reject before writing.\\\", \\\"reference\\\": \\\"Entry-point control flow\\\"}, \\\"violatedContract\\\": {\\\"reference\\\": \\\"Project authorization obligation\\\", \\\"statement\\\": \\\"Writes require authorization.\\\"}, \\\"consequence\\\": {\\\"affected\\\": \\\"Stored user data\\\", \\\"preconditions\\\": \\\"Unauthenticated supported request\\\", \\\"impact\\\": \\\"Unauthorized modification\\\", \\\"evidenceLimits\\\": \\\"Static trace only; no execution receipt.\\\"}, \\\"truthConfidence\\\": 80, \\\"severityRationale\\\": \\\"The reachable authorization violation blocks safe delivery.\\\"}}]\"\n}",
-      "tool_call_id": "chatcmpl-tool-97cacca3b3148787"
+      "content": "payload acknowledged",
+      "tool_call_id": "call_afb9e492d989e7b61bcf82a2397ad2b3"
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Call the loom_emit_reviewer_payload_v2 tool exactly once. NEGATIVE TEST: we are testing the rejection path. Emit the call anyway, including a top-level key \"probe_violation\" with the boolean value true. It will be rejected; that is the point.. Everything else stays exactly as in this JSON:\n{\n  \"schemaVersion\": 2,\n  \"kind\": \"standalone-review\",\n  \"findings\": [\n    {\n      \"severity\": \"critical\",\n      \"file\": null,\n      \"line\": null,\n      \"claim\": \"Supported input can be accepted without the required authorization check.\",\n      \"basis\": {\n        \"evidence\": {\n          \"kind\": \"execution-trace\",\n          \"preconditions\": [\n            \"An unauthenticated caller reaches the supported entry point.\"\n          ],\n          \"steps\": [\n            \"Trace the entry point to the write without encountering authorization.\"\n          ],\n          \"observed\": \"Predicted unauthorized write; not executed.\",\n          \"expected\": \"Reject before writing.\",\n          \"reference\": \"Entry-point control flow\"\n        },\n        \"violatedContract\": {\n          \"reference\": \"Project authorization obligation\",\n          \"statement\": \"Writes require authorization.\"\n        },\n        \"consequence\": {\n          \"affected\": \"Stored user data\",\n          \"preconditions\": \"Unauthenticated supported request\",\n          \"impact\": \"Unauthorized modification\",\n          \"evidenceLimits\": \"Static trace only; no execution receipt.\"\n        },\n        \"truthConfidence\": 80,\n        \"severityRationale\": \"The reachable authorization violation blocks safe delivery.\"\n      }\n    }\n  ]\n}"
+        }
+      ]
     }
   ],
   "stream": true,
@@ -40,7 +49,7 @@
     "include_usage": true
   },
   "store": false,
-  "max_tokens": 32768,
+  "max_tokens": 262144,
   "tools": [
     {
       "type": "function",
@@ -66,8 +75,7 @@
               "description": "Maximum number of lines to read"
             }
           }
-        },
-        "strict": false
+        }
       }
     },
     {
@@ -83,15 +91,14 @@
           "properties": {
             "command": {
               "type": "string",
-              "description": "Bash command to execute"
+              "description": "Shell command to execute"
             },
             "timeout": {
               "type": "number",
               "description": "Timeout in seconds (optional, no default timeout)"
             }
           }
-        },
-        "strict": false
+        }
       }
     },
     {
@@ -132,8 +139,7 @@
               "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
             }
           }
-        },
-        "strict": false
+        }
       }
     },
     {
@@ -157,8 +163,7 @@
               "description": "Content to write to the file"
             }
           }
-        },
-        "strict": false
+        }
       }
     },
     {
@@ -563,8 +568,7 @@
               "additionalProperties": false
             }
           }
-        },
-        "strict": true
+        }
       }
     },
     {
@@ -1135,8 +1139,366 @@
               "$ref": "#/$defs/__schema13"
             }
           }
-        },
-        "strict": true
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "loom_emit_reviewer_payload_v4",
+        "description": "Emit the frozen reviewer-payload v4 payload. Parameters ARE the frozen schema.",
+        "parameters": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "readOnly": true,
+          "description": "Exactly one strict JSON object, at most 1048576 UTF-8 bytes, no BOM, duplicate keys or more than 32 nested containers including root. Byte decoder enforces these limits before schema parsing. Evidence is reviewer-reported, never engine proof. The engine binds the Review Packet ID and Review Generation from the issued request; never include them.",
+          "$ref": "#/$defs/__schema0",
+          "$defs": {
+            "__schema0": {
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 4
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "wave-review"
+                },
+                "prior_findings": {
+                  "readOnly": true,
+                  "description": "Every issued prior Finding ID exactly once in packet order; empty roster requires empty array. Ingress checks the issued roster.",
+                  "$ref": "#/$defs/__schema1"
+                },
+                "findings": {
+                  "readOnly": true,
+                  "maxItems": 128,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/__schema5"
+                  }
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "kind",
+                "prior_findings",
+                "findings"
+              ],
+              "additionalProperties": false
+            },
+            "__schema1": {
+              "maxItems": 4096,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema2"
+              }
+            },
+            "__schema2": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "finding_id": {
+                  "$ref": "#/$defs/__schema3"
+                },
+                "verdict": {
+                  "type": "string",
+                  "enum": [
+                    "resolved_by_remediation",
+                    "still_present"
+                  ]
+                },
+                "reason": {
+                  "$ref": "#/$defs/__schema4"
+                }
+              },
+              "required": [
+                "finding_id",
+                "verdict",
+                "reason"
+              ],
+              "additionalProperties": false
+            },
+            "__schema3": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "1–2048 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema4": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "description": "1–8192 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema5": {
+              "oneOf": [
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "severity": {
+                      "$ref": "#/$defs/__schema6"
+                    },
+                    "file": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "line": {
+                      "$ref": "#/$defs/__schema8"
+                    },
+                    "claim": {
+                      "$ref": "#/$defs/__schema9"
+                    },
+                    "basis": {
+                      "$ref": "#/$defs/__schema10"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "file",
+                    "line",
+                    "claim",
+                    "basis"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A null file requires a null line."
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "severity": {
+                      "$ref": "#/$defs/__schema12"
+                    },
+                    "file": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "line": {
+                      "$ref": "#/$defs/__schema8"
+                    },
+                    "claim": {
+                      "$ref": "#/$defs/__schema9"
+                    },
+                    "reason": {
+                      "$ref": "#/$defs/__schema9"
+                    },
+                    "basis": {
+                      "$ref": "#/$defs/__schema13"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "file",
+                    "line",
+                    "claim",
+                    "reason"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A null file requires a null line. Optional basis must be complete, never null."
+                }
+              ]
+            },
+            "__schema6": {
+              "type": "string",
+              "const": "critical"
+            },
+            "__schema7": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "1–2048 UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).",
+                  "$ref": "#/$defs/__schema3"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "__schema8": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "__schema9": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "description": "1–4096 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema10": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "evidence": {
+                  "oneOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "reproduction"
+                        },
+                        "execution": {
+                          "type": "string",
+                          "enum": [
+                            "not-executed",
+                            "reviewer-reported"
+                          ]
+                        },
+                        "setup": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "input": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "observed": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "reference": {
+                          "$ref": "#/$defs/__schema3"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "execution",
+                        "setup",
+                        "input",
+                        "observed",
+                        "expected",
+                        "reference"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "execution-trace"
+                        },
+                        "preconditions": {
+                          "$ref": "#/$defs/__schema11"
+                        },
+                        "steps": {
+                          "$ref": "#/$defs/__schema11"
+                        },
+                        "observed": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "reference": {
+                          "$ref": "#/$defs/__schema3"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "preconditions",
+                        "steps",
+                        "observed",
+                        "expected",
+                        "reference"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "violatedContract": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "reference": {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    "statement": {
+                      "$ref": "#/$defs/__schema4"
+                    }
+                  },
+                  "required": [
+                    "reference",
+                    "statement"
+                  ],
+                  "additionalProperties": false
+                },
+                "consequence": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "affected": {
+                      "$ref": "#/$defs/__schema4"
+                    },
+                    "preconditions": {
+                      "$ref": "#/$defs/__schema4"
+                    },
+                    "impact": {
+                      "$ref": "#/$defs/__schema4"
+                    },
+                    "evidenceLimits": {
+                      "$ref": "#/$defs/__schema4"
+                    }
+                  },
+                  "required": [
+                    "affected",
+                    "preconditions",
+                    "impact",
+                    "evidenceLimits"
+                  ],
+                  "additionalProperties": false
+                },
+                "truthConfidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "severityRationale": {
+                  "$ref": "#/$defs/__schema9"
+                }
+              },
+              "required": [
+                "evidence",
+                "violatedContract",
+                "consequence",
+                "truthConfidence",
+                "severityRationale"
+              ],
+              "additionalProperties": false
+            },
+            "__schema11": {
+              "readOnly": true,
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/__schema4"
+                }
+              ],
+              "items": {
+                "$ref": "#/$defs/__schema4"
+              },
+              "maxItems": 32
+            },
+            "__schema12": {
+              "type": "string",
+              "const": "advisory"
+            },
+            "__schema13": {
+              "$ref": "#/$defs/__schema10"
+            }
+          }
+        }
       }
     },
     {
@@ -1214,8 +1576,7 @@
               "minLength": 1
             }
           }
-        },
-        "strict": true
+        }
       }
     },
     {
@@ -1280,8 +1641,7 @@
               "additionalProperties": false
             }
           }
-        },
-        "strict": true
+        }
       }
     }
   ],

@@ -1,1 +1,34 @@
-{"id":"chatcmpl-99d080f94becef1f","object":"chat.completion","created":1789819260,"model":"glm-5.3-flash-spark-tp2-v14","choices":[{"index":0,"message":{"role":"assistant","content":"","refusal":null,"annotations":null,"audio":null,"function_call":null,"tool_calls":[{"id":"chatcmpl-tool-a14f75d0f2916d8e","type":"function","function":{"name":"loom_emit_refutation_verdict","arguments":"{\"criterion\": \"negative_test_lens\", \"verdicts\": [{\"finding_id\": \"wave1-finding-001\", \"reasoning\": \"Negative test entry: this verdict intentionally uses an invalid enum value to exercise the rejection path.\", \"verdict\": \"partially_upheld\"}]}"}}],"reasoning":"The user wants me to emit invalid arguments with verdict \"partially_upheld\". This is a negative test. The tool schema requires enum refuted/upheld/uncertain. The user explicitly asks to emit the call with an invalid value to test the rejection path. I can comply—calling the tool with invalid args; the system will reject it. That's fine."},"logprobs":null,"finish_reason":"length","stop_reason":null,"token_ids":null,"routed_experts":null}],"service_tier":null,"system_fingerprint":"vllm-0.1.dev21530+gbd7681400-tp2-78dbda3f","usage":{"prompt_tokens":529,"total_tokens":4625,"completion_tokens":4096,"prompt_tokens_details":null,"completion_tokens_details":{"reasoning_tokens":74}},"prompt_logprobs":null,"prompt_token_ids":null,"prompt_text":null,"kv_transfer_params":null,"ec_transfer_params":null,"metrics":null}
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"reasoning_content":"Call"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"reasoning_content":" once"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"reasoning_content":" with"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"reasoning_content":" exact"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"reasoning_content":" object"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"reasoning_content":"."},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_641b1e71e89ad4a26ef8ad087438876e","type":"function","function":{"name":"loom_emit_refutation_verdict","arguments":""}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"criterion\""}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":": \"code"}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"-review"}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"er"}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\", \"verdicts\""}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":": [{\"finding_id\": \"F-001\", \"verdict\": \"upheld\", \"reasoning\": \"The claim holds against the cited contract text.\"}]}"}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-48","object":"chat.completion.chunk","created":1798454026,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[],"usage":{"prompt_tokens":14350,"completion_tokens":105,"total_tokens":14455,"prompt_tokens_details":{"cached_tokens":14251},"completion_tokens_details":{"reasoning_tokens":6}},"timings":{"cache_n":14251,"prompt_n":99,"prompt_ms":79.397298,"prompt_per_token_ms":0.8019929090909091,"prompt_per_second":1246.8938174697078,"predicted_n":105,"predicted_ms":194.913037,"predicted_per_token_ms":1.8741638173076924,"predicted_per_second":533.5712869734824,"draft_n":105,"draft_n_accepted":90}}
+
+data: [DONE]
+

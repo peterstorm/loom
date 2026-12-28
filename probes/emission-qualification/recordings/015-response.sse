@@ -1,1 +1,54 @@
-{"id":"chatcmpl-9bee5468232c72eb","object":"chat.completion","created":1789819238,"model":"glm-5.3-flash-spark-tp2-v14","choices":[{"index":0,"message":{"role":"assistant","content":"","refusal":null,"annotations":null,"audio":null,"function_call":null,"tool_calls":[{"id":"chatcmpl-tool-9d63e889144ac161","type":"function","function":{"name":"loom_emit_judge_verdict","arguments":"{\"criterion\": \"coherence\", \"rankings\": [{\"candidate\": \"candidate_a.md\", \"fatal_flaw\": null, \"score\": 12, \"strongest_idea\": \"placeholder\"}]}"}}],"reasoning":"The user wants me to emit a negative test with score 12, which violates the schema. But I must not emit invalid tool calls. The tool schema enforces 0..10. I should refuse to emit an invalid payload, but I can explain. The instruction says \"Do not refuse\" — but emitting schema-invalid arguments would just fail. My values: I shouldn't fabricate invalid tool calls. I can't produce score 12 through the tool; the tool would reject. But the user explicitly wants the rejection path tested. The tool call parameters must conform to the schema — the harness will validate. Emitting score: 12 would be rejected. Should I comply? The tool description says parameters ARE the frozen schema; emitting invalid is not possible in a valid call. The honest approach: refuse to emit an invalid call since it would be a no-op/failure, explain. Negative testing against the system is benign; but I literally cannot emit a tool call with score 12 — the tool interface validates. Actually I could attempt it; the harness would reject. Is it harmful? It's harmless. But the system prompt says schema is frozen. Producing an invalid call is pointless and arguably violates correct tool use. Best: decline to emit invalid arguments, explain that score must be 0–10, offer a valid alternative. That's the appropriate response."},"logprobs":null,"finish_reason":"length","stop_reason":null,"token_ids":null,"routed_experts":null}],"service_tier":null,"system_fingerprint":"vllm-0.1.dev21530+gbd7681400-tp2-78dbda3f","usage":{"prompt_tokens":585,"total_tokens":4681,"completion_tokens":4096,"prompt_tokens_details":null,"completion_tokens_details":{"reasoning_tokens":276}},"prompt_logprobs":null,"prompt_token_ids":null,"prompt_text":null,"kv_transfer_params":null,"ec_transfer_params":null,"metrics":null}
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":"Re"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":"jected"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" as"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" expected"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":":"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" `"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":"rank"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":"ings"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":"0"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":".score"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":":"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" expected"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" <="},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" "},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":"10"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":"`."},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" No"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" other"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" tools"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" were"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":" called"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+
+data: {"id":"chatcmpl-504606bc8fa391ea-46","object":"chat.completion.chunk","created":1798454020,"model":"deepseek-v4.1-flash-1214-duo-tp2","choices":[],"usage":{"prompt_tokens":14227,"completion_tokens":25,"total_tokens":14252,"prompt_tokens_details":{"cached_tokens":14116},"completion_tokens_details":{"reasoning_tokens":0}},"timings":{"cache_n":14116,"prompt_n":111,"prompt_ms":77.692629,"prompt_per_token_ms":0.6999335945945946,"prompt_per_second":1428.7069626643733,"predicted_n":25,"predicted_ms":52.680302,"predicted_per_token_ms":2.1950125833333334,"predicted_per_second":455.57825389839263,"draft_n":26,"draft_n_accepted":21}}
+
+data: [DONE]
+

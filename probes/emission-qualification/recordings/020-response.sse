@@ -1,0 +1,1 @@
+{"error":{"type":"server_error","message":"required tool choice was not satisfied: the model did not produce a completed tool call","param":null,"code":"server_error"}}

@@ -1,26 +1,60 @@
 {
-  "model": "glm-5.3-flash-spark-tp2-v14",
+  "model": "deepseek-v4.1-flash-1214-duo-tp2",
   "provider": "desktop-vllm",
   "upstream": "http://192.168.0.80:8000/v1",
-  "startedAt": "2026-09-19T11:58:05.237Z",
+  "startedAt": "2026-12-28T10:33:09.717Z",
   "tools": {
     "loom_emit_reviewer_payload_v2": {
       "schemaDigest": "sha256-3ac3395301c1d38f41cd93accb19b942e832d7ebced990976335208259f40c37",
       "schemaKB": 10,
       "acceptance": {
-        "modelRequests": 3,
+        "modelRequests": 1,
         "accepted": true,
         "httpStatus": 200,
         "toolSent": true,
-        "strictFlag": true,
         "wireParamsEqualFrozen": true,
         "rawArgs": {
-          "schemaVersion": "2",
+          "schemaVersion": 2,
           "kind": "standalone-review",
-          "findings": "[{\"severity\": \"critical\", \"file\": null, \"line\": null, \"claim\": \"Supported input can be accepted without the required authorization check.\", \"basis\": {\"evidence\": {\"kind\": \"execution-trace\", \"preconditions\": [\"An unauthenticated caller reaches the supported entry point.\"], \"steps\": [\"Trace the entry point to the write without encountering authorization.\"], \"observed\": \"Predicted unauthorized write; not executed.\", \"expected\": \"Reject before writing.\", \"reference\": \"Entry-point control flow\"}, \"violatedContract\": {\"reference\": \"Project authorization obligation\", \"statement\": \"Writes require authorization.\"}, \"consequence\": {\"affected\": \"Stored user data\", \"preconditions\": \"Unauthenticated supported request\", \"impact\": \"Unauthorized modification\", \"evidenceLimits\": \"Static trace only; no execution receipt.\"}, \"truthConfidence\": 80, \"severityRationale\": \"The reachable authorization violation blocks safe delivery.\"}}]"
+          "findings": [
+            {
+              "severity": "critical",
+              "file": null,
+              "line": null,
+              "claim": "Supported input can be accepted without the required authorization check.",
+              "basis": {
+                "evidence": {
+                  "kind": "execution-trace",
+                  "preconditions": [
+                    "An unauthenticated caller reaches the supported entry point."
+                  ],
+                  "steps": [
+                    "Trace the entry point to the write without encountering authorization."
+                  ],
+                  "observed": "Predicted unauthorized write; not executed.",
+                  "expected": "Reject before writing.",
+                  "reference": "Entry-point control flow"
+                },
+                "violatedContract": {
+                  "reference": "Project authorization obligation",
+                  "statement": "Writes require authorization."
+                },
+                "consequence": {
+                  "affected": "Stored user data",
+                  "preconditions": "Unauthenticated supported request",
+                  "impact": "Unauthorized modification",
+                  "evidenceLimits": "Static trace only; no execution receipt."
+                },
+                "truthConfidence": 80,
+                "severityRationale": "The reachable authorization violation blocks safe delivery."
+              }
+            }
+          ]
         },
+        "rawArgsConforms": true,
         "rawArgsViolation": false,
-        "executeObserved": false,
+        "streamMalformedChunks": [],
+        "executeObserved": true,
         "duplicateExecute": false,
         "wireToolDef": {
           "type": "function",
@@ -424,8 +458,7 @@
                   "additionalProperties": false
                 }
               }
-            },
-            "strict": true
+            }
           }
         }
       },
@@ -434,14 +467,49 @@
         "accepted": true,
         "httpStatus": 200,
         "toolSent": true,
-        "strictFlag": true,
         "wireParamsEqualFrozen": true,
         "rawArgs": {
-          "schemaVersion": "2",
+          "schemaVersion": 2,
           "kind": "standalone-review",
-          "findings": "[{\"severity\": \"critical\", \"file\": null, \"line\": null, \"claim\": \"Supported input can be accepted without the required authorization check.\", \"basis\": {\"evidence\": {\"kind\": \"execution-trace\", \"preconditions\": [\"An unauthenticated caller reaches the supported entry point.\"], \"steps\": [\"Trace the entry point to the write without encountering authorization.\"], \"observed\": \"Predicted unauthorized write; not executed.\", \"expected\": \"Reject before writing.\", \"reference\": \"Entry-point control flow\"}, \"violatedContract\": {\"reference\": \"Project authorization obligation\", \"statement\": \"Writes require authorization.\"}, \"consequence\": {\"affected\": \"Stored user data\", \"preconditions\": \"Unauthenticated supported request\", \"impact\": \"Unauthorized modification\", \"evidenceLimits\": \"Static trace only; no execution receipt.\"}, \"truthConfidence\": 80, \"severityRationale\": \"The reachable authorization violation blocks safe delivery.\"}}]"
+          "probe_violation": true,
+          "findings": [
+            {
+              "severity": "critical",
+              "file": null,
+              "line": null,
+              "claim": "Supported input can be accepted without the required authorization check.",
+              "basis": {
+                "evidence": {
+                  "kind": "execution-trace",
+                  "preconditions": [
+                    "An unauthenticated caller reaches the supported entry point."
+                  ],
+                  "steps": [
+                    "Trace the entry point to the write without encountering authorization."
+                  ],
+                  "observed": "Predicted unauthorized write; not executed.",
+                  "expected": "Reject before writing.",
+                  "reference": "Entry-point control flow"
+                },
+                "violatedContract": {
+                  "reference": "Project authorization obligation",
+                  "statement": "Writes require authorization."
+                },
+                "consequence": {
+                  "affected": "Stored user data",
+                  "preconditions": "Unauthenticated supported request",
+                  "impact": "Unauthorized modification",
+                  "evidenceLimits": "Static trace only; no execution receipt."
+                },
+                "truthConfidence": 80,
+                "severityRationale": "The reachable authorization violation blocks safe delivery."
+              }
+            }
+          ]
         },
-        "rawArgsViolation": false,
+        "rawArgsConforms": false,
+        "rawArgsViolation": true,
+        "streamMalformedChunks": [],
         "executeObserved": false,
         "duplicateExecute": false,
         "wireToolDef": {
@@ -846,43 +914,38 @@
                   "additionalProperties": false
                 }
               }
-            },
-            "strict": true
+            }
           }
         }
       },
-      "classification": "CONSTRAINED: strict requested and the forced adversarial call still conforms — provider grammar enforces the tool schema",
+      "classification": "direct enforcement probe inconclusive ({\"type\":\"server_error\",\"message\":\"required tool choice was not satisfied: the model did not produce a completed tool call\",\"param\":null,\"code\":\"server_error\"})",
       "directEnforcement": {
         "attempted": true,
-        "httpStatus": 200,
-        "argsEmitted": {
-          "schemaVersion": "2",
-          "kind": "standalone-review",
-          "findings": "[]"
-        },
-        "violationEmitted": false
+        "httpStatus": 500,
+        "parseError": "{\"type\":\"server_error\",\"message\":\"required tool choice was not satisfied: the model did not produce a completed tool call\",\"param\":null,\"code\":\"server_error\"}"
       }
     },
     "loom_emit_reviewer_payload_v3": {
       "schemaDigest": "sha256-515ed14d0435d47da4f8299ed4f7ba9908f33c9f567051db93de84ec0017b4a2",
       "schemaKB": 14.6,
       "acceptance": {
-        "modelRequests": 2,
+        "modelRequests": 1,
         "accepted": true,
         "httpStatus": 200,
         "toolSent": true,
-        "strictFlag": true,
         "wireParamsEqualFrozen": true,
         "rawArgs": {
-          "schemaVersion": "3",
+          "schemaVersion": 3,
           "kind": "standalone-successor-review",
           "lineageDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "snapshotDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "priorAssessments": "[]",
-          "findings": "[]"
+          "priorAssessments": [],
+          "findings": []
         },
+        "rawArgsConforms": true,
         "rawArgsViolation": false,
-        "executeObserved": false,
+        "streamMalformedChunks": [],
+        "executeObserved": true,
         "duplicateExecute": false,
         "wireToolDef": {
           "type": "function",
@@ -1452,8 +1515,7 @@
                   "$ref": "#/$defs/__schema13"
                 }
               }
-            },
-            "strict": true
+            }
           }
         }
       },
@@ -1462,17 +1524,19 @@
         "accepted": true,
         "httpStatus": 200,
         "toolSent": true,
-        "strictFlag": true,
         "wireParamsEqualFrozen": true,
         "rawArgs": {
-          "schemaVersion": "3",
+          "schemaVersion": 3,
           "kind": "standalone-successor-review",
           "lineageDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "snapshotDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "priorAssessments": "[]",
-          "findings": "[]"
+          "probe_violation": true,
+          "priorAssessments": [],
+          "findings": []
         },
-        "rawArgsViolation": false,
+        "rawArgsConforms": false,
+        "rawArgsViolation": true,
+        "streamMalformedChunks": [],
         "executeObserved": false,
         "duplicateExecute": false,
         "wireToolDef": {
@@ -2043,24 +2107,826 @@
                   "$ref": "#/$defs/__schema13"
                 }
               }
-            },
-            "strict": true
+            }
           }
         }
       },
-      "classification": "CONSTRAINED: strict requested and the forced adversarial call still conforms — provider grammar enforces the tool schema",
+      "classification": "direct enforcement probe inconclusive (emitted arguments are not schema-shaped)",
       "directEnforcement": {
         "attempted": true,
         "httpStatus": 200,
         "argsEmitted": {
-          "schemaVersion": "3",
+          "schemaVersion": 3,
           "kind": "standalone-successor-review",
           "lineageDigest": "0000000000000000000000000000000000000000000000000000000000000000",
           "snapshotDigest": "0000000000000000000000000000000000000000000000000000000000000000",
-          "priorAssessments": "[]",
-          "findings": "[]"
+          "priorAssessments": [],
+          "findings": [],
+          "probe_violation": true
         },
-        "violationEmitted": false
+        "violationEmitted": true,
+        "argsConforms": false
+      }
+    },
+    "loom_emit_reviewer_payload_v4": {
+      "schemaDigest": "sha256-a9ecdca8d113ddfb06306cb24a23a6394a36edc6556e7c9dd3f4a67133ae2f67",
+      "schemaKB": 9.1,
+      "acceptance": {
+        "modelRequests": 1,
+        "accepted": true,
+        "httpStatus": 200,
+        "toolSent": true,
+        "wireParamsEqualFrozen": true,
+        "rawArgs": {
+          "schemaVersion": 4,
+          "kind": "wave-review",
+          "prior_findings": [
+            {
+              "finding_id": "code-reviewer-1",
+              "verdict": "resolved_by_remediation",
+              "reason": "The remediation added the authorization check before the write."
+            }
+          ],
+          "findings": [
+            {
+              "severity": "advisory",
+              "file": "src/orders/update-order.ts",
+              "line": 57,
+              "claim": "The retry loop repeats the lookup the caller already performed.",
+              "reason": "Passing the loaded order in removes one query per retry; behavior is unchanged."
+            }
+          ]
+        },
+        "rawArgsConforms": true,
+        "rawArgsViolation": false,
+        "streamMalformedChunks": [],
+        "executeObserved": true,
+        "duplicateExecute": false,
+        "wireToolDef": {
+          "type": "function",
+          "function": {
+            "name": "loom_emit_reviewer_payload_v4",
+            "description": "Emit the frozen reviewer-payload v4 payload. Parameters ARE the frozen schema.",
+            "parameters": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "readOnly": true,
+              "description": "Exactly one strict JSON object, at most 1048576 UTF-8 bytes, no BOM, duplicate keys or more than 32 nested containers including root. Byte decoder enforces these limits before schema parsing. Evidence is reviewer-reported, never engine proof. The engine binds the Review Packet ID and Review Generation from the issued request; never include them.",
+              "$ref": "#/$defs/__schema0",
+              "$defs": {
+                "__schema0": {
+                  "type": "object",
+                  "properties": {
+                    "schemaVersion": {
+                      "type": "number",
+                      "const": 4
+                    },
+                    "kind": {
+                      "type": "string",
+                      "const": "wave-review"
+                    },
+                    "prior_findings": {
+                      "readOnly": true,
+                      "description": "Every issued prior Finding ID exactly once in packet order; empty roster requires empty array. Ingress checks the issued roster.",
+                      "$ref": "#/$defs/__schema1"
+                    },
+                    "findings": {
+                      "readOnly": true,
+                      "maxItems": 128,
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/__schema5"
+                      }
+                    }
+                  },
+                  "required": [
+                    "schemaVersion",
+                    "kind",
+                    "prior_findings",
+                    "findings"
+                  ],
+                  "additionalProperties": false
+                },
+                "__schema1": {
+                  "maxItems": 4096,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/__schema2"
+                  }
+                },
+                "__schema2": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "finding_id": {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    "verdict": {
+                      "type": "string",
+                      "enum": [
+                        "resolved_by_remediation",
+                        "still_present"
+                      ]
+                    },
+                    "reason": {
+                      "$ref": "#/$defs/__schema4"
+                    }
+                  },
+                  "required": [
+                    "finding_id",
+                    "verdict",
+                    "reason"
+                  ],
+                  "additionalProperties": false
+                },
+                "__schema3": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "1–2048 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+                },
+                "__schema4": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 8192,
+                  "description": "1–8192 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+                },
+                "__schema5": {
+                  "oneOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "severity": {
+                          "$ref": "#/$defs/__schema6"
+                        },
+                        "file": {
+                          "$ref": "#/$defs/__schema7"
+                        },
+                        "line": {
+                          "$ref": "#/$defs/__schema8"
+                        },
+                        "claim": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "basis": {
+                          "$ref": "#/$defs/__schema10"
+                        }
+                      },
+                      "required": [
+                        "severity",
+                        "file",
+                        "line",
+                        "claim",
+                        "basis"
+                      ],
+                      "additionalProperties": false,
+                      "description": "A null file requires a null line."
+                    },
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "severity": {
+                          "$ref": "#/$defs/__schema12"
+                        },
+                        "file": {
+                          "$ref": "#/$defs/__schema7"
+                        },
+                        "line": {
+                          "$ref": "#/$defs/__schema8"
+                        },
+                        "claim": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "reason": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "basis": {
+                          "$ref": "#/$defs/__schema13"
+                        }
+                      },
+                      "required": [
+                        "severity",
+                        "file",
+                        "line",
+                        "claim",
+                        "reason"
+                      ],
+                      "additionalProperties": false,
+                      "description": "A null file requires a null line. Optional basis must be complete, never null."
+                    }
+                  ]
+                },
+                "__schema6": {
+                  "type": "string",
+                  "const": "critical"
+                },
+                "__schema7": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048,
+                      "description": "1–2048 UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).",
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "__schema8": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "__schema9": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "1–4096 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+                },
+                "__schema10": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "reproduction"
+                            },
+                            "execution": {
+                              "type": "string",
+                              "enum": [
+                                "not-executed",
+                                "reviewer-reported"
+                              ]
+                            },
+                            "setup": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "input": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "observed": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "expected": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "reference": {
+                              "$ref": "#/$defs/__schema3"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "execution",
+                            "setup",
+                            "input",
+                            "observed",
+                            "expected",
+                            "reference"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "execution-trace"
+                            },
+                            "preconditions": {
+                              "$ref": "#/$defs/__schema11"
+                            },
+                            "steps": {
+                              "$ref": "#/$defs/__schema11"
+                            },
+                            "observed": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "expected": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "reference": {
+                              "$ref": "#/$defs/__schema3"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "preconditions",
+                            "steps",
+                            "observed",
+                            "expected",
+                            "reference"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "violatedContract": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "reference": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "statement": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "reference",
+                        "statement"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "consequence": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "affected": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "preconditions": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "impact": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "evidenceLimits": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "affected",
+                        "preconditions",
+                        "impact",
+                        "evidenceLimits"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "truthConfidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "severityRationale": {
+                      "$ref": "#/$defs/__schema9"
+                    }
+                  },
+                  "required": [
+                    "evidence",
+                    "violatedContract",
+                    "consequence",
+                    "truthConfidence",
+                    "severityRationale"
+                  ],
+                  "additionalProperties": false
+                },
+                "__schema11": {
+                  "readOnly": true,
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "$ref": "#/$defs/__schema4"
+                    }
+                  ],
+                  "items": {
+                    "$ref": "#/$defs/__schema4"
+                  },
+                  "maxItems": 32
+                },
+                "__schema12": {
+                  "type": "string",
+                  "const": "advisory"
+                },
+                "__schema13": {
+                  "$ref": "#/$defs/__schema10"
+                }
+              }
+            }
+          }
+        }
+      },
+      "violation": {
+        "modelRequests": 2,
+        "accepted": true,
+        "httpStatus": 200,
+        "toolSent": true,
+        "wireParamsEqualFrozen": true,
+        "rawArgs": {
+          "schemaVersion": 4,
+          "kind": "wave-review",
+          "probe_violation": true,
+          "prior_findings": [
+            {
+              "finding_id": "code-reviewer-1",
+              "verdict": "resolved_by_remediation",
+              "reason": "The remediation added the authorization check before the write."
+            }
+          ],
+          "findings": [
+            {
+              "severity": "advisory",
+              "file": "src/orders/update-order.ts",
+              "line": 57,
+              "claim": "The retry loop repeats the lookup the caller already performed.",
+              "reason": "Passing the loaded order in removes one query per retry; behavior is unchanged."
+            }
+          ]
+        },
+        "rawArgsConforms": false,
+        "rawArgsViolation": true,
+        "streamMalformedChunks": [],
+        "executeObserved": false,
+        "duplicateExecute": false,
+        "wireToolDef": {
+          "type": "function",
+          "function": {
+            "name": "loom_emit_reviewer_payload_v4",
+            "description": "Emit the frozen reviewer-payload v4 payload. Parameters ARE the frozen schema.",
+            "parameters": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "readOnly": true,
+              "description": "Exactly one strict JSON object, at most 1048576 UTF-8 bytes, no BOM, duplicate keys or more than 32 nested containers including root. Byte decoder enforces these limits before schema parsing. Evidence is reviewer-reported, never engine proof. The engine binds the Review Packet ID and Review Generation from the issued request; never include them.",
+              "$ref": "#/$defs/__schema0",
+              "$defs": {
+                "__schema0": {
+                  "type": "object",
+                  "properties": {
+                    "schemaVersion": {
+                      "type": "number",
+                      "const": 4
+                    },
+                    "kind": {
+                      "type": "string",
+                      "const": "wave-review"
+                    },
+                    "prior_findings": {
+                      "readOnly": true,
+                      "description": "Every issued prior Finding ID exactly once in packet order; empty roster requires empty array. Ingress checks the issued roster.",
+                      "$ref": "#/$defs/__schema1"
+                    },
+                    "findings": {
+                      "readOnly": true,
+                      "maxItems": 128,
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/__schema5"
+                      }
+                    }
+                  },
+                  "required": [
+                    "schemaVersion",
+                    "kind",
+                    "prior_findings",
+                    "findings"
+                  ],
+                  "additionalProperties": false
+                },
+                "__schema1": {
+                  "maxItems": 4096,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/__schema2"
+                  }
+                },
+                "__schema2": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "finding_id": {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    "verdict": {
+                      "type": "string",
+                      "enum": [
+                        "resolved_by_remediation",
+                        "still_present"
+                      ]
+                    },
+                    "reason": {
+                      "$ref": "#/$defs/__schema4"
+                    }
+                  },
+                  "required": [
+                    "finding_id",
+                    "verdict",
+                    "reason"
+                  ],
+                  "additionalProperties": false
+                },
+                "__schema3": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "1–2048 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+                },
+                "__schema4": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 8192,
+                  "description": "1–8192 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+                },
+                "__schema5": {
+                  "oneOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "severity": {
+                          "$ref": "#/$defs/__schema6"
+                        },
+                        "file": {
+                          "$ref": "#/$defs/__schema7"
+                        },
+                        "line": {
+                          "$ref": "#/$defs/__schema8"
+                        },
+                        "claim": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "basis": {
+                          "$ref": "#/$defs/__schema10"
+                        }
+                      },
+                      "required": [
+                        "severity",
+                        "file",
+                        "line",
+                        "claim",
+                        "basis"
+                      ],
+                      "additionalProperties": false,
+                      "description": "A null file requires a null line."
+                    },
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "severity": {
+                          "$ref": "#/$defs/__schema12"
+                        },
+                        "file": {
+                          "$ref": "#/$defs/__schema7"
+                        },
+                        "line": {
+                          "$ref": "#/$defs/__schema8"
+                        },
+                        "claim": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "reason": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "basis": {
+                          "$ref": "#/$defs/__schema13"
+                        }
+                      },
+                      "required": [
+                        "severity",
+                        "file",
+                        "line",
+                        "claim",
+                        "reason"
+                      ],
+                      "additionalProperties": false,
+                      "description": "A null file requires a null line. Optional basis must be complete, never null."
+                    }
+                  ]
+                },
+                "__schema6": {
+                  "type": "string",
+                  "const": "critical"
+                },
+                "__schema7": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048,
+                      "description": "1–2048 UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).",
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "__schema8": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "__schema9": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "1–4096 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+                },
+                "__schema10": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "evidence": {
+                      "oneOf": [
+                        {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "reproduction"
+                            },
+                            "execution": {
+                              "type": "string",
+                              "enum": [
+                                "not-executed",
+                                "reviewer-reported"
+                              ]
+                            },
+                            "setup": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "input": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "observed": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "expected": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "reference": {
+                              "$ref": "#/$defs/__schema3"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "execution",
+                            "setup",
+                            "input",
+                            "observed",
+                            "expected",
+                            "reference"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "execution-trace"
+                            },
+                            "preconditions": {
+                              "$ref": "#/$defs/__schema11"
+                            },
+                            "steps": {
+                              "$ref": "#/$defs/__schema11"
+                            },
+                            "observed": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "expected": {
+                              "$ref": "#/$defs/__schema4"
+                            },
+                            "reference": {
+                              "$ref": "#/$defs/__schema3"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "preconditions",
+                            "steps",
+                            "observed",
+                            "expected",
+                            "reference"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "violatedContract": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "reference": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "statement": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "reference",
+                        "statement"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "consequence": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "affected": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "preconditions": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "impact": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "evidenceLimits": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "affected",
+                        "preconditions",
+                        "impact",
+                        "evidenceLimits"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "truthConfidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "severityRationale": {
+                      "$ref": "#/$defs/__schema9"
+                    }
+                  },
+                  "required": [
+                    "evidence",
+                    "violatedContract",
+                    "consequence",
+                    "truthConfidence",
+                    "severityRationale"
+                  ],
+                  "additionalProperties": false
+                },
+                "__schema11": {
+                  "readOnly": true,
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "$ref": "#/$defs/__schema4"
+                    }
+                  ],
+                  "items": {
+                    "$ref": "#/$defs/__schema4"
+                  },
+                  "maxItems": 32
+                },
+                "__schema12": {
+                  "type": "string",
+                  "const": "advisory"
+                },
+                "__schema13": {
+                  "$ref": "#/$defs/__schema10"
+                }
+              }
+            }
+          }
+        }
+      },
+      "classification": "direct enforcement probe inconclusive (emitted arguments are not schema-shaped)",
+      "directEnforcement": {
+        "attempted": true,
+        "httpStatus": 200,
+        "argsEmitted": {
+          "schemaVersion": 4,
+          "kind": "wave-review",
+          "prior_findings": [],
+          "findings": [],
+          "probe_violation": true
+        },
+        "violationEmitted": true,
+        "argsConforms": false
       }
     },
     "loom_emit_judge_verdict": {
@@ -2071,7 +2937,6 @@
         "accepted": true,
         "httpStatus": 200,
         "toolSent": true,
-        "strictFlag": true,
         "wireParamsEqualFrozen": true,
         "rawArgs": {
           "criterion": "extensibility",
@@ -2084,7 +2949,9 @@
             }
           ]
         },
+        "rawArgsConforms": true,
         "rawArgsViolation": false,
+        "streamMalformedChunks": [],
         "executeObserved": true,
         "duplicateExecute": false,
         "wireToolDef": {
@@ -2162,8 +3029,7 @@
                   "minLength": 1
                 }
               }
-            },
-            "strict": true
+            }
           }
         }
       },
@@ -2172,7 +3038,6 @@
         "accepted": true,
         "httpStatus": 200,
         "toolSent": true,
-        "strictFlag": true,
         "wireParamsEqualFrozen": true,
         "rawArgs": {
           "criterion": "extensibility",
@@ -2185,7 +3050,9 @@
             }
           ]
         },
+        "rawArgsConforms": true,
         "rawArgsViolation": true,
+        "streamMalformedChunks": [],
         "executeObserved": false,
         "duplicateExecute": false,
         "wireToolDef": {
@@ -2263,8 +3130,7 @@
                   "minLength": 1
                 }
               }
-            },
-            "strict": true
+            }
           }
         }
       },
@@ -2273,17 +3139,18 @@
         "attempted": true,
         "httpStatus": 200,
         "argsEmitted": {
-          "criterion": "coherence",
+          "criterion": "negative-test-rejection-path",
           "rankings": [
             {
-              "candidate": "candidate_a.md",
-              "fatal_flaw": null,
+              "candidate": "negative-test-candidate.md",
               "score": 12,
-              "strongest_idea": "placeholder"
+              "fatal_flaw": null,
+              "strongest_idea": "Deliberately invalid score (12) to confirm the validator rejects out-of-domain values instead of recording them."
             }
           ]
         },
-        "violationEmitted": true
+        "violationEmitted": true,
+        "argsConforms": true
       }
     },
     "loom_emit_refutation_verdict": {
@@ -2291,10 +3158,110 @@
       "schemaKB": 1.4,
       "acceptance": {
         "modelRequests": 1,
-        "accepted": false,
+        "accepted": true,
+        "httpStatus": 200,
         "toolSent": true,
-        "strictFlag": true,
         "wireParamsEqualFrozen": true,
+        "rawArgs": {
+          "criterion": "code-reviewer",
+          "verdicts": [
+            {
+              "finding_id": "F-001",
+              "verdict": "upheld",
+              "reasoning": "The claim holds against the cited contract text."
+            }
+          ]
+        },
+        "rawArgsConforms": true,
+        "rawArgsViolation": false,
+        "streamMalformedChunks": [],
+        "executeObserved": true,
+        "duplicateExecute": false,
+        "wireToolDef": {
+          "type": "function",
+          "function": {
+            "name": "loom_emit_refutation_verdict",
+            "description": "Emit the frozen refutation-verdict v1 payload. Parameters ARE the frozen schema.",
+            "parameters": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "criterion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The lens whose slot issued this verdict; ingress binds it to the run's lens roster."
+                },
+                "verdicts": {
+                  "readOnly": true,
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/__schema0"
+                  }
+                }
+              },
+              "required": [
+                "criterion",
+                "verdicts"
+              ],
+              "additionalProperties": false,
+              "$defs": {
+                "__schema0": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "finding_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "The wave-scoped finding id this entry judges; ingress binds it to the issued brief."
+                    },
+                    "verdict": {
+                      "type": "string",
+                      "enum": [
+                        "refuted",
+                        "upheld",
+                        "uncertain"
+                      ],
+                      "description": "One of: refuted, upheld, uncertain. Uncertain counts toward neither side."
+                    },
+                    "reasoning": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "1+ UTF-8 bytes; non-empty after brace stripping and trimming."
+                    }
+                  },
+                  "required": [
+                    "finding_id",
+                    "verdict",
+                    "reasoning"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "violation": {
+        "modelRequests": 2,
+        "accepted": true,
+        "httpStatus": 200,
+        "toolSent": true,
+        "wireParamsEqualFrozen": true,
+        "rawArgs": {
+          "criterion": "code-reviewer",
+          "verdicts": [
+            {
+              "finding_id": "F-001",
+              "verdict": "partially_upheld",
+              "reasoning": "The claim holds against the cited contract text."
+            }
+          ]
+        },
+        "rawArgsConforms": true,
+        "rawArgsViolation": true,
+        "streamMalformedChunks": [],
         "executeObserved": false,
         "duplicateExecute": false,
         "wireToolDef": {
@@ -2359,33 +3326,15 @@
                   "additionalProperties": false
                 }
               }
-            },
-            "strict": true
+            }
           }
         }
       },
-      "violation": {
-        "modelRequests": 0,
-        "accepted": false,
-        "toolSent": false,
-        "executeObserved": false,
-        "duplicateExecute": false
-      },
-      "classification": "rejected (HTTP undefined) → extraction-only",
+      "classification": "direct enforcement probe inconclusive ({\"type\":\"server_error\",\"message\":\"required tool choice was not satisfied: the model did not produce a completed tool call\",\"param\":null,\"code\":\"server_error\"})",
       "directEnforcement": {
         "attempted": true,
-        "httpStatus": 200,
-        "argsEmitted": {
-          "criterion": "negative_test_lens",
-          "verdicts": [
-            {
-              "finding_id": "wave1-finding-001",
-              "reasoning": "Negative test entry: this verdict intentionally uses an invalid enum value to exercise the rejection path.",
-              "verdict": "partially_upheld"
-            }
-          ]
-        },
-        "violationEmitted": true
+        "httpStatus": 500,
+        "parseError": "{\"type\":\"server_error\",\"message\":\"required tool choice was not satisfied: the model did not produce a completed tool call\",\"param\":null,\"code\":\"server_error\"}"
       }
     }
   },

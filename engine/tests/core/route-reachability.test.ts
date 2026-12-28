@@ -32,6 +32,7 @@ import {
   RETIRED_CLOUD_PI_BINDING,
   RETIRED_CLOUD_PROFILE,
   RETIRED_CLOUD_ROUTE,
+  RETIRED_LOCAL_PI_BINDING,
 } from "../fixtures/local-pi-binding";
 
 const ENDPOINT = { provider: LOCAL.provider, baseUrl: "http://192.168.0.80:8000/v1/" };
@@ -151,6 +152,13 @@ describe("planSpawnRoutes", () => {
     expect(planSpawnRoutes([request(RETIRED_CLOUD_PI_BINDING), request(RETIRED_CLOUD_PI_BINDING), request(LOCAL)], NO_ROUTING)).toEqual({
       ok: true,
       value: { launch: [{ ...DESKTOP_VLLM_ROUTE, thinking: "high" }], retired: [RETIRED] },
+    });
+  });
+
+  it("classifies a request recorded on the retired local model as retired, though its provider still serves", () => {
+    expect(planSpawnRoutes([request(RETIRED_LOCAL_PI_BINDING)], NO_ROUTING)).toEqual({
+      ok: true,
+      value: { launch: [], retired: [{ ...RETIRED, recorded: RETIRED_LOCAL_PI_BINDING }] },
     });
   });
 
