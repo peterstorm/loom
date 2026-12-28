@@ -1385,7 +1385,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **About 1160 executed test files** (326k lines of TS under `engine/tests/`,
+- **About 1160 executed test files** (362k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
   (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 75,
   utils 40, machine 35, acceptance 20, security 23, …)
