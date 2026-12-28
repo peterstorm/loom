@@ -1398,7 +1398,8 @@ roster-provability checks.
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
 - **Doc tests**: the ADR index has one row per ADR file, each with the status that file
-  states (`adr-index.test.ts`); wire examples in docs are validated against the real schemas (`doc-wire-examples.test.ts`).
+  states (`adr-index.test.ts`); every module Appendices A to C list by a file name or a hyphenated
+  name has a file (`guard-map-modules.test.ts`); wire examples in docs are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
 - **Probes** are frozen evidence: the emission-readiness barrier's feasibility proof
@@ -1748,7 +1749,7 @@ missing-report.ts — what is at a report's path instead of a new report, and th
 model-reference.ts — a model by provider and id, and the thinking levels Pi runs one at ·
 attempt-worktree.ts — an attempt's name in Git's locks and refs, and what claiming or sweeping its worktree does ·
 distill-task.ts — the one engine-added Task a Wave carries (ADR-0068) ·
-emission-ingestion/observation/tool.ts — the emission vocabulary and frozen registry ·
+emission-* (ingestion/observation/tool) — the emission vocabulary and frozen registry ·
 engine-runtime-paths.ts — repository paths the engine writes while an attempt is live ·
 exact-data.ts — exact own-data snapshots of untrusted JSON-shaped values ·
 failure-sign.ts — what a failed testcase shows of why it failed: an assertion, a stub's marker, no stated cause, or something else (loom#250) ·
@@ -1785,7 +1786,7 @@ panel-* (authority/contract/kernel/program/verdict-source) — the panel machine
 parse-plan-models.ts/parse-spec.ts — executable-model and spec parsers ·
 path-coverage.ts — the one "is this path inside that scope" rule ·
 persistent-panel*.ts — the durable, re-proved refutation panel program ·
-phase-* (artifact-paths/policy/phases) — phase vocabulary and policy constants ·
+phases.ts, phase-* (artifact-paths/policy) — phase vocabulary and policy constants ·
 pi-agent-directory/-config-value/-spawn-input/-write-grant-plan.ts — Pi-side resolution and parsing ·
 pi-write-grant-marker.ts — the line by which a child's task carries its write grant (ADR-0196) ·
 pinning-tests.ts — a declared file travels with the test that pins it, or a typed waiver (loom#300) ·
@@ -1830,7 +1831,7 @@ requirement-coverage.ts — spec index × task claims join ·
 run-memory.ts — when an engine-run command is stopped for the machine's memory ·
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
 retry-appendix-frame.ts — one retry appendix's fixed frame around its single diagnostic ·
-review-* (authority-receipt/change/ed-workspace/emission-route/narrowing/output/packet/panel/protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
+review-* (authority-receipt/change/narrowing/output/packet/panel), reviewed-workspace.ts, reviewer-* (emission-route/protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
 review-citation.ts/citable-source.ts — whether a v6 reviewer's citations hold, and what its packet issued to check them against (ADR-0182) ·
 review-request-marker.ts — `LOOM_REVIEW_REQUEST: <request-id>`: its one writer and reader (lint rule inv-12), its licence and the emission projection (ADR-0119) ·
 review-subject.ts — the Subject Digest of a Wave review and its seal on an acceptance (ADR-0091) ·
@@ -1862,7 +1863,7 @@ standalone-* — the standalone review program: kinds, scope, frozen-source sect
 stop-check-*.ts — the stop-check planner and note surface ·
 structured-test-report.ts — one test file as its structured report lists it ·
 subagent-authority.ts — which Bash a subagent may not run (ADR-0067 D6) ·
-task-* (artifact-expectation/attribution/dependencies/graph-population/id/implementation-dispatch/mutation-check/reopening/revalidation) — task lifecycle machinery ·
+task-* (artifact-expectation/dependencies/graph-population/id/implementation-dispatch/mutation-check/reopening/revalidation) — task lifecycle machinery ·
 test-evidence.ts/test-file-classification.ts — evidence precedence; the one test-file classifier: test, Test Support File or implementation (INV-2, ADR-0152) ·
 test-support-reach.ts — Test Support Files and the tests that reach them (#264, ADR-0111) ·
 tool-vocabulary.ts — tool and test-runner vocabulary (TEST_COMMAND_PATTERNS, FILE_MODIFYING_TOOLS, SUBAGENT_SPAWN_TOOLS) ·
@@ -1871,7 +1872,7 @@ type-diagnostics.ts — compiler-in-the-loop advisory diagnostics ·
 unified-diff.ts — deterministic line-based diff ·
 user-decision.ts — the decision input `decide` reads ·
 validate-* (phase-order/task-execution/template-substitution) — the spawn-gate cores ·
-verification-* (manifest, manifest-install, policy, verified-claim-hashes) — manifest freeze and waivers; hash re-anchoring ·
+verification-* (manifest/manifest-install/policy), verified-claim-hashes.ts — manifest freeze and waivers; hash re-anchoring ·
 test-evidence-{mode,policy,authority}.ts / engine-test-run.ts — the frozen test-evidence mode (#198), the engine-run receipt and its admission (#201) ·
 verify-slice.ts — which part of `npm run verify` one invocation runs ·
 worker-result.ts — backend-neutral WorkerResult envelope, evidence capability marker and exact wire parser ·
@@ -1936,7 +1937,7 @@ task-graph-pointer, types.
 
 **parsers/** — parse-transcript, parse-bash-test-output, parse-files-modified
 (Claude Code JSONL only; a Pi session file reads as harness records and attributes
-nothing), parse-phase-artifacts, parse-subagent-{start,stop,lifecycle}-input.
+nothing), parse-phase-artifacts, parse-subagent-lifecycle-input.
 
 **orchestration/** — run-directory-handle (anchored handle), program-journal,
 effect-runner, foreign-paths (what a search of the project leaves out, ADR-0196), harness-capture-runtime, attempt-backend-store and run-reviews (who answered, and what became of it, ADR-0195), capture-attestation-store,
@@ -1970,7 +1971,7 @@ file-absence, runtime-baseline-restore, repository-files (the one repository obs
 removal-scan (the same observation for a plan edit or a Task's start alone: the repository files a declared Removal can break: its families' sources, or every text file once a file is deleted, never a binary file, an engine-owned path or an Orchestration Record), declared-deletion-observation (which Declared Deletions are gone, by `lstat` under the absence rule, and a Task's files as settlement and the I6 feedback both judge them, ADR-0134).
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
-restart/… plus the audited mutations add-task, withdraw-task, add-dependency,
+restart/… plus the audited mutations `add-task`, `withdraw-task`, add-dependency,
 rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, raise-time-limit, adopt-red-window-waivers, refresh-skeletons, answer-report, hand-report), programs/ (the
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 wave-suite-follower (writes a running suite's progress lines), complete-orchestration, accept-plan-design-review, mutation-check,
