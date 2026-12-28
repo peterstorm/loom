@@ -22,7 +22,7 @@
 import { match } from "ts-pattern";
 import { findClosingBacktick, findClosingParen, scanSubstitutions } from "./shell-substitution";
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
-import { analyzeCommandHead, headBase, resolvedCommand, unquote, withoutDefinition, withoutQuotes } from "./shell-command-head";
+import { analyzeCommandHead, headBase, resolvedCommand, withoutDefinition, withoutQuotes } from "./shell-command-head";
 import { inlinePrograms, isShell, mayNameDescriptor, readInterpreter, receivedPrograms, runsStdin, type InlineProgram, type InterpreterFamily } from "./shell-inline-program";
 import { plainReading } from "./shell-line-lexer";
 import { OPAQUE_PART, renderWordParts } from "./shell-word-parts";
