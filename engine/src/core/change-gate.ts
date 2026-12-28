@@ -13,6 +13,7 @@
 
 import { match } from "ts-pattern";
 import { emptyAcceptanceExpectation } from "./acceptance-contract";
+import { mutationEvidenceText, NO_MUTATION_EVIDENCE, type MutationEvidence } from "./direct-tests";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { describeStoppedRun, isStoppedRun } from "./owner-verification/outcome";
 import type { MatrixTestRun } from "./owner-verification/types";
@@ -272,13 +273,17 @@ export function mutationPlanFor(
     : { kind: "run", runner: runner.runner, fileRunner: runner.fileRunner, mutable: files, tests };
 }
 
-export const mutationVerdict = (result: TaskMutationResult): StepVerdict => match(result)
-  .with({ kind: "no-mutants" }, () => notOwed("no changed line holds a mutation site"))
-  .with({ kind: "clean" }, ({ killed, candidates }) => passed(`${killed} mutant(s) killed, of ${candidates} site(s) on changed lines`))
-  .with({ kind: "survivors" }, ({ survivors: [first, ...rest] }) => failed([renderTaskSurvivor(first), ...rest.map(renderTaskSurvivor)]))
-  .with({ kind: "inconclusive" }, ({ invalid }) => undecided(`all ${invalid} mutant(s) only broke test collection or ran no test`))
-  .with({ kind: "unavailable" }, ({ reason }) => undecided(reason))
-  .exhaustive();
+/** A verdict that is no list of survivors ends with what the test files run alone said (ADR-0208). */
+export function mutationVerdict(result: TaskMutationResult, evidence: MutationEvidence = NO_MUTATION_EVIDENCE): StepVerdict {
+  const withEvidence = (text: string): string => [text, ...mutationEvidenceText(evidence)].join("; ");
+  return match(result)
+    .with({ kind: "no-mutants" }, () => notOwed("no changed line holds a mutation site"))
+    .with({ kind: "clean" }, ({ killed, candidates }) => passed(withEvidence(`${killed} mutant(s) killed, of ${candidates} site(s) on changed lines`)))
+    .with({ kind: "survivors" }, ({ survivors: [first, ...rest] }) => failed([renderTaskSurvivor(first), ...rest.map(renderTaskSurvivor)]))
+    .with({ kind: "inconclusive" }, ({ invalid }) => undecided(withEvidence(`all ${invalid} mutant(s) only broke test collection or ran no test`)))
+    .with({ kind: "unavailable" }, ({ reason }) => undecided(withEvidence(reason)))
+    .exhaustive();
+}
 
 export function fixProofPlan(
   mode: ChangeGateMode,
