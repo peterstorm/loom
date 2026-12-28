@@ -91,6 +91,12 @@ the subagent directory once, and everything below it is held to the strict rule 
     (`runtime` or `spawn`), or a refusal (`diverged`, `unresolvable-cwd`, `git-unobservable`). `prepareSpawnBatch`
     blocks every refusal by its reason and matches the observed graph exhaustively, so a new variant cannot fall
     through as the runtime graph. Items that name one repository through different spellings observe one graph.
+  - A Pi session's own graph is `sessionTaskGraphPath(ctx.cwd)` (loom#573): the declared graph of the session's
+    directory, a refusal thrown as `taskGraphPath()` throws it. Pi can open a session of one project while its
+    process runs in another, so nothing in `pi/` asks `taskGraphPath()`. The direct-edit check, the state-file
+    guard, the resume text and `/loom-status` read it. A batch observed as `runtime` registers there, its rollback
+    goes there, and `StateManager.fromLocalSession` falls back to it when the session has no pointer. Claude Code
+    keeps `taskGraphPath()`: each of its hooks is a new process, started in the session's current directory.
 - `resolveRepositoryRoot` (`engine/src/utils/git.ts`) returns a `ResolvedBaseDirectory`. It resolves
   `CLAUDE_PROJECT_DIR` through the same parse, and parses Git's own `--show-toplevel` answer through it too. Before,
   its roots reached `inspectRepositoryPath` unresolved, and its canonical-root re-check refused a symlinked project
@@ -143,6 +149,7 @@ Every path that reaches a TaskGraph locator, `StateManager`, or a strict root ch
 | `locateRuntimeTaskGraph` → `taskGraphPath()`, `TASK_GRAPH_PATH`, every helper's `statePath` | `process.cwd()` | physical already; now through `locateDeclaredTaskGraph`, and a removed cwd is a named refusal |
 | `registerTaskExecutionBatch`, `rollbackTaskExecutionRegistration` | spawn's declared cwd (Pi `piSpawnCwd`) | fixed: one typed channel in `spawnTaskGraph` |
 | `observeSpawnBatchGraph` (Pi) | each item's cwd, the batch cwd, `ctx.cwd` | fixed: through `locateDeclaredTaskGraph`; every refusal refuses the batch |
+| `sessionTaskGraphPath` → Pi's tool-call guards, resume text, `/loom-status`, `StateManager.fromLocalSession` | `ctx.cwd` (the process's directory until loom#573) | fixed: through `locateDeclaredTaskGraph` |
 | `renderTaskImplementationBrief`, Pi write grant `taskGraphPath`, Pi pointer binding | the observed graph path | fixed transitively: the observation is canonical |
 | `issuePiWriteGrant`, `consumePiWriteGrant` | spawn cwd, child `ctx.cwd`, the stored grant cwd | already resolved; now through `resolveDeclaredWorkingDirectory`, scope dirs normalize against it, and the stored cwd is re-minted at consume |
 | `resolveRepositoryRoot` → `repositoryRoot()`, `inspectRepositoryPath` | `CLAUDE_PROJECT_DIR`, `git rev-parse` | fixed: resolved through the shared parse, returned branded |

@@ -45,7 +45,7 @@ import type { PiEmissionLaunchBridge } from "../../../pi/emission-launch-bridge"
 import { sessionIdOf } from "../fixtures/machine-identities";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
-const ENV_KEYS = ["LOOM_SUBAGENT_DIR", "LOOM_ORCHESTRATION_RUNS_ROOT", "LOOM_ORCHESTRATION_RUN_DIR"] as const;
+const ENV_KEYS = ["LOOM_SUBAGENT_DIR", "LOOM_ORCHESTRATION_RUNS_ROOT", "LOOM_ORCHESTRATION_RUN_DIR", "LOOM_STATE_PATH"] as const;
 let root: string;
 let previous: ReadonlyArray<readonly [string, string | undefined]>;
 
@@ -55,6 +55,7 @@ beforeEach(() => {
   process.env.LOOM_SUBAGENT_DIR = join(root, "subagents");
   delete process.env.LOOM_ORCHESTRATION_RUNS_ROOT;
   delete process.env.LOOM_ORCHESTRATION_RUN_DIR;
+  delete process.env.LOOM_STATE_PATH;
 });
 
 afterEach(() => {
@@ -231,6 +232,22 @@ describe("reservePiSpawnLifecycle", () => {
     // Launches were never staged, so the ledger plans no launch removal.
     expect(removedToolCalls).toEqual([]);
     expect(parentSessions.get(sessionId)).toBeUndefined();
+  });
+});
+
+describe("a review slot whose session has no TaskGraph pointer", () => {
+  // The process runs in `engine/`, which has no graph: only the session's
+  // directory leads to one (loom#573). An empty graph authorises no slot, so
+  // each refusal says whether it was read.
+  it.each([
+    ["code-reviewer", "Task: T1\nReview", "protected Pi reviewer code-reviewer lacks exact current Task/Review Run authority"],
+    ["spec-check-invoker", "Check --wave 1 --tasks T1", "protected Pi spec-check spawn lacks exact current Wave slot/attempt authority"],
+  ] as const)("reads the authority of %s from the graph of the session's directory", async (agent, task, cause) => {
+    mkdirSync(join(root, ".claude", "state"), { recursive: true });
+    writeFileSync(join(root, ".claude", "state", "active_task_graph.json"), JSON.stringify(graphFixture([])), "utf8");
+    const { ports } = fakePorts();
+    expect(await reserve({ agent, task }, admissionOf([admitted(task, NO_EMISSION, agent)]), ports, { graphActive: true }))
+      .toEqual(lifecycleRefusal(cause));
   });
 });
 

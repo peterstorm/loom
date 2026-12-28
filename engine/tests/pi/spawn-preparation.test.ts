@@ -37,10 +37,7 @@ function fakePorts(overrides: Partial<{
     },
     runtimeGraph: {
       active: overrides.runtimeActive ?? false,
-      path: () => {
-        calls.push({ port: "runtimeGraphPath", detail: null });
-        return "/runtime/.claude/state/active_task_graph.json";
-      },
+      path: "/runtime/.claude/state/active_task_graph.json",
     },
     expandReviewRequest: async (task, agent) => {
       calls.push({ port: "expandReviewRequest", detail: { task, agent } });
@@ -110,7 +107,7 @@ describe("prepareSpawnBatch", () => {
     const input = bothMarkersBatch();
     expect(await prepareSpawnBatch(input, ports)).toEqual({ kind: "pass-through" });
     expect(calls.map(({ port }) => port)).toEqual([
-      "observeGraph", "runtimeGraphPath", "expandReviewRequest", "expandReviewRequest", "renderBrief", "rewriteTask", "rewriteTask", "admit",
+      "observeGraph","expandReviewRequest", "expandReviewRequest", "renderBrief", "rewriteTask", "rewriteTask", "admit",
     ]);
     expect(calls.filter(({ port }) => port === "rewriteTask").map(({ detail }) => detail)).toEqual([
       { address: { mode: "parallel", index: 0 }, task: `issued ${REVIEW_REQUEST}` },
@@ -159,7 +156,7 @@ describe("prepareSpawnBatch", () => {
       guard: "review-request-expansion",
       reason: `BLOCKED: spawn item 1 (code-reviewer): ${describeReviewRequestRefusal(refusal)}`,
     });
-    expect(calls.map(({ port }) => port)).toEqual(["observeGraph", "runtimeGraphPath", "expandReviewRequest"]);
+    expect(calls.map(({ port }) => port)).toEqual(["observeGraph","expandReviewRequest"]);
     expect(input).toEqual(bothMarkersBatch());
   });
 
@@ -175,16 +172,15 @@ describe("prepareSpawnBatch", () => {
     expect(input).toEqual(bothMarkersBatch());
   });
 
-  it("lets a spawn-cwd graph govern the batch without resolving the runtime graph", async () => {
+  it("lets a spawn-cwd graph govern the batch in place of the runtime graph", async () => {
     const admission: SpawnAdmission = { kind: "admit", itemAdmissions: [], needsTaskGraphLifecycle: true };
-    const { ports, calls } = fakePorts({ observed: success({ kind: "spawn", graphPath: "/worktree/graph.json" }), admission });
+    const { ports } = fakePorts({ observed: success({ kind: "spawn", graphPath: "/worktree/graph.json" }), admission });
     const prepared = await prepareSpawnBatch({ agent: "code-reviewer", task: "Review." }, ports);
     expect(prepared).toEqual({
       kind: "admit",
       graph: { active: true, path: "/worktree/graph.json", spawnGraphPath: "/worktree/graph.json" },
       admission,
     });
-    expect(calls.map(({ port }) => port)).not.toContain("runtimeGraphPath");
   });
 
   it("falls back to the runtime graph's polarity and path when no spawn graph governs", async () => {
@@ -224,7 +220,7 @@ describe("prepareSpawnBatch", () => {
       guard: "implementation-brief-expansion",
       reason: "BLOCKED: spawn item 2 cannot expand its implementation brief: Task T5 is not owed a dispatch",
     });
-    expect(calls.map(({ port }) => port)).toEqual(["observeGraph", "runtimeGraphPath", "expandReviewRequest", "expandReviewRequest", "renderBrief"]);
+    expect(calls.map(({ port }) => port)).toEqual(["observeGraph","expandReviewRequest", "expandReviewRequest", "renderBrief"]);
   });
 
   it("carries the admission core's own block guard and reason", async () => {

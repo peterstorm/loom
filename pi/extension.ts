@@ -71,7 +71,7 @@ import { phaseOrderDepsAt } from "../engine/src/handlers/pre-tool-use/validate-p
 import { ENGINE_RENDERED_BRIEF, parentAssembled, validateTemplateSubstitution } from "../engine/src/core/validate-template-substitution";
 import { admitPiSpawnBatch } from "../engine/src/core/spawn-admission";
 
-import { taskGraphPath, subagentDir, guardedLocations, probePathFailClosed } from "../engine/src/config";
+import { sessionTaskGraphPath, subagentDir, guardedLocations, probePathFailClosed } from "../engine/src/config";
 import { SILENCE_HORIZON_MS } from "../engine/src/core/roster-liveness";
 import { sweepCutoffs, sweepStaleSessions } from "../engine/src/handlers/session-start/cleanup-stale-subagents";
 import { StateManager } from "../engine/src/state-manager";
@@ -184,15 +184,15 @@ function pathExistsFailClosed(path: string): boolean {
 
 /**
  * Where one Pi write lands: every target it names, canonical against `cwd`,
- * and the repository owning each graph that armed this session — the
- * cwd-resolved TaskGraph and the graph the session's `<session>.task_graph`
+ * and the repository owning each graph that armed this session — `sessionGraph`,
+ * located from `cwd`, and the graph the session's `<session>.task_graph`
  * pointer names — by the shared rule (`sessionOrchestratedRepository`), with
  * Loom's protected directories guarded wherever they lie.
  */
-function piEditSite(sessionId: SessionId | null, input: unknown, cwd: string): EditSite {
+function piEditSite(sessionId: SessionId | null, sessionGraph: string, input: unknown, cwd: string): EditSite {
   const targets = piWriteTargetPaths(input);
   const editTargets: EditTargets = targets.ok ? canonicalEditTargets(targets.value, cwd) : unresolvedTargets(targets.error);
-  return { repository: liveSessionRepository(sessionId, PI_SESSION_GRAPHS), targets: editTargets };
+  return { repository: liveSessionRepository(sessionId, sessionGraph, PI_SESSION_GRAPHS), targets: editTargets };
 }
 
 /** Pi arms on the cwd-resolved graph and on the session's `.task_graph` pointer. */
@@ -209,7 +209,7 @@ export type PiResumeTaskGraphObservation =
 
 /** Observe resume authority once; only a proven missing State File is absent. */
 export function observePiResumeTaskGraph(
-  resolvePath: () => string = taskGraphPath,
+  resolvePath: () => string,
   exists: (path: string) => boolean = pathExistsFailClosed,
   open: (path: string) => StateManager | null = StateManager.fromPath,
 ): PiResumeTaskGraphObservation {
@@ -395,7 +395,11 @@ export default function (
 
       const sessionId = ctx.sessionManager.getSessionId() ?? "unknown";
       const safeSessionId = parseSessionId(sessionId);
-      const graphIsActive = pathExistsFailClosed(taskGraphPath()) ||
+      // One answer for every gate below: the graph of the session's directory,
+      // which need not be this process's (loom#573).
+      currentGuard = "session-graph";
+      const sessionGraph = sessionTaskGraphPath(ctx.cwd);
+      const graphIsActive = pathExistsFailClosed(sessionGraph) ||
         childWriteGrants.rejectedSessions.has(sessionId) ||
         (safeSessionId !== null && pathExistsFailClosed(`${subagentDir()}/${safeSessionId}.task_graph`));
 
@@ -420,7 +424,7 @@ export default function (
           {
             caller: SESSION_ROSTER,
             reach,
-            locateEdit: () => piEditSite(safeSessionId, event.input, ctx.cwd),
+            locateEdit: () => piEditSite(safeSessionId, sessionGraph, event.input, ctx.cwd),
             grantScope: () => grantWriteScope(granted?.scopeDirs, granted?.grantCwd, ctx.cwd),
             attemptTree: () => grantAttemptTree(granted),
             // An implementation grant names its Task; an attesting Task's attempt changes nothing (ADR-0085).
@@ -515,11 +519,11 @@ export default function (
           // cwd is the boundary-trusted source: the graph that governs a
           // repository lives IN that repository, so a batch whose items declare
           // a linked worktree is an orchestration dispatch against the
-          // worktree's graph even when the orchestrator runtime is rooted in
+          // worktree's graph even when the orchestrator session is rooted in
           // the main checkout. A malformed batch resolves to the runtime
           // polarity and the admission's parse still refuses it.
           observeGraph: (input) => observeSpawnBatchGraph(input, ctx.cwd),
-          runtimeGraph: { active: graphIsActive, path: () => taskGraphPath() },
+          runtimeGraph: { active: graphIsActive, path: sessionGraph },
           // A review request marker resolves through this session's run
           // bindings, as the batch's correlators later do (loom#258).
           expandReviewRequest: (task, agent) => expandPiReviewRequest(sessionId, task, agent),
@@ -684,7 +688,7 @@ export default function (
       };
     };
 
-    const observation = observePiResumeTaskGraph();
+    const observation = observePiResumeTaskGraph(() => sessionTaskGraphPath(ctx.cwd));
     if (observation.kind === "absent") return;
     if (observation.kind === "unavailable") return failResumeContext(observation.reason);
     const state = observation.state;
@@ -713,7 +717,7 @@ export default function (
 
   pi.on("tool_result", async (event, ctx) => {
     try {
-      const projectRoot = process.cwd();
+      const projectRoot = ctx.cwd;
       const loomDefaultRulesDir = join(PACKAGE_ROOT, "lint-rules");
       const composed = await piPostEdit(event, {
         projectRoot,
@@ -762,13 +766,13 @@ export default function (
   pi.registerCommand("loom-status", {
     description: "Show current loom orchestration status",
     handler: async (_args, ctx) => {
-      const activeTaskGraphPath = taskGraphPath();
-      if (!pathExistsFailClosed(activeTaskGraphPath)) {
-        ctx.ui.notify("No active loom orchestration", "info");
-        return;
-      }
-
       try {
+        const activeTaskGraphPath = sessionTaskGraphPath(ctx.cwd);
+        if (!pathExistsFailClosed(activeTaskGraphPath)) {
+          ctx.ui.notify("No active loom orchestration", "info");
+          return;
+        }
+
         const rendered = await currentOrchestrationStatus([], activeTaskGraphPath);
         ctx.ui.notify(rendered, rendered.includes("- location: unavailable (") ? "error" : "info");
       } catch (error) {

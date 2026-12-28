@@ -43,7 +43,7 @@ import { expandSpawnMarkers, type MarkerExpander } from "./spawn-marker-expansio
 
 /** The task-graph authority one batch is admitted and dispatched against.
  *  `spawnGraphPath` is non-null exactly when the spawn's declared cwd, not
- *  the orchestrator runtime, supplied the graph; `active` and `path` are the
+ *  the parent session's own, supplied the graph; `active` and `path` are the
  *  resolved polarity and location every later stage consumes. */
 export type SpawnBatchGraphAuthority = Readonly<{
   active: boolean;
@@ -58,9 +58,8 @@ export type SpawnPreparationGuard = SpawnGuardName | MarkerGuard;
 export type SpawnPreparationPorts = Readonly<{
   /** Which graph authority the batch's declared cwds resolve to. */
   observeGraph: (input: unknown) => SpawnBatchGraphObservation;
-  /** The orchestrator runtime's own graph, used when no spawn graph governs.
-   *  The path is read lazily: a spawn-governed batch never resolves it. */
-  runtimeGraph: Readonly<{ active: boolean; path: () => string }>;
+  /** The parent session's own graph, used when no spawn graph governs. */
+  runtimeGraph: Readonly<{ active: boolean; path: string }>;
   /** Expand one item's review request marker from the run that issued it. */
   expandReviewRequest: ExpandReviewRequest;
   /** Render the implementation brief a marker requests against the governing graph. */
@@ -116,7 +115,7 @@ export async function prepareSpawnBatch(input: unknown, ports: SpawnPreparationP
       .exhaustive();
     const graph: SpawnBatchGraphAuthority = Object.freeze({
       active: spawnGraphPath !== null || ports.runtimeGraph.active,
-      path: spawnGraphPath ?? ports.runtimeGraph.path(),
+      path: spawnGraphPath ?? ports.runtimeGraph.path,
       spawnGraphPath,
     });
 
