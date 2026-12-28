@@ -248,8 +248,9 @@ setInterval(() => {}, 1000);
     ]);
   }, 15_000);
 
-  it("cancels an open relay when the RPC child exits", async () => {
+  it("cancels an open relay when the RPC child exits, and reports that end with the model it ran on", async () => {
     const piAgentDir = prepareAgentDir();
+    const ends: unknown[] = [];
     const crashScript = String.raw`
 process.stdin.once("data", () => {
   process.stdout.write(JSON.stringify({type:"extension_ui_request",id:"open",method:"input",title:"Open"}) + "\n");
@@ -269,6 +270,7 @@ process.stdin.once("data", () => {
           resolveResponse({ type: "extension_ui_response", id: request.id, cancelled: true });
         }, { once: true });
       }),
+      onEnd: (end) => ends.push(end),
     }, {
       spawnChild: () => spawn(process.execPath, ["-e", crashScript], {
         cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"],
@@ -277,6 +279,9 @@ process.stdin.once("data", () => {
 
     expect(relayWasCancelled).toBe(true);
     expect(result).toMatchObject({ exitCode: 7, stopReason: "error" });
+    // Loom's own words for it are left out: the launcher reads what the child said.
+    const [provider, model] = LOCAL_PI_MODEL_ARGUMENT.replace(/:[^:]*$/u, "").split("/");
+    expect(ends).toEqual([{ provider, model, exitCode: 7, stderr: result.stderr, messages: result.messages }]);
   });
 
   it("relays every supported parent dialog with method-correct responses", async () => {

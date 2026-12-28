@@ -31,7 +31,7 @@
     "policy": {
       "schemaVersion": 1,
       "defaultClass": "cloud",
-      "modelClasses": { "local": ["desktop-vllm/*"] },
+      "modelClasses": { "local": ["desktop-vllm/*", "*/on-premises"] },
       "targets": {
         "local": { "served": "desktop-vllm", "thinkingLevel": "max" },
         "gemini": { "model": "google/gemini-helium", "thinkingLevel": "high" },
@@ -108,7 +108,12 @@
       {"name":"switching off a served backend takes the model named on its server","parent":"openai-codex/gpt","agent":"code-reviewer","profile":"general-review","work":"review","served":{"desktop-vllm":"served-now"},"logins":{"openai-codex":true,"google":true,"github-copilot":true,"claude":true,"agy":true},"outages":{},"cliRefusal":null,"session":{"off":["local"],"everything":{"only":true,"backends":[{"model":"desktop-vllm/served-now","thinkingLevel":"high"}]},"work":{},"agents":{}},"skipped":["desktop-vllm/served-now"]},
       {"name":"switching off the parent takes its model from a row that names it","parent":"openai-codex/gpt","agent":"code-reviewer","profile":"general-review","work":"review","served":{"desktop-vllm":"served-now"},"logins":{"openai-codex":true,"google":true,"github-copilot":true,"claude":true,"agy":true},"outages":{},"cliRefusal":null,"session":{"off":["parent"],"everything":{"only":true,"backends":[{"model":"openai-codex/gpt","thinkingLevel":"high"}]},"work":{},"agents":{}},"skipped":["openai-codex/gpt"]},
       {"name":"switching off a model takes the backend that runs it","parent":"openai-codex/gpt","agent":"code-reviewer","profile":"general-review","work":"review","served":{"desktop-vllm":"served-now"},"logins":{"openai-codex":true,"google":true,"github-copilot":true,"claude":true,"agy":true},"outages":{},"cliRefusal":null,"session":{"off":["google/gemini-helium"],"everything":{"only":true,"backends":["gemini"]},"work":{},"agents":{}},"skipped":["gemini"]},
-      {"name":"switching off the parent's model takes a rule's one route to it","parent":"openai-codex/gpt","agent":"code-implementer-agent","profile":"implementation","work":"implement","served":{"desktop-vllm":"served-now"},"logins":{"openai-codex":true,"google":true,"github-copilot":true,"claude":true,"agy":true},"outages":{},"cliRefusal":"it returns only a final answer","session":{"off":["openai-codex/gpt"],"everything":null,"work":{},"agents":{}},"route":"desktop-vllm/served-now"}
+      {"name":"switching off the parent's model takes a rule's one route to it","parent":"openai-codex/gpt","agent":"code-implementer-agent","profile":"implementation","work":"implement","served":{"desktop-vllm":"served-now"},"logins":{"openai-codex":true,"google":true,"github-copilot":true,"claude":true,"agy":true},"outages":{},"cliRefusal":"it returns only a final answer","session":{"off":["openai-codex/gpt"],"everything":null,"work":{},"agents":{}},"route":"desktop-vllm/served-now"},
+      { "name": "an outage of one model leaves the backend's other models", "parent": "openai-codex/gpt", "agent": "review-verifier-agent", "profile": "refutation", "work": "verify", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "openrouter": true, "agy": true }, "cliRefusal": null, "outages": { "agy/gemini-helium": { "reason": "usage limit reached", "until": 1798200000000 } }, "session": { "off": [], "everything": { "only": true, "backends": [{ "model": "agy/gemini-helium", "thinkingLevel": "high" }, { "model": "agy/argon", "thinkingLevel": "high" }] }, "work": {}, "agents": {} }, "route": "agy/argon" },
+      { "name": "an outage of a backend takes every model of it", "parent": "openai-codex/gpt", "agent": "review-verifier-agent", "profile": "refutation", "work": "verify", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "openrouter": true, "agy": true }, "cliRefusal": null, "outages": { "agy": { "reason": "usage limit reached", "until": 1798200000000 } }, "session": { "off": [], "everything": { "only": true, "backends": [{ "model": "agy/gemini-helium", "thinkingLevel": "high" }, { "model": "agy/argon", "thinkingLevel": "high" }] }, "work": {}, "agents": {} }, "skipped": ["agy/gemini-helium", "agy/argon"] },
+      { "name": "a chosen model id may hold a slash", "parent": "openai-codex/gpt", "agent": "review-verifier-agent", "profile": "refutation", "work": "verify", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "openrouter": true, "agy": true }, "cliRefusal": null, "outages": {}, "session": { "off": [], "everything": { "only": true, "backends": [{ "model": "openrouter/qwen/qwen4", "thinkingLevel": "high" }] }, "work": {}, "agents": {} }, "route": "openrouter/qwen/qwen4" },
+      { "name": "so may the parent's", "parent": "openrouter/qwen/qwen4", "agent": "code-reviewer", "profile": "general-review", "work": "review", "served": { "desktop-vllm": null }, "logins": { "openai-codex": true, "openrouter": true, "agy": true }, "cliRefusal": null, "outages": {}, "session": null, "route": "openrouter/qwen/qwen4" },
+      { "name": "a class may hold one model of every provider", "parent": "github-copilot/on-premises", "agent": "code-simplifier", "profile": "focused-review", "work": "review", "served": { "desktop-vllm": "served-now" }, "logins": { "openai-codex": true, "openrouter": true, "agy": true }, "cliRefusal": null, "outages": {}, "session": null, "route": "desktop-vllm/served-now" }
     ]
   },
   "invalidTargets": [
@@ -120,6 +125,19 @@
     { "name": "a list that is also a model", "targets": { "default": { "firstAvailable": ["parent"], "model": "a/b" } } },
     { "name": "a list with a thinking level", "targets": { "default": { "firstAvailable": ["parent"], "thinkingLevel": "high" } } },
     { "name": "a target named parent beside a list", "targets": { "parent": { "model": "a/b", "thinkingLevel": "high" }, "default": { "firstAvailable": ["parent"] } } },
-    { "name": "a list named parent", "targets": { "parent": { "firstAvailable": ["parent"] } } }
+    { "name": "a list named parent", "targets": { "parent": { "firstAvailable": ["parent"] } } },
+    { "name": "a model without a thinking level", "targets": { "one": { "model": "a/b" } } },
+    { "name": "a model that is a pattern", "targets": { "one": { "model": "a/*", "thinkingLevel": "high" } } },
+    { "name": "a model without a provider", "targets": { "one": { "model": "/b", "thinkingLevel": "high" } } }
+  ],
+  "validPolicies": [
+    { "name": "no targets", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": {}, "rules": [] } },
+    { "name": "a model of any provider, and an id with a slash", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["*/a", "openrouter/qwen/qwen4"] }, "rules": [] } }
+  ],
+  "invalidPolicies": [
+    { "name": "a rule for no class of parent", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": {}, "rules": [{ "id": "all", "when": { "agent": "scout" }, "use": { "kind": "parent" } }] } },
+    { "name": "a pattern for part of a model's name", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["a/b*"] }, "rules": [] } },
+    { "name": "a pattern for part of a provider's name", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["a*/b"] }, "rules": [] } },
+    { "name": "two classes that can hold one model", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["*/b"], "other": ["a/*"] }, "rules": [] } }
   ]
 }

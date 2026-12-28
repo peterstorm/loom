@@ -75,7 +75,8 @@ export function parentModelRefFromEnv(env: NodeJS.ProcessEnv = process.env): Mod
   const model = env.PI_MODEL;
   if (typeof provider !== "string" || typeof model !== "string") return null;
   const parsed = parseModelRef(`${provider}/${model}`);
-  return parsed.ok ? parsed.value : null;
+  // The name is cut at its first slash, so a provider with one in it is none.
+  return parsed.ok && parsed.value.provider === provider ? parsed.value : null;
 }
 
 /**

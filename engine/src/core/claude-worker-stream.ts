@@ -181,7 +181,7 @@ const assertNever = (value: never): never => {
   throw new Error(`unreachable: ${JSON.stringify(value)}`);
 };
 
-/** What the program or the API calls an error that no HTTP status came with. */
+/** What the program or the API calls an error whose HTTP status, if it has one, says no more than that. */
 const NAMED_OUTAGE: Readonly<Record<string, Parameters<typeof heldOutage>[0]>> = Object.freeze({
   no_credential: "login refused",
   authentication_error: "login refused",
@@ -198,7 +198,7 @@ const UNREACHED = /unable to connect|fetch failed|timed out|(?:connection|networ
 
 /** The outage that ended a run without an answer; null when that was about the request, not the backend. */
 export function claudeFailure({ end, limits }: ClaudeRun, now: number): CliOutage | null {
-  if (limits?.rejected) return outageUntil("usage limit reached", limits.resetsAt, now);
+  if (limits?.rejected) return outageUntil("usage limit reached", limits.resetsAt, "backend", now);
   if (end === null || !end.failed) return null;
   const { errorStatus, errorName, text: message } = end;
   if (errorStatus === 429) return heldOutage("rate limited", now);
@@ -206,10 +206,9 @@ export function claudeFailure({ end, limits }: ClaudeRun, now: number): CliOutag
   if (errorStatus === 401 || errorStatus === 403) return heldOutage("login refused", now);
   if (errorStatus === 402) return heldOutage("usage limit reached", now);
   if (errorStatus === 408 || (errorStatus !== null && errorStatus >= 500)) return heldOutage("server unavailable", now);
-  if (errorStatus !== null) return null;
   if (errorName !== null && Object.hasOwn(NAMED_OUTAGE, errorName)) return heldOutage(NAMED_OUTAGE[errorName], now);
   // Without a status the request never got an answer.
-  return UNREACHED.test(message) ? heldOutage("not answering", now) : null;
+  return errorStatus === null && UNREACHED.test(message) ? heldOutage("not answering", now) : null;
 }
 
 /**
@@ -226,10 +225,10 @@ export const claudeCouldNotRun = ({ began, end }: ClaudeRun): boolean =>
  * operator's own. It says nothing about why this run failed.
  */
 export function claudeSpent({ limits }: ClaudeRun, share: number, now: number): CliOutage | null {
-  if (limits?.rejected) return outageUntil("usage limit reached", limits.resetsAt, now);
+  if (limits?.rejected) return outageUntil("usage limit reached", limits.resetsAt, "backend", now);
   const week = limits?.week ?? null;
   return week === null || week.used < share ? null
-    : outageUntil(`${Math.round(week.used * 100)}% of the week used, the rest is kept for you`, week.resetsAt, now);
+    : outageUntil(`${Math.round(week.used * 100)}% of the week used, the rest is kept for you`, week.resetsAt, "backend", now);
 }
 
 /** The variable that sets the share of the week subagents may use, as a percentage. */

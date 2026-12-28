@@ -46,17 +46,17 @@ describe("the CLI backends", () => {
 
 describe("an outage", () => {
   it("lasts its hold when nobody dated it, and until the reset when somebody did", () => {
-    expect(heldOutage("rate limited", 1_000)).toEqual({ reason: "rate limited", until: 1_000 + CLI_OUTAGE_HOLD["rate limited"] });
-    expect(outageUntil("usage limit reached", 5_000, 1_000).until).toBe(5_000);
+    expect(heldOutage("rate limited", 1_000)).toEqual({ reason: "rate limited", until: 1_000 + CLI_OUTAGE_HOLD["rate limited"], scope: "backend" });
+    expect(outageUntil("usage limit reached", 5_000, "model", 1_000)).toEqual({ reason: "usage limit reached", until: 5_000, scope: "model" });
   });
 
   it("does not believe a reset that no quota window reaches", () => {
     const far = 1_000 + MAX_OUTAGE_MS;
-    expect(outageUntil("usage limit reached", far, 1_000).until).toBe(far);
-    expect(outageUntil("usage limit reached", far + 1, 1_000)).toEqual(heldOutage("usage limit reached", 1_000));
+    expect(outageUntil("usage limit reached", far, "backend", 1_000).until).toBe(far);
+    expect(outageUntil("usage limit reached", far + 1, "backend", 1_000)).toEqual(heldOutage("usage limit reached", 1_000));
   });
 
   it("never ends in the past", () => {
-    for (const until of [null, 0, 999, 1_000]) expect(outageUntil("usage limit reached", until, 1_000).until).toBeGreaterThan(1_000);
+    for (const until of [null, 0, 999, 1_000]) expect(outageUntil("usage limit reached", until, "backend", 1_000).until).toBeGreaterThan(1_000);
   });
 });

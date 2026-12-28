@@ -25,6 +25,7 @@ import { countDown, waitingClock } from "./run-clock";
 import { inRunFolder } from "./run-folder";
 import { childAgentEnvironment } from "./subagent-process";
 import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
+import { childEndReporter, type ChildEnd } from "./child-end-report";
 import { runCliInterview, type DialogRelay } from "./cli-interview";
 import { cliTaskRefusal } from "./cli-worker-port";
 import { piAgentDefinitionPath } from "../engine/src/core/pi-agent-directory";
@@ -254,6 +255,8 @@ type InteractiveSubagentInput = Readonly<{
   signal?: AbortSignal;
   routing?: Readonly<{ context: PiRoutingContext; parentThinking?: RoutedPiThinkingLevel }>;
   onUpdate?: (result: InteractiveAgentProgress) => void;
+  /** Hears of the end of every child that was started. */
+  onEnd?: (end: ChildEnd) => void;
   relay: DialogRelay;
 }>;
 
@@ -316,12 +319,16 @@ export async function runInteractiveSubagent(
   dependencies: InteractiveSubagentDependencies = {},
 ): Promise<InteractiveAgentResult> {
   const launch = interactiveLaunchOf(input);
-  const { provider } = launch.effective;
-  return isCliBackend(provider) ? runOnCli(input, launch, provider) : inRunFolder("loom-pi-interactive", (folder) => runInPi(folder, input, launch, dependencies));
+  const { provider, model } = launch.effective;
+  if (isCliBackend(provider)) return runOnCli(input, launch, provider);
+  const result = await inRunFolder("loom-pi-interactive", (folder) => runInPi(folder, input, launch, dependencies));
+  const { exitCode, stderr, messages } = result;
+  input.onEnd?.({ provider, model, exitCode, stderr, messages });
+  return result;
 }
 
 async function runOnCli(
-  { agent, task, cwd, piAgentDir, signal, onUpdate, relay }: InteractiveSubagentInput,
+  { agent, task, cwd, signal, onUpdate, onEnd, relay }: InteractiveSubagentInput,
   { definition, effective, requestedModel, routing }: InteractiveLaunch,
   backend: CliBackend,
 ): Promise<InteractiveAgentResult> {
@@ -334,8 +341,9 @@ async function runOnCli(
       steps.push(Object.freeze({ role: "assistant", content: Object.freeze([Object.freeze({ type: "toolCall", id: `step-${steps.length + 1}`, name, arguments: args })]) }));
       onUpdate?.(Object.freeze({ ...known, status: "running", messages: Object.freeze([...steps]), stderr: "", usage: EMPTY_WORKER_USAGE }));
     },
-  }, relay, piAgentDir);
-  const { evidence, outcome, exitCode, stopReason, messages, model, usage, stderr, errorMessage } = result;
+  }, relay);
+  const { evidence, outcome, exitCode, stopReason, messages, model, usage, stderr, errorMessage, outage } = result;
+  onEnd?.({ provider: backend, model: effective.model, exitCode, stderr, messages: messages ?? [], outage });
   return Object.freeze({
     ...known, status: "completed", backend, evidence, outcome, exitCode, stopReason, usage, stderr,
     messages: messages ?? [],
@@ -624,6 +632,7 @@ export function registerInteractiveSubagentTool(
           ...(parentThinking === undefined ? {} : { parentThinking }),
         }),
         relay: (request, childSignal) => relayExtensionUiRequest(request, ctx, childSignal),
+        onEnd: childEndReporter(pi.events),
         onUpdate: onUpdate === undefined ? undefined : (partial) => onUpdate({
           content: [{ type: "text", text: progressText(partial) }],
           details: subagentDetails(partial),
