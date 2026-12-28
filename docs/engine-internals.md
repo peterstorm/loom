@@ -259,7 +259,7 @@ A machine (`machines/<agent>.machine.json`) is a small phase diagram per agent t
 
 Shipped definitions are admitted only when their bytes match the SHA-256 pins compiled into `engine/src/core/machine-pins.ts` (ADR-0076): rewriting, adding or deleting a definition loads as invalid, and that agent's gate blocks every enforced tool, naming the refusal — tampering can make a gate stricter, never weaker. Gating is active only while a TaskGraph exists. On Pi children there is no live phase gate (Pi cannot name a tool call's caller); the machine's rules are prose in the brief and the agent definition, and settlement is the authority.
 
-Three shipped machines: `code-implementer-agent` (read-context → implement → verify → done; no write before a read; `TestRunPassed` to finish), `distill-agent` (no edit before a passing test run with a parsed report — the green baseline, mechanically), `security-hunter-agent` (read-brief → walk-boundary ≥3 reads → demonstrate ≥5 reads → done; no file tool in any phase).
+Among the shipped machines: `code-implementer-agent` (read-context → implement → verify → done; no write before a read; `TestRunPassed` to finish), `distill-agent` (no edit before a passing test run with a parsed report — the green baseline, mechanically), `security-hunter-agent` (read-brief → walk-boundary ≥3 reads → demonstrate ≥5 reads → done; no file tool in any phase).
 
 ---
 

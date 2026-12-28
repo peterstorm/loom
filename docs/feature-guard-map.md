@@ -49,23 +49,25 @@ Two persistence domains carry all authority:
 
 ## 2. Repository map
 
-| Directory | Contents | Size |
-|---|---|---|
-| `agents/` | 31 Agent definitions (persona + model profile + preloaded Skill) | 31 files |
-| `skills/` | 14 Skills (architecture-tech-lead, code-implementer, deepen, distill, grill, java/ts-test-engineer, lint-project, nextjs-frontend-design, review-and-fix, retro, security-audit, security-expert, ts-test-engineer, vercel-react-best-practices) | 104 files |
-| `commands/` | 10 slash-command runbooks + 11 phase prompt templates | 21 files |
-| `rules/` | architecture.md (language-neutral) + java/rust/typescript-patterns.md + property-testing.md | 947 lines |
-| `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
-| `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
-| `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
-| `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 27 files |
-| `engine/` | The engine: about 880 src files / 223k lines TS; `engine/tests/` holds about 1330 TS files / 349k lines (fixtures and helpers included) | — |
-| `pi/` | Pi adapter: about 71 modules / 18k lines | — |
-| `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 324 files |
-| `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
-| `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
-| `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 234 docs incl. **205 ADRs** (index test-enforced) | — |
+This map states no sizes: every change moves them, and the tree itself answers.
+
+| Directory | Contents |
+|---|---|
+| `agents/` | Agent definitions, one file each (persona + model profile + preloaded Skill) |
+| `skills/` | Skills (architecture-tech-lead, code-implementer, deepen, distill, grill, java/ts-test-engineer, lint-project, nextjs-frontend-design, review-and-fix, retro, security-audit, security-expert, ts-test-engineer, vercel-react-best-practices) |
+| `commands/` | Slash-command runbooks + phase prompt templates |
+| `rules/` | architecture.md (language-neutral) + java/rust/typescript-patterns.md + property-testing.md |
+| `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, vendored security lenses, per-command runbooks |
+| `lint-rules/` | Shipped regex rules + schema README |
+| `machines/` | Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description |
+| `hooks/` | hooks.json (Claude Code bindings) + the shell scripts under `hooks/scripts/`; `hooks/README.md` tables the hooks |
+| `engine/` | The engine: `engine/src/` (Appendices A and B) and its suite, fixtures and helpers under `engine/tests/` (§7) |
+| `pi/` | Pi adapter (Appendix C) |
+| `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) |
+| `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner |
+| `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) |
+| `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) |
+| `docs/` | The documents, and every ADR under `docs/adr/` (index test-enforced) |
 
 ---
 
@@ -92,7 +94,7 @@ cleanup helper. *(docs — verified against phase-init and the operations doc.)*
 
 ### 3.2 Agents
 
-31 definitions. Each carries an explicit model profile (`model-profile:` + pinned
+Each definition carries an explicit model profile (`model-profile:` + pinned
 `model:`) — a spawn whose model does not match the profile is refused by
 `validate-agent-model`. Where a Skill is required, `validate-agent-skill` refuses a
 spawn prompt that does not name it. The Wave review roster is **derived, never
@@ -322,7 +324,7 @@ the State File through the old contract). Design, verified in source:
   -rf state` is judged at the `rm`), and a read's redirect to a file whose ONE static,
   lexically-normalized spelling names no guarded state (runtime, glob, brace, `~` targets,
   `<>`, `>&file` and relative targets on a `cd` line stay blocked).
-- A **whitelisted helper** (17 helpers, matched token-by-token at the segment head;
+- A **whitelisted helper** (`WHITELISTED_HELPERS`, matched token-by-token at the segment head;
   a helper vouches only for its own segment and never for protected-dir writes) passes;
   sed, perl, xxd and base64 stay blocked, and so does awk outside the form above
   (their programs or options write).
@@ -457,8 +459,8 @@ Run Scope (§4.6).
 ### 4.5 Guarded Skill Machines and the evidence ledger
 
 A **machine** is a phase diagram for one agent type; the agent's own attributed tool
-calls are the events. Seven shipped machines (code-implementer, distill,
-frontend, java-test, security, security-hunter, ts-test). Key mechanics:
+calls are the events. The shipped machines (code-implementer, distill,
+frontend, java-test, security, security-hunter, ts-test) share these mechanics:
 
 - **Digest pins (ADR-0076).** The engine does not trust the `machines/` directory:
   `machine-pins.ts` compiles in the SHA-256 of every shipped definition; the loader
@@ -1048,7 +1050,7 @@ killed" — both engine-observed.
   push optional, **force-push forbidden**.
 - **`/security-audit`** (ADR-0067) — the deepest program:
   - a **coverage-ledger state machine** (`security-coverage.ts`): the one place
-    coverage is assigned; hunters are issued **per coverage unit** across 13 vendored
+    coverage is assigned; hunters are issued **per coverage unit** across the vendored
     security lenses; "we looked at everything" is replaced by enumerated cells;
   - **entries name only what exists** (ADR-0203): attack classes and lens blocks are
     parsed against the vendored lenses (`security-lens-index.ts`), every stack signal is
@@ -1072,7 +1074,7 @@ killed" — both engine-observed.
 
 ### 4.13 Persistence
 
-**The State File.** `state-manager.ts` + `state-file-wire.ts` (4.1k lines of pure
+**The State File.** `state-manager.ts` + `state-file-wire.ts` (pure
 `(unknown → LineParseResult)` wire parsers — the whole graph is parsed before use,
 "parse, do not cast"):
 
@@ -1081,14 +1083,14 @@ killed" — both engine-observed.
 3. `StateManager` lock + **stage-temp-then-rename** writes through an anchored parent
    capability (retained parent descriptor on Linux; `O_NOFOLLOW_ANY`-proven real path
    on darwin);
-4. narrow hook/helper ownership of mutations (the 17 whitelisted helpers, each vouching
+4. narrow hook/helper ownership of mutations (the whitelisted helpers, each vouching
    only for its own segment); the lock re-checks Runtime Revision immediately before
    any chmod/lock/write.
 
 `core/` never imports `config.ts`: guarded locations arrive as `GuardedLocations`
 domain values resolved by the shells — env facts stay out of the pure core.
 
-**Run Directories.** `run-directory-handle.ts` (2.2k lines) anchors every access:
+**Run Directories.** `run-directory-handle.ts` anchors every access:
 direct-child relation verified, unsafe identity/path shapes rejected, path components
 reopened **no-follow**; authority/abandonment/request/context/blob/transcript/event/
 receipt slots are immutable and exclusive; duplicate publication or mismatched run
@@ -1164,7 +1166,7 @@ Scoping model — "everything is linted; exclusions are explicit and reasoned":
   that fails the full tier (ADR-0075), and each session in an undecided project starts
   with a reminder until decided or silenced per-repository.
 
-Rules: 13 shipped regex rules (hygiene: `lint-rules/no-any-type.json`, `lint-rules/no-console-log.json`,
+Rules: the shipped regex rules (hygiene: `lint-rules/no-any-type.json`, `lint-rules/no-console-log.json`,
 `no-star-import`, `no-non-null-assertion`, …), plus programmatic rules including the
 engine's own governance: `no-cross-boundary-imports` (every `engine/src` directory must
 be named by a boundary — an ungoverned file is a violation), `no-io-in-pure-modules`
@@ -1385,19 +1387,18 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **About 1160 executed test files** (326k lines of TS under `engine/tests/`,
-  fixtures and helpers included) — most under `engine/tests/`
-  (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 65,
-  utils 40, machine 35, acceptance 20, security 23, …)
-  and 25 under `calibration/` and `probes/`, which the Vitest include set adds
-  (`*.test.ts` plus the probes' `*.test.mjs`).
+- **Executed test files** — most under `engine/tests/`, in directories that follow the
+  source they test (core, by far the largest, then handlers, pi, orchestration, linter,
+  utils, machine) or name a concern (acceptance, security, docs, …). The Vitest include
+  set adds those under `calibration/` and `probes/` (`*.test.ts` plus the probes'
+  `*.test.mjs`). A run prints how many there are.
 - **Matrix tests** lock "every caller is a row": owner-obligations callers, walker
   contracts, dual-harness evidence fixtures.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (205 ADRs) is derived and verified; wire examples in docs
-  are validated against the real schemas (`doc-wire-examples.test.ts`).
+- **Doc tests**: the ADR index has one row per ADR file, each with the status that file
+  states (`adr-index.test.ts`); wire examples in docs are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
 - **Probes** are frozen evidence: the emission-readiness barrier's feasibility proof
@@ -1857,7 +1858,7 @@ spawn-emission-gate.ts — the façade's emission gate: the verdict on a Pi pare
 spawn-request-authority.ts — an emitted spawn batch's request authorities, parsed once as the stored-request parser admits them ·
 spawn-task-text.ts — engine-issued spawn task text: authority markers, packet path, Skill marker, emission descriptor, delivery bootstrap; `parseIssuedTaskIdentity`, the one reader of the two authority markers for both harnesses (ADR-0099) ·
 spec-check.ts/spec-trace*.ts — requirement trace and its amendment/migration ·
-standalone-* (20 modules) — the standalone review program: kinds, scope, frozen-source section, rosters, read coverage, attempt admission, transcripts, records, lineage, disposition, refutation, successor, checkpoint ·
+standalone-* — the standalone review program: kinds, scope, frozen-source section, rosters, read coverage, attempt admission, transcripts, records, lineage, disposition, refutation, successor, checkpoint ·
 stop-check-*.ts — the stop-check planner and note surface ·
 structured-test-report.ts — one test file as its structured report lists it ·
 subagent-authority.ts — which Bash a subagent may not run (ADR-0067 D6) ·
@@ -1874,13 +1875,13 @@ verification-* (manifest, manifest-install, policy, verified-claim-hashes) — m
 test-evidence-{mode,policy,authority}.ts / engine-test-run.ts — the frozen test-evidence mode (#198), the engine-run receipt and its admission (#201) ·
 verify-slice.ts — which part of `npm run verify` one invocation runs ·
 worker-result.ts — backend-neutral WorkerResult envelope, evidence capability marker and exact wire parser ·
-wave-* (23 modules) — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, spec-check document, review authority/issuance/roles, carry, transcripts, status facts ·
+wave-* — the Wave Gate: model, machine (LC-1), checks, lint scope, membership, registration/replacement, preparation, completion-suite readiness, frozen source, spec-check document, review authority/issuance/roles, carry, transcripts, status facts ·
 wire-contract.ts — the Wire Contract's stamping seam ·
-skeleton/* (17 modules) — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
-shell-* (13 modules) — the shared bash grammar (see §4.4) ·
-owner-verification/* (24 modules) — obligations, coverage, import graph, per-language readers (Java syntax and reach), a file's syntax problem, mutation plan, outcome, verdict, integrity ·
-acceptance-contract/* (16 modules) — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend ·
-orchestration-contract/* (12 modules) — the shared kernel: identity, rosters, artifacts, effects, publication, actions
+skeleton/* — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
+shell-* — the shared bash grammar (see §4.4) ·
+owner-verification/* — obligations, coverage, import graph, per-language readers (Java syntax and reach), a file's syntax problem, mutation plan, outcome, verdict, integrity ·
+acceptance-contract/* — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend ·
+orchestration-contract/* — the shared kernel: identity, rosters, artifacts, effects, publication, actions
 
 **Added between a28b6d6a and deb8c369** (read from their own source headers, not the
 original sweep):
@@ -1914,7 +1915,7 @@ wave-review-carry.ts / wave-review-carry-plan.ts / wave-review-carry-audit.ts �
 **handlers/** — implementation-binding, lint-coverage-shell, pi-adapter (pure post-edit
 lint + advisory type functions), red-then-green-feedback (the in-flight I6 shell both harnesses
 share, ADR-0124), task-execution, type-diagnostics-{edit,runner,run-slot};
-**pre-tool-use/** — the eleven gates of §4.2–4.4 plus payload parse (`pre-tool-use-input`),
+**pre-tool-use/** — the gates of §4.2–4.4 plus payload parse (`pre-tool-use-input`),
 spawn-marker expansion (`spawn-markers`: the review request marker, then the brief
 marker), spawn vetoes, transcript events, subagent-authority operations;
 **post-tool-use/** — lint-file, record-evidence, record-orchestration-spawn,
@@ -1937,7 +1938,7 @@ task-graph-pointer, types.
 (Claude Code JSONL only; a Pi session file reads as harness records and attributes
 nothing), parse-phase-artifacts, parse-subagent-{start,stop,lifecycle}-input.
 
-**orchestration/** — run-directory-handle (2.2k, anchored handle), program-journal,
+**orchestration/** — run-directory-handle (anchored handle), program-journal,
 effect-runner, foreign-paths (what a search of the project leaves out, ADR-0196), harness-capture-runtime, attempt-backend-store and run-reviews (who answered, and what became of it, ADR-0195), capture-attestation-store,
 protected-entry-store, security-audit-run-registry, owner-verification-runner,
 mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affected runner over unloadable test files in an isolated copy, ADR-0175), revision-collection-probe (the acceptance runner over a revised contract's tests, ADR-0185), isolated-copy-files (writes that never leave such a copy), task-mutation-{record,runner},
@@ -1970,7 +1971,7 @@ removal-scan (the same observation for a plan edit or a Task's start alone: the 
 
 **handlers/helpers/** — the façades: orchestration (status/brief/inspect/start/resume/
 restart/… plus the audited mutations add-task, withdraw-task, add-dependency,
-rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, raise-time-limit, adopt-red-window-waivers, refresh-skeletons, answer-report, hand-report), programs/ (37
+rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revision, adopt-engine-run-tests, raise-time-limit, adopt-red-window-waivers, refresh-skeletons, answer-report, hand-report), programs/ (the
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 wave-suite-follower (writes a running suite's progress lines), complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,
@@ -1981,7 +1982,7 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, about 780 ln); child-end-report (ADR-0211); CLI backends (ADR-0183: cli-worker-port,
+extension.ts (registration shell); child-end-report (ADR-0211); CLI backends (ADR-0183: cli-worker-port,
 cli-worker, cli-worker-brief, cli-process, run-clock, run-folder, process-end — the port the `subagent` launcher runs them through, and what ends a run and clears up after it;
 claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
 agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
