@@ -101,7 +101,7 @@ describe("helper operations — the split is derived from each table's subagent 
   });
 
   it("refuses exactly the ADR-0067 D6 lists (and allows its read-only list)", () => {
-    for (const operation of ["start", "assign", "submit", "defer", "merge-critic", "verify", "publish", "disposition"]) {
+    for (const operation of ["start", "assign", "submit", "defer", "merge-critic", "waive-critic", "verify", "publish", "disposition"]) {
       expect(verdict(`loom helper security-audit ${operation} --out ${R}`), operation).toBe("authority-helper-operation");
     }
     for (const operation of ["start", "resume", "submit", "correlate", "decide", "abandon"]) {

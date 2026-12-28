@@ -216,7 +216,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0200](ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md) | A check that ran out of time decided nothing | Accepted (2026-12-27) | part of loom#257; extends ADR-0111 |
 | [ADR-0201](ADR-0201-one-engine-call-works-on-a-run-at-a-time.md) | One engine call works on a run at a time | Accepted (2026-12-27) | closes loom#539; follows ADR-0123, ADR-0155 |
 | [ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md) | A phase ends only when the later phase's parser accepts its artifact | Accepted (2026-12-27) | part of loom#329; follows ADR-0129 |
-| [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066 |
+| [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066; amended by ADR-0218 |
 | [ADR-0204](ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md) | An exhausted standalone review is restarted in its own run | Accepted (2026-12-27) | closes loom#350; exception to ADR-0089 |
 | [ADR-0206](ADR-0206-a-packet-the-engine-cannot-read-costs-the-reviewer-no-attempt.md) | A packet the engine cannot read costs the reviewer no attempt | Accepted (2026-12-27) | part of loom#489; amends ADR-0182 |
 | [ADR-0207](ADR-0207-each-directory-may-name-its-own-test-runner.md) | Each directory may name its own test runner | Accepted (2026-12-28) | part of loom#322; extends ADR-0025, ADR-0071, ADR-0175 |
@@ -227,3 +227,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) | Refutation verifiers answer through the emission tool, and capture alone selects | Accepted (2026-12-28) | amends ADR-0018; completes ADR-0016 |
 | [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md) | The architecture panel's judges are an issued program | Accepted (2026-12-28) | amends ADR-0096; completes ADR-0016; follows ADR-0067, ADR-0212 |
 | [ADR-0214](ADR-0214-a-request-states-the-format-of-the-answer-the-engine-parses.md) | A request states the format of the answer the engine parses | Accepted (2026-12-28) | closes loom#377; follows ADR-0115, ADR-0212, ADR-0213 |
+| [ADR-0218](ADR-0218-a-security-run-is-complete-only-on-its-critics-current-answer.md) | A security run is complete only on its critic's current answer | Accepted (2026-12-29) | part of loom#332 (D1); amends ADR-0203; extends ADR-0131 |

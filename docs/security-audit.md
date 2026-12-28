@@ -84,6 +84,7 @@ so in its report.
 |---|---|---|
 | `run.json` | `start`, `publish` | frozen revision, scope, profile, budget, run status |
 | `ledger.json` | `start`, `assign`, `submit`, `defer`, `merge-critic` | the coverage ledger: one unit per cell, with owners, evidence and dispositions |
+| `critic.json` | `merge-critic`, `waive-critic` | the coverage critic's last answer with the units it named and the hunts it judged, or the waiver that stands in for one; absent until then |
 | `lenses.json` | `start` | the selection, with each lens's score and reasons |
 | `findings.json` | `submit` | candidate findings as filed (the trichotomy records) |
 | `verdicts.json` | `verify --from` | a CACHE of imported ballots, each bound to the verifier spawn that cast it; re-proven against its run and capture attestation before every adjudication |
@@ -116,12 +117,13 @@ This is the authoritative operations table. Every operation takes `--out
 
 | Operation | Input | Refuses when |
 |---|---|---|
-| `start` | stdin (`units`, `signals`, optional `scope`) | a run already exists (unless `--force`), a seed is malformed or duplicated, a seed's attack class or block is none a vendored lens defines, a seed excludes a block it is also hunted under, `scope.kind` is not `tree` or `diff`, a signal is missing, unknown or mistyped, the budget cannot seat the first wave |
+| `start` | stdin (`units`, `signals`, optional `scope`) | a run already exists, or a `critic.json` lies in the directory without one (unless `--force`), a seed is malformed or duplicated, a seed's attack class or block is none a vendored lens defines, a seed excludes a block it is also hunted under, `scope.kind` is not `tree` or `diff`, a signal is missing, unknown or mistyped, the budget cannot seat the first wave |
 | `assign` | flags `--unit --agent [--wave]` | the run is published, the unit is not `planned`, the Agent Catalog cannot place `--agent` |
 | `nonce` | flags `--artifact` | the path is not `agents/<owner-id>/artifacts/<file>`, no `in_progress` unit is owned by that owner, an archived attempt already cited the artifact, the run directory lies inside the target |
 | `submit` | stdin (`security-hunter-result`: `units`, optional `findings`) | the run is published, the envelope is not `{schemaVersion: 1, kind: "security-hunter-result"}` or carries an unknown key, a unit is not the named owner's or not the current wave, a check is malformed, a `local` check names no receipt or a receipt that does not prove a bounded run, a filed fingerprint the run already holds arrives with different content, a unit cites a fingerprint the run does not hold, a filed record belongs to no unit (see [Filing](#filing)) |
 | `defer` | flags `--cause <token> --reason <text> [--unit]` | the run is published, the cause is not one of the closed tokens, the reason is missing, the unit is not `planned` (or, named by `--unit`, a deferred unit that recorded no cause or a `not_applicable` unit no critic confirmed) |
-| `merge-critic` | stdin (critic result) | the run is published, a proposal is malformed or names a class or block no vendored lens defines, a proposal excludes its own ordinary block, a `confirmedExclusions` entry is not a `not_applicable` unit, a reassigned unit has no evidence to archive (`reassign-unit-has-no-evidence`; a `not_applicable` unit needs none), a reassignment of a hunted unit carries no reason of its own (`missing-reassignment-reason`), a `reassignmentReasons` entry is blank or names a unit `reassignIds` does not list, a resolution would leave a unit without the facts its status requires, a resolution names a lead the engine cannot place (`unplaceable-resolution`) |
+| `merge-critic` | stdin (critic result) | the run is published, `stop` is missing or does not match the units named (see [Critic merge](#critic-merge)), a proposal is malformed or names a class or block no vendored lens defines, a proposal excludes its own ordinary block, a `confirmedExclusions` entry is not a `not_applicable` unit, a reassigned unit has no evidence to archive (`reassign-unit-has-no-evidence`; a `not_applicable` unit needs none), a reassignment of a hunted unit carries no reason of its own (`missing-reassignment-reason`), a `reassignmentReasons` entry is blank or names a unit `reassignIds` does not list, a resolution would leave a unit without the facts its status requires, a resolution names a lead the engine cannot place (`unplaceable-resolution`) |
+| `waive-critic` | flags `--cause <token> --reason <text>` | the run is published, the cause is not one of the closed tokens, the reason is missing or blank |
 | `verify` | flags (`--from <verification-run>`) | stdin ballots; the run is published; the verification run is not a `security-verification` run under this audit, is unfinished, was issued against an older ledger or findings, or its `result.json` differs from the replay of its captured evidence |
 | `findings` | flags `[--json]` | the ledger or records do not parse |
 | `publish` | flags | any publication blocker (see below), a published run whose records no longer meet today's rules |
@@ -247,7 +249,7 @@ notice naming why and which policy applies.
   projections. The split is derived from the operation tables' `subagent`
   trait (`read-only` vs `parent-only`, declared beside `runtimeSkew` but a
   separate fact), so every writing operation (`start`, `assign`, `submit`, `defer`,
-  `merge-critic`, `verify`, `publish`, `disposition`; `orchestration start`,
+  `merge-critic`, `waive-critic`, `verify`, `publish`, `disposition`; `orchestration start`,
   `resume`, `submit`, `correlate`, `decide`, `abandon`, …) is refused, as is an
   operation the guard cannot name statically.
 - **Harness entrypoints.** A Loom CLI hook route (`subagent-stop`,
@@ -431,6 +433,25 @@ attempt. A reason that would be recorded nowhere is refused: a blank one, or one
 for a unit `reassignIds` does not list. Every entry of `resolvedPriorLeads` must be an entry of a unit's `unresolved`
 list, verbatim, and `priorLeadOwners` names the coverage id of that unit.
 
+`stop` is required, and must match the units the critic names (ADR-0218). `true`
+says no work remains, so `missingUnits` and `reassignIds` are empty. `false` says
+work remains, so at least one of them names it. Any other combination is refused.
+
+The answer is recorded in `critic.json` with the hunts it judged. `status` prints
+what it is worth now on its `critic:` line, and as `critic` in `--json`:
+
+| `critic.kind` | When | Effect on the run |
+|---|---|---|
+| `never-merged` | no answer was merged | blocks `publish` |
+| `outdated` | a hunt settled after the last answer | blocks `publish` |
+| `work-remains` | the last answer named work | blocks until every unit it named is `deferred`, then the run is `incomplete` |
+| `no-work-remains` | the last answer named none, and judged every hunt | the run is `complete`, or `incomplete` when a unit is `deferred` |
+| `waived` | `waive-critic` was run | always `incomplete` |
+
+When no critic will judge the coverage, `waive-critic --cause <token> --reason
+<text>` records why. The cause is one of the [Budget](#budget) tokens, and the
+report prints the waiver with its reason. A critic's answer merged later replaces it.
+
 A proposed unit enters as `planned` at the wave merged (`--wave`, default the
 run's latest), unless its cell is already in the ledger. A hunted unit that is
 reassigned archives its attempt, returns to `planned` one wave on, and its next
@@ -481,14 +502,18 @@ check then cites exactly `agents/<owner-id>/artifacts/<file>` as its
 - a ledger with `planned`, `in_progress` or `blocked` units;
 - a ledger with a `not_applicable` unit no critic confirmed, each one named;
 - a ledger with a `deferred` unit that names no cause, each one named
-  ([Budget](#budget)).
+  ([Budget](#budget));
+- a coverage critic that never answered, whose last answer is older than a hunt,
+  or that named work which is not all `deferred` ([Critic merge](#critic-merge)).
+  The blocker names both ways on: `merge-critic` and `waive-critic`.
 
 `status` lists the same blockers, so a run it calls ready is one `publish` accepts.
 
 Other `deferred`, `out_of_scope` and confirmed `not_applicable` units do not block: the
 report lists each under "Units without a hunt result", with its reason.
-`coverageComplete` (every unit settled, none deferred) is what earns the word
-"complete"; `coverageSettled` (no unit silent) is what allows the report at all.
+`coverageComplete` (every unit settled, none deferred) under a critic whose current
+answer is that no work remains is what earns the word "complete"; `coverageSettled`
+(no unit silent) is what allows the report at all.
 
 A **published** run is closed, so it has no blockers. `status` and `findings`
 report the status `publish` committed. If today's rules would have held the run
@@ -513,8 +538,8 @@ its cause and reason, and the run reports `incomplete`. `defer` takes the cause
 as `--cause`, one of the closed upstream tokens (`critic_budget_exhausted`,
 `validation_budget_exhausted`, and the two `start` refusal tokens), and the
 prose as `--reason`; the unit records both (`deferral_cause`, `unresolved`).
-The run reports the first deferred unit's cause, never an inferred one
-(ADR-0131). A ledger written before causes were typed still loads: a unit whose
+The run reports the waiver's cause when its critic was waived, else the first
+deferred unit's, never an inferred one (ADR-0131, ADR-0218). A ledger written before causes were typed still loads: a unit whose
 reason is itself a token reports that token. A deferred unit that names no
 cause leaves the run's reason unknown, so `publish` refuses, naming each such
 unit, until `defer --unit <id> --cause <token> --reason <text>` records one;
@@ -571,7 +596,8 @@ Read `REPORT.md` top-down:
    demonstrated impact; the overall severity may not exceed it.
 3. **Needs validation** — leads with **no severity at all**, each naming the one
    fact that would settle it and a plan that does not touch a live target.
-4. **Coverage** — the status table, and under "Units without a hunt result" every
+4. **Coverage** — the status table, what the coverage critic last answered or why
+   it was waived, and under "Units without a hunt result" every
    deferred, out-of-scope or not-applicable unit with its reason. A deferred one
    that a critic had sent back says how many earlier attempts hunted it. A
    not-applicable one says which wave's critic confirmed it.

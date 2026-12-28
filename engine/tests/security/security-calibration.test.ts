@@ -26,7 +26,7 @@
  */
 
 import { verifyWith } from "../handlers/security-verification-harness";
-import { aRun, must, removeRuns, startRun } from "../handlers/security-audit-harness";
+import { aRun, mergeStop, must, removeRuns, startRun } from "../handlers/security-audit-harness";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -369,7 +369,7 @@ describe("a recorded run reaches every planted defect", () => {
       ...METADATA,
       selectedCompanions: selectSecurityLenses(DEFECTS.signals, { maxLenses: SECURITY_PROFILE_LENSES.deep }).included.map((entry) => entry.lens),
     }));
-    const report = ok(derivePublication({ metadata, ledger, findings, locator: "/calibration", commands: loomCommandsAt("/loom") })).documents["REPORT.md"];
+    const report = ok(derivePublication({ metadata, ledger, critic: { kind: "no-work-remains" }, findings, locator: "/calibration", commands: loomCommandsAt("/loom") })).documents["REPORT.md"];
 
     for (const defect of DEFECTS.defects) {
       expect(report.split(fingerprintOf(defect))).toHaveLength(2);
@@ -407,6 +407,8 @@ describe("a recorded run reaches every planted defect", () => {
         checks: [checkFor(defect)],
       }));
       await must(run, ["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: results, findings: DEFECTS.defects.map(findingFor) }));
+
+      await mergeStop(run);
 
       // The ballots come from the real verification program and Claude Code's
       // native capture path (ADR-0067, amended): a hand-written ballot is
@@ -450,7 +452,7 @@ describe("the fixture is not a happy-path prop", () => {
     expect(ledgerViolations(ledger)).toEqual([]);
     const sqli = findings.filter((finding) => finding.fingerprint === "calibration/cal-sqli-01");
     expect(sqli).toHaveLength(1);
-    const report = ok(derivePublication({ metadata, ledger, findings: sqli, locator: "/calibration", commands: loomCommandsAt("/loom") })).documents["REPORT.md"];
+    const report = ok(derivePublication({ metadata, ledger, critic: { kind: "no-work-remains" }, findings: sqli, locator: "/calibration", commands: loomCommandsAt("/loom") })).documents["REPORT.md"];
     expect(report).toContain("calibration/cal-sqli-01");
     for (const defect of DEFECTS.defects.slice(1)) {
       expect(report).not.toContain(fingerprintOf(defect));

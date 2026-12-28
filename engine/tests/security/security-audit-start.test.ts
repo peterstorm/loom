@@ -203,11 +203,15 @@ describe("startMetadata", () => {
     expect(metadata.selectedCompanions).toEqual(selection.included.map((entry) => entry.lens));
   });
 
-  it("records a seed of disclosed gaps as incomplete with its cause, and refuses one whose gap names none (ADR-0131)", () => {
+  it("starts every seed in progress, also one of settled units, and refuses one whose gap names no cause (ADR-0131, ADR-0218)", () => {
     const payload = ok(parseSecurityAuditStart({ units: [], signals: aSignals() }));
     const gaps = (unresolved: readonly string[]) => ok(parseCoverageSeeds([aSeed({ status: "deferred", unresolved: [...unresolved] })]));
     const caused = gaps(["validation_budget_exhausted", "the fixture service is down"]);
-    expect(ok(startMetadata(facts, payload, caused)).metadata).toMatchObject({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" });
+    // No critic has judged a run that only starts: neither seed may start out settled.
+    const outside = ok(parseCoverageSeeds([aSeed({ status: "out_of_scope", unresolved: ["vendored code"] })]));
+    for (const seeded of [caused, outside]) {
+      expect(ok(startMetadata(facts, payload, seeded)).metadata).toMatchObject({ runStatus: "in_progress", incompleteReason: null });
+    }
     const uncaused = gaps(["the fixture service is down"]);
     expect(startMetadata(facts, payload, uncaused)).toEqual(failure({ kind: "unattributed-deferrals", coverageIds: [uncaused[0]!.coverage_id] }));
   });

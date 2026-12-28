@@ -17,6 +17,8 @@
  *
  *   run.json                 run metadata; its `published` flag is the commit point
  *   ledger.json              the coverage ledger
+ *   critic.json              the coverage critic's last answer, or its waiver (ADR-0218); absent
+ *                            until `merge-critic` or `waive-critic` writes one
  *   findings.json            candidate findings as filed (trichotomy records)
  *   verdicts.json            a CACHE of imported ballots, each bound to the verifier spawn that
  *                            cast it and re-proven (run replay + capture attestation) before
@@ -77,6 +79,7 @@ import {
   isWireRecord,
   parseSecurityProfile,
   parseSecurityRunMetadata,
+  type SecurityIncompleteReason,
   type SecurityProfile,
   type SecurityRunMetadata,
 } from "../../core/security-audit-contract";
@@ -95,12 +98,12 @@ import {
   parseLedger,
   summarizeCoverage,
   type CoverageLedger,
-  type UnattributedDeferrals,
   type UnitResult,
 } from "../../core/security-coverage";
+import { criticRecordOf, describeCriticStanding, waiveCritic } from "../../core/security-critic-standing";
 import { parseSecurityFindings, type Absorption, type SecurityFinding } from "../../core/security-findings";
 import { adjudicateRun } from "../../core/security-adjudication";
-import { reportRun, type PublicationStanding, type RunReport } from "../../core/security-run-report";
+import { reportRun, type PublicationStanding, type RunReport, type UnattributedDeferrals } from "../../core/security-run-report";
 import {
   importVerificationResult,
   planVerificationStart,
@@ -438,6 +441,12 @@ function startInputs(store: Store, args: readonly string[], stdin: string): Doma
   if (store.has(FILES.run) && !hasFlag(args, "--force")) {
     return failure(`${join(store.out, FILES.run)} already exists — this run directory holds a run; pass --force to start over`);
   }
+  // `start` writes every other document itself. A critic record left by a run
+  // whose `run.json` is gone would count for this one: its units may have the
+  // same ids and waves (ADR-0218).
+  if (store.has(FILES.critic) && !hasFlag(args, "--force")) {
+    return failure(`${join(store.out, FILES.critic)} already exists — it holds the critic's answer about an earlier run; pass --force to clear it and start over`);
+  }
   const repo = resolve(argumentValue(args, "--repo") ?? process.cwd());
   const profile = parseSecurityProfile(argumentValue(args, "--profile") ?? "standard");
   if (!profile.ok) return failure(profile.error.message);
@@ -581,7 +590,7 @@ function startReport(
   ].join("\n");
 }
 
-// --- assign / nonce / submit / defer / merge-critic ---
+// --- assign / nonce / submit / defer / merge-critic / waive-critic ---
 
 function runAssign(store: Store, args: readonly string[]): DomainResult<string, string> {
   const flags = parseFlags(args, ["--out", "--unit", "--agent", "--wave"]);
@@ -728,18 +737,24 @@ function runSubmit(store: Store, args: readonly string[], stdin: string): Domain
 const absorptionLine = ({ fingerprint, keptAs }: Absorption): string =>
   `absorbed ${fingerprint}: same sink and root cause as ${keptAs}, which the run keeps in its place`;
 
+/** Why a part of the audit will not be done, as `defer` and `waive-critic` take
+ *  it: a cause from the closed list (ADR-0131), and the operator's prose. */
+function gapFlags(flags: Flags): DomainResult<Readonly<{ cause: SecurityIncompleteReason; reason: string }>, string> {
+  const reason = required(flags, "--reason");
+  if (!reason.ok) return reason;
+  const cause = required(flags, "--cause");
+  if (!cause.ok) return cause;
+  return isOneOf(SECURITY_INCOMPLETE_REASONS, cause.value)
+    ? success({ cause: cause.value, reason: reason.value })
+    : failure(`--cause must be one of ${SECURITY_INCOMPLETE_REASONS.join(", ")}; got ${JSON.stringify(cause.value)}`);
+}
+
 function runDefer(store: Store, args: readonly string[]): DomainResult<string, string> {
   const flags = parseFlags(args, ["--out", "--unit", "--cause", "--reason"]);
   if (!flags.ok) return flags;
-  const reason = required(flags.value, "--reason");
-  if (!reason.ok) return reason;
-  const rawCause = required(flags.value, "--cause");
-  if (!rawCause.ok) return rawCause;
-  const cause = rawCause.value;
-  if (!isOneOf(SECURITY_INCOMPLETE_REASONS, cause)) {
-    return failure(`--cause must be one of ${SECURITY_INCOMPLETE_REASONS.join(", ")}; got ${JSON.stringify(cause)}`);
-  }
-  const deferral = { cause, reason: reason.value };
+  const gap = gapFlags(flags.value);
+  if (!gap.ok) return gap;
+  const deferral = gap.value;
   const run = openRun(store, "defer");
   if (!run.ok) return run;
   const ledger = readLedger(store);
@@ -751,13 +766,13 @@ function runDefer(store: Store, args: readonly string[]): DomainResult<string, s
     if (!deferred.ok) return failure(describeAuditRefusal(deferred.error));
     const written = store.write(FILES.ledger, json(deferred.value));
     if (!written.ok) return written;
-    return success(`deferred ${deferred.value.filter((entry) => entry.status === "deferred").length} planned unit(s) (${cause}): ${reason.value}`);
+    return success(`deferred ${deferred.value.filter((entry) => entry.status === "deferred").length} planned unit(s) (${deferral.cause}): ${deferral.reason}`);
   }
   const deferred = deferUnit(ledger.value, unit, deferral);
   if (!deferred.ok) return failure(describeAuditRefusal(deferred.error));
   const written = store.write(FILES.ledger, json(deferred.value));
   if (!written.ok) return written;
-  return success(`deferred ${unit} (${cause}): ${reason.value}`);
+  return success(`deferred ${unit} (${deferral.cause}): ${deferral.reason}`);
 }
 
 /** The keys a WRAPPED critic payload may carry: the critic document and the two
@@ -804,15 +819,38 @@ function runMergeCritic(store: Store, args: readonly string[], stdin: string): D
     ...maps.value,
   });
   if (!merged.ok) return failure(describeAuditRefusal(merged.error));
-  const written = store.write(FILES.ledger, json(merged.value.ledger));
+  // The answer FIRST, the ledger LAST. If the ledger write fails, the ledger is
+  // the one the critic judged, so the same merge can be repeated and records the
+  // same answer. The other order could not be repeated: the units the critic
+  // sent back would be planned already, and refused.
+  const written = writeInOrder([
+    () => store.write(FILES.critic, json(criticRecordOf(ledger.value, critic.value))),
+    () => store.write(FILES.ledger, json(merged.value.ledger)),
+  ]);
   if (!written.ok) return written;
   return success([
     `accepted ${merged.value.accepted.length} unit(s)`,
     `reassigned ${merged.value.reassigned.length}`,
     `confirmed ${merged.value.confirmed.length} exclusion(s)`,
     `resolved ${merged.value.resolved.length} prior lead(s)`,
-    `critic stop: ${critic.value.stop}`,
+    `critic answer: ${critic.value.answer}`,
   ].join("\n"));
+}
+
+/** `waive-critic`: record that no critic will judge this run's coverage, and why
+ *  (ADR-0218). It replaces an earlier answer and settles no unit. */
+function runWaiveCritic(store: Store, args: readonly string[]): DomainResult<string, string> {
+  const flags = parseFlags(args, ["--out", "--cause", "--reason"]);
+  if (!flags.ok) return flags;
+  const gap = gapFlags(flags.value);
+  if (!gap.ok) return gap;
+  const waiver = waiveCritic(gap.value);
+  if (!waiver.ok) return failure(describeAuditRefusal(waiver.error));
+  const run = openRun(store, "waive-critic");
+  if (!run.ok) return run;
+  const written = store.write(FILES.critic, json(waiver.value));
+  if (!written.ok) return written;
+  return success(`critic waived (${gap.value.cause}): ${gap.value.reason}\nthe run can now be published only as incomplete`);
 }
 
 // --- verify / findings / publish / status ---
@@ -891,7 +929,7 @@ async function adjudicate(snapshot: AuditSnapshot): Promise<DomainResult<Adjudic
   }
   return success({
     findings: decision.value.findings,
-    report: reportRun(snapshot.run, snapshot.ledger, [...cache.blockers, ...decision.value.claimBlockers]),
+    report: reportRun(snapshot.run, snapshot.ledger, snapshot.critic, [...cache.blockers, ...decision.value.claimBlockers]),
   });
 }
 
@@ -930,6 +968,7 @@ async function runFindings(store: Store, args: readonly string[]): Promise<Domai
   const publication = derivePublication({
     metadata: { ...snapshot.value.run, ...report.status },
     ledger: snapshot.value.ledger,
+    critic: snapshot.value.critic,
     findings,
     locator: store.out,
     commands: LOOM_COMMANDS,
@@ -973,7 +1012,7 @@ async function runPublish(store: Store, args: readonly string[]): Promise<Domain
   if (!snapshot.ok) return snapshot;
   const adjudicated = await adjudicate(snapshot.value);
   if (!adjudicated.ok) return adjudicated;
-  const { run, ledger } = snapshot.value;
+  const { run, ledger, critic } = snapshot.value;
   const { report } = adjudicated.value;
   const refusal = publishRefusal(run.runId, report.publication);
   if (refusal !== null) return failure(refusal);
@@ -991,7 +1030,7 @@ async function runPublish(store: Store, args: readonly string[]): Promise<Domain
   // One derivation of the disposition: the report's handoff IS it, and a run
   // whose disposition cannot be derived is refused here, before any write,
   // rather than published with the handoff reduced to an error sentence.
-  const publication = derivePublication({ metadata, ledger, findings: records.value, locator: store.out, commands: LOOM_COMMANDS });
+  const publication = derivePublication({ metadata, ledger, critic, findings: records.value, locator: store.out, commands: LOOM_COMMANDS });
   if (!publication.ok) return failure(`publish refused: the run's disposition cannot be derived — ${publication.error.message}`);
   // Commit order: prose, then records, then `run.json` LAST. The `published`
   // flag is the commit point, so a write that fails part-way leaves the run
@@ -1113,6 +1152,7 @@ function statusDocument(snapshot: AuditSnapshot, adjudicated: Adjudicated, verif
       settled: report.settled,
       complete: report.complete,
     },
+    critic: snapshot.critic,
     findings: {
       records: snapshot.findings.length,
       verdicts: snapshot.verdicts.length,
@@ -1155,6 +1195,7 @@ async function runStatus(store: Store, args: readonly string[]): Promise<DomainR
     ...Object.entries(status.coverage.byStatus)
       .filter(([, count]) => count > 0)
       .map(([name, count]) => `  ${name}: ${count}`),
+    `critic: ${describeCriticStanding(status.critic)}`,
     `findings: ${status.findings.records} record(s), ${status.findings.verdicts} verdict(s)`,
     `  confirmed ${status.findings.confirmed}; needs_validation ${status.findings.needsValidation}; rejected ${status.findings.rejected}`,
     ...publicationLines(adjudicated.value.report.publication),
@@ -1205,6 +1246,7 @@ const matchOperation = (
     .with("submit", () => runSubmit(store, args, stdin))
     .with("defer", () => runDefer(store, args))
     .with("merge-critic", () => runMergeCritic(store, args, stdin))
+    .with("waive-critic", () => runWaiveCritic(store, args))
     .with("verify", () => runVerify(store, args, stdin))
     .with("findings", () => runFindings(store, args))
     .with("publish", () => runPublish(store, args))

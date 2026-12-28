@@ -57,14 +57,19 @@ it reassigns was never hunted, so its reason is optional; one you give is kept o
 the unit beside the seeder's. Leave out an entry you have no reason for: a blank
 one is refused.
 
-A `not_applicable` unit blocks `publish` until the critic confirms it, so run the
-critic even when every other unit is settled.
+`publish` needs the critic's answer about the coverage as it stands, so run the
+critic even when every unit is settled. Never write that answer yourself.
 
 - `stop: true`: go on to verification.
-- Otherwise the merge leaves `planned` units. If the budget still holds a
+- `stop: false`: the merge leaves `planned` units. If the budget still holds a
   hunter and another critic pass, assign them as the next wave and run the
-  critic again after it. If not, `defer` them. `quick` reserves a single critic,
-  so its first pass is its last.
+  critic again after it: a hunt that settles makes the last answer outdated. If
+  not, `defer` them, and the run publishes as `incomplete`. `quick` reserves a
+  single critic, so its first pass is its last.
+- A refused answer: spawn a fresh critic with the refusal in its brief.
+- No budget for a critic the run still needs: `waive-critic --cause <token>
+  --reason <text>`. The run then publishes as `incomplete`, and its report prints
+  the waiver.
 
 ## Verifying
 
@@ -83,7 +88,8 @@ harness captures each verifier's answer; you do not submit it.
   reassignment returns it to `planned`. A `not_applicable` unit no critic
   confirmed blocks it too: run the critic, or `defer --unit` it when the budget
   has no critic left.
-- Run `status`. `runStatus` `incomplete` means the run disclosed what it did not
+- Run `status`. It lists what still blocks `publish`; a gap in the critic's answer
+  needs a new answer or `waive-critic`. `runStatus` `incomplete` means the run disclosed what it did not
   cover. Report that, never "no critical findings".
 - The audit never patches. `disposition` prints the `standalone-disposition`
   command; hand confirmed findings to `/review-and-fix` from there.

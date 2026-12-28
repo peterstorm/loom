@@ -112,8 +112,9 @@ type CoveragePhase =
 
 /** The phase of every status that fixes one. Only `not_applicable` does not: its
  *  phase turns on the critic's confirmation (`phaseOf`). Total by type, and
- *  `coverageSettled`, `coverageComplete` and `runStatusOf` are all read through
- *  `phaseOf`, so the completeness claim the report rests on has one definition. */
+ *  `coverageSettled` and `coverageComplete`, which the run's status is derived
+ *  from (`security-run-report`), are both read through `phaseOf`, so what the
+ *  ledger adds to the completeness claim has one definition. */
 const COVERAGE_PHASES: Readonly<Record<Exclude<CoverageStatus, "not_applicable">, CoveragePhase>> = {
   planned: "awaiting-hunt",
   in_progress: "hunting",
@@ -368,7 +369,7 @@ type DeferredUnit = Extract<CoverageUnit, Readonly<{ status: "deferred" }>>;
 /** A cell seeded as not applying to the target: never hunted while it is one. */
 type ExcludedUnit = Extract<CoverageUnit, Readonly<{ status: "not_applicable" }>>;
 
-const isSettledUnit = (unit: CoverageUnit): unit is SettledUnit => isOneOf(TERMINAL_DISPOSITIONS, unit.status);
+export const isSettledUnit = (unit: CoverageUnit): unit is SettledUnit => isOneOf(TERMINAL_DISPOSITIONS, unit.status);
 
 /** A cell seeded as not applying to the target, whose exclusion no critic has
  *  confirmed: never hunted, and so far only its seeder's word. */
@@ -948,9 +949,9 @@ export const CRITIC_PROPOSAL_KEYS: readonly string[] = coverageProposalShape.key
 
 /** A coverage critic's document. Fail-closed: every key is allowlisted, the
  *  identity is required (a document the run cannot prove came from the critic
- *  cannot license `publish` to call a run complete), and the four collections
- *  are required — a critic that sends `{}` has not said "nothing to report", it
- *  has said nothing. */
+ *  cannot license `publish` to call a run complete), and so are the four
+ *  collections and `stop`: a critic that leaves one out has not said "nothing to
+ *  report", it has said nothing. */
 const coverageCriticShape = z.strictObject({
   schemaVersion: z.literal(1, expecting("expected 1")),
   kind: z.literal("security-coverage-critic", expecting("expected security-coverage-critic")),
@@ -959,21 +960,47 @@ const coverageCriticShape = z.strictObject({
   /** `not_applicable` units whose exclusion the critic checked and agrees with. */
   confirmedExclusions: stringListSchema,
   resolvedPriorLeads: stringListSchema,
-  stop: z.boolean(expecting("expected a boolean")).default(false),
+  /** True: no work remains. False: work remains, and the lists name it. */
+  stop: z.boolean(expecting("expected a boolean")),
 });
 
 export const CRITIC_KEYS: readonly string[] = coverageCriticShape.keyof().options;
 /** The critic's document as its spawn states it (ADR-0214). */
 export const CRITIC_RESULT_SHAPE: string = answerShape(coverageCriticShape);
+/** What the critic's shape cannot say (ADR-0218). */
+export const CRITIC_STOP_RULE =
+  "stop is true when no work remains, and then missingUnits and reassignIds are empty; stop is false when work remains, and then at least one of them names it.";
 
-const coverageCriticSchema = coverageCriticShape.transform(({ schemaVersion: _version, kind: _kind, ...critic }) => critic);
-export type CoverageCriticResult = z.output<typeof coverageCriticSchema>;
+/** What every critic's answer may settle, whether or not work remains. */
+type CriticSettlements = Readonly<{ confirmedExclusions: readonly string[]; resolvedPriorLeads: readonly string[] }>;
+
+/** A coverage critic's answer, parsed: one of two, so an answer that says both,
+ *  or neither, cannot be merged (ADR-0218). */
+export type CoverageCriticResult =
+  | (CriticSettlements & Readonly<{ answer: "no-work-remains"; missingUnits: readonly []; reassignIds: readonly [] }>)
+  | (CriticSettlements & Readonly<{ answer: "work-remains"; missingUnits: readonly CoverageProposal[]; reassignIds: readonly string[] }>);
+
+const coverageCriticSchema = coverageCriticShape
+  .superRefine(({ stop, missingUnits, reassignIds }, ctx) => {
+    const namesWork = missingUnits.length + reassignIds.length > 0;
+    if (stop !== namesWork) return;
+    ctx.addIssue({
+      code: "custom",
+      path: ["stop"],
+      message: stop
+        ? "true says no work remains, but missingUnits or reassignIds names a unit; send false, or leave both lists empty"
+        : "false says work remains, but missingUnits and reassignIds name none; name the units, or send true",
+    });
+  })
+  .transform(({ stop, missingUnits, reassignIds, confirmedExclusions, resolvedPriorLeads }): CoverageCriticResult => (stop
+    ? { answer: "no-work-remains", missingUnits: [], reassignIds: [], confirmedExclusions, resolvedPriorLeads }
+    : { answer: "work-remains", missingUnits, reassignIds, confirmedExclusions, resolvedPriorLeads }));
 
 /**
- * Parse a coverage critic's proposal set. `mergeCritic` decides what each
- * proposal MEANS; this decides whether the payload is a critic result at all,
- * so a typo in `missingUnits` is a named violation rather than an empty merge
- * that looks like "the critic found nothing".
+ * Parse a coverage critic's answer. `mergeCritic` decides what each proposal
+ * MEANS; this decides whether the payload is a critic result at all, so a typo
+ * in `missingUnits` is a named violation rather than an empty merge that looks
+ * like "the critic found nothing", and `stop` never disagrees with the lists.
  */
 export function parseCriticResult(raw: unknown): DomainResult<CoverageCriticResult, CoverageError> {
   const parsed = parseWire(coverageCriticSchema, raw, "critic");
@@ -1360,18 +1387,6 @@ export function summarizeCoverage(ledger: CoverageLedger): CoverageSummary {
   };
 }
 
-/** The status of a run, derived from its ledger in ONE place, in the fields
- *  `run.json` records. `start`, `status` and `publish` all ask this question,
- *  and answering it twice produced two predicates that disagreed about the
- *  same ledger. An incomplete run always names its reason. */
-export type RunStatus =
-  | Readonly<{ runStatus: "in_progress" | "complete"; incompleteReason: null }>
-  | Readonly<{ runStatus: "incomplete"; incompleteReason: SecurityIncompleteReason }>;
-
-/** Settled coverage whose deferred units do not all name a cause, so the run
- *  has no incomplete reason (ADR-0131): the units, in ledger order. */
-export type UnattributedDeferrals = Readonly<{ kind: "unattributed-deferrals"; coverageIds: readonly [string, ...string[]] }>;
-
 /** The cause a deferred unit recorded: its typed `deferral_cause`, or, on an
  *  uncaused unit, the first upstream token among its reasons. Null when it
  *  recorded neither. */
@@ -1383,52 +1398,26 @@ const deferralCauseOf = (unit: DeferredUnit): SecurityIncompleteReason | null =>
 const isDeferred = (unit: CoverageUnit): unit is DeferredUnit => unit.status === "deferred";
 
 /** The deferred units that name no cause, in ledger order. */
-const uncausedDeferrals = (ledger: CoverageLedger): readonly string[] =>
+export const uncausedDeferrals = (ledger: CoverageLedger): readonly string[] =>
   ledger.filter((unit) => isDeferred(unit) && deferralCauseOf(unit) === null).map((unit) => unit.coverage_id);
 
-/**
- * A run is `in_progress` while any unit awaits a hunt, is being hunted, or
- * awaits a critic's decision (a `blocked` hunt, an unconfirmed exclusion);
- * `complete` once every unit is settled and none is a disclosed gap; and
- * `incomplete` when settled coverage still holds deferred units.
- *
- * An incomplete run's reason is the cause its first deferred unit recorded, in
- * ledger order (ADR-0131). Nothing is inferred: while any deferred unit names
- * no cause, there is no status to record, and the refusal names those units.
- */
-export function runStatusOf(ledger: CoverageLedger): DomainResult<RunStatus, UnattributedDeferrals> {
-  if (!coverageSettled(ledger)) return success({ runStatus: "in_progress", incompleteReason: null });
-  const [unattributed, ...more] = uncausedDeferrals(ledger);
-  if (unattributed !== undefined) return failure({ kind: "unattributed-deferrals", coverageIds: [unattributed, ...more] });
-  // Settled coverage that holds no disclosed gap is complete (`coverageComplete`).
-  const reason = ledger.filter(isDeferred).map(deferralCauseOf).find((cause): cause is SecurityIncompleteReason => cause !== null);
-  return reason === undefined
-    ? success({ runStatus: "complete", incompleteReason: null })
-    : success({ runStatus: "incomplete", incompleteReason: reason });
-}
+/** The cause the first deferred unit that recorded one names, in ledger order,
+ *  or null when none did (ADR-0131). */
+export const firstDeferralCause = (ledger: CoverageLedger): SecurityIncompleteReason | null =>
+  ledger.filter(isDeferred).map(deferralCauseOf).find((cause) => cause !== null) ?? null;
 
-/** What `status` reports: the run's status, or, while a deferred unit names no
- *  cause, the run incomplete with no reason yet (ADR-0131). Only `status` and
- *  `findings` show this state; `start` and `publish` record `RunStatus` and
- *  refuse it. */
-export type ReportedRunStatus = RunStatus | Readonly<{ runStatus: "incomplete"; incompleteReason: null }>;
-
-export function reportedRunStatus(ledger: CoverageLedger): ReportedRunStatus {
-  const status = runStatusOf(ledger);
-  return status.ok ? status.value : { runStatus: "incomplete", incompleteReason: null };
-}
-
-/** A run may claim COMPLETE coverage only when every unit is `settled` — not
- *  awaiting a hunt or a decision, not in flight, not a disclosed gap. An empty
- *  ledger claims nothing: `every` over `[]` would call it complete. */
+/** Coverage is COMPLETE only when every unit is `settled` — not awaiting a hunt
+ *  or a decision, not in flight, not a disclosed gap. An empty ledger claims
+ *  nothing: `every` over `[]` would call it complete. This is the ledger's half
+ *  of a complete run; the critic's is `criticStandingOf`. */
 export function coverageComplete(ledger: CoverageLedger): boolean {
   return ledger.length > 0 && ledger.every((unit) => phaseOf(unit) === "settled");
 }
 
 const isSettledPhase = (unit: CoverageUnit): boolean => phaseOf(unit) === "settled" || phaseOf(unit) === "disclosed-gap";
 
-/** One thing the ledger holds a run back with: the fact, and what an open run
- *  can do about it, where that is more than its ordinary work. */
+/** One thing a run is held back with: the fact, and what an open run can do
+ *  about it, where that is more than its ordinary work. */
 export type CoverageGap = Readonly<{ fact: string; remedy: string | null }>;
 
 /** What keeps coverage from being settled. Unconfirmed exclusions are named,
@@ -1450,7 +1439,7 @@ function coverageGaps(ledger: CoverageLedger): readonly CoverageGap[] {
 
 /** Everything the ledger keeps a run from publishing with: what is not settled,
  *  and settled gaps that name no cause, which leave the run no incomplete reason
- *  to record (ADR-0131). With none, `runStatusOf` has a status to commit. */
+ *  to record (ADR-0131). */
 export function publicationGaps(ledger: CoverageLedger): readonly CoverageGap[] {
   const uncaused = uncausedDeferrals(ledger);
   return [
@@ -1464,10 +1453,7 @@ export function publicationGaps(ledger: CoverageLedger): readonly CoverageGap[] 
 }
 
 /** A gap in the words an open run is refused with. */
-const blockerText = ({ fact, remedy }: CoverageGap): string => (remedy === null ? fact : `${fact} — ${remedy}`);
-
-/** The gaps in the words `publish` refuses an open run with. */
-export const coverageBlockers = (ledger: CoverageLedger): readonly string[] => publicationGaps(ledger).map(blockerText);
+export const blockerText = ({ fact, remedy }: CoverageGap): string => (remedy === null ? fact : `${fact} — ${remedy}`);
 
 /** SETTLED coverage has no `coverageGaps`. It allows disclosed deferrals: some
  *  units may be gaps with a reason, and one that names no cause is settled

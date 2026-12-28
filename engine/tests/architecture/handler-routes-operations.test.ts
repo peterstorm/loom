@@ -73,7 +73,7 @@ describe("each policy reads its own trait, and the decisions are the ones the ta
 
   it("security-audit: the run directory is prepared for exactly the writing operations", () => {
     expect(sorted(SECURITY_AUDIT_OPERATION_ORDER.filter(securityAuditOperationWrites))).toEqual(
-      ["assign", "defer", "disposition", "merge-critic", "publish", "start", "submit", "verify"]);
+      ["assign", "defer", "disposition", "merge-critic", "publish", "start", "submit", "verify", "waive-critic"]);
   });
 
   it("a subagent may run exactly the read-only projections of each helper", () => {

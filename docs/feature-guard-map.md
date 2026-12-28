@@ -1059,6 +1059,10 @@ killed" — both engine-observed.
     asked for by name, a submit's fingerprints and units are checked in both directions
     before anything is recorded (`security-submission.ts`), and a `not_applicable` cell
     stays open until the critic confirms it;
+  - **complete only on the critic's current answer** (ADR-0218): `critic.json` keeps the
+    last answer and the hunts it judged, one function (`security-critic-standing.ts`)
+    says what it is worth now, and a run without one publishes only as `incomplete`
+    over a recorded waiver;
   - **one projection of a run's standing** (`security-run-report.ts`): an open run is
     told what blocks it and what to do; a published run is told facts only;
   - hunters run Read/Glob/Grep/Bash only, with **sandboxed** impact proof

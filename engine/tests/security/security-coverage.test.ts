@@ -25,7 +25,8 @@ import {
   TERMINAL_DISPOSITIONS,
   admitArtifactNonce,
   assignUnits,
-  coverageBlockers,
+  blockerText,
+  publicationGaps,
   unitsOfFingerprint,
   catalogAgentOfOwner,
   coverageComplete,
@@ -40,8 +41,6 @@ import {
   parseOwnedArtifactPath,
   parseUnitResults,
   recordUnitResult,
-  reportedRunStatus,
-  runStatusOf,
   seedCoverageUnit,
   sortLedger,
   summarizeCoverage,
@@ -61,7 +60,15 @@ import {
 import { failure, success, type DomainResult } from "../../src/core/orchestration-contract/identity";
 import { AGENT_POLICIES } from "../../src/core/model-profiles";
 import { canonicalCoverageId, isSecurityAgentId, SECURITY_AUDIT_LIMITS, SECURITY_INCOMPLETE_REASONS, type SecurityAgentId } from "../../src/core/security-audit-contract";
-import { HUNTER_AGENT as HUNTER, HUNTER_ENVELOPE, aConfirmedFinding, aCriticResult, anAgentId, aRefs, aSeed, aUnitResult, ledgerViolations, nSeeds, ok } from "./fixtures";
+import { reportedRunStatus as reportedStatus, runStatusOf as statusOf } from "../../src/core/security-run-report";
+import { HUNTER_AGENT as HUNTER, HUNTER_ENVELOPE, aConfirmedFinding, aCriticDocument, aCriticResult, anAgentId, aRefs, aSeed, aUnitResult, ledgerViolations, nSeeds, ok } from "./fixtures";
+
+/** This suite asks what the LEDGER lets a run claim, so its critic has found no
+ *  work left; the critic's half is `security-critic-standing.test.ts`. */
+const STOPPED = { kind: "no-work-remains" } as const;
+const runStatusOf = (ledger: CoverageLedger) => statusOf(ledger, STOPPED);
+const reportedRunStatus = (ledger: CoverageLedger) => reportedStatus(ledger, STOPPED);
+const coverageBlockers = (ledger: CoverageLedger): readonly string[] => publicationGaps(ledger).map(blockerText);
 
 const require = createRequire(import.meta.url);
 const FIXTURES = join(import.meta.dirname, "..", "fixtures", "security", "upstream");
@@ -613,13 +620,9 @@ describe("coverage ledger: present-but-malformed wire fields are named, never dr
   it("parses exclusions once, the same way for a seed and a critic proposal", () => {
     const malformed = [{ block: "CLIENT-SIDE.md#dom-and-object-state-attack-classes", reason: " " }];
     const fromSeed = refusedPaths(parseCoverageSeeds([{ ...aSeed(), excluded_blocks: malformed }]));
-    const fromCritic = refusedPaths(parseCriticResult({
-      schemaVersion: 1,
-      kind: "security-coverage-critic",
+    const fromCritic = refusedPaths(parseCriticResult(aCriticDocument({
       missingUnits: [{ refs: aSeed().refs, startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: malformed }],
-      reassignIds: [],
-      confirmedExclusions: [], resolvedPriorLeads: [],
-    }));
+    })));
     expect(fromSeed).toEqual(["units[0].excluded_blocks[0].reason"]);
     expect(fromCritic).toEqual(["critic.missingUnits[0].excludedBlocks[0].reason"]);
   });
@@ -742,13 +745,9 @@ describe("parseHunterResult", () => {
 
 describe("parseCriticResult parses each proposal's refs", () => {
   it("refuses a proposal whose refs are not a canonical tuple, at the proposal's own path", () => {
-    const refused = parseCriticResult({
-      schemaVersion: 1,
-      kind: "security-coverage-critic",
+    const refused = parseCriticResult(aCriticDocument({
       missingUnits: [{ refs: { surface: "x" }, startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: [] }],
-      reassignIds: [],
-      confirmedExclusions: [], resolvedPriorLeads: [],
-    });
+    }));
     expect(refused.ok).toBe(false);
     expect(refused.ok ? [] : refused.error.violations.map((entry) => entry.path)).toEqual(["critic.missingUnits[0].refs"]);
   });
@@ -788,7 +787,7 @@ describe("a defect is reported once, wherever it sits", () => {
     expect(archivedViolations).toEqual([{ path: "$[0].attempts[0].reviewed_paths[0]", message: unsafe }]);
   });
 
-  const CRITIC: Readonly<Record<string, unknown>> = { schemaVersion: 1, kind: "security-coverage-critic", missingUnits: [], reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [] };
+  const CRITIC = aCriticDocument();
 
   it.each([
     ["missingUnits", "expected an array of proposals"],
@@ -861,10 +860,9 @@ describe("seeds and critic proposals: a malformed optional field is named, never
   });
 
   it("refuses a proposal whose ordinary block is not prose, instead of reading it as none", () => {
-    const proposal = (ordinaryAttackClassBlock: unknown) => parseCriticResult({
-      schemaVersion: 1, kind: "security-coverage-critic", reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [],
+    const proposal = (ordinaryAttackClassBlock: unknown) => parseCriticResult(aCriticDocument({
       missingUnits: [{ refs: aSeed().refs, startingPaths: ["src/a.ts"], ordinaryAttackClassBlock, selectedCompanionBlocks: [], excludedBlocks: [] }],
-    });
+    }));
     expect(refusedPaths(proposal(42))).toEqual(["critic.missingUnits[0].ordinaryAttackClassBlock"]);
     expect(refusedPaths(proposal(" "))).toEqual(["critic.missingUnits[0].ordinaryAttackClassBlock"]);
     expect(ok(proposal(null)).missingUnits[0]?.ordinaryAttackClassBlock).toBeNull();
@@ -940,7 +938,7 @@ describe("a not_applicable unit is a gap until a critic confirms it", () => {
   const excluded = seed({ status: "not_applicable", unresolved: [WHY] });
   const other = seed({ refs: aRefs({ surface: "http:POST /login" }) });
   const id = excluded.coverage_id;
-  const merge = (ledger: CoverageLedger, overrides: Partial<CoverageCriticResult>, wave = 2) =>
+  const merge = (ledger: CoverageLedger, overrides: Parameters<typeof aCriticResult>[0], wave = 2) =>
     mergeCritic(ledger, aCriticResult(overrides), { wave, reassignmentReasons: {} });
   const confirm = (ledger: CoverageLedger, wave = 2) => ok(merge(ledger, { confirmedExclusions: [id] }, wave));
   const OPEN = "coverage ledger still has planned, in-progress or blocked units";
@@ -1115,12 +1113,12 @@ describe("a new unit names its class and blocks as the lens index spells them", 
   it.each(BLOCKS)("refuses a %s that names no such block, in a seed and in a proposal (%s)", (seedKey, proposalKey, value, at) => {
     expect(refusedPaths(parseCoverageSeeds([{ ...aSeed(), [seedKey]: value }]))).toEqual([`units[0].${seedKey}${at}`]);
     const proposal = { refs: aRefs(), startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: [], [proposalKey]: value };
-    expect(refusedPaths(parseCriticResult({ schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult(), missingUnits: [proposal] })))
+    expect(refusedPaths(parseCriticResult(aCriticDocument({ missingUnits: [proposal] }))))
       .toEqual([`critic.missingUnits[0].${proposalKey}${at}`]);
   });
 
   const critic = (missingUnits: readonly unknown[]) =>
-    parseCriticResult({ schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult(), missingUnits });
+    parseCriticResult(aCriticDocument({ missingUnits }));
 
   it("refuses a unit that excludes the ordinary block it is hunted under, and only that one", () => {
     const [ordinary, other] = ["ATTACK-CLASSES.md#injection", "ATTACK-CLASSES.md#access-control"].map((block) => ({ block, reason: "none" }));
@@ -1353,7 +1351,7 @@ describe("transitions refuse what the next read would refuse", () => {
           const leads = ledger.flatMap((unit) =>
             unit.unresolved.filter((fact) => fact.startsWith("prior/")).map((fact) => ({ fact, owner: unit.coverage_id })));
           const resolved = resolve.flatMap((pick) => pickOf(leads, pick) ?? []);
-          const result = mergeCritic(ledger, {
+          const result = mergeCritic(ledger, aCriticResult({
             missingUnits: cells.map((cell) => ({
               refs: aRefs({ subsystem: `subsystem-${cell}` }),
               startingPaths: [`src/subsystem-${cell}/entry.ts`],
@@ -1364,8 +1362,7 @@ describe("transitions refuse what the next read would refuse", () => {
             reassignIds,
             confirmedExclusions: confirm.flatMap((pick) => pickOf(excludedIds, pick) ?? []),
             resolvedPriorLeads: resolved.map(({ fact }) => fact),
-            stop: false,
-          }, {
+          }), {
             wave,
             reassignmentReasons: Object.fromEntries(reassignIds.map((id) => [id, "critic: walk it again"])),
             priorLeadOwners: Object.fromEntries(resolved.map(({ fact, owner }) => [fact, owner])),

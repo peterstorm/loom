@@ -26,6 +26,9 @@
 export const SECURITY_AUDIT_RUN_FILES = Object.freeze({
   run: "run.json",
   ledger: "ledger.json",
+  /** The coverage critic's last answer, or its waiver (ADR-0218). Only
+   *  `merge-critic` and `waive-critic` write it, so a run may hold none. */
+  critic: "critic.json",
   findings: "findings.json",
   verdicts: "verdicts.json",
   lenses: "lenses.json",

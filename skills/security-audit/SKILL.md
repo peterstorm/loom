@@ -104,7 +104,9 @@ validation reserve. The payload example is in the doc's
 
 `start` freezes the revision and records the units. `assign` and `submit` move
 one unit through one hunter. The coverage critic checks the wave, and
-`merge-critic` and `defer` settle what hunters did not. `status` prints the
+`merge-critic` and `defer` settle what hunters did not. `publish` needs the critic's
+answer about the last hunt, or a `waive-critic` that says why there is none and
+makes the run `incomplete`. `status` prints the
 `security-verification` run the settled wave owes; its verifier spawns cast the
 ballots and `verify --from` imports them. `findings` and `publish` adjudicate
 each claim as `confirmed`, `needs_validation` or `rejected`, and `disposition`
@@ -125,7 +127,8 @@ demonstrated impact, no severity.
 **Coverage theatre.** A run that ran out of budget and reports "no critical
 findings" is lying by omission. `coverageComplete` requires every unit settled;
 `coverageSettled` allows deferrals but not silence. Both are computed, not
-claimed.
+claimed. A run is `complete` only when the critic's current answer is also that no
+work remains.
 
 ## Finding trichotomy
 

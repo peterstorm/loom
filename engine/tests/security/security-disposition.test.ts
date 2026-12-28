@@ -175,7 +175,7 @@ describe("the report's handoff section", () => {
     const ledger = ok(parseCoverageSeeds([aSeed()]));
     const published = findings();
     const disposition = ok(securityDisposition({ metadata: METADATA, locator: "/out", findings: published }));
-    const report = ok(derivePublication({ metadata: METADATA, ledger, findings: published, locator: "/out", commands: loomCommandsAt("/opt/loom") })).documents["REPORT.md"];
+    const report = ok(derivePublication({ metadata: METADATA, ledger, critic: { kind: "no-work-remains" }, findings: published,locator: "/out", commands: loomCommandsAt("/opt/loom") })).documents["REPORT.md"];
     expect(report).toContain("## Disposition handoff");
     const paths = dispositionHandoffPaths("/out", METADATA.runId);
     expect(report).toContain(`--runs-root '${paths.runsRoot}'`);
@@ -187,7 +187,7 @@ describe("the report's handoff section", () => {
 
   it("names no command for a clean run, because there is nothing to load", () => {
     const ledger = ok(parseCoverageSeeds([aSeed()]));
-    const report = ok(derivePublication({ metadata: METADATA, ledger, findings: [], locator: "/out", commands: loomCommandsAt("/opt/loom") })).documents["REPORT.md"];
+    const report = ok(derivePublication({ metadata: METADATA, ledger, critic: { kind: "no-work-remains" }, findings: [],locator: "/out", commands: loomCommandsAt("/opt/loom") })).documents["REPORT.md"];
     expect(report).toContain("## Disposition handoff");
     expect(report).toContain("nothing to remediate");
     expect(report).not.toContain("standalone-disposition --runs-root");

@@ -2,9 +2,9 @@
  * Starting a security-audit run: the `start` payload, parsed, and everything a
  * run derives from it — identity, scope and lens selection — in one pure step.
  *
- * Its own volume because it JOINS three others: the contract (run metadata and
- * the wire kit), the lens selector (`StackSignals`, the selection) and the
- * coverage volume (the seeded ledger's status). The selector and the coverage
+ * Its own volume because it JOINS four others: the contract (run metadata and
+ * the wire kit), the lens selector (`StackSignals`, the selection), the
+ * coverage volume (the seeded ledger) and the run report (its status). The selector and the coverage
  * volume both import the contract, so the contract cannot import either back —
  * not even a type — without closing a cycle the source-domain graph forbids.
  * Nothing imports this module except the shell.
@@ -26,7 +26,8 @@ import {
   type SecurityRunMetadata,
   type WireViolation,
 } from "./security-audit-contract";
-import { parseCoverageSeeds, runStatusOf, type CoverageLedger, type UnattributedDeferrals } from "./security-coverage";
+import { parseCoverageSeeds, type CoverageLedger } from "./security-coverage";
+import { runStatusOf, type UnattributedDeferrals } from "./security-run-report";
 import {
   STACK_SIGNAL_NAMES,
   STACK_SIGNAL_SHAPES,
@@ -192,15 +193,17 @@ export type RunStartFacts = Readonly<{
  * pure step, so the shell's job is only: read the payload, write files. The
  * scope's paths are the seeds' starting paths, the lens cap is the profile's,
  * and the run's status comes from `runStatusOf` — the same derivation `publish`
- * and `status` read. A seed whose every unit is settled or deferred, with a
- * deferral that names no cause, has no status to record and is refused.
+ * and `status` read. No critic has judged a run that is only starting, so it is
+ * in progress whatever its seeds are (ADR-0218). A seed whose every unit is
+ * settled or deferred, with a deferral that names no cause, has no status to
+ * record and is refused.
  */
 export function startMetadata(
   facts: RunStartFacts,
   payload: SecurityAuditStart,
   ledger: CoverageLedger,
 ): DomainResult<Readonly<{ metadata: SecurityRunMetadata; selection: LensSelection }>, UnattributedDeferrals> {
-  const status = runStatusOf(ledger);
+  const status = runStatusOf(ledger, { kind: "never-merged" });
   if (!status.ok) return status;
   const scopePaths = [...new Set(ledger.flatMap((unit) => unit.starting_paths))].sort(compareStrings);
   const selection = selectSecurityLenses(payload.signals, { maxLenses: SECURITY_PROFILE_LENSES[facts.profile] });

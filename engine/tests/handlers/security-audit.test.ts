@@ -20,7 +20,7 @@
  *   security-audit-command-contract.test.ts the command and operator guide bound to the table
  */
 
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -29,8 +29,9 @@ import { SECURITY_AUDIT_OPERATIONS, SECURITY_AUDIT_OPERATION_ORDER, parseSecurit
 import { SECURITY_AUDIT_LIMITS } from "../../src/core/security-audit-contract";
 import type { SecurityFinding } from "../../src/core/security-findings";
 import { seedCoverageUnit, sortLedger } from "../../src/core/security-coverage";
-import { aRefs, aSeed, aSignals, aUnitInEveryState, nSeeds, ok } from "../security/fixtures";
-import { SOURCE, SQLI, aRun, claimPayload, isolateSubagentDir, publishedRun, readClaims, readLedger, readPublished, readRunMetadata, removeRuns, seedFor, startInvocation, startRun, unitIdFor, writeArtifact } from "./security-audit-harness";
+import { criticRecordOf } from "../../src/core/security-critic-standing";
+import { aCriticResult, aRefs, aSeed, aSignals, aUnitInEveryState, nSeeds, ok } from "../security/fixtures";
+import { SOURCE, SQLI, aRun, claimPayload, isolateSubagentDir, mergeStop, publishedRun, readClaims, readLedger, readPublished, readRunMetadata, removeRuns, seedFor, startInvocation, startRun, unitIdFor, writeArtifact } from "./security-audit-harness";
 import { verifyWith } from "./security-verification-harness";
 
 beforeEach(() => { isolateSubagentDir(); });
@@ -71,7 +72,7 @@ describe("the operation set", () => {
 });
 
 describe("a full run", () => {
-  it("start → assign → submit → verify → findings → publish", async () => {
+  it("start → assign → submit → merge-critic → verify → findings → publish", async () => {
     const run = aRun();
 
     const started = await run.invoke(
@@ -102,6 +103,7 @@ describe("a full run", () => {
     expect(blocked.ok).toBe(false);
     expect(blocked.error).toContain("no verification verdict");
 
+    await mergeStop(run);
     await verifyWith(run);
 
     const findings = await run.invoke(["findings", "--json"]);
@@ -119,6 +121,7 @@ describe("a full run", () => {
       "FINDINGS-DETAIL.md",
       "NEEDS-VALIDATION.md",
       "REPORT.md",
+      "critic.json",
       "findings.json",
       "ledger.json",
       "lenses.json",
@@ -189,10 +192,11 @@ describe("routing", () => {
   });
 });
 
-describe("status derives the run's status from the ledger", () => {
+describe("status derives the run's status from the ledger and the critic's answer", () => {
   it("reports a settled, deferred run as incomplete although run.json still says in_progress", async () => {
     const run = await startRun(aRun());
     expect((await run.invoke(["defer", "--cause", "critic_budget_exhausted", "--reason", "critic_budget_exhausted"])).error).toBeNull();
+    await mergeStop(run);
     // `run.json` is only rewritten by start and publish, so its copy is stale.
     expect(readRunMetadata(run.out).runStatus).toBe("in_progress");
 
@@ -238,12 +242,32 @@ describe("status derives the run's status from the ledger", () => {
     expect((await run.invoke(["publish"])).error).toContain(`publish refused:\n  - ${FACT} — merge`);
   }, 30_000);
 
+  it("keeps a run published before critics were recorded as it was, and discloses that no answer was merged (ADR-0218)", async () => {
+    const run = await publishedRun();
+    rmSync(join(run.out, "critic.json"));
+    const FACT = "no coverage critic's answer was merged";
+    expect((await run.invoke(["status", "--json"])).error).toBeNull();
+    expect(JSON.parse(run.stdout())).toMatchObject({
+      runStatus: "complete", coverage: { complete: true }, critic: { kind: "never-merged" }, publicationBlockers: [], publicationDisclosures: [FACT],
+    });
+    expect((await run.invoke(["status"])).error).toBeNull();
+    expect(run.stdout()).toContain("\ncritic: no answer was merged\n");
+    expect(run.stdout().trimEnd().endsWith(`\npublication: published\n  - ${FACT}`)).toBe(true);
+    expect((await run.invoke(["publish"])).error).toContain(`cannot be published again:\n  - ${FACT}`);
+    // The same run still open is blocked, and told both ways on.
+    writeArtifact(run, "run.json", JSON.stringify({ ...readRunMetadata(run.out), published: false }));
+    expect((await run.invoke(["status"])).error).toBeNull();
+    expect(run.stdout()).toMatch(new RegExp(`\npublication: blocked\n  - ${FACT} — .*\`merge-critic\`.*\`waive-critic `));
+  });
+
   it("answers `status` and `publish` alike for a unit in any state: ready is published, a blocker is refused in the same words", async () => {
     const run = await startRun(aRun());
     const open = readRunMetadata(run.out);
     const ready: string[] = [];
     for (const [state, unit] of Object.entries(aUnitInEveryState())) {
       writeArtifact(run, "ledger.json", JSON.stringify([unit]));
+      // The critic judged this very ledger and found no work left: only the unit's state varies.
+      writeArtifact(run, "critic.json", JSON.stringify(criticRecordOf([unit], aCriticResult())));
       writeArtifact(run, "run.json", JSON.stringify(open));
       expect((await run.invoke(["status", "--json"])).error, state).toBeNull();
       const { publicationBlockers, runStatus, incompleteReason } = JSON.parse(run.stdout());
@@ -266,6 +290,7 @@ describe("status derives the run's status from the ledger", () => {
     const { covered } = aUnitInEveryState();
     const excluded_blocks = [{ block: covered!.ordinary_attack_class_block, reason: "no interpreter" }];
     writeArtifact(run, "ledger.json", JSON.stringify([{ ...covered, excluded_blocks }]));
+    await mergeStop(run);
     expect((await run.invoke(["status"])).error).toBeNull();
     expect(run.stdout()).toContain("\npublication: ready");
     expect((await run.invoke(["publish"])).error).toBeNull();
@@ -277,6 +302,7 @@ describe("status derives the run's status from the ledger", () => {
   it("prints an open run that nothing holds back as ready, and its findings with the status its ledger has now", async () => {
     const run = await startRun(aRun());
     expect((await run.invoke(["defer", "--cause", "critic_budget_exhausted", "--reason", "out of budget"])).error).toBeNull();
+    await mergeStop(run);
     expect((await run.invoke(["status"])).error).toBeNull();
     expect(run.stdout()).toContain("\npublication: ready");
     expect((await run.invoke(["findings"])).error).toBeNull();
@@ -294,7 +320,10 @@ describe("status derives the run's status from the ledger", () => {
     const status = await run.invoke(["status", "--json"]);
     expect(status.ok).toBe(true);
     const report = JSON.parse(run.stdout()) as Record<string, unknown>;
-    expect(report.publicationBlockers).toEqual(["coverage ledger still has planned, in-progress or blocked units"]);
+    expect(report.publicationBlockers).toEqual([
+      "coverage ledger still has planned, in-progress or blocked units",
+      expect.stringContaining("no coverage critic's answer was merged — "),
+    ]);
     expect((report.findings as { records: number }).records).toBe(0);
     expect((report.coverage as { complete: boolean }).complete).toBe(false);
   });

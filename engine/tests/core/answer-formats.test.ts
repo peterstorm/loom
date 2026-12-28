@@ -117,6 +117,12 @@ describe("a stated format is the one its parser admits", () => {
     expect(formatOf("security-critic-agent")).toContain('"lifecycle"?');
   });
 
+  it("tells the critic that `stop` is required and what each value must come with (ADR-0218)", () => {
+    expect(formatOf("security-critic-agent")).toContain('"stop": boolean');
+    expect(formatOf("security-critic-agent")).toContain("stop is true when no work remains, and then missingUnits and reassignIds are empty");
+    expect(formatOf("security-critic-agent")).toContain("stop is false when work remains, and then at least one of them names it");
+  });
+
   describe("the hunter's unit rules are the ones that settle a unit", () => {
     const unit = ok(seedCoverageUnit(aSeed()));
     const { ledger } = ok(assignUnits([unit], [{ coverageId: unit.coverage_id, agentId: HUNTER_AGENT }]));

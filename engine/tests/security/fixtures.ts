@@ -147,9 +147,28 @@ export function aRefs<const Class extends string = "injection">(
   })) as CoverageRefs & Readonly<{ attack_class: Class }>;
 }
 
-/** A parsed critic result that changes nothing: a test names what it does. */
-export function aCriticResult(overrides: Partial<CoverageCriticResult> = {}): CoverageCriticResult {
-  return { missingUnits: [], reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [], stop: false, ...clone(overrides) };
+/** The lists of a critic's answer. */
+type CriticLists = Pick<CoverageCriticResult, "missingUnits" | "reassignIds" | "confirmedExclusions" | "resolvedPriorLeads">;
+
+const criticLists = (overrides: Partial<CriticLists>): CriticLists =>
+  ({ missingUnits: [], reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [], ...clone(overrides) });
+
+/** A parsed critic result that changes nothing: a test names what it does. The
+ *  answer follows from the lists, as the parser holds it to: work remains exactly
+ *  when a unit is proposed or reassigned. */
+export function aCriticResult(overrides: Partial<CriticLists> = {}): CoverageCriticResult {
+  const { missingUnits, reassignIds, ...settled } = criticLists(overrides);
+  return missingUnits.length + reassignIds.length === 0
+    ? { answer: "no-work-remains", missingUnits: [], reassignIds: [], ...settled }
+    : { answer: "work-remains", missingUnits, reassignIds, ...settled };
+}
+
+/** A critic's document as the critic writes it. `stop` follows from the lists it
+ *  is given, unless a test sends another. */
+export function aCriticDocument(overrides: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> {
+  const lists = { ...criticLists({}), ...overrides };
+  const names = [lists.missingUnits, lists.reassignIds].some((list) => !Array.isArray(list) || list.length > 0);
+  return { schemaVersion: 1, kind: "security-coverage-critic", stop: !names, ...lists };
 }
 
 /** A seed as it arrives on the wire (`start`'s `units` payload). Typed as the

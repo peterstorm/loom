@@ -6,10 +6,11 @@
  * That is the point of this volume. Upstream derived its prose from the same
  * records but left the derivation to the orchestrator, so prose and JSON could
  * disagree — and a reader believes prose. Here the only inputs are the
- * metadata, the ledger and the findings list; the output is a total function of
- * them, so `engine/tests/security/security-reports.test.ts` can assert that
- * every published fingerprint appears exactly once, that rejected claims never
- * appear as findings, and that two renders of the same run are byte-identical.
+ * metadata, the ledger, the critic's standing and the findings list; the output
+ * is a total function of them, so `engine/tests/security/security-reports.test.ts`
+ * can assert that every published fingerprint appears exactly once, that rejected
+ * claims never appear as findings, and that two renders of the same run are
+ * byte-identical.
  *
  * The report also ends on the handoff (ADR-0066): an audit never patches, so the
  * last section prints the disposition set `/review-and-fix` consumes and names
@@ -26,6 +27,7 @@ import type { LoomCommands } from "./loom-cli-command";
 import type { SecurityRunMetadata } from "./security-audit-contract";
 import { success, type DomainResult } from "./orchestration-contract/identity";
 import { summarizeCoverage, unitsOfFingerprint, type CoverageLedger, type CoverageUnit } from "./security-coverage";
+import { describeCriticStanding, type CriticStanding } from "./security-critic-standing";
 import {
   renderDispositionHandoff,
   securityDisposition,
@@ -47,8 +49,8 @@ export type ReportInput = Readonly<{
   findings: readonly SecurityFinding[];
   /** Non-finding notes a hunter raised; parent bookkeeping, never a severity. */
   hardening?: readonly string[];
-  /** The final coverage critic's own verdict, quoted as-is. */
-  criticStop?: boolean | null;
+  /** Where the run stands with its coverage critic (ADR-0218). */
+  critic: CriticStanding;
   /** The printed commands of the Loom package the handoff command runs through. */
   commands: Pick<LoomCommands, "orchestrationStart">;
   /** The decision set this publication hands off, derived once by
@@ -101,14 +103,16 @@ const coverageTable = (ledger: CoverageLedger): string => {
 };
 
 /** The incomplete-run notice. The token is upstream's closed vocabulary: the
- *  cause the first deferred unit recorded (ADR-0131). Each deferral's own
- *  cause and reason are listed under "Units without a hunt result". An open run
- *  may hold a deferral that names no cause yet; it is no less a partial pass. */
-const incompleteNotice = (metadata: SecurityRunMetadata): string => {
+ *  waiver's cause, or the cause the first deferred unit recorded (ADR-0131). Each
+ *  deferral's own cause and reason are listed under "Units without a hunt
+ *  result". An open run may hold a deferral that names no cause yet; it is no
+ *  less a partial pass. A waived critic is named here with its reason: the run
+ *  may hold no other gap (ADR-0218). */
+const incompleteNotice = (metadata: SecurityRunMetadata, critic: CriticStanding): string => {
+  if (metadata.runStatus !== "incomplete") return "";
   const reason = metadata.incompleteReason === null ? "a deferred unit names no cause" : `\`${metadata.incompleteReason}\``;
-  return metadata.runStatus === "incomplete"
-    ? `\n**Run status: incomplete — ${reason}.** This is a partial pass: the units without a hunt result are listed below and are not evidence of coverage.\n`
-    : "";
+  const waiver = critic.kind === "waived" ? ` The coverage critic was waived, so no critic vouches for this coverage: ${critic.reason}` : "";
+  return `\n**Run status: incomplete — ${reason}.** This is a partial pass: the units without a hunt result are listed below and are not evidence of coverage.${waiver}\n`;
 };
 
 const confirmedTable = (confirmed: readonly ConfirmedFinding[], ledger: CoverageLedger): string =>
@@ -179,7 +183,7 @@ const withoutResultSection = (ledger: CoverageLedger): string =>
   }).join("\n") || "_None: every unit has a hunt result or may still get one._";
 
 /** The run's identifying header lines, ending on the incomplete-run notice. */
-const runHeader = (metadata: SecurityRunMetadata): readonly string[] => [
+const runHeader = (metadata: SecurityRunMetadata, critic: CriticStanding): readonly string[] => [
   `# Security audit — ${metadata.repo}`,
   "",
   `- Profile: ${metadata.profile}`,
@@ -189,20 +193,13 @@ const runHeader = (metadata: SecurityRunMetadata): readonly string[] => [
   `- Execution policy: ${metadata.executionPolicy}`,
   `- Prior runs read: ${metadata.priorRuns.length === 0 ? "none" : metadata.priorRuns.join(", ")}`,
   `- Selected lenses: ${metadata.selectedCompanions.join(", ") || "ATTACK-CLASSES.md"}`,
-  incompleteNotice(metadata),
+  incompleteNotice(metadata, critic),
 ];
 
 const hardeningNotes = (hardening: readonly string[] | undefined): string =>
   hardening === undefined || hardening.length === 0
     ? "_None recorded._"
     : hardening.map((note) => `- ${note}`).join("\n");
-
-/** The final coverage critic's verdict, quoted as-is. */
-const criticVerdict = (criticStop: boolean | null | undefined): string => {
-  if (criticStop === true) return "reported no remaining work";
-  if (criticStop === false) return "reported remaining work";
-  return "not run";
-};
 
 const rejectedNote = (rejected: readonly SecurityFinding[]): string =>
   rejected.length === 0
@@ -211,14 +208,14 @@ const rejectedNote = (rejected: readonly SecurityFinding[]): string =>
 
 /** `REPORT.md` — the reader-facing summary. */
 export function renderReport(input: ReportInput): string {
-  const { metadata, ledger, findings } = input;
+  const { metadata, ledger, findings, critic } = input;
   const confirmed = confirmedOf(findings);
   const needsValidation = needsValidationOf(findings);
   const rejected = rejectedOf(findings);
   const summary = summarizeCoverage(ledger);
 
   return [
-    ...runHeader(metadata),
+    ...runHeader(metadata, critic),
     "## Security posture",
     "",
     `${confirmed.length} confirmed, ${needsValidation.length} needing validation, ${rejected.length} rejected. ` +
@@ -242,7 +239,7 @@ export function renderReport(input: ReportInput): string {
     "",
     coverageTable(ledger),
     "",
-    `Final coverage critic: ${criticVerdict(input.criticStop)}.`,
+    `Final coverage critic: ${describeCriticStanding(critic)}.`,
     "",
     "Units without a hunt result:",
     "",

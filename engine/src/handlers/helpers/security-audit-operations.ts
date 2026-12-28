@@ -67,8 +67,12 @@ export const SECURITY_AUDIT_OPERATIONS = Object.freeze({
   submit: Object.freeze({ input: "stdin", runtimeSkew: "handshake-required", runDirectory: "writes", subagent: "parent-only" }),
   /** Mark a unit (or every still-planned unit) deferred, with its reason. */
   defer: Object.freeze({ input: "flags", runtimeSkew: "handshake-required", runDirectory: "writes", subagent: "parent-only" }),
-  /** Fold the coverage critic's proposals, reassignments and resolutions in. */
+  /** Fold the coverage critic's proposals, reassignments and resolutions in, and
+   *  record its answer. */
   "merge-critic": Object.freeze({ input: "stdin", runtimeSkew: "handshake-required", runDirectory: "writes", subagent: "parent-only" }),
+  /** Record that no critic will judge the coverage, with the cause and the
+   *  reason: the run can then only be incomplete (ADR-0218). */
+  "waive-critic": Object.freeze({ input: "flags", runtimeSkew: "handshake-required", runDirectory: "writes", subagent: "parent-only" }),
   /** Import a finished verification run's bound ballots (`--from`, ADR-0067).
    *  Stdin ballots are refused. Adjudication itself happens at publish. */
   verify: Object.freeze({ input: "flags", runtimeSkew: "handshake-required", runDirectory: "writes", subagent: "parent-only" }),

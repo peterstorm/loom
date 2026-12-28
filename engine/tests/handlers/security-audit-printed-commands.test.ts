@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
-import { PRINTED_HELPER, aRun, assignUnit, claimPayload, must, removeRuns, startRun } from "./security-audit-harness";
+import { PRINTED_HELPER, aRun, assignUnit, claimPayload, mergeStop, must, removeRuns, startRun } from "./security-audit-harness";
 import type { Run } from "./security-audit-run-seam";
 import { verifyWith } from "./security-verification-harness";
 
@@ -70,6 +70,7 @@ async function wholeRunTranscript(): Promise<ReadonlyMap<string, string>> {
   await step("submit", () => must(run, ["submit"], claimPayload(0)));
   await step("status", () => must(run, ["status"]));
   await step("status --json", () => must(run, ["status", "--json"]));
+  await step("merge-critic", () => mergeStop(run));
   await step("verify", () => verifyWith(run));
   await step("publish", () => must(run, ["publish"]));
   await step("findings", () => must(run, ["findings"]));

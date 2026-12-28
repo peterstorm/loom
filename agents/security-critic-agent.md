@@ -89,16 +89,23 @@ Return exactly one JSON object and nothing else:
   "reassignIds": ["<a coverage_id the ledger already holds, to hunt again>"],
   "confirmedExclusions": ["<the coverage_id of a not_applicable unit you agree is excluded>"],
   "resolvedPriorLeads": ["<an entry of a unit's unresolved list, verbatim, that the records now settle>"],
-  "stop": true
+  "stop": false
 }
 ```
 
 The field names above are the ones `merge-critic` parses; `schemaVersion`,
-`kind` and the four lists are required (write `[]` for none), and an invented
-field is refused by name. `reassignIds` may name only a unit that is `covered`,
-`candidate`, `blocked` or `not_applicable`; `confirmedExclusions` only a
-`not_applicable` one, and no id belongs in both. `stop: true` requires
-`reassignIds` empty.
+`kind`, the four lists and `stop` are required (write `[]` for an empty list), and
+an invented field is refused by name. `reassignIds` may name only a unit that is
+`covered`, `candidate`, `blocked` or `not_applicable`; `confirmedExclusions` only a
+`not_applicable` one, and no id belongs in both.
+
+`stop` is your answer, and the run cannot be complete without it:
+
+- `true`: no work remains. `missingUnits` and `reassignIds` are both empty.
+- `false`: work remains. At least one of them names it.
+
+Any other combination is refused. A gap you cannot name as a unit is not an
+answer: propose the unit, or send back the one that left it.
 
 A proposed unit's `attack_class` and blocks must be ones the lens files define:
 the heading without its `subagent_type` note, lowercased and hyphenated. A block

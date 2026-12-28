@@ -31,7 +31,7 @@ import { openRegisteredRunDirectory } from "../../src/orchestration/run-director
 import { securityVerifierRetryAppendixFrame } from "../../src/core/reviewer-retry";
 import { STANDALONE_REVIEW_CONTEXT_MARKER as STANDALONE_MARKER } from "../../src/core/review-output";
 import { registeredSecurityAuditRuns } from "../../src/orchestration/security-audit-run-registry";
-import { aConfirmedFinding, aCriticResult } from "../security/fixtures";
+import { aConfirmedFinding, aCriticDocument } from "../security/fixtures";
 import { claudeChildTask, runAt } from "../fixtures/claude-child-task";
 import { parseReviewRequestMarker } from "../../src/core/review-request-marker";
 import {
@@ -41,6 +41,7 @@ import {
   aRun,
   claimPayload,
   huntedRun,
+  mergeStop,
   must,
   readPublished,
   readVerdicts,
@@ -169,7 +170,9 @@ describe("security verification, end to end (ADR-0067)", () => {
     expect(readVerdicts(run.out)).toHaveLength(1);
 
     expect(await verificationPlan(run)).toBeNull();
-    const publishedRun = await run.invoke(["publish"]);
+    // A critic's answer that reopens nothing leaves the imported ballots standing.
+    await mergeStop(run);
+    const publishedRun =await run.invoke(["publish"]);
     expect(publishedRun.error).toBeNull();
     expect(readPublished(run.out).map((finding) => finding.verdict)).toEqual(["confirmed"]);
   });
@@ -334,6 +337,7 @@ describe("what a ballot cannot be (ADR-0067 refusals)", () => {
 
   it("fails closed on a tampered or deleted attestation store", async () => {
     const run = await huntedAudit(1);
+    await mergeStop(run);
     await verifyWith(run);
     const [entry] = readdirSync(attestationDir());
     const path = join(attestationDir(), entry!);
@@ -399,7 +403,7 @@ describe("what a ballot cannot be (ADR-0067 refusals)", () => {
     await startVerification(plan);
     // A critic reassignment moves the ledger, not the claim set.
     const merged = await run.invoke(["merge-critic"], JSON.stringify({
-      critic: { schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult({ reassignIds: [unitIdFor(0)] }) },
+      critic: aCriticDocument({ reassignIds: [unitIdFor(0)] }),
       reassignmentReasons: { [unitIdFor(0)]: "The first pass never read the admin route." },
     }));
     expect(merged.error).toBeNull();
@@ -559,6 +563,7 @@ describe("Pi capture routing and the parent's import gate (ADR-0067)", () => {
     const done = await pi.finish();
     expect(done.action!.outcome).toMatchObject({ runId: pi.plan.run });
     expect((await pi.run.invoke(["verify", "--from", pi.plan.run])).error).toBeNull();
+    await mergeStop(pi.run);
     expect((await pi.run.invoke(["publish"])).error).toBeNull();
   });
 
