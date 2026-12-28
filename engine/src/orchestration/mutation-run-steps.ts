@@ -161,6 +161,9 @@ export function runnerCommandWithin(runner: AffectedRunner, files: NonEmpty<stri
  */
 export type ExecuteMatrixTest = (workspace: MutationWorkspace, command: MatrixTestCommand, owner: OwnerVariant) => Promise<MatrixTestRun>;
 
+/** One command's execution over a mutated file, with that file's bytes as `variant` says, for `limitMs` at most: what a mutation shell sequences. */
+export type RunTaskFile = (variant: OwnerVariant, limitMs: number) => Promise<MatrixTestRun>;
+
 /** One execution of `command` in the isolated workspace, with the workspace's one rewritable file as `owner` says. */
 export async function runOnce(workspace: MutationWorkspace, command: MatrixTestCommand, owner: OwnerVariant): Promise<MatrixTestRun> {
   return workspace.runWithOwner(owner, async (at) => {

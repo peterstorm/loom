@@ -189,6 +189,10 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
 
     expect(await edit("src/one.ts")).toEqual([undefined]);
     expect(await edit(join(root, "src/one.ts"))).toEqual([expect.stringMatching(/^refused: .*works in its own worktree/su)]);
+    // Pi takes each of these for a file outside the worktree, whatever they look like to the guard.
+    for (const spelling of [`@${join(root, "src/one.ts")}`, "~/one.ts", `file://${join(root, "src/one.ts")}`]) {
+      expect(await edit(spelling), spelling).toEqual([expect.stringMatching(/^refused: .*which Pi would read as another path/su)]);
+    }
     await pi.emit("session_shutdown", {}, child);
     await finish(pi, "call-1", tasks, 1);
   });

@@ -41,6 +41,13 @@ describe("SandboxRun — the receipt binds to the invocation that runs the scrip
     ["a quoted nonce", `scripts/security-sandbox.sh --nonce '${NONCE}' -- repro`],
     ["bash running the script", `bash scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
     ["sh with an option before the script", `sh -e scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
+    // The script is the one the interpreter table reads (loom#388): an option's value is not it.
+    ["bash with an option value before the script", `bash -o pipefail scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
+    ["bash with a value in a cluster", `bash -eo pipefail scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
+    ["a wrapped command that names the script again", `bash scripts/security-sandbox.sh --nonce ${NONCE} -- cat scripts/security-sandbox.sh`],
+    ["bash with a plus option", `bash +x scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
+    ["bash with `--` before the script", `bash -x -- scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
+    ["a busybox shell", `busybox sh scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
     ["an env prefix", `LANG=C scripts/security-sandbox.sh --nonce ${NONCE} -- repro`],
     ["a wrapper", `timeout 60 scripts/security-sandbox.sh --nonce ${NONCE} -- repro`],
     ["a later segment of the line", `cd /repo && scripts/security-sandbox.sh --nonce ${NONCE} -- repro | tee log`],
@@ -63,6 +70,12 @@ describe("SandboxRun — the receipt binds to the invocation that runs the scrip
     // ADR-0150: `-c` in any cluster makes the first operand program text, never the script.
     ["bash -ec naming the script as text", `bash -ec 'true' scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
     ["sh -xc naming the script as text", `sh -xc 'true' scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
+    ["a nonce after the script's second mention", `bash scripts/security-sandbox.sh -- cat scripts/security-sandbox.sh --nonce ${NONCE}`],
+    // The shell reads its program from stdin, or may: the script is not shown to run.
+    ["bash -s with the script as an argument", `bash -s scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
+    ["bash +s before the script", `bash +s scripts/security-sandbox.sh --nonce ${NONCE} -- true`],
+    ["bash running another script", `bash other.sh scripts/security-sandbox.sh --nonce ${NONCE}`],
+    ["python running the script", `python3 scripts/security-sandbox.sh --nonce ${NONCE}`],
     ["a lookalike script", `scripts/my-security-sandbox.sh --nonce ${NONCE} -- repro`],
     ["a comment", `true # scripts/security-sandbox.sh --nonce ${NONCE}`],
   ])("mints nothing from %s", (_form, command) => {

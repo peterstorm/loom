@@ -43,7 +43,8 @@ const advisory = (onStep: (step: CliStep) => void) => (step: CliStep): void => {
   }
 };
 
-const defaultLimits = (request: CliTaskRun["request"], backend: CliBackend): CliLimits => request.kind === "judged" ? CLI_CHILD_LIMITS[backend] : CLI_LIMITS;
+/** How long a run may take: one whose calls are judged does a Pi child's work, and gets its time. */
+export const defaultLimits = (request: CliTaskRun["request"], backend: CliBackend): CliLimits => request.kind === "judged" ? CLI_CHILD_LIMITS[backend] : CLI_LIMITS;
 
 export async function runCliWorker(
   { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, dialogs, onStep }: CliWorkerRequest,

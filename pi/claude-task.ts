@@ -1,11 +1,9 @@
 /** One subagent task on the operator's own `claude` program: read-only (`pi/claude-worker.ts`), or judged call by call (`pi/cli-child.ts`). Imperative shell. */
 
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
 import { CLAUDE_QUESTION_TOOL } from "../engine/src/core/claude-child-tools";
 import { CLAUDE_SHARE_VARIABLE, claudeCouldNotRun, claudeFailure, claudeRunOf, claudeSpent, parseClaudeLine, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
-import { heldOutage, type JudgedWork } from "../engine/src/core/cli-backend";
+import { couldNotStart, heldOutage, type JudgedWork } from "../engine/src/core/cli-backend";
 import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult, type CliWorkerRun } from "../engine/src/core/worker-result";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
@@ -14,6 +12,7 @@ import { isUnable, judgedEnd, runCliChild } from "./cli-child";
 import type { CliLineShows, CliStop } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief } from "./cli-worker-brief";
 import { isGrantSpent, QUESTION_NOTE, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
+import { inRunFolder } from "./run-folder";
 
 const TOOL_NOTE = "Your tools are Read, Grep and Glob, and nothing else: where these instructions name read, grep, find, ls or a shell command, " +
   "use those instead. You cannot write files, run commands, use the network or start subagents.";
@@ -42,6 +41,7 @@ const STOPPED: Readonly<Record<CliStop, Extract<CliWorkerEnd, { kind: "failed" }
   unanswered: Object.freeze({ kind: "failed", outcome: "timed-out", error: "claude gave no answer in time" }),
   silent: Object.freeze({ kind: "failed", outcome: "timed-out", error: "claude went quiet and was stopped" }),
   deadline: Object.freeze({ kind: "failed", outcome: "timed-out", error: "claude ran for too long and was stopped" }),
+  overflow: Object.freeze({ kind: "failed", outcome: "failed", error: "claude printed more than Loom keeps and was stopped" }),
 });
 
 /** The last line a program that broke off wrote to stderr. */
@@ -91,18 +91,15 @@ const reported = ({ run, end }: ClaudeWorkerResult, model: string): Pick<CliWork
  * reader's task goes on at once, and another model may well work here.
  */
 async function runJudged({ request, model, effort, systemPrompt, task, cwd, limits, signal, dialogs, onStep }: JudgedTaskRun): Promise<CliWorkerResult> {
-  let began = false;
   const ended = await runCliChild({
     backend: "claude", work: request.work, task, model, effort, limits, ...(dialogs === undefined ? {} : { dialogs }),
     systemPrompt: withToolNote(systemPrompt, JUDGED_TOOL_NOTE[request.work]),
     cwd: realpathSync.native(cwd),
     onLine: (raw): CliLineShows => {
       const line = parseClaudeLine(raw);
-      if (line?.kind === "assistant") {
-        began = true;
-        line.steps.forEach(onStep);
-      }
-      return began ? "answering" : "nothing";
+      if (line?.kind !== "assistant") return "nothing";
+      line.steps.forEach(onStep);
+      return "answering";
     },
     ...(signal === undefined ? {} : { signal }),
   });
@@ -110,7 +107,7 @@ async function runJudged({ request, model, effort, systemPrompt, task, cwd, limi
   const { outage, ...said } = reported(result, model);
   return cliWorkerResult({
     ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true),
-    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? heldOutage("could not start", Date.now()) : null),
+    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? couldNotStart(Date.now()) : null),
   });
 }
 
@@ -119,27 +116,27 @@ export async function runClaudeTask(taskRun: CliTaskRun): Promise<CliWorkerResul
   return request.kind === "judged" ? runJudged({ ...taskRun, request }) : runReader({ ...taskRun, request });
 }
 
-async function runReader({ request, model, effort, systemPrompt, task, cwd, limits, signal, onStep }: AnsweringTaskRun): Promise<CliWorkerResult> {
-  const realCwd = realpathSync.native(cwd);
-  const briefFolder = request.kind === "issued" ? realpathSync.native(mkdtempSync(join(tmpdir(), "loom-claude-brief-"))) : null;
-  try {
-    const brief = request.kind === "issued" && briefFolder !== null
-      ? cliWorkerBriefText(deliverCliWorkerBrief(briefFolder, { cwd: realCwd, copy: null }, task, request.identity))
-      : null;
+async function runReader(run: AnsweringTaskRun): Promise<CliWorkerResult> {
+  const { request, model, effort, systemPrompt, task, limits, signal, onStep } = run;
+  const cwd = realpathSync.native(run.cwd);
+  const answer = async (schema: string | null, instructions: readonly string[], readable: readonly string[]): Promise<CliWorkerResult> => {
     const result = await runClaudeWorker({
-      prompt: [...(brief === null ? [] : [brief]), `Task: ${task}`].join("\n\n"),
+      prompt: [...instructions, `Task: ${task}`].join("\n\n"),
       systemPrompt: withToolNote(systemPrompt, TOOL_NOTE),
-      cwd: realCwd,
-      readable: [...repositoryAround(realCwd), ...(briefFolder === null ? [] : [briefFolder])],
+      cwd,
+      readable: [...repositoryAround(cwd), ...readable],
       model,
       effort,
-      schema: request.kind === "issued" ? request.answerSchema : null,
+      schema,
       limits,
       onStep,
       ...(signal === undefined ? {} : { signal }),
     });
     return cliWorkerResult({ ...reported(result, model), end: claudeEnd(result) });
-  } finally {
-    if (briefFolder !== null) rmSync(briefFolder, { recursive: true, force: true });
-  }
+  };
+  if (request.kind !== "issued") return answer(null, [], []);
+  return inRunFolder("loom-claude-brief", async (made) => {
+    const folder = realpathSync.native(made);
+    return answer(request.answerSchema, [cliWorkerBriefText(deliverCliWorkerBrief(folder, { cwd, copy: null }, task, request.identity))], [folder]);
+  });
 }

@@ -1,3 +1,6 @@
+import { createEditTool, createWriteTool } from "@earendil-works/pi-coding-agent";
+import fc from "fast-check";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { piWriteTargetPaths } from "../src/core/harness-tool-call";
 
@@ -23,6 +26,37 @@ describe("piWriteTargetPaths — all-or-nothing scoped write parsing", () => {
       ["an empty edits array", { edits: [] }],
     ])("rejects %s", (_label, input) => {
       expect(piWriteTargetPaths(input)).toMatchObject({ ok: false, error: expect.any(String) });
+    });
+  });
+
+  describe("a path Pi would read as another", () => {
+    const REWRITTEN = ["@/main/src/a.ts", "@src/a.ts", "~", "~/a.ts", "file:///main/a.ts", "@~/a.ts", "@file:///main/a.ts", "src/a\u00A0b.ts", "src/a\u202Fb.ts"];
+
+    it.each(REWRITTEN)("refuses %s, alone and in a batch", (path) => {
+      const reason = { ok: false, error: expect.stringContaining("give a plain relative or absolute path") };
+      expect(piWriteTargetPaths({ path })).toMatchObject(reason);
+      expect(piWriteTargetPaths({ edits: [{ path: "src/a.ts" }, { path }] })).toMatchObject(reason);
+    });
+
+    it.each(["./@types/a.d.ts", "src/@scope/a.ts", "~backup/a.ts", "a~/b.ts", "file:a.ts", "a b.ts", "../a.ts"])("takes %s", (path) => {
+      expect(paths({ path })).toEqual([path]);
+    });
+
+    it("leaves only paths that Pi's own tools open where Loom looks", async () => {
+      const cwd = "/work/tree";
+      let opened: string | null = null;
+      const open = async (path: string): Promise<void> => { opened = path; };
+      const write = createWriteTool(cwd, { operations: { writeFile: open, mkdir: async () => {} } });
+      const edit = createEditTool(cwd, { operations: { access: async () => {}, readFile: async () => Buffer.from("x"), writeFile: open } });
+      const piece = fc.constantFrom("@", "~", "/", "file://", "/main", "src", "a.ts", "..", ".", " ", "\u00A0", "\u3000", "%20", "é");
+      await fc.assert(fc.asyncProperty(fc.array(piece, { minLength: 1, maxLength: 6 }).map((parts) => parts.join("")), async (path) => {
+        if (!piWriteTargetPaths({ path }).ok) return;
+        await write.execute("call", { path, content: "y" });
+        expect(opened).toBe(resolve(cwd, path));
+        opened = null;
+        await edit.execute("call", { path, edits: [{ oldText: "x", newText: "y" }] });
+        expect(opened).toBe(resolve(cwd, path));
+      }), { numRuns: 500 });
     });
   });
 

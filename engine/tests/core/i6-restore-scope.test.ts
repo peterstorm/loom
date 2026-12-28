@@ -13,13 +13,16 @@ import type { ArtifactSnapshot } from "../../src/core/artifact-baseline";
 import { proofBaselineOf, type BaselineRead } from "../../src/core/attempt-bytes";
 import {
   baselineRestoreCommand,
+  changedSinceProofBaseline,
+  NO_I6_REPAIR,
   ownFileRepair,
-  RESTORE_SOURCE_NOT_NEEDED,
   restorePlan,
+  type I6Repair,
   type RestorePlan,
-  type RestoreSource,
+  type RestoreSourceRead,
 } from "../../src/core/i6-restore-scope";
 import { redThenGreenRemedy } from "../../src/core/implementation-brief";
+import type { NonEmpty } from "../../src/core/orchestration-contract";
 import type { Task } from "../../src/types";
 import { classifiedFiles } from "../fixtures/classified-files";
 import {
@@ -44,7 +47,7 @@ const task = (id: string, file_list: readonly string[], baseline: SnapshotsByPat
 
 const recorded = (baseline: SnapshotsByPath): BaselineRead => ({ kind: "recorded", baseline: baselineOf(baseline) });
 
-const planOf = (owner: Task, roster: readonly Task[], source: RestoreSource, files = owner.file_list ?? []): RestorePlan =>
+const planOf = (owner: Task, roster: readonly Task[], source: RestoreSourceRead, files = owner.file_list ?? []): RestorePlan =>
   restorePlan({ taskId: owner.id, startSha: owner.start_sha, implementationFiles: files, roster, proofBaseline: proofBaselineOf(owner), source });
 
 describe("ownFileRepair: one file only this Task lists", () => {
@@ -111,16 +114,6 @@ describe("restorePlan", () => {
     expect(planOf(owner, [owner], restoreSourceAt("b".repeat(40), { "a.ts": bytes("1") }))).toMatchObject({
       fromCommit: null,
       kept: [{ path: "a.ts", reason: { kind: "source-unread", reason: `the shell read ${"b".repeat(40)}, not the Task's start commit ${START}` } }],
-    });
-  });
-
-  it("reads no commit for a brief that owes no repair, so it restores nothing from one", () => {
-    const owner = task("T1", ["a.ts", "new.ts"], { "a.ts": bytes("1"), "new.ts": MISSING });
-    expect(planOf(owner, [owner], RESTORE_SOURCE_NOT_NEEDED)).toEqual({
-      fromCommit: null,
-      deleted: ["new.ts"],
-      kept: [{ path: "a.ts", reason: { kind: "source-unread", reason: "the brief was rendered as owing no I6 repair, so no commit was read" } }],
-      shared: [],
     });
   });
 
@@ -195,10 +188,98 @@ describe("restorePlan", () => {
   });
 });
 
+describe("changedSinceProofBaseline: the predecessor's work in the Task's own files (ADR-0210)", () => {
+  const changed = (owner: Task, roster: readonly Task[], found: SnapshotsByPath) => changedSinceProofBaseline(
+    { taskId: owner.id, implementationFiles: owner.file_list ?? [], roster, proofBaseline: proofBaselineOf(owner) }, baselineOf(found));
+
+  it("lists changed, created and deleted files in file-list order, and none that holds its baseline bytes", () => {
+    const owner = task("T1", ["new.ts", "a.ts", "same.ts", "gone.ts"],
+      { "a.ts": bytes("1"), "same.ts": bytes("1"), "gone.ts": bytes("1"), "new.ts": MISSING });
+    expect(changed(owner, [owner], { "a.ts": bytes("2"), "same.ts": bytes("1"), "gone.ts": MISSING, "new.ts": bytes("3") }))
+      .toEqual(["new.ts", "a.ts", "gone.ts"]);
+    expect(changed(owner, [owner], { "a.ts": bytes("1"), "same.ts": bytes("1"), "gone.ts": bytes("1"), "new.ts": MISSING })).toBeNull();
+  });
+
+  it("property: reports exactly the files an attempt touched, whatever each was at the start", () => {
+    const start = fc.constantFrom(MISSING, bytes("1"), link("1"));
+    fc.assert(fc.property(fc.array(fc.record({ start, touched: fc.boolean() }), { minLength: 1, maxLength: 6 }), (files) => {
+      const paths = files.map((_, index) => `f${index}.ts`);
+      const owner = task("T1", paths, Object.fromEntries(files.map((file, index) => [`f${index}.ts`, file.start])));
+      const found = Object.fromEntries(files.map((file, index) => [`f${index}.ts`, file.touched ? bytes("2") : file.start]));
+      expect(changed(owner, [owner], found) ?? []).toEqual(paths.filter((_, index) => files[index]?.touched));
+    }));
+  });
+
+  it("claims nothing it cannot tell: a shared file, a file no baseline records, and one not read", () => {
+    const owner = task("T1", ["shared.ts", "unrecorded.ts", "unread.ts"], { "shared.ts": bytes("1"), "unread.ts": bytes("1") });
+    expect(changed(owner, [owner, task("T2", ["shared.ts"])], { "shared.ts": bytes("2"), "unrecorded.ts": bytes("2") })).toBeNull();
+  });
+});
+
+describe("the brief of an attempt that finds a predecessor's work (ADR-0210)", () => {
+  const roster = [task("T12", ["a.test.ts", "a.ts", "new.ts"], { "a.ts": bytes("1"), "new.ts": MISSING })];
+  const found = (source: RestoreSourceRead, files: NonEmpty<string> = ["a.ts", "new.ts"]): readonly string[] =>
+    redThenGreenRemedy(roster[0] as Task, classifiedFiles(["a.test.ts", "a.ts", "new.ts"], { created: ["new.ts"] }),
+      { repositoryRoot: ROOT, roster, i6Repair: { kind: "predecessor-work", files, source } });
+
+  it("offers a failing test while work is missing, and otherwise the repair, red, the work written back and green", () => {
+    const [blank, lead, missing, complete, restore, red, ...rest] = found(restoreSourceAt(START, { "a.ts": bytes("1"), "new.ts": MISSING }));
+    expect(blank).toBe("");
+    expect(lead).toBe("**Work an earlier attempt left (ADR-0210).** An earlier attempt of this Task never settled it, and these implementation files no longer hold " +
+      "the bytes your Task started from: `a.ts`, `new.ts`. Read them first. Its red never counts for this attempt, so show the order yourself, in one of two ways:");
+    expect(missing).toBe("- **Work is still missing.** Add a test that fails against the files as they are and that the missing work makes pass. " +
+      "That is your red: leave the files alone until you have it, and do not run the call below.");
+    expect(complete).toBe("- **The work is complete, so no honest test fails.** Take the files back to where your Task started and prove the work again:");
+    expect(restore).toContain(baselineRestoreCommand(restoreFrom(START, ["a.ts"], ["new.ts"]), ROOT));
+    expect(restore).toContain("Read each of these files before you run it: the call discards what they hold now, and Loom keeps no copy. ");
+    expect(red).toMatch(/^2\. Run your tests and observe red: /);
+    expect(rest).toEqual(["3. Then write the implementation back with your file tools, correcting what is wrong in it, and run your tests green. " +
+      "Files put back by a shell copy show no implementation write.",
+      "If neither way is open to you, write nothing, stop, and say so in your result: the operator decides what happens next. Never break a test or a file to get a red."]);
+  });
+
+  it("still offers the repair when it returns only some of the work, and says which file it leaves alone", () => {
+    const text = found(UNREAD_RESTORE_SOURCE).join("\n");
+    expect(text).toContain("in one of two ways:");
+    expect(text).toContain(baselineRestoreCommand(deleteOnly(["new.ts"]), ROOT));
+    expect(text).toContain("`a.ts` (the start commit could not be read (the fixture reads no commit))");
+    // A file it leaves alone that holds no such work does not take the way away.
+    expect(found(UNREAD_RESTORE_SOURCE, ["new.ts"]).join("\n")).toContain("in one of two ways:");
+  });
+
+  it("names no call and no second way when the repair returns none of the work, even if it would return another file", () => {
+    expect(found(UNREAD_RESTORE_SOURCE, ["a.ts"])).toEqual([
+      "",
+      "**Work an earlier attempt left (ADR-0210).** An earlier attempt of this Task never settled it, and these implementation files no longer hold " +
+        "the bytes your Task started from: `a.ts`. Read them first. Its red never counts for this attempt, so show the order yourself. " +
+        "Add a test that fails against the files as they are and that the missing work makes pass. That is your red: leave the files alone until you have it.",
+      "Loom cannot take these files back to where your Task started: `a.ts` (the start commit could not be read (the fixture reads no commit)). " +
+        "They may hold work that predates your Task, so never restore, delete or rewrite one wholesale.",
+      "If the work is complete, so that no honest test fails, write nothing, stop, and say so in your result: the operator decides what happens next. " +
+        "Never break a test or a file to get a red.",
+    ]);
+    expect(found(restoreSourceAt(START, { "a.ts": bytes("2") }), ["a.ts"])[2]).toContain(`\`a.ts\` (\`${START}\` holds other bytes than your proof baseline records)`);
+  });
+});
+
 describe("the I6 repair of a retry", () => {
-  const remedy = (roster: readonly Task[], files: readonly string[], source: RestoreSource, created: readonly string[] = []): string =>
-    redThenGreenRemedy(roster[0] as Task, classifiedFiles(["a.test.ts", ...files], { created }), ["proof:red-then-green-unproven:implementation-write-missing"],
-      { repositoryRoot: ROOT, roster, restoreSource: source }).join("\n");
+  const afterI6Failure = (source: RestoreSourceRead): I6Repair =>
+    ({ kind: "after-i6-failure", failures: ["proof:red-then-green-unproven:implementation-write-missing"], source });
+
+  it("is introduced by the I6 failure, asks for the order afresh, and is absent without a failure or a predecessor's work", () => {
+    const owner = task("T1", ["a.test.ts", "a.ts"], { "a.ts": bytes("1") });
+    const lines = (i6Repair: I6Repair) => redThenGreenRemedy(owner, classifiedFiles(["a.test.ts", "a.ts"]), { repositoryRoot: ROOT, roster: [owner], i6Repair });
+    expect(lines(NO_I6_REPAIR)).toEqual([]);
+    const [blank, lead, , , last] = lines(afterI6Failure(restoreSourceAt(START, { "a.ts": bytes("1") })));
+    expect([blank, lead, last]).toEqual(["",
+      "**I6 repair for this retry.** The previous attempt failed I6 (`proof:red-then-green-unproven:implementation-write-missing`). " +
+        "This attempt is judged on its own ledger epoch, so it must show the order afresh:",
+      "3. Then implement, and run your tests green."]);
+  });
+
+  const remedy = (roster: readonly Task[], files: readonly string[], source: RestoreSourceRead, created: readonly string[] = []): string =>
+    redThenGreenRemedy(roster[0] as Task, classifiedFiles(["a.test.ts", ...files], { created }),
+      { repositoryRoot: ROOT, roster, i6Repair: afterI6Failure(source) }).join("\n");
   const AT_START = restoreSourceAt(START, { "a.ts": bytes("1"), "package.json": bytes("1"), "new.ts": MISSING, "earlier.ts": MISSING, "drift.ts": bytes("2") });
 
   it("restores only the unshared files and tells the agent to leave a shared one alone", () => {
@@ -208,6 +289,9 @@ describe("the I6 repair of a retry", () => {
     expect(text).toContain("`package.json` (also T1)");
     expect(text).toContain("never restore, delete or rewrite one wholesale");
     expect(text).toContain("Before your first write to a shared file, add a test that fails against its current bytes");
+    expect(text).not.toContain("No start commit was recorded for this Task");
+    expect(remedy(roster, ["a.ts"], restoreSourceAt("b".repeat(40), { "a.ts": bytes("1") })))
+      .toContain(`\`a.ts\` (the start commit could not be read (the shell read ${"b".repeat(40)}, not the Task's start commit ${START}))`);
   });
 
   it("carries no restore command when every implementation file is shared", () => {

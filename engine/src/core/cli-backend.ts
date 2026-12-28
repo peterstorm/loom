@@ -83,10 +83,11 @@ export function cliEffort(backend: CliBackend, thinking: string | undefined): st
 }
 
 /**
- * That a backend cannot take work, and until when (epoch milliseconds). The
+ * That a backend cannot take work, and until when (epoch milliseconds): none at
+ * all, or none on the model that just ran, which says nothing of its others. The
  * launcher records it for every session, in the shape `backend-availability.ts` reads.
  */
-export type CliOutage = Readonly<{ reason: string; until: number }>;
+export type CliOutage = Readonly<{ reason: string; until: number; scope: "backend" | "model" }>;
 
 const MINUTE = 60_000;
 
@@ -100,12 +101,16 @@ export const CLI_OUTAGE_HOLD = Object.freeze({
   "could not start": 5 * MINUTE,
 } as const);
 
-export const heldOutage = (reason: keyof typeof CLI_OUTAGE_HOLD, now: number): CliOutage =>
-  Object.freeze({ reason, until: now + CLI_OUTAGE_HOLD[reason] });
+export const heldOutage = (reason: Exclude<keyof typeof CLI_OUTAGE_HOLD, "could not start">, now: number): CliOutage =>
+  Object.freeze({ reason, until: now + CLI_OUTAGE_HOLD[reason], scope: "backend" });
+
+/** A program that never got to work, as with a model it does not have, which its other models may well do. */
+export const couldNotStart = (now: number): CliOutage =>
+  Object.freeze({ reason: "could not start", until: now + CLI_OUTAGE_HOLD["could not start"], scope: "model" });
 
 /** An outage that ends when the program said its limit resets, or after the usual hold when that is no instant ahead that can be believed. */
-export const outageUntil = (reason: string, until: number | null, now: number): CliOutage =>
-  Object.freeze({ reason, until: until !== null && until > now && until <= now + MAX_OUTAGE_MS ? until : now + CLI_OUTAGE_HOLD["usage limit reached"] });
+export const outageUntil = (reason: string, until: number | null, scope: CliOutage["scope"], now: number): CliOutage =>
+  Object.freeze({ reason, scope, until: until !== null && until > now && until <= now + MAX_OUTAGE_MS ? until : now + CLI_OUTAGE_HOLD["usage limit reached"] });
 
 /** One tool call of a running worker, in the words of Pi's own tools so that Pi shows it as one of its own. */
 export type CliStep = Readonly<{ name: string; args: Readonly<Record<string, unknown>> }>;

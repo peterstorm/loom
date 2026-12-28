@@ -1,12 +1,12 @@
 /**
  * Imperative shell for `core/backend-availability.ts`: reads whether Pi holds a
  * saved login for each provider a launch may use, and the outages the subagent
- * launcher recorded; records one that a child Loom started itself has met.
+ * launcher recorded.
  */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { backendOutagesWith, parseBackendOutages, type BackendObservation, type BackendOutage } from "../core/backend-availability";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseBackendOutages, type BackendObservation } from "../core/backend-availability";
 import type { SessionBackends } from "../core/session-backends";
 import { readSavedLogin } from "./route-endpoint";
 
@@ -27,15 +27,6 @@ function readOutageFile(agentDir: string): string | null {
     // Unreadable is the same answer as unparsable: no outage is known.
     return null;
   }
-}
-
-/** Records an outage for every session on this machine, as the launcher does. */
-export function recordBackendOutage(agentDir: string, provider: string, outage: BackendOutage, now: number = Date.now()): void {
-  const path = backendOutagePath(agentDir);
-  mkdirSync(dirname(path), { recursive: true });
-  const draft = `${path}.${process.pid}.tmp`;
-  writeFileSync(draft, backendOutagesWith(readOutageFile(agentDir), provider, outage, now));
-  renameSync(draft, path);
 }
 
 /** Observe the backends of `providers` at `now`, beside the choice `session` holds. */

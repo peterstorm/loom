@@ -77,6 +77,9 @@ A root containing characters that cannot be interpolated safely into the shared 
 | Bind Pi batch items to engine request identities; authenticate issued review requests | `review-run-authority.ts`, `trusted-review-witness.ts` |
 | Capture exact result bytes into reserved Run Directory slots | `review-capture.ts` |
 | Emission launch and readiness | `emission-launch-bridge.ts`, `emission-readiness-sequence.ts`, `emission-readiness-gate.ts` (pure), `emission-readiness-protocol.ts`, `emission-readiness.ts`, `emission-tool.ts` |
+| Run a task on `claude` or `agy` (ADR-0183, ADR-0184, ADR-0186, ADR-0192) | `cli-worker-port.ts` (what the launcher is given), `cli-worker.ts`; `claude-task.ts`, `claude-worker.ts`; `agy-task.ts`, `agy-worker.ts` and its `agy-worker-*` modules, `agy-workspace.ts` |
+| Judge such a program's calls as a Pi child's are | `cli-child.ts`, `cli-child-host.ts` (a process of its own), `cli-child-session.ts`, `cli-child-bridge.ts`, and `cli-child-program.ts` with one adapter per program |
+| End a program at its limits and leave nothing behind, also when Pi ends first | `cli-process.ts`, `run-clock.ts`, `run-folder.ts`, `process-end.ts` |
 | Keep the routing environment equal to the session's live model | `session-model-env.ts` |
 | Release everything a session still holds at shutdown | `session-shutdown.ts` |
 | Interactive phase Agents | `interactive-subagent.ts`, `interactive-rpc.ts`, `ask-user-question.ts`, `user-questions.ts` |
@@ -202,7 +205,7 @@ Loom therefore registers `loom_interactive_subagent` in the parent Pi extension.
 1. spawns one validated generated Loom Agent with `pi --mode rpc --no-session`;
 2. loads `pi/ask-user-question.ts` in that child, exposing an `AskUserQuestion`-compatible tool;
 3. parses child stdout as strict LF-delimited JSONL (U+2028 and U+2029 stay ordinary JSON string content; a malformed, oversized or unterminated frame fails closed);
-4. translates each child `extension_ui_request` frame into the parent's `ctx.ui.select`, `confirm`, `input` or `editor` dialog;
+4. translates each child `extension_ui_request` frame into the parent's `ctx.ui.select`, `confirm` or `input` dialog; an `editor` request is declined, since the parent could not close that dialog when the child ends;
 5. sends one `extension_ui_response` with the exact request id to child stdin;
 6. keeps the same child process and Agent turn alive through follow-up questions and artifact publication;
 7. returns the normal `details.results` shape, so the existing reservation, write-grant, phase-advancement, request-capture and result-reconciliation path stays authoritative.
@@ -219,7 +222,8 @@ The normal `subagent` transport refuses the four interactive roles and names `lo
 - Scoped write grants are injected before the tool executes and consumed by the child's Loom extension before its first Agent turn.
 - A cancelled dialog is returned as a cancellation, never converted into a selected value.
 - Parent abort, timeout, protocol failure, child crash and session shutdown terminate the child process; a five-second grace period is followed by `SIGKILL`.
-- RPC frames are capped at 4 MiB, the complete stdout stream at 64 MiB and stderr at 1 MiB.
+- An interview may take an hour. The time in which a question is open does not count.
+- The messages that are kept are capped at 64 MiB in all, an RPC frame at 65 MiB (the last one repeats every message) and stderr at 1 MiB.
 - Completion requires `agent_settled`; process exit alone cannot mint a successful result.
 
 **`AskUserQuestion` in the child** supports one to four questions per call: single-select options with descriptions and previews, a custom free-text answer, multi-select through deterministic option toggles with an explicit Done action, and sequential batches that keep the Agent's context. The tool returns semantic option labels to the Agent, not the rendered label, description and preview string. It supports Pi's standard dialogs; `ctx.ui.custom()` components do not work inside an RPC child.

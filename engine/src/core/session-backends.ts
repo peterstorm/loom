@@ -10,7 +10,7 @@
  */
 
 import { isWorkKind, type WorkKind } from "./model-profiles";
-import { isRoutedPiThinkingLevel, type ModelRef, type RoutedPiThinkingLevel } from "./model-reference";
+import { exactModelRef, isRoutedPiThinkingLevel, modelName, type ModelRef, type RoutedPiThinkingLevel } from "./model-reference";
 
 /** One backend the operator chose: an entry by the name the routing config gives it, or an exact model. */
 export type ChosenBackend =
@@ -41,7 +41,7 @@ export const SESSION_BACKENDS_VARIABLE = "PI_BACKENDS_SESSION";
 
 /** The name an entry is listed, switched off and reported by. */
 export const chosenName = (backend: ChosenBackend): string =>
-  backend.kind === "named" ? backend.name : `${backend.ref.provider}/${backend.ref.model}`;
+  backend.kind === "named" ? backend.name : modelName(backend.ref);
 
 /** Whose list is asked for: an Agent by its bare name, and the work it does when it has a kind. */
 export type ChoosingChild = Readonly<{ agent: string; work: WorkKind | null }>;
@@ -81,14 +81,12 @@ const isName = (value: unknown): value is string => typeof value === "string" &&
 const hasExactly = (record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean =>
   Object.keys(record).length === keys.length && keys.every((key) => Object.hasOwn(record, key));
 
-const MODEL_REF = /^([^/\s*]+)\/([^/\s*]+)$/;
-
 function parseChosenBackend(raw: unknown): ChosenBackend | null {
   if (isName(raw)) return Object.freeze({ kind: "named", name: raw });
   if (!isRecord(raw) || !hasExactly(raw, ["model", "thinkingLevel"]) || typeof raw.model !== "string") return null;
-  const ref = MODEL_REF.exec(raw.model);
+  const ref = exactModelRef(raw.model);
   if (ref === null || !isRoutedPiThinkingLevel(raw.thinkingLevel)) return null;
-  return Object.freeze({ kind: "model", ref: Object.freeze({ provider: ref[1], model: ref[2] }), thinking: raw.thinkingLevel });
+  return Object.freeze({ kind: "model", ref, thinking: raw.thinkingLevel });
 }
 
 /** One row: at least one backend, none twice. */

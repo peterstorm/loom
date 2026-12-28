@@ -78,13 +78,14 @@ export type AgyFailedRun = Readonly<{
 
 /**
  * The outage behind a failed `agy` run of `model`, or null when the task itself failed.
- * `usage` is what the quota report printed, or null when it gave none in time.
+ * `usage` is what the quota report printed, or null when it gave none in time. A spent
+ * quota is this model's alone: another may draw on a group that has some left.
  */
 export function agyOutage({ error, reported }: AgyFailedRun, usage: string | null, model: string, now: number): CliOutage | null {
   if (SIGNED_OUT.test(error)) return heldOutage("login refused", now);
   const report = usage === null ? null : parsed(usage);
   const quota = quotaFor(report, model);
-  if (quota?.spent) return outageUntil("usage limit reached", quota.resetsAt, now);
+  if (quota?.spent) return outageUntil("usage limit reached", quota.resetsAt, "model", now);
   const worded = wordedOutage(error, now);
   if (worded !== null || quota !== null) return worded;
   const refusal = isRecord(report) && typeof report.error === "string" ? report.error : usage ?? "";

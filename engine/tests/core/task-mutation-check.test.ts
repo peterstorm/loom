@@ -25,6 +25,7 @@ import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import {
   classifyTaskBaseline,
   classifyTaskMutantRun,
+  refusalAlone,
   isMutableSource,
   KILLING_TEST,
   mutantsByFile,
@@ -285,6 +286,18 @@ describe("a Mocha report, whose file attribute is absolute beneath the run root"
   it("is judged like a relative one: green, then a kill", () => {
     expect(classifyTaskBaseline(mocha(`${RUN_ROOT}/${TEST}`, false), NO_CONTRACTS)).toEqual({ kind: "green" });
     expect(classifyTaskMutantRun(mocha(`${RUN_ROOT}/${TEST}`, true), NO_CONTRACTS)).toEqual({ kind: "killed" });
+  });
+});
+
+describe("refusalAlone", () => {
+  it.each<[string, MatrixTestRun, unknown]>([
+    ["passes", exited(junitReport([passed("debits")])), null],
+    ["fails", exited(junitReport([failed("debits")])), "fails alone"],
+    ["runs nothing", exited(junitReport([])), "runs no test alone"],
+    ["leaves no report", exited(null), expect.stringContaining("without writing its report")],
+    ["is still running", { kind: "timed-out", elapsedMs: 7 }, "still running alone after 500 ms"],
+  ])("says why a test that %s alone may not be asked, or nothing", (_how, run, refusal) => {
+    expect(refusalAlone(run, 500, NO_CONTRACTS)).toEqual(refusal);
   });
 });
 
