@@ -2,9 +2,9 @@
  * The emission observation vocabulary (AD-8, FR-002/FR-006/FR-007/FR-014):
  * how a harness adapter reports assistant emission-tool calls (frames —
  * complete, failed, or incomplete with a reason), the ONE fold from frames to
- * the closed emission observation (absent / one complete call / one failed call
- * / multiple distinct calls / unusable with a reason), and the
- * observation-refusal codes.
+ * the closed emission observation (absent / the child's one call, complete or
+ * failed, over the failed ones it corrected / multiple calls of which none is
+ * the child's / unusable with a reason), and the observation-refusal codes.
  *
  * Adapters observe ASSISTANT TOOL CALLS, never JSON pasted into user or
  * tool-result text: a final-message payload is `harness-capture`'s
@@ -53,30 +53,42 @@ export type EmissionToolCall = Readonly<{
  * - `incomplete`: what became of the call is not known, so the fold refuses it
  *   with the reason and never reclassifies it as absence (AD-8). `toolCallId`
  *   is null when the adapter could not recover which call it was.
+ *
+ * `calledAt` and `toldAt` are places in the one transcript the frames were
+ * read from: of the call, and of the result that told the child it failed. A
+ * call made after `toldAt` was made knowing of the failure.
  */
 export type EmissionCallFrame =
-  | Readonly<{ kind: "complete"; call: EmissionToolCall }>
-  | Readonly<{ kind: "failed"; call: EmissionToolCall; reason: string }>
+  | Readonly<{ kind: "complete"; call: EmissionToolCall; calledAt: number }>
+  | Readonly<{ kind: "failed"; call: EmissionToolCall; calledAt: number; toldAt: number; reason: string }>
   | Readonly<{ kind: "incomplete"; toolCallId: string | null; reason: string }>;
 
 /** The frame of a call whose one result says it failed, keeping what that result
  *  `said`: the harness's or the tool's own reason, which nothing else records. */
-export const failedCallFrame = (call: EmissionToolCall, origin: string, said: string): EmissionCallFrame => Object.freeze({
+export const failedCallFrame = ({ call, calledAt, toldAt, origin, said }: Readonly<{
+  call: EmissionToolCall; calledAt: number; toldAt: number; origin: string; said: string;
+}>): EmissionCallFrame => Object.freeze({
   kind: "failed" as const,
   call,
+  calledAt,
+  toldAt,
   reason: boundDiagnosticMessage(`emission tool call ${call.toolCallId} failed (${origin}): ${said.trim() || "its result gives no reason"}`),
 });
 
+/** A call that failed, and why. */
+export type FailedEmissionCall = Readonly<{ call: EmissionToolCall; reason: string }>;
+
 /**
- * The closed emission observation (AD-8): absent, one complete call, one failed
- * call, multiple distinct calls (failed ones count), or unusable with a reason.
- * The vocabulary is closed — a consumer switching on `kind` over these five
- * arms is exhaustive.
+ * The closed emission observation (AD-8): absent, one call that is the child's
+ * (complete or failed), multiple calls of which none is, or unusable with a
+ * reason. `corrected` holds the failed calls that the child's one call was made
+ * after, in the order they were made. The vocabulary is closed — a consumer
+ * switching on `kind` over these five arms is exhaustive.
  */
 export type EmissionObservation =
   | Readonly<{ kind: "absent" }>
-  | Readonly<{ kind: "single-call"; call: EmissionToolCall }>
-  | Readonly<{ kind: "failed-call"; call: EmissionToolCall; reason: string }>
+  | Readonly<{ kind: "single-call"; call: EmissionToolCall; corrected: readonly FailedEmissionCall[] }>
+  | Readonly<{ kind: "failed-call"; call: EmissionToolCall; reason: string; corrected: readonly FailedEmissionCall[] }>
   | Readonly<{ kind: "multiple-calls"; calls: readonly [EmissionToolCall, EmissionToolCall, ...EmissionToolCall[]] }>
   | Readonly<{ kind: "unusable"; reason: string }>;
 
@@ -107,7 +119,7 @@ type SettledFrame = Exclude<EmissionCallFrame, Readonly<{ kind: "incomplete" }>>
  * refusal names WHAT differed — the model's correction surface and the
  * operator's journal read the reason, never just that a contradiction exists.
  * The identity itself cannot differ: the fold groups frames by it. A failure's
- * reason is not compared, because it says where the call was seen.
+ * reason and the places are not compared, because they say where the call was seen.
  */
 const firstDifferingField = (seen: SettledFrame, frame: SettledFrame): string | null => {
   if (seen.call.requestId !== frame.call.requestId) return "requestId";
@@ -159,6 +171,10 @@ const foldFramesToCalls = (
   return { kind: "observed", settled: [...settledByIdentity.values()] };
 };
 
+/** Whether `frame` failed and the child was told so before it made the call `last`. */
+const isCorrectedBy = (last: SettledFrame) => (frame: SettledFrame): frame is Extract<SettledFrame, Readonly<{ kind: "failed" }>> =>
+  frame.kind === "failed" && frame.toldAt < last.calledAt;
+
 /**
  * The ONE fold from observed transport frames to the closed emission
  * observation — the observation decision `selectCanonicalPayload` in
@@ -179,10 +195,12 @@ const foldFramesToCalls = (
  *   field in FR-014 order (request id, producer kind, schema version,
  *   arguments), then the outcome. Replayed frames with the same identity and bytes
  *   therefore add no consumption and no publication.
- * - The DISTINCT identities decide the count, in first-observed order: zero →
- *   absent, one → single-call or failed-call by its outcome, ≥2 →
- *   multiple-calls (which is ambiguity by the time the selection sees it; a
- *   failed call counts, so a corrected one never replaces it).
+ * - The DISTINCT identities decide, in first-observed order. None → absent.
+ *   Otherwise the last call is the child's, single-call or failed-call by its
+ *   outcome, when every call before it failed and the child was told so first
+ *   (ADR-0019). Else → multiple-calls, which the selection refuses as an
+ *   ambiguity: a call that succeeded is never replaced, and calls of one
+ *   message do not correct each other.
  * - An empty tool-call identity cannot be bound or replay-deduplicated, so a
  *   settled frame carrying one makes the observation unusable.
  */
@@ -193,15 +211,19 @@ export function observeEmissionCalls(frames: readonly EmissionCallFrame[]): Emis
   }
   const [first, second, ...rest] = folded.settled;
   if (first === undefined) return canonicalRecord({ kind: "absent" as const });
-  if (second !== undefined) {
+  const last = rest.at(-1) ?? second ?? first;
+  const earlier = folded.settled.slice(0, -1);
+  const failedBefore = earlier.filter(isCorrectedBy(last));
+  if (second !== undefined && failedBefore.length < earlier.length) {
     return canonicalRecord({
       kind: "multiple-calls" as const,
       calls: Object.freeze([canonicalCall(first.call), canonicalCall(second.call), ...rest.map(({ call }) => canonicalCall(call))] as const),
     });
   }
-  return first.kind === "complete"
-    ? canonicalRecord({ kind: "single-call" as const, call: canonicalCall(first.call) })
-    : canonicalRecord({ kind: "failed-call" as const, call: canonicalCall(first.call), reason: first.reason });
+  const corrected = Object.freeze(failedBefore.map(({ call, reason }) => canonicalRecord({ call: canonicalCall(call), reason })));
+  return last.kind === "complete"
+    ? canonicalRecord({ kind: "single-call" as const, call: canonicalCall(last.call), corrected })
+    : canonicalRecord({ kind: "failed-call" as const, call: canonicalCall(last.call), reason: last.reason, corrected });
 }
 
 /**

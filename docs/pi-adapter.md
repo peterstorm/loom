@@ -161,7 +161,7 @@ On the qualified Pi route, a reviewer request of a standalone review or a Wave G
 | Refutation verdict (v1, whatever reviewer version the review registered) | `loom_emit_refutation_verdict` | yes |
 | Architecture judge verdict (v1) | `loom_emit_judge_verdict` | yes |
 
-The rendered instructions name the tool as the primary final action and final-message extraction as the fallback. The agent calls the tool once. A successful call returns a minimal terminating acknowledgment, so no further assistant message or model turn is needed.
+The rendered instructions name the tool as the primary final action and final-message extraction as the fallback. The agent is told to call the tool once. A successful call returns a minimal terminating acknowledgment, so no further assistant message or model turn is needed.
 
 The engine parser stays authoritative on every route. On the qualified route the provider accepts the schema but does not enforce it, so tool arguments pass the same engine admission a final message would. Which source becomes the payload is decided by one rule, applied once when the answer is captured. The attempt's `artifacts/capture-sources/<request-id>/<payload digest>.json` records which one it was, and the panel copies it onto the verdict's event:
 
@@ -171,7 +171,8 @@ The engine parser stays authoritative on every route. On the qualified route the
 | One complete, correctly bound call with engine-valid arguments | That call, whatever the final text says |
 | Exactly one call that failed or that the engine refused, and a usable final message | Extraction; the refusal is retained and no retry is consumed. A failed call's arguments are never used, even when they are valid |
 | A failed or refused call and no usable final message | One rejection through the shared attempt budget, naming both causes |
-| Two distinct calls, a failed one included | Rejected as ambiguous, even when a final message is valid |
+| One or more failed calls, then a call made after the agent was told of each failure | The last call decides, as if it were the only one. Why the earlier ones failed is kept in the record |
+| Any other two distinct calls: one before the last succeeded, or both are in one message | Rejected as ambiguous, even when a final message is valid |
 | A call for the wrong request, kind or version, or an incomplete or unusable observation | A typed rejection; it is never treated as "no call" |
 | An exact transport replay of one call | Idempotent; not a second call |
 

@@ -13,10 +13,20 @@ export type DomainResult<T, E> =
 export const MAX_DIAGNOSTIC_MESSAGE_LENGTH = 4_096;
 export const DIAGNOSTIC_TRUNCATION_MARKER = "…[truncated]";
 
+const cutDiagnostic = (message: string, limit: number): string => message.length <= limit
+  ? message
+  : `${message.slice(0, Math.max(0, limit - DIAGNOSTIC_TRUNCATION_MARKER.length))}${DIAGNOSTIC_TRUNCATION_MARKER}`;
+
+/** Several diagnostics as one bounded message. Each has an equal share of the
+ *  bound, so a long one is cut and never pushes another out. */
+export function joinDiagnosticMessages(messages: readonly string[]): string {
+  const separator = "; ";
+  const share = Math.floor((MAX_DIAGNOSTIC_MESSAGE_LENGTH + separator.length) / messages.length) - separator.length;
+  return boundDiagnosticMessage(messages.map((message) => cutDiagnostic(message, share)).join(separator));
+}
+
 export function boundDiagnosticMessage(message: string): string {
-  return message.length <= MAX_DIAGNOSTIC_MESSAGE_LENGTH
-    ? message
-    : `${message.slice(0, MAX_DIAGNOSTIC_MESSAGE_LENGTH - DIAGNOSTIC_TRUNCATION_MARKER.length)}${DIAGNOSTIC_TRUNCATION_MARKER}`;
+  return cutDiagnostic(message, MAX_DIAGNOSTIC_MESSAGE_LENGTH);
 }
 
 /** Bounded text budget for a converted thrown cause. Small enough that no
