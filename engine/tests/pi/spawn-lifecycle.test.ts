@@ -13,10 +13,11 @@ import { join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { value } from "../fixtures/parse-result";
-import { agentRequestAuthority } from "../fixtures/agent-request-authority";
+import type { LoomAgentName } from "../../src/core/model-profiles";
+import { catalogAuthority } from "../fixtures/reviewer-request";
+import { standaloneVerifierRun } from "../fixtures/standalone-verifier-run";
 import { inertEmissionLaunchBridge, settleEmptyBatch } from "../fixtures/held-spawn-batch";
 import { FIXTURE_ADMISSION_REVISION } from "../fixtures/emission-launch-port";
-import { createRunDirectory } from "../../src/orchestration/run-directory-handle";
 import type { SessionRunBinding } from "../../src/orchestration/session-run-bindings";
 import { shutdownPiSession } from "../../../pi/session-shutdown";
 import { createPiChildWriteGrants } from "../../../pi/child-write-grant";
@@ -82,9 +83,9 @@ const REVIEWER_EMISSION = Object.freeze({
   route: { provider: "fixture", model: "fixture" },
 }) as unknown as SpawnEmissionExpectation;
 
-const admitted = (task: string, emissionExpectation: SpawnEmissionExpectation): AdmittedSpawnItem =>
+const admitted = (task: string, emissionExpectation: SpawnEmissionExpectation, agent: LoomAgentName = "code-reviewer"): AdmittedSpawnItem =>
   Object.freeze({
-    item: Object.freeze({ agent: "code-reviewer", task }) as AdmittedSpawnItem["item"],
+    item: Object.freeze({ agent, task }) as AdmittedSpawnItem["item"],
     taskExecutionSpawn: Object.freeze({ kind: "non-implementation" }),
     emissionExpectation,
   });
@@ -383,9 +384,6 @@ describe("a capability a failed compensation orphans", () => {
 
 describe("a witness run the ledger refuses during admission", () => {
   const runId = "run.lifecycle-witness";
-  const contextDigest = "a".repeat(64);
-  const standaloneTask = "Review the change\nLOOM_REVIEW_CONTEXT: standalone\n" +
-    `LOOM_REQUEST_ID: request:reviewer:1\nLOOM_CONTEXT_DIGEST: ${contextDigest}\n`;
   /** A review run the batch already holds as its witness binding. */
   const HELD_RUN = Object.freeze({
     runId: "run.held",
@@ -395,22 +393,17 @@ describe("a witness run the ledger refuses during admission", () => {
     resultDigest: null,
   }) as unknown as SessionRunBinding;
 
-  /** A Standalone Review Run Directory with one issued code-reviewer
-   *  request, named to the lifecycle as the explicit run. The spawn is
-   *  emission-enabled, so admission correlates the request against the
-   *  issued markers without re-rendering the task — no program registration
-   *  is read before the witness binding is claimed. */
-  const issuedStandaloneRun = async (): Promise<void> => {
+  /** A standalone review run with one issued verifier, named to the lifecycle
+   *  as the explicit run; the task the engine issued for it. */
+  const issuedStandaloneRun = async (): Promise<string> => {
     const runsRoot = join(root, ".claude", "reviews", "review-and-fix-runs");
     mkdirSync(runsRoot, { recursive: true });
-    const created = createRunDirectory(runsRoot, runId);
-    if (!created.ok) throw new Error(created.error.message);
-    const reserved = await created.value.reserveRequest(
-      agentRequestAuthority(runId, { program: "standalone-review", contextDigest }),
-    );
-    if (!reserved.ok) throw new Error(reserved.error.message);
+    const { handle, issued } = await standaloneVerifierRun(runsRoot, catalogAuthority({
+      role: "review-verifier-agent", program: "refutation-panel", requestId: "request:panel-verifier:1", runId,
+    }));
     process.env.LOOM_ORCHESTRATION_RUNS_ROOT = runsRoot;
-    process.env.LOOM_ORCHESTRATION_RUN_DIR = created.value.runDirectory;
+    process.env.LOOM_ORCHESTRATION_RUN_DIR = handle.runDirectory;
+    return issued;
   };
 
   /** The real witness aggregate, with every retraction recorded (by run id)
@@ -430,13 +423,13 @@ describe("a witness run the ledger refuses during admission", () => {
   };
 
   const reserveStandalone = async (failing: boolean) => {
-    await issuedStandaloneRun();
+    const task = await issuedStandaloneRun();
     const { witnesses, retracted } = retractionWitnesses(failing);
     const { ports, parentSessions } = fakePorts(undefined, { reviewWitnesses: witnesses });
     const held = value(claimWitnessRun(NO_SPAWN_CLAIMS, HELD_RUN));
     const refusal = await reserve(
-      { agent: "code-reviewer", task: standaloneTask },
-      admissionOf([admitted(standaloneTask, REVIEWER_EMISSION)]),
+      { agent: "review-verifier-agent", task },
+      admissionOf([admitted(task, NO_EMISSION, "review-verifier-agent")]),
       ports,
       { held },
     );

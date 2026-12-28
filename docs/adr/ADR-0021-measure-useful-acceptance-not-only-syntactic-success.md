@@ -141,7 +141,7 @@ done.**
 **Measurement**
 - **Wall clock.** Timing runs from the first child spawn to accepted ingestion.
   Accepted ingestion means the engine's own selection (`observeEmissionCalls` →
-  `selectCanonicalPayload` / `selectVerdictSource`) followed by the frozen
+  `selectCanonicalPayload` / selectVerdictSource) followed by the frozen
   registry parser for the issued kind and version. The cost of ADR-0019's shared
   attempt budget is therefore inside the measurement.
 - **Terminal failures.** Semantic exhaustion, startup refusal, infrastructure

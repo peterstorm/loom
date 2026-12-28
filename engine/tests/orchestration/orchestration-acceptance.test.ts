@@ -1651,13 +1651,14 @@ describe("the engine capture seam selects the canonical emission source", () => 
     staged: StagedWaveRun,
     frames: readonly unknown[],
     candidates: readonly FinalPayloadCandidate[],
+    candidatesProblem: string | null = null,
   ): Promise<Awaited<ReturnType<typeof captureHarnessResult>>> =>
     captureHarnessResult({
       harness: "pi",
       runsRoot: staged.runsRoot,
       runDirectory: staged.directory,
       nativeId: "pi-native-emission",
-      observe: () => captureEmissionObservation(frames as never, candidates),
+      observe: () => captureEmissionObservation(frames as never, candidates, null, candidatesProblem),
     });
 
   const sourceRecord = (staged: StagedWaveRun): Record<string, unknown> | null => {
@@ -1745,6 +1746,18 @@ describe("the engine capture seam selects the canonical emission source", () => 
     const rejected = staged.handle.readCaptureRejection(staged.request);
     expect(rejected.ok).toBe(true);
     if (rejected.ok) expect(rejected.value).toContain("ambiguous-emission-call");
+  });
+
+  it("names an unreadable transcript beside the refusal it caused, and not where the tool's payload was accepted", async () => {
+    const problem = "message 2 is not a Pi message";
+    const silent = await captureEmission(await stagedWaveRun(), [], [], problem);
+    expect(silent).toMatchObject({ kind: "terminal-rejection",
+      message: expect.stringMatching(new RegExp(`; the independent transcript scan also refused: ${problem}$`)) });
+
+    const answered = await stagedWaveRun();
+    const outcome = await captureEmission(answered, [completeFrame(answered.request, "call-valid", reviewerV2Arguments())], [], problem);
+    expect(outcome.kind).toBe("captured");
+    expect(sourceRecord(answered)).toMatchObject({ source: "emission-tool", toolCallId: "call-valid" });
   });
 
   it("refuses a misbound emission call before schema selection and terminalises the attempt", async () => {

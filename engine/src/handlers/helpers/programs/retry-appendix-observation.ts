@@ -304,7 +304,7 @@ const REFUTATION_REJECTION_KIND = "refutation-result-rejected" as const;
 
 /**
  * What one issued request's retry appendix is, observed from the run alone —
- * the answer Pi's extraction-only dispatch proof asks of every request it
+ * the answer Pi's dispatch proof asks of every request it
  * dispatches:
  *
  *  - `observed`: the appendix the request carries — `none` for a request that

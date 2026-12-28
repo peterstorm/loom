@@ -32,7 +32,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0015](ADR-0015-one-frozen-schema-explicit-limits-on-its-guarantees.md) | One frozen schema; explicit limits on its guarantees | Accepted | — |
 | [ADR-0016](ADR-0016-all-three-producer-kinds-remain-in-scope.md) | All three producer kinds remain in scope | Accepted | — |
 | [ADR-0017](ADR-0017-issuance-aware-instructions-and-honest-degraded-routes.md) | Issuance-aware instructions and honest degraded routes | Accepted | amended by ADR-0099 |
-| [ADR-0018](ADR-0018-one-observation-selection-decision-with-per-path-payload-construction.md) | One observation/selection decision with per-path payload construction | Accepted | amended by ADR-0096 |
+| [ADR-0018](ADR-0018-one-observation-selection-decision-with-per-path-payload-construction.md) | One observation/selection decision with per-path payload construction | Accepted | amended by ADR-0096, ADR-0212 |
 | [ADR-0019](ADR-0019-one-existing-request-slot-budget-no-same-spawn-correction-protocol.md) | One existing request-slot budget; no same-spawn correction protocol | Accepted | — |
 | [ADR-0020](ADR-0020-acceptance-and-a-real-vertical-slice-before-breadth.md) | Acceptance and a real vertical slice before breadth | Accepted | — |
 | [ADR-0021](ADR-0021-measure-useful-acceptance-not-only-syntactic-success.md) | Measure useful acceptance, not only syntactic success | Accepted | — |
@@ -220,3 +220,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0204](ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md) | An exhausted standalone review is restarted in its own run | Accepted (2026-12-27) | closes loom#350; exception to ADR-0089 |
 | [ADR-0206](ADR-0206-a-packet-the-engine-cannot-read-costs-the-reviewer-no-attempt.md) | A packet the engine cannot read costs the reviewer no attempt | Accepted (2026-12-27) | part of loom#489; amends ADR-0182 |
 | [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md) | An outage may be of one model, and the launcher keeps them all | Accepted (2026-12-28) | amends ADR-0180, ADR-0184, ADR-0198 |
+| [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) | Refutation verifiers answer through the emission tool, and capture alone selects | Accepted (2026-12-28) | amends ADR-0018; completes ADR-0016 |

@@ -22,7 +22,7 @@ import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { parseRegisteredFacadeProgram, type FacadeRegistrationParse, type RegisteredReviewProgram } from './registration';
 import { publicationFile } from './durable-requests';
 import { renderIssuedRequestHeads } from './spawn-task';
-import { reviewerEmissionEligible } from '../../../core/reviewer-emission-route';
+import { emissionProducerOf } from '../../../core/request-emission-route';
 import type { FacadePublishedSpawnBatch } from './program-result';
 
 /** Private publication core: `emissionAuthority` is REQUIRED and typed
@@ -117,10 +117,11 @@ export function legacyPublicationRefusal(registration: FacadeRegistrationParse):
   return null;
 }
 
-/** Archived route (schema-1 registration, panel verdicts, extraction-only
- *  requests): publishes with NO emission authority, rendering every task
- *  extraction-only. Fails closed before any durable effect when any request is
- *  emission-eligible but the run's durable program registration does not prove
+/** The route of requests no registration's protocol descriptor covers: archived
+ *  schema-1 reviewers, panel verdicts, security verifiers. It publishes with NO
+ *  emission authority, so a verifier's verdict is the only emission-tool payload
+ *  its tasks can name. Fails closed before any durable effect when any request
+ *  owes a reviewer payload but the run's durable program registration does not prove
  *  an archived schema-1 review program (`legacyPublicationRefusal`) — including
  *  when that registration cannot be read. The render reads the run's own
  *  registration for each task's standalone classification, so this route needs
@@ -131,7 +132,7 @@ export async function publishLegacyInitialBatch(
   packets: readonly (ContextPacket | StandaloneReviewerContextPacketV3)[],
   label: string,
 ): Promise<Readonly<{ ok: true; requests: readonly SpawnRequest[]; action: FacadePublishedSpawnBatch }> | Readonly<{ ok: false; message: string }>> {
-  const eligible = requests.some(({ authority }) => reviewerEmissionEligible(authority as AgentRequestAuthority));
+  const eligible = requests.some(({ authority }) => emissionProducerOf(authority as AgentRequestAuthority) === "reviewer-payload");
   if (eligible) {
     const raw = handle.readProgramRegistration(16_777_216);
     if (!raw.ok) {

@@ -88,7 +88,7 @@ export function requiredSkillMarker(requiredSkill: string | null): string {
 export const REVIEWER_RESULT_INSTRUCTION =
   "Read the immutable context packet at LOOM_CONTEXT_PATH and emit only the required reviewer result.";
 
-/** Which task text the extraction-only canonical re-render dispatches: the
+/** Which task text the canonical re-render dispatches: the
  *  engine's own issued bytes, or a named refusal. */
 export type IssuedTaskDispatch =
   | Readonly<{ kind: "issued"; task: string }>

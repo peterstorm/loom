@@ -3,9 +3,7 @@ import fc from "fast-check";
 import { createHash } from "node:crypto";
 import {
   selectCanonicalPayload,
-  selectVerdictSource,
   type IngestionSelection,
-  type VerdictSourceSelection,
 } from "../../src/core/emission-ingestion";
 import {
   admitIssuedEmissionArguments,
@@ -43,7 +41,7 @@ import {
 /**
  * The AD-8/AD-9 selection matrix as executable behavior: the issued binding
  * mint, the closed observation fold (identity, replay, contradiction,
- * incompleteness), and the two selection functions' every row. The properties
+ * incompleteness), and the selection's every row, for every producer kind. The properties
  * assert rejection outcomes rather than skipping them (AD-9): duplicates and
  * refusals are pinned as outcomes in their own right, and the containment law
  * is claimed only for the two extraction-selected states it actually covers.
@@ -472,14 +470,6 @@ describe("selectCanonicalPayload", () => {
       expect(Object.hasOwn(selection, "emissionRefusal")).toBe(false);
       expect(Object.keys(selection).sort()).toEqual(["fallback", "kind", "source"]);
     }
-    // Twin-arm symmetry: the verdict path's baseline arm carries the same
-    // three-key shape modulo its own payload field names.
-    const verdict = selectVerdictSource(JUDGE_V1, ABSENT, "the captured attempt bytes");
-    expect(verdict).toEqual({
-      kind: "final-message-extraction",
-      rawJson: "the captured attempt bytes",
-      source: "extraction",
-    });
   });
 
   it("prefers a valid emission call over extraction regardless of final text (FR-003/AS-003)", () => {
@@ -632,20 +622,6 @@ describe("selectCanonicalPayload", () => {
       expect(Object.isFrozen(selection.calls)).toBe(true);
     }
 
-    // The verdict path crosses the same shared decision — its duplicate arm
-    // carries the same first-observed-order calls contract.
-    const verdict = selectVerdictSource(
-      JUDGE_V1,
-      observeEmissionCalls([
-        frameOf(callOf(JUDGE_V1, "call-a", validJudgeArguments("extensibility"))),
-        frameOf(callOf(JUDGE_V1, "call-b", validJudgeArguments("reproduction"))),
-      ]),
-      "raw",
-    );
-    expect(verdict.kind).toBe("duplicate-emission-call");
-    if (verdict.kind === "duplicate-emission-call") {
-      expect(verdict.calls.map(({ toolCallId }) => toolCallId)).toEqual(["call-a", "call-b"]);
-    }
   });
 
   it("pins the FR-014 misbinding check order — request attempt, then producer kind, then schema version", () => {
@@ -684,36 +660,6 @@ describe("selectCanonicalPayload", () => {
       refusal: { code: "unexpected-kind", message: expect.stringContaining("judge-verdict") },
     });
 
-    // The verdict path crosses the same shared decision — the same order
-    // there, with the version misbinding alone still naming the version.
-    const judgeCall = callOf(JUDGE_V1, "call-j", INVALID_ARGUMENTS);
-    const verdictAllThree = selectVerdictSource(
-      JUDGE_V1,
-      observeEmissionCalls([frameOf({
-        ...judgeCall,
-        requestId: OTHER_REQUEST_ID,
-        kind: Object.freeze({ kind: "reviewer-payload" }) as PayloadProducerKind,
-        version: "v2" as const,
-      })]),
-      "raw",
-    );
-    expect(verdictAllThree).toMatchObject({
-      kind: "observation-refused",
-      refusal: { code: "wrong-request", message: expect.stringContaining(OTHER_REQUEST_ID) },
-    });
-    const verdictKindAndVersion = selectVerdictSource(
-      JUDGE_V1,
-      observeEmissionCalls([frameOf({
-        ...judgeCall,
-        kind: Object.freeze({ kind: "reviewer-payload" }) as PayloadProducerKind,
-        version: "v2" as const,
-      })]),
-      "raw",
-    );
-    expect(verdictKindAndVersion).toMatchObject({
-      kind: "observation-refused",
-      refusal: { code: "unexpected-kind", message: expect.stringContaining("reviewer-payload") },
-    });
   });
 
   it("refuses contradictory duplicate frames on the reviewer path as an unusable observation — never a count, never absence (FR-007/AD-9)", () => {
@@ -844,164 +790,86 @@ describe("selectCanonicalPayload", () => {
 });
 
 // ---------------------------------------------------------------------------
-// selectVerdictSource — the verdict paths' AD-9 matrix
+// The verdict kinds ride the same selection
 // ---------------------------------------------------------------------------
 
+/** One final message, as a harness adapter reports it. */
+const finalMessage = (text: string) => [{ origin: "content[0].text", text }];
 
-describe("selectVerdictSource", () => {
-  it("leaves the caller's rawJson standing with zero calls — the no-op baseline arm carries no refusal field", () => {
-    const selection = selectVerdictSource(JUDGE_V1, ABSENT, "the captured attempt bytes");
-    expect(selection).toEqual({
-      kind: "final-message-extraction",
-      rawJson: "the captured attempt bytes",
-      source: "extraction",
+/** Each verdict kind's own arguments, and another kind's valid ones: a call of
+ *  the second kind in an attempt issued the first is a misbinding. */
+const VERDICT_KINDS = [
+  { label: "judge-verdict", binding: JUDGE_V1, valid: validJudgeArguments("extensibility"), other: validJudgeArguments("reproduction"), foreign: REFUTATION_V1 },
+  { label: "refutation-verdict", binding: REFUTATION_V1, valid: validRefutationArguments("reproduction"), other: validRefutationArguments("intent"), foreign: JUDGE_V1 },
+] as const;
+
+describe.each(VERDICT_KINDS)("selectCanonicalPayload on an issued $label", ({ binding, valid, other, foreign }) => {
+  const select = (frames: readonly EmissionCallFrame[], text = "the captured attempt bytes") =>
+    selectCanonicalPayload(binding, observeEmissionCalls(frames), finalMessage(text));
+  const call = (toolCallId: string, args: unknown = valid) => frameOf(callOf(binding, toolCallId, args));
+
+  it("extracts the final message when no call was made, its whitespace kept", () => {
+    const text = `  \n\t{"criterion":"extensibility"}\u00a0`;
+    expect(select([], text)).toMatchObject({
+      kind: "final-message-extraction", source: "extraction", fallback: { ok: true, value: { text } },
     });
   });
 
-  it("wins with the deterministically serialized arguments and the accepted call's provenance", () => {
-    const args = validJudgeArguments("extensibility");
-    const selection = selectVerdictSource(
-      JUDGE_V1,
-      observeEmissionCalls([frameOf(callOf(JUDGE_V1, "call-3", args))]),
-      "prose around the payload",
-    );
-    expect(selection.kind).toBe("emission-tool-arguments");
-    if (selection.kind === "emission-tool-arguments") {
-      expect(selection.source).toBe("emission-tool");
-      expect(JSON.parse(selection.rawJson)).toEqual(args);
-      expect(selection.call).toEqual({
-        requestId: REQUEST_ID,
-        toolCallId: "call-3",
-        kind: { kind: "judge-verdict" },
-        version: "v1",
-        arguments: args,
-      });
-    }
-  });
-
-  it("serves the refutation kind through its own binding with the same matrix", () => {
-    const args = validRefutationArguments("reproduction");
-    const selection = selectVerdictSource(
-      REFUTATION_V1,
-      observeEmissionCalls([frameOf(callOf(REFUTATION_V1, "call-4", args))]),
-      "prose",
-    );
-    expect(selection.kind).toBe("emission-tool-arguments");
-    if (selection.kind === "emission-tool-arguments") expect(JSON.parse(selection.rawJson)).toEqual(args);
-  });
-
-  it("retains the single refused call's refusal on its own arm — the submission seam decides usability", () => {
-    const selection = selectVerdictSource(
-      JUDGE_V1,
-      observeEmissionCalls([frameOf(callOf(JUDGE_V1, "call-1", { criterion: "x", rankings: [] }))]),
-      "the captured attempt bytes",
-    );
-    expect(selection).toEqual({
-      kind: "extraction-over-refused-call",
-      rawJson: "the captured attempt bytes",
-      source: "extraction",
-      emissionRefusal: asRefusal(JUDGE_REFUSED),
+  it("takes one executed call's arguments over the final message, with the call's identity", () => {
+    const selection = select([call("call-3")]);
+    if (selection.kind !== "emission-tool-arguments") throw new Error(`expected the tool's payload, got ${selection.kind}`);
+    expect(selection.source).toBe("emission-tool");
+    expect(JSON.parse(selection.payload.text)).toEqual(valid);
+    expect(selection.call).toEqual({
+      requestId: REQUEST_ID, toolCallId: "call-3", kind: binding.kind, version: "v1", arguments: valid,
     });
   });
 
-  it("rejects two distinct verdict calls as ambiguity even with a final message", () => {
-    const first = frameOf(callOf(JUDGE_V1, "call-a", validJudgeArguments("extensibility")));
-    const second = frameOf(callOf(JUDGE_V1, "call-b", validJudgeArguments("reproduction")));
-    expect(selectVerdictSource(JUDGE_V1, observeEmissionCalls([first, second]), "final message"))
-      .toMatchObject({ kind: "duplicate-emission-call" });
+  it("folds an exact replay of one call back to that call", () => {
+    expect(select([call("call-1"), structuredClone(call("call-1"))]).kind).toBe("emission-tool-arguments");
   });
 
-  it("folds an exact verdict-call replay back to a single call", () => {
-    const call = frameOf(callOf(JUDGE_V1, "call-1", validJudgeArguments("extensibility")));
-    const selection = selectVerdictSource(JUDGE_V1, observeEmissionCalls([call, structuredClone(call)]), "raw");
-    expect(selection.kind).toBe("emission-tool-arguments");
+  it("keeps a refused call's refusal, beside the final message or beside its absence", () => {
+    const refused = admitIssuedEmissionArguments(binding, INVALID_ARGUMENTS);
+    expect(select([call("call-1", INVALID_ARGUMENTS)])).toMatchObject({
+      kind: "extraction-over-refused-call", fallback: { ok: true }, emissionRefusal: asRefusal(refused),
+    });
+    expect(selectCanonicalPayload(binding, observeEmissionCalls([call("call-1", INVALID_ARGUMENTS)]), [])).toMatchObject({
+      kind: "refused-call-no-fallback", emissionRefusal: asRefusal(refused), extraction: { reason: "no-final-payload" },
+    });
   });
 
-  it("refuses an incomplete frame's unusable observation before counting — never absence, never absorbed (AD-8/FR-014)", () => {
-    // The refusal row's "incomplete" half driven through the verdict selection
-    // (its reviewer-path counterpart covers the reviewer path): the shared
-    // decision refuses before counting, so an incomplete observation beside a
-    // valid call is a typed refusal in either scan order — never reclassified
-    // as absence, never absorbed into ambiguity, never rescued by the valid
-    // call.
-    const validJudge = frameOf(callOf(JUDGE_V1, "call-j", validJudgeArguments("extensibility")));
-    for (const frames of [
-      [incompleteFrame("call-x", "stream interrupted")],
-      [validJudge, incompleteFrame("call-x", "stream interrupted")],
-      [incompleteFrame("call-x", "stream interrupted"), validJudge],
-    ]) {
-      const selection = selectVerdictSource(JUDGE_V1, observeEmissionCalls(frames), "raw");
-      expect(selection).toEqual({
+  it("rejects two distinct calls, naming both in the order they were observed", () => {
+    const selection = select([call("call-a"), call("call-b", other)]);
+    if (selection.kind !== "duplicate-emission-call") throw new Error(`expected the ambiguity, got ${selection.kind}`);
+    expect(selection.calls.map(({ toolCallId }) => toolCallId)).toEqual(["call-a", "call-b"]);
+    expect(Object.isFrozen(selection.calls)).toBe(true);
+  });
+
+  it("refuses an incomplete or contradictory observation before counting, in either scan order", () => {
+    const incomplete = incompleteFrame("call-x", "stream interrupted");
+    for (const frames of [[incomplete], [call("call-x"), incomplete], [incomplete, call("call-x")], [call("call-x"), call("call-x", other)]]) {
+      expect(select(frames)).toEqual({
         kind: "observation-refused",
         refusal: { code: "unusable-observation", message: expect.stringContaining("call-x") },
       });
     }
   });
 
-  it("refuses contradictory verdict frames sharing one call identity", () => {
-    const call = frameOf(callOf(JUDGE_V1, "call-1", validJudgeArguments("extensibility")));
-    const contradictory = frameOf({ ...call.call, arguments: validJudgeArguments("reproduction") });
-    const selection = selectVerdictSource(JUDGE_V1, observeEmissionCalls([call, contradictory]), "raw");
-    expect(selection).toEqual({
-      kind: "observation-refused",
-      refusal: { code: "unusable-observation", message: expect.stringContaining("call-1") },
-    });
-  });
-
-  it("refuses a reviewer-payload call in a judge attempt — unexpected kind, never consulted, never absence (FR-014)", () => {
-    const reviewerCall = {
-      ...callOf(JUDGE_V1, "call-r", REVIEWER_PAYLOAD_EXAMPLE_V2),
-      kind: Object.freeze({ kind: "reviewer-payload" }) as PayloadProducerKind,
-      version: "v2" as const,
-    };
-    const selection = selectVerdictSource(JUDGE_V1, observeEmissionCalls([frameOf(reviewerCall)]), "the captured attempt bytes");
-    expect(selection).toEqual({
-      kind: "observation-refused",
-      refusal: { code: "unexpected-kind", message: expect.stringContaining("reviewer-payload") },
-    });
-  });
-
-  it("refuses a misbound verdict call before counting — one judge and one refutation call refuses as unexpected-kind", () => {
-    // Supersedes the old kind-filtered expectation that the "verdict count
-    // spans both verdict kinds": under the issued binding one attempt is ONE
-    // kind (AD-6), so the off-kind call is a misbinding refusal (FR-014),
-    // checked before the count and in either scan order.
-    const judgeCall = frameOf(callOf(JUDGE_V1, "call-j", validJudgeArguments("extensibility")));
-    const refutationCall = {
-      ...callOf(JUDGE_V1, "call-f", validRefutationArguments("reproduction")),
-      kind: Object.freeze({ kind: "refutation-verdict" }) as PayloadProducerKind,
-      version: "v1" as const,
-    };
-    for (const calls of [[frameOf(refutationCall), judgeCall], [judgeCall, frameOf(refutationCall)]]) {
-      const selection = selectVerdictSource(JUDGE_V1, observeEmissionCalls(calls), "raw");
-      expect(selection).toEqual({
-        kind: "observation-refused",
-        refusal: { code: "unexpected-kind", message: expect.stringContaining("refutation-verdict") },
+  it("refuses a call bound to another request, kind or version — request first, then kind, then version", () => {
+    const own = callOf(binding, "call-1", valid);
+    const otherKind = { kind: foreign.kind, version: "v2" as const };
+    for (const [misbinding, code, named] of [
+      [{ requestId: OTHER_REQUEST_ID, ...otherKind }, "wrong-request", OTHER_REQUEST_ID],
+      [otherKind, "unexpected-kind", foreign.kind.kind],
+      [{ version: "v2" as const }, "unexpected-version", "v2"],
+    ] as const) {
+      expect(select([frameOf({ ...own, ...misbinding })])).toEqual({
+        kind: "observation-refused", refusal: { code, message: expect.stringContaining(named) },
       });
+      // A valid call beside it cannot rescue the attempt.
+      expect(select([call("call-ok"), frameOf({ ...own, ...misbinding })])).toMatchObject({ kind: "observation-refused", refusal: { code } });
     }
-  });
-
-  it("refuses a wrong-request verdict call and an unexpected verdict schema version", () => {
-    const call = callOf(JUDGE_V1, "call-1", validJudgeArguments("extensibility"));
-    const wrongRequest = selectVerdictSource(
-      JUDGE_V1,
-      observeEmissionCalls([frameOf({ ...call, requestId: OTHER_REQUEST_ID })]),
-      "raw",
-    );
-    expect(wrongRequest).toEqual({
-      kind: "observation-refused",
-      refusal: { code: "wrong-request", message: expect.stringContaining(OTHER_REQUEST_ID) },
-    });
-
-    const unexpectedVersion = selectVerdictSource(
-      JUDGE_V1,
-      observeEmissionCalls([frameOf({ ...call, version: "v2" })]),
-      "raw",
-    );
-    expect(unexpectedVersion).toEqual({
-      kind: "observation-refused",
-      refusal: { code: "unexpected-version", message: expect.stringContaining("v2") },
-    });
   });
 });
 
@@ -1050,11 +918,11 @@ describe("whitespace-only schema-vs-parser disagreement (AD-5)", () => {
   it("rejects once with both causes when the whitespace-only call has no usable fallback (AD-9)", () => {
     const binding = mustMint({ requestId: REQUEST_ID, kind: "judge-verdict", version: "v1" });
     const call = callOf(binding, "call-w", whitespaceOnlyArguments("judge-verdict"));
-    const selection = selectVerdictSource(binding, observeEmissionCalls([frameOf(call)]), "");
-    expect(selection.kind).toBe("extraction-over-refused-call");
-    if (selection.kind === "extraction-over-refused-call") {
-      expect(selection.emissionRefusal.code).toBe("invalid-schema");
-    }
+    expect(selectCanonicalPayload(binding, observeEmissionCalls([frameOf(call)]), [])).toMatchObject({
+      kind: "refused-call-no-fallback",
+      emissionRefusal: { code: "invalid-schema" },
+      extraction: { reason: "no-final-payload" },
+    });
   });
 
   it("pins the vocabulary's contract-field projection at its home: provenance beyond the five fields is folded away", () => {
@@ -1107,16 +975,16 @@ describe("the binding-scoped admission canonicalizes the observed wire form", ()
     }
   });
 
-  it("canonicalizes the verdict path's observed wire form through its own binding", () => {
+  it("canonicalizes a verdict's observed wire form through its own binding", () => {
     const wire = wireFormOf(validJudgeArguments("extensibility"));
-    const selection = selectVerdictSource(
+    const selection = selectCanonicalPayload(
       JUDGE_V1,
       observeEmissionCalls([frameOf(callOf(JUDGE_V1, "call-wire", wire))]),
-      "the captured attempt bytes",
+      USABLE_CANDIDATES,
     );
     expect(selection.kind).toBe("emission-tool-arguments");
     if (selection.kind === "emission-tool-arguments") {
-      expect(JSON.parse(selection.rawJson)).toEqual(validJudgeArguments("extensibility"));
+      expect(JSON.parse(selection.payload.text)).toEqual(validJudgeArguments("extensibility"));
     }
   });
 
@@ -1163,17 +1031,17 @@ describe("the observed request id is parsed at the binding check (FR-014)", () =
     ["an empty id", ""],
     ["a non-canonical id", "request with spaces/../x"],
     ["the issued id with trailing whitespace", `${REQUEST_ID} `],
-  ])("refuses %s as wrong-request — never absence, never a fallback — on both paths", (_label, requestId) => {
+  ])("refuses %s as wrong-request — never absence, never a fallback — for every kind", (_label, requestId) => {
     const reviewer = selectCanonicalPayload(
       REVIEWER_V2,
       observeEmissionCalls([frameOf({ ...callOf(REVIEWER_V2, "call-malformed", validReviewerArgumentsV2("the registry")), requestId })]),
       USABLE_CANDIDATES,
     );
     expect(reviewer).toMatchObject({ kind: "observation-refused", refusal: { code: "wrong-request" } });
-    const verdict = selectVerdictSource(
+    const verdict = selectCanonicalPayload(
       JUDGE_V1,
       observeEmissionCalls([frameOf({ ...callOf(JUDGE_V1, "call-malformed", validJudgeArguments("extensibility")), requestId })]),
-      "raw",
+      USABLE_CANDIDATES,
     );
     expect(verdict).toMatchObject({ kind: "observation-refused", refusal: { code: "wrong-request" } });
   });
@@ -1200,14 +1068,14 @@ describe("the selection's binding-certification invariant", () => {
 
     const forgedVerdict = { ...JUDGE_V1, schemaDigest: "f".repeat(64) as ArtifactDigest };
     // @ts-expect-error a spread copy of a minted binding is not a minted binding
-    const verdictForgery = (): VerdictSourceSelection => selectVerdictSource(forgedVerdict, observeEmissionCalls([]), "raw");
+    const verdictForgery = (): IngestionSelection => selectCanonicalPayload(forgedVerdict, observeEmissionCalls([]), USABLE_CANDIDATES);
     expect([reviewerForgery, verdictForgery]).toHaveLength(2);
   });
 
   it("rejects a binding that claims another cell's tool name, or a hand-built record, at compile time", () => {
     const forgedTool = { ...JUDGE_V1, toolName: EMISSION_TOOL_SPECS["reviewer-payload"].toolName };
     // @ts-expect-error the exact tool name is part of the minted, issued contract
-    const toolForgery = (): VerdictSourceSelection => selectVerdictSource(forgedTool, observeEmissionCalls([]), "raw");
+    const toolForgery = (): IngestionSelection => selectCanonicalPayload(forgedTool, observeEmissionCalls([]), USABLE_CANDIDATES);
     // @ts-expect-error an object literal can never carry the mint's nominal brand
     const literal: IssuedEmissionBinding = {
       requestId: JUDGE_V1.requestId, kind: JUDGE_V1.kind, version: JUDGE_V1.version, toolName: JUDGE_V1.toolName, schemaDigest: JUDGE_V1.schemaDigest,
@@ -1216,100 +1084,16 @@ describe("the selection's binding-certification invariant", () => {
   });
 
   it("admits through every minted registry cell — the positive control over the compile-time certification", () => {
-    // Per-path thunks: the path scoping is a type fact, so each control mints
-    // its own binding literal and crosses its own selection entry.
-    const positiveControls: readonly (readonly [string, () => IngestionSelection | VerdictSourceSelection])[] = [
-      ["reviewer-payload/v2", () => {
-        const minted = mustMint({ requestId: REQUEST_ID, kind: "reviewer-payload", version: "v2" });
-        return selectCanonicalPayload(
-          minted,
-          observeEmissionCalls([frameOf(callOf(minted, "call-ok", validReviewerArgumentsV2("the registry")))]),
-          [],
-        );
-      }],
-      ["reviewer-payload/v3", () => {
-        const minted = mustMint({ requestId: REQUEST_ID, kind: "reviewer-payload", version: "v3" });
-        return selectCanonicalPayload(
-          minted,
-          observeEmissionCalls([frameOf(callOf(minted, "call-ok", validReviewerArgumentsV3()))]),
-          [],
-        );
-      }],
-      ["judge-verdict/v1", () => {
-        const minted = mustMint({ requestId: REQUEST_ID, kind: "judge-verdict", version: "v1" });
-        return selectVerdictSource(
-          minted,
-          observeEmissionCalls([frameOf(callOf(minted, "call-ok", validJudgeArguments("extensibility")))]),
-          "raw",
-        );
-      }],
-      ["refutation-verdict/v1", () => {
-        const minted = mustMint({ requestId: REQUEST_ID, kind: "refutation-verdict", version: "v1" });
-        return selectVerdictSource(
-          minted,
-          observeEmissionCalls([frameOf(callOf(minted, "call-ok", validRefutationArguments("reproduction")))]),
-          "raw",
-        );
-      }],
-    ];
-    for (const [label, select] of positiveControls) {
-      expect(select().kind, label).toBe("emission-tool-arguments");
+    for (const [kind, version, args] of [
+      ["reviewer-payload", "v2", validReviewerArgumentsV2("the registry")],
+      ["reviewer-payload", "v3", validReviewerArgumentsV3()],
+      ["judge-verdict", "v1", validJudgeArguments("extensibility")],
+      ["refutation-verdict", "v1", validRefutationArguments("reproduction")],
+    ] as const) {
+      const minted = mustMint({ requestId: REQUEST_ID, kind, version });
+      expect(selectCanonicalPayload(minted, observeEmissionCalls([frameOf(callOf(minted, "call-ok", args))]), []).kind, `${kind}/${version}`)
+        .toBe("emission-tool-arguments");
     }
-  });
-});
-
-// ---------------------------------------------------------------------------
-// The verdict extraction arms preserve the existing raw input byte-verbatim
-// (AD-8: the verdict extraction arm preserves the existing raw input)
-// ---------------------------------------------------------------------------
-
-describe("the verdict extraction arms preserve the existing raw input byte-verbatim", () => {
-  const whitespaceSignificantRawJson = `  \n\t{"criterion":"extensibility","rankings":[]}\u00a0`;
-
-  it("returns the caller's rawJson byte-verbatim on both extraction arms — unicode and surrounding whitespace included", () => {
-    const baseline = selectVerdictSource(JUDGE_V1, ABSENT, whitespaceSignificantRawJson);
-    expect(baseline).toEqual({
-      kind: "final-message-extraction",
-      rawJson: whitespaceSignificantRawJson,
-      source: "extraction",
-    });
-
-    const overRefused = selectVerdictSource(
-      JUDGE_V1,
-      observeEmissionCalls([frameOf(callOf(JUDGE_V1, "call-1", { criterion: "x", rankings: [] }))]),
-      whitespaceSignificantRawJson,
-    );
-    expect(overRefused.kind).toBe("extraction-over-refused-call");
-    if (overRefused.kind === "extraction-over-refused-call") {
-      expect(overRefused.rawJson).toBe(whitespaceSignificantRawJson);
-      // Byte-verbatim, not merely string-equal-by-coincidence: the UTF-8
-      // encoding of what the arm returns is the encoding of what went in.
-      expect(new TextEncoder().encode(overRefused.rawJson)).toEqual(new TextEncoder().encode(whitespaceSignificantRawJson));
-    }
-  });
-
-  it("freezes the verdict duplicate arm's retained calls — parity with the reviewer path's ambiguity content", () => {
-    const first = frameOf(callOf(JUDGE_V1, "call-a", validJudgeArguments("extensibility")));
-    const second = frameOf(callOf(JUDGE_V1, "call-b", validJudgeArguments("reproduction")));
-    const selection = selectVerdictSource(JUDGE_V1, observeEmissionCalls([first, second]), "raw");
-    expect(selection.kind).toBe("duplicate-emission-call");
-    if (selection.kind === "duplicate-emission-call") {
-      expect(selection.calls.map(({ toolCallId }) => toolCallId)).toEqual(["call-a", "call-b"]);
-      expect(Object.isFrozen(selection.calls)).toBe(true);
-    }
-  });
-
-  it("carries any caller rawJson verbatim through the zero-call arm — the verdict containment law's baseline (property)", () => {
-    fc.assert(
-      fc.property(fc.string({ maxLength: 200 }), (rawJson) => {
-        const selection = selectVerdictSource(JUDGE_V1, ABSENT, rawJson);
-        return (
-          selection.kind === "final-message-extraction" &&
-          selection.rawJson === rawJson &&
-          selection.source === "extraction"
-        );
-      }),
-    );
   });
 });
 
@@ -1528,22 +1312,10 @@ const _baselineHasNoRefusalField = (
 };
 void _baselineHasNoRefusalField;
 
-/** The retained single-call refusal is REQUIRED on the refused-call arm of
- *  both paths — the arm exists only because a refusal was observed. */
+/** The retained single-call refusal is REQUIRED on the refused-call arm: the
+ *  arm exists only because a refusal was observed. */
 const _refusalIsRetained: (
-  selection: Extract<IngestionSelection | VerdictSourceSelection, { kind: "extraction-over-refused-call" }>,
+  selection: Extract<IngestionSelection, { kind: "extraction-over-refused-call" }>,
 ) => EmissionParseFailure = (selection) => selection.emissionRefusal;
 void _refusalIsRetained;
 
-/** Type-level path scoping (AD-8): a binding minted for one ingestion path
- *  cannot be passed to the other — the misbinding is a compile error, not a
- *  runtime check a caller could forget. */
-const _misScopedVerdict: VerdictSourceSelection =
-  // @ts-expect-error the reviewer-payload refinement is not a verdict-kind binding
-  selectVerdictSource(REVIEWER_V2, ABSENT, "raw");
-void _misScopedVerdict;
-
-const _misScopedCanonical: IngestionSelection =
-  // @ts-expect-error the judge-verdict refinement is not a reviewer-payload binding
-  selectCanonicalPayload(JUDGE_V1, ABSENT, []);
-void _misScopedCanonical;

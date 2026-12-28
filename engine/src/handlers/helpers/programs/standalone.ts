@@ -37,7 +37,7 @@ import { restartCommand } from '../../../core/standalone-slot-restart';
 import { parseStandaloneRunState } from '../../../core/standalone-run-authority';
 import { serializeStandaloneReviewMachineState } from '../../../core/standalone-review-checkpoint';
 import { parseStandaloneRefutationCompletion } from '../../../core/standalone-refutation-completion';
-import { completePersistentRefutationPanel, panelRequestIdentity, refutationPanelCheckpoint, rejectRefutationVerdict, startPersistentRefutationPanel, submitRefutationVerdict, type PersistentRefutationPanelEvent } from '../../../core/persistent-panel';
+import { completePersistentRefutationPanel, panelRequestIdentity, refutationPanelCheckpoint, rejectRefutationVerdict, startPersistentRefutationPanel, type PersistentRefutationPanelEvent } from '../../../core/persistent-panel';
 import { readRunBytesNoFollow, writeRunBytesExclusiveNoFollow } from '../../../utils/no-follow-fs';
 import { captureKey } from '../../../core/harness-capture';
 import { type RunDirHandle } from '../../../orchestration/run-directory-handle';
@@ -51,7 +51,7 @@ import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-class
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
 import { durableCaptureRejection, durablePublishedReceipt, durablePublicationDigest, publicationResolver, requestInput } from './durable-requests';
-import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
+import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry, submitCapturedRefutationVerdict } from './refutation-requests';
 import { failed, type ExhaustedStandaloneSlot, type FacadeDriveResult, type ProgramParse } from './program-result';
 import { renderIssuedRequestBatch } from './spawn-task';
 import { observeStandaloneRestart, observeStandaloneRetry, standaloneProtocolVersion } from './retry-appendix-observation';
@@ -579,7 +579,7 @@ async function resumeAwaitingRefutation(
     // semantic rejection path; an unreadable captured transcript returned
     // above as infrastructure failure and cannot consume a retry.
     let submitted = transcript.kind === "verdict"
-      ? submitRefutationVerdict(panelState, resolver, panelRequestIdentity(request), transcript.transcript)
+      ? submitCapturedRefutationVerdict(handle, panelState, resolver, request, transcript.captured)
       : rejectRefutationVerdict(panelState, resolver, panelRequestIdentity(request), transcript.diagnostic);
     if (!submitted.ok) return failed(submitted.error.message);
     panelState = submitted.value.state;
@@ -628,9 +628,7 @@ async function resumeAwaitingRefutation(
       }
       const retryBytes = handle.readTranscriptBytes(retry.request.authority);
       if (!retryBytes.ok) return failed(retryBytes.error.message);
-      submitted = submitRefutationVerdict(
-        panelState, resolver, panelRequestIdentity(retry.request), Buffer.from(retryBytes.value).toString("utf8"),
-      );
+      submitted = submitCapturedRefutationVerdict(handle, panelState, resolver, retry.request, retryBytes.value);
       if (!submitted.ok) return failed(submitted.error.message);
       panelState = submitted.value.state;
       if (submitted.value.recordedEvent !== undefined) panelEvents.push(submitted.value.recordedEvent);

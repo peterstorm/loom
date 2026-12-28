@@ -24,7 +24,7 @@
  * closed emission frames BESIDE the unchanged final-payload candidates, and
  * the canonical selection runs ONCE in this runtime against the ISSUED
  * authority the run directory itself certifies — the same pure eligibility
- * join the render path projects with (`reviewerCaptureEmissionAuthority`).
+ * join the render path projects with (`captureEmissionAuthority`).
  * The accepted source is published here too (bounded write-ahead artifact,
  * replay-idempotent), from the provenance the selection decision RETURNED —
  * never reconstructed by a later logger from the transcript.
@@ -47,18 +47,19 @@ import {
 } from "../core/harness-capture";
 import { observeEmissionCalls, type EmissionCallFrame } from "../core/emission-observation";
 import { selectCanonicalPayload } from "../core/emission-ingestion";
-import type { IssuedEmissionBindingOf } from "../core/emission-tool";
+import type { IssuedEmissionBinding } from "../core/emission-tool";
+import { acceptedSourceOf, type AcceptedSource } from "../core/accepted-source";
+import { admittedSpawnEmissionRoute, qualifyIssuedSpawnEmissionRoute } from "../core/issued-emission-capability";
 import {
-  admittedReviewerEmissionRoute,
-  issuedReviewerEmissionRoute,
+  emissionProducerOf,
+  issuedProducerClaim,
   projectRegisteredReviewerProtocol,
-  reviewerEmissionEligible,
   type IssuedReviewerProtocol,
-} from "../core/reviewer-emission-route";
-import { canonicalRecord, parseEffectId, type AgentRequestAuthority, type ArtifactRef, type ContextDigest, type DomainResult } from "../core/orchestration-contract";
+} from "../core/request-emission-route";
+import { publishCaptureSource } from "./capture-source-store";
+import { parseEffectId, type AgentRequestAuthority, type ArtifactRef, type ContextDigest, type DomainResult } from "../core/orchestration-contract";
 import { sha256Hex } from "../core/digest";
 import { describeSupersededChild, judgeAttemptChild, parseAttemptSpawn, type AttemptSpawn } from "../core/request-attempt";
-import { canonicalJson, type JsonValue } from "../core/review-packet";
 import type { AttemptBackend } from "../core/attempt-backend";
 import { parseStandaloneReviewerProtocolV3 } from "../core/standalone-lineage-contract";
 import { verifyStandalonePanelView } from "./standalone-panel-context";
@@ -111,6 +112,10 @@ export type CaptureObservation =
        *  transcript, not an observed call: emission authority folds it as one
        *  more incomplete frame, extraction-only authority refuses naming it. */
       walkIncompleteness: string | null;
+      /** Why the adapter could read no final-payload candidates (`candidates` is
+       *  then empty), or `null`. The frames are scanned on their own, so one
+       *  proved call still wins; every refusal names this problem beside its own. */
+      candidatesProblem: string | null;
     }>
   | Readonly<{ kind: "unavailable"; reason: string; message: string }>
   | TerminalCaptureRefusal;
@@ -119,12 +124,14 @@ export const captureEmissionObservation = (
   frames: readonly EmissionCallFrame[],
   candidates: readonly FinalPayloadCandidate[],
   walkIncompleteness: string | null = null,
+  candidatesProblem: string | null = null,
 ): CaptureObservation =>
   Object.freeze({
     kind: "emission-observed" as const,
     frames: Object.freeze([...frames]),
     candidates: Object.freeze([...candidates]),
     walkIncompleteness,
+    candidatesProblem,
   });
 
 export type CaptureOutcome =
@@ -159,17 +166,17 @@ const PROCEED: WriteAheadResult = Object.freeze({ ok: true as const, value: unde
 const stopWith = (outcome: CaptureOutcome): WriteAheadResult => Object.freeze({ ok: false as const, error: outcome });
 
 // ---------------------------------------------------------------------------
-// Issued reviewer emission authority at the capture seam (AD-7/AD-8, T7)
+// Issued emission authority at the capture seam (AD-7/AD-8, T7)
 // ---------------------------------------------------------------------------
 
 /**
  * What the capture seam's issued-authority resolution concluded for ONE
- * correlated reviewer request. The eligibility predicate, the registration's
+ * correlated request. Which payload the request owes, the registration's
  * protocol projection and the route decision are the render path's own
- * (`core/reviewer-emission-route`), so the two sides cannot disagree about
+ * (`core/request-emission-route`), so the two sides cannot disagree about
  * which requests are emission-enabled:
  *
- * - `ineligible` — the request names no issued reviewer-payload contract
+ * - `ineligible` — the request owes no emission-tool payload
  *   (non-producer roles/programs): the no-tool baseline. Observed emission
  *   calls are still refused, never absorbed as absence.
  * - `extraction-only` — the issued contract is explicit extraction-only
@@ -187,18 +194,18 @@ const stopWith = (outcome: CaptureOutcome): WriteAheadResult => Object.freeze({ 
  * by construction and a non-qualified provider route cannot be upgraded by
  * any capture-side input.
  */
-export type ReviewerCaptureEmissionAuthority =
+export type CaptureEmissionAuthority =
   | Readonly<{ kind: "ineligible" }>
   | Readonly<{ kind: "extraction-only"; reason: string }>
-  | Readonly<{ kind: "emission"; binding: IssuedEmissionBindingOf<"reviewer-payload">; contextDigest: ContextDigest }>
+  | Readonly<{ kind: "emission"; binding: IssuedEmissionBinding; contextDigest: ContextDigest }>
   | Readonly<{ kind: "unavailable"; message: string }>;
 
 /**
- * The issued reviewer emission authority for one correlated request, from the
+ * The issued emission authority for one correlated request, from the
  * reviewer protocol the Run's capture plan projected out of its durable
  * registration (read once per capture) and the emission decision spawn
  * admission recorded with the child's correlator. Pure: the decision is
- * `core/reviewer-emission-route`'s, and the child's route is the one it was
+ * the core's, and the child's route is the one it was
  * DISPATCHED on, never recomputed — a recomputation would read the parent
  * model, the routing config and a served provider as they are at capture
  * time, so a model switch, an edited config, a catalog that moved to another local
@@ -209,13 +216,14 @@ export type ReviewerCaptureEmissionAuthority =
  * qualifies against the frozen route alone (a child without the tool makes no
  * call, and the zero-call arm extracts either way).
  */
-export function reviewerCaptureEmissionAuthority(
+export function captureEmissionAuthority(
   projected: DomainResult<IssuedReviewerProtocol | null, string>,
   request: AgentRequestAuthority,
   harness: HarnessResultIdentity["harness"],
   admitted: AdmittedEmission,
-): ReviewerCaptureEmissionAuthority {
-  if (!reviewerEmissionEligible(request)) return Object.freeze({ kind: "ineligible" as const });
+): CaptureEmissionAuthority {
+  const producer = emissionProducerOf(request);
+  if (producer === null) return Object.freeze({ kind: "ineligible" as const });
   if (!projected.ok) {
     return Object.freeze({ kind: "unavailable" as const, message: projected.error });
   }
@@ -226,9 +234,10 @@ export function reviewerCaptureEmissionAuthority(
       reason: `spawn admission dispatched request ${request.requestId} without the emission tool`,
     });
   }
+  const claim = issuedProducerClaim(producer, projected.value, request);
   const route = harness === "pi" && admitted.kind === "enabled"
-    ? admittedReviewerEmissionRoute(projected.value, request, admitted.route)
-    : issuedReviewerEmissionRoute(projected.value, request, harness === "pi", null);
+    ? admittedSpawnEmissionRoute(claim, request, admitted.route)
+    : qualifyIssuedSpawnEmissionRoute(claim, request, harness === "pi", null);
   switch (route.kind) {
     case "emission":
       return Object.freeze({ kind: "emission" as const, binding: route.binding, contextDigest: route.contextDigest });
@@ -239,118 +248,17 @@ export function reviewerCaptureEmissionAuthority(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Accepted-source provenance (FR-009): bounded, write-ahead, replay-idempotent
-// ---------------------------------------------------------------------------
-
-/**
- * The accepted source of one capture, returned BY the selection decision and
- * persisted beside the accepted bytes — never reconstructed by a later logger
- * from the transcript (the plan's provenance posture). The emission arm
- * carries the accepted call's identity and the issued schema digest; the
- * extraction-over-refused-call arm carries the single-call refusal that led
- * to the fallback (FR-006). The zero-call baseline arm carries no refusal —
- * there was none.
- */
-export type CaptureSourceProvenance = Readonly<{
-  source: "emission-tool" | "extraction";
-  toolCallId?: string;
-  producerKind?: string;
-  /** The issued emission schema version — named `emissionSchemaVersion` in the
-   *  record because the record itself carries its own `schemaVersion`. */
-  emissionSchemaVersion?: string;
-  schemaDigest?: string;
-  emissionRefusal?: Readonly<{ code: string; message: string }>;
-}>;
-
-/** The bounded publication budget of one source record (the native-capture
- *  observation's bound — these records are small by construction). */
-const CAPTURE_SOURCE_BOUND_BYTES = 16_384;
-
-const captureSourceArtifactPath = (requestId: string): string => `capture-sources/${requestId}.json`;
-
-/** The canonical source record for one accepted capture. Deterministic in its
- *  inputs, so an exact replay derives byte-identical record bytes. */
-function captureSourceRecord(
-  request: AgentRequestAuthority,
-  harness: HarnessResultIdentity["harness"],
-  provenance: CaptureSourceProvenance,
-  payload: FinalPayload,
-): Readonly<Record<string, JsonValue>> {
-  return canonicalRecord({
-    schemaVersion: 1,
-    kind: "capture-source" as const,
-    requestId: request.requestId,
-    slotId: request.slotId,
-    attempt: request.attempt,
-    harness,
-    source: provenance.source,
-    ...(provenance.toolCallId === undefined ? {} : { toolCallId: provenance.toolCallId }),
-    ...(provenance.producerKind === undefined ? {} : { producerKind: provenance.producerKind }),
-    ...(provenance.emissionSchemaVersion === undefined ? {} : { emissionSchemaVersion: provenance.emissionSchemaVersion }),
-    ...(provenance.schemaDigest === undefined ? {} : { schemaDigest: provenance.schemaDigest }),
-    ...(provenance.emissionRefusal === undefined ? {} : { emissionRefusal: provenance.emissionRefusal }),
-    payloadDigest: payload.digest,
-    payloadByteLength: payload.byteLength,
-  });
-}
-
-const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean =>
-  left.length === right.length && left.every((byte, index) => byte === right[index]);
-
-/**
- * Publish the bounded accepted-source record BEFORE the transcript write —
- * write-ahead evidence bound to the request, through the run directory's
- * existing no-follow artifact publication (the same mechanism and recovery
- * posture as the native capture observation).
- *
- * Exact-replay idempotent: a record already published with IDENTICAL bytes
- * (a crash between publication and the transcript write, replayed) proceeds;
- * a published record describing a DIFFERENT accepted source is a refusal —
- * the recorded selection is authoritative and is never rewritten or silently
- * reconciled (missing/corrupt provenance is unavailable evidence, never an
- * invented historical source).
- */
-async function publishCaptureSourceRecord(
-  handle: RunDirHandle,
-  request: AgentRequestAuthority,
-  harness: HarnessResultIdentity["harness"],
-  provenance: CaptureSourceProvenance,
-  payload: FinalPayload,
-): Promise<DomainResult<true, string>> {
-  const serialized = canonicalJson(captureSourceRecord(request, harness, provenance, payload));
-  const bytes = new TextEncoder().encode(serialized);
-  if (bytes.length > CAPTURE_SOURCE_BOUND_BYTES) {
-    return { ok: false, error: "capture-source record exceeds the 16384-byte publication bound" };
-  }
-  const path = captureSourceArtifactPath(request.requestId);
-  const prior = handle.readArtifactBytes(path, CAPTURE_SOURCE_BOUND_BYTES);
-  if (!prior.ok) return { ok: false, error: prior.error.message };
-  if (prior.value !== null) {
-    return bytesEqual(prior.value, bytes)
-      ? { ok: true, value: true }
-      : {
-          ok: false,
-          error: `capture-source provenance for request ${request.requestId} is already published with a different accepted source; the recorded selection is authoritative and is never rewritten`,
-        };
-  }
-  const published = await handle.publishArtifactSet([{ relativePath: path, bytes: [...bytes] }]);
-  return published.ok ? { ok: true, value: true } : { ok: false, error: published.error.message };
-}
-
 /**
  * Where an accepted payload came from, as the capture pipeline carries it to
- * persistence: chosen BY a selection decision (its provenance is published),
- * or the candidates-only arm no selection ran over (today's byte-identical
- * layout, no record). A closed union rather than a nullable provenance, so the
- * shared persistence pipeline below — not each purpose — decides publication.
+ * persistence: chosen BY a selection decision (its source is published),
+ * or the candidates-only arm no selection ran over (no record). A closed union
+ * rather than a nullable source, so the shared persistence pipeline below — not each purpose — decides publication.
  */
 type CaptureSource =
-  | Readonly<{ kind: "selected"; provenance: CaptureSourceProvenance }>
+  | Readonly<{ kind: "selected"; source: AcceptedSource }>
   | Readonly<{ kind: "unselected" }>;
 
-const selectedSource = (provenance: CaptureSourceProvenance): CaptureSource =>
-  Object.freeze({ kind: "selected" as const, provenance: Object.freeze(provenance) });
+const selectedSource = (source: AcceptedSource): CaptureSource => Object.freeze({ kind: "selected" as const, source });
 
 const UNSELECTED_SOURCE: CaptureSource = Object.freeze({ kind: "unselected" as const });
 
@@ -939,7 +847,7 @@ const describeRefusalPair = (
 /**
  * The capture seam's ONE canonical selection (AD-8/AD-9, T7): the emission
  * observation is folded once, the selection runs against the ISSUED binding
- * the run directory itself certifies (`reviewerCaptureEmissionAuthority`
+ * the run directory itself certifies (`captureEmissionAuthority`
  * — never an adapter claim), and every closed selection arm maps onto the
  * existing capture outcome vocabulary. The refusal arms terminalise with the
  * selection's own diagnostics (FR-006/FR-007/FR-014); the accepted arms bind
@@ -966,9 +874,13 @@ async function captureSelectedEmission(
   admittedEmission: AdmittedEmission,
   observation: Extract<CaptureObservation, { kind: "emission-observed" }>,
   plan: RunCapturePlan,
-  reject: (reason: string, message: string) => Promise<CaptureOutcome>,
+  terminalize: (reason: string, message: string) => Promise<CaptureOutcome>,
 ): Promise<CaptureOutcome> {
-  const authority = reviewerCaptureEmissionAuthority(plan.reviewerProtocol, request, harness, admittedEmission);
+  const { candidatesProblem } = observation;
+  const reject = (reason: string, message: string): Promise<CaptureOutcome> => terminalize(reason, candidatesProblem === null
+    ? message
+    : `${message}; the independent transcript scan also refused: ${candidatesProblem}`);
+  const authority = captureEmissionAuthority(plan.reviewerProtocol, request, harness, admittedEmission);
   if (authority.kind === "unavailable") return retriableFailure("emission-authority", authority.message);
   const walk = observation.walkIncompleteness;
   if (authority.kind !== "emission") {
@@ -994,26 +906,23 @@ async function captureSelectedEmission(
     : [...observation.frames, Object.freeze({ kind: "incomplete" as const, toolCallId: null, reason: walk })];
   const selection = selectCanonicalPayload(authority.binding, observeEmissionCalls(frames), observation.candidates);
   switch (selection.kind) {
-    case "emission-tool-arguments":
-      return bindAndPersistCapture(handle, request, identity, issued, selection.payload, plan, selectedSource({
-        source: "emission-tool" as const,
-        toolCallId: selection.call.toolCallId,
-        producerKind: selection.call.kind.kind,
-        emissionSchemaVersion: authority.binding.version,
-        schemaDigest: authority.binding.schemaDigest,
-      }));
+    case "emission-tool-arguments": {
+      // The purpose's candidate rules hold for the bytes the tool delivered too.
+      const refused = plan.purpose.refuseCandidates([selection.payload]);
+      return refused === null
+        ? bindAndPersistCapture(handle, request, identity, issued, selection.payload, plan, selectedSource(acceptedSourceOf(authority.binding, selection)))
+        : reject(refused.reason, refused.message);
+    }
     case "final-message-extraction":
       if (!selection.fallback.ok) return reject(selection.fallback.error.reason, selection.fallback.error.message);
       return bindAndPersistCapture(handle, request, identity, issued, selection.fallback.value, plan,
-        selectedSource({ source: "extraction" as const }));
+        selectedSource(acceptedSourceOf(authority.binding, selection)));
     case "extraction-over-refused-call":
       if (!selection.fallback.ok) {
         return reject("emission-and-extraction-refused", describeRefusalPair(selection.emissionRefusal, selection.fallback.error));
       }
-      return bindAndPersistCapture(handle, request, identity, issued, selection.fallback.value, plan, selectedSource({
-        source: "extraction" as const,
-        emissionRefusal: { code: selection.emissionRefusal.code, message: selection.emissionRefusal.message },
-      }));
+      return bindAndPersistCapture(handle, request, identity, issued, selection.fallback.value, plan,
+        selectedSource(acceptedSourceOf(authority.binding, selection)));
     case "duplicate-emission-call":
       return reject("ambiguous-emission-call",
         `result carried ${selection.calls.length} distinct emission tool calls ` +
@@ -1066,7 +975,7 @@ async function persistBoundCapture(
     .exhaustive();
   if (!covered.ok) return covered.error;
   if (source.kind === "selected") {
-    const published = await publishCaptureSourceRecord(handle, request, receipt.harness, source.provenance, payload);
+    const published = await publishCaptureSource(handle, request, receipt.harness, source.source, payload);
     if (!published.ok) return retriableFailure("capture-source", published.error);
   }
   const attested = plan.attest(handle.runDirectory, request, receipt);

@@ -17,6 +17,7 @@ import {
   captureCandidates,
   captureHarnessResult,
   captureUnavailable,
+  captureEmissionObservation,
   describeCaptureFailure,
   resolveCorrelatedRequest,
   RUN_DIR_ENV,
@@ -27,12 +28,10 @@ import {
   type TerminalCaptureRefusal,
 } from "../engine/src/orchestration/harness-capture-runtime";
 import type { SessionRunBinding } from "../engine/src/orchestration/session-run-bindings";
-import type { FinalPayload } from "../engine/src/core/harness-capture";
 import { isAnswerOnly, type WorkerMessages } from "../engine/src/core/worker-result";
 import { piAttemptBackend } from "../engine/src/core/attempt-backend";
-import { observeEmissionCalls } from "../engine/src/core/emission-observation";
-import { selectCanonicalPayload } from "../engine/src/core/emission-ingestion";
-import { issueEmissionBinding, type IssuedEmissionBindingOf } from "../engine/src/core/emission-tool";
+import type { IssuedEmissionBinding } from "../engine/src/core/emission-tool";
+import { issueProducerClaimBinding } from "../engine/src/core/issued-emission-capability";
 import {
   boundDiagnosticMessage,
   boundedThrownCause,
@@ -168,72 +167,22 @@ export function classifyPiEmissionStartupRefusal(input: Readonly<{
   return Object.freeze({ kind: "proven-startup-refusal" as const, marker });
 }
 
-const captureSelectedPiPayload = (payload: FinalPayload): CaptureObservation =>
-  captureCandidates(Object.freeze([Object.freeze({ origin: payload.origin, text: payload.text })]));
-
 /**
- * Pure Pi transcript decision for one authenticated reviewer emission binding.
- * The adapter observes finalized execution, then the shared core selects once;
- * this shell projection only translates that closed decision into the existing
- * capture runtime vocabulary.
+ * What Pi observed of one authenticated request's child: its emission-tool
+ * calls and its final-message candidates. The capture runtime selects from the
+ * two once, under the authority the run directory certifies, as it does for
+ * Claude. The calls are scanned on their own, so a transcript whose final
+ * message cannot be read may still prove one successfully executed call; no
+ * candidates can then authorize extraction, and the reader's own refusal goes
+ * with them.
  */
-function piReviewerCaptureFromObservation(
-  issued: IssuedEmissionBindingOf<"reviewer-payload">,
-  observation: ReturnType<typeof observeEmissionCalls>,
-  candidates: Extract<ReturnType<typeof piResultFinalPayloadCandidates>, { ok: true }>["value"],
-): CaptureObservation {
-  const selection = selectCanonicalPayload(issued, observation, candidates);
-  switch (selection.kind) {
-    case "emission-tool-arguments":
-      return captureSelectedPiPayload(selection.payload);
-    case "final-message-extraction":
-    case "extraction-over-refused-call":
-      return selection.fallback.ok
-        ? captureSelectedPiPayload(selection.fallback.value)
-        : terminalCaptureRefusal(selection.fallback.error.reason, selection.fallback.error.message);
-    case "duplicate-emission-call":
-      return terminalCaptureRefusal(
-        "ambiguous-emission-call",
-        "result carried multiple distinct emission tool calls; exactly one successfully executed call is allowed",
-      );
-    case "refused-call-no-fallback":
-      return terminalCaptureRefusal(
-        "emission-and-extraction-refused",
-        `emission arguments were refused [${selection.emissionRefusal.code}]: ${selection.emissionRefusal.message}; ` +
-          `final-message extraction was refused [${selection.extraction.reason}]: ${selection.extraction.message}`,
-      );
-    case "observation-refused":
-      return terminalCaptureRefusal(selection.refusal.code, selection.refusal.message);
-  }
-}
-
-export function piReviewerCaptureObservation(
-  messages: unknown,
-  issued: IssuedEmissionBindingOf<"reviewer-payload">,
-): CaptureObservation {
+export function piEmissionCaptureObservation(messages: unknown, issued: IssuedEmissionBinding): CaptureObservation {
   const frames = piEmissionCallFrames(messages, issued);
-  if (!frames.ok) {
-    return terminalCaptureRefusal("emission-observation", frames.errors.join("; "));
-  }
-  const observation = observeEmissionCalls(frames.value);
+  if (!frames.ok) return terminalCaptureRefusal("emission-observation", frames.errors.join("; "));
   const candidates = piResultFinalPayloadCandidates(messages, "standalone-successor");
-  if (candidates.ok) return piReviewerCaptureFromObservation(issued, observation, candidates.value);
-
-  // The independent scanner may still prove one successfully executed,
-  // correctly bound emission when an unrelated transcript entry is malformed.
-  // Empty fallback candidates cannot authorize extraction, so the SAME shared
-  // decision runs once more over them: the emission-selected arm still captures
-  // via captureSelectedPiPayload, and every other arm's own typed refusal is
-  // RETAINED and composed with the transcript scan's refusal — the scan's
-  // diagnostics can never erase the selection arm's own code or message.
-  const selectionOutcome = piReviewerCaptureFromObservation(issued, observation, Object.freeze([]));
-  if (selectionOutcome.kind === "terminal-refusal") {
-    return terminalCaptureRefusal(
-      selectionOutcome.reason,
-      `${selectionOutcome.message}; the independent transcript scan also refused: ${candidates.errors.join("; ")}`,
-    );
-  }
-  return selectionOutcome;
+  return candidates.ok
+    ? captureEmissionObservation(frames.value, candidates.value)
+    : captureEmissionObservation(frames.value, [], null, candidates.errors.join("; "));
 }
 
 const archivedReviewerCaptureObservation = (messages: unknown): CaptureObservation => {
@@ -243,35 +192,27 @@ const archivedReviewerCaptureObservation = (messages: unknown): CaptureObservati
     : terminalCaptureRefusal("transcript-shape", candidates.errors.join("; "));
 };
 
-/** The production capture decision after request/program/publication authority
- * has been authenticated. Archived reviewer-v1 and refutation requests retain
- * explicit final-message extraction. Current review programs must mint their
- * exact issued v2/v3 binding; a malformed binding is unavailable evidence and
- * can never be reclassified as an archived extraction result. */
-export function piIssuedReviewerCaptureObservation(
+/** The production capture observation after request/program/publication
+ * authority has been authenticated. An archived reviewer-v1 request and a
+ * security verifier's owe no emission-tool payload, so only their final message
+ * is read. Every other claim must mint its exact issued binding; a malformed one
+ * is unavailable evidence and can never be reclassified as an archived
+ * extraction result. */
+export function piIssuedCaptureObservation(
   classified: PiIssuedReviewRequestClass,
   messages: unknown,
 ): CaptureObservation {
-  if (classified.kind === "refutation-panel-extraction" || classified.kind === "security-verification-extraction" ||
-      classified.claim.version === "v1") {
+  const { claim } = classified;
+  if (classified.kind === "security-verification-extraction" ||
+      (claim.producerKind === "reviewer-payload" && claim.version === "v1")) {
     return archivedReviewerCaptureObservation(messages);
   }
-  const claim = classified.claim;
-  const issued = issueEmissionBinding({
-    requestId: claim.requestId,
-    kind: "reviewer-payload" as const,
-    version: claim.version,
-    schemaDigest: claim.schemaDigest,
-  });
-  if (!issued.ok) {
-    return captureUnavailable(
-      "emission-binding",
-      boundDiagnosticMessage(
-        `issued reviewer emission binding is unavailable [${issued.error.code}]: ${issued.error.message}`,
-      ),
-    );
-  }
-  return piReviewerCaptureObservation(messages ?? [], issued.value);
+  const issued = issueProducerClaimBinding(claim);
+  return issued.ok
+    ? piEmissionCaptureObservation(messages ?? [], issued.value)
+    : captureUnavailable("emission-binding", boundDiagnosticMessage(
+        `issued emission binding is unavailable [${issued.error.code}]: ${issued.error.message}`,
+      ));
 }
 
 const captureUnclaimedProgramObservation = (
@@ -337,7 +278,7 @@ export async function capturePiSubagentResult(
     const authenticated = authenticatePiIssuedReviewRequest(handle, request, 16_777_216);
     switch (authenticated.kind) {
       case "authenticated":
-        return piIssuedReviewerCaptureObservation(authenticated.classified, messages ?? []);
+        return piIssuedCaptureObservation(authenticated.classified, messages ?? []);
       case "registration-unreadable":
       case "registration-invalid":
         return captureUnavailable("program-registration", `program registration is unavailable: ${authenticated.message}`);

@@ -15,7 +15,7 @@ import { admitIssuedEmissionArguments, type IssuedEmissionBinding } from "../../
 import { canonicalStructuralEquals } from "../../src/core/orchestration-contract/identity";
 import { REVIEWER_PAYLOAD_EXAMPLE_V2 } from "../../src/core/reviewer-contract";
 import { piEmissionCallFrames } from "../../../pi/transcript-adapter";
-import { piReviewerCaptureObservation } from "../../../pi/review-capture";
+import { piEmissionCaptureObservation } from "../../../pi/review-capture";
 import {
   canonicalArguments,
   JUDGE_V1_CELL,
@@ -23,6 +23,7 @@ import {
   OBSERVED_REQUEST_ID,
   REVIEWER_V2_CELL,
 } from "../fixtures/emission-registry-cells";
+import { piCaptureSelection } from "../fixtures/pi-capture-selection";
 
 const assistantWithCalls = (calls: readonly { id: string; name: string; arguments?: unknown }[], text = ""): unknown => ({
   role: "assistant",
@@ -90,15 +91,12 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
     // Pasted JSON in text is a FinalPayloadCandidate, never an emission frame:
     // the observation is absence even though the text IS a schema-valid payload.
     expect(framesOf(messages, issued)).toEqual([]);
-    const capture = piReviewerCaptureObservation(messages, issued);
-    expect(capture.kind).toBe("candidates");
-    if (capture.kind === "candidates") {
-      expect(capture.candidates).toHaveLength(1);
-      // The extraction candidate keeps its text origin — the existing parser's
-      // provenance, not an emission-tool one.
-      expect(capture.candidates[0]!.origin).toBe("content[0].text");
-      expect(JSON.parse(capture.candidates[0]!.text)).toEqual(REVIEWER_PAYLOAD_EXAMPLE_V2);
-    }
+    const capture = piCaptureSelection(messages, issued);
+    if (capture.kind !== "final-message-extraction" || !capture.fallback.ok) throw new Error(`expected extraction, got ${capture.kind}`);
+    // The extraction keeps its text origin — the existing parser's
+    // provenance, not an emission-tool one.
+    expect(capture.fallback.value.origin).toBe("content[0].text");
+    expect(JSON.parse(capture.fallback.value.text)).toEqual(REVIEWER_PAYLOAD_EXAMPLE_V2);
   });
 
   it("a successfully executed tool-only reviewer result reaches the production capture observation without assistant prose", () => {
@@ -107,13 +105,10 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
       assistantWithCalls([{ id: "call-tool-only", name: reviewerTool, arguments: args }]),
       toolResultLike("call-tool-only", reviewerTool),
     ];
-    const observation = piReviewerCaptureObservation(messages, issued);
-    expect(observation.kind).toBe("candidates");
-    if (observation.kind === "candidates") {
-      expect(observation.candidates).toHaveLength(1);
-      expect(observation.candidates[0]!.origin).toBe("emission-tool-arguments");
-      expect(JSON.parse(observation.candidates[0]!.text)).toEqual(args);
-    }
+    const selection = piCaptureSelection(messages, issued);
+    if (selection.kind !== "emission-tool-arguments") throw new Error(`expected the tool's payload, got ${selection.kind}`);
+    expect(selection.payload.origin).toBe("emission-tool-arguments");
+    expect(JSON.parse(selection.payload.text)).toEqual(args);
   });
 
   it("a missing or failed finalized tool result makes valid-looking arguments unusable", () => {
@@ -129,9 +124,8 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
       expect(frames, label).toHaveLength(1);
       expect(frames[0], label).toMatchObject({ kind: "incomplete" });
       expect(observeEmissionCalls(frames).kind, label).toBe("unusable");
-      const capture = piReviewerCaptureObservation(messages, issued);
-      expect(capture.kind, label).toBe("terminal-refusal");
-      if (capture.kind === "terminal-refusal") expect(capture.reason, label).toBe("unusable-observation");
+      expect(piCaptureSelection(messages, issued), label)
+        .toMatchObject({ kind: "observation-refused", refusal: { code: "unusable-observation" } });
     }
   });
 
@@ -150,10 +144,8 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
       reason: expect.stringContaining("2 finalized tool results; exactly one is required"),
     });
     expect(observeEmissionCalls(frames).kind).toBe("unusable");
-    expect(piReviewerCaptureObservation(messages, issued)).toMatchObject({
-      kind: "terminal-refusal",
-      reason: "unusable-observation",
-    });
+    expect(piCaptureSelection(messages, issued))
+      .toMatchObject({ kind: "observation-refused", refusal: { code: "unusable-observation" } });
   });
 
   it("observes mismatched toolResult names and non-false isError for the emission call id as incomplete", () => {
@@ -176,7 +168,7 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
         reason: expect.stringContaining(reason),
       });
       expect(observeEmissionCalls(frames).kind, label).toBe("unusable");
-      expect(piReviewerCaptureObservation(messages, issued).kind, label).toBe("terminal-refusal");
+      expect(piCaptureSelection(messages, issued).kind, label).toBe("observation-refused");
     }
   });
 
@@ -240,9 +232,8 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
       toolCallId: "call-1",
       reason: expect.stringContaining("failed"),
     });
-    const capture = piReviewerCaptureObservation(messages, issued);
-    expect(capture.kind).toBe("terminal-refusal");
-    if (capture.kind === "terminal-refusal") expect(capture.reason).toBe("unusable-observation");
+    expect(piCaptureSelection(messages, issued))
+      .toMatchObject({ kind: "observation-refused", refusal: { code: "unusable-observation" } });
   });
 
   it("normalizes array and singleton typed-block emissions to the same unusable observation (property)", () => {
@@ -286,7 +277,7 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
     const scanned = piEmissionCallFrames([assistant], issued);
     expect(scanned.ok).toBe(false);
     expect(accessorReads).toBe(0);
-    const capture = piReviewerCaptureObservation([assistant], issued);
+    const capture = piEmissionCaptureObservation([assistant], issued);
     expect(capture.kind).toBe("terminal-refusal");
     expect(accessorReads).toBe(0);
   });
@@ -297,16 +288,14 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
       { role: "assistant", content: [{ type: "text", text: '{"schemaVersion":2,"kind":"standalone-review","findings":[]}' }] },
     ];
     expect(framesOf(messages, issued)).toEqual([]);
-    const capture = piReviewerCaptureObservation(messages, issued);
-    expect(capture.kind).toBe("terminal-refusal");
-    if (capture.kind === "terminal-refusal") {
-      // The selection arm's own typed refusal is RETAINED, then composed with
-      // the independent transcript scan's refusal — neither erases the other.
-      expect(capture.reason).toBe("no-final-payload");
-      expect(capture.message).toContain("result carried no final text payload;");
-      expect(capture.message).toContain("the independent transcript scan also refused:");
-      expect(capture.message.length).toBeGreaterThan("result carried no final text payload; the independent transcript scan also refused:".length);
-    }
+    // The later prose cannot authorize extraction: the reader refused the
+    // transcript, so the observation carries its problem and no candidate, and
+    // the capture runtime names that problem beside the selection's refusal.
+    const observed = piEmissionCaptureObservation(messages, issued);
+    expect(observed).toMatchObject({ kind: "emission-observed", frames: [], candidates: [], candidatesProblem: expect.stringMatching(/./) });
+    expect(piCaptureSelection(messages, issued)).toMatchObject({
+      kind: "final-message-extraction", fallback: { ok: false, error: { reason: "no-final-payload" } },
+    });
   });
 
   it("retains unknown argument keys in complete frames as unprojected enumerable snapshots", () => {
@@ -335,18 +324,14 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
 
   it("the production reviewer capture selects a successful emission after a malformed unrelated entry with no prose", () => {
     const args = canonicalArguments(REVIEWER_V2_CELL);
-    const observation = piReviewerCaptureObservation([
+    const selection = piCaptureSelection([
       { role: "assistant", content: 42 },
       assistantWithCalls([{ id: "call-after-unrelated-malformation", name: reviewerTool, arguments: args }]),
       toolResultLike("call-after-unrelated-malformation", reviewerTool),
     ], issued);
 
-    expect(observation.kind).toBe("candidates");
-    if (observation.kind === "candidates") {
-      expect(observation.candidates).toHaveLength(1);
-      expect(observation.candidates[0]!.origin).toBe("emission-tool-arguments");
-      expect(JSON.parse(observation.candidates[0]!.text)).toEqual(args);
-    }
+    if (selection.kind !== "emission-tool-arguments") throw new Error(`expected the tool's payload, got ${selection.kind}`);
+    expect(JSON.parse(selection.payload.text)).toEqual(args);
   });
 
   it("a call to a DIFFERENT producer kind's tool is a complete frame carrying the OBSERVED kind — and the selection refuses it as unexpected-kind, never a self-selected decoder (FR-014)", () => {
@@ -459,13 +444,9 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
       expect(selection.calls.map(({ toolCallId }) => toolCallId)).toEqual(["call-a", "call-b"]);
       expect(selection.calls.every((call) => call.requestId === issued.requestId)).toBe(true);
     }
-    // The production capture terminalises the same ambiguity: the shared
-    // decision's arm, translated at the adapter, is a terminal refusal — never
-    // a silent pick of one of the two calls.
-    expect(piReviewerCaptureObservation(messages, issued)).toMatchObject({
-      kind: "terminal-refusal",
-      reason: "ambiguous-emission-call",
-    });
+    // The production capture observes the same ambiguity: both calls reach the
+    // selection — never a silent pick of one of the two.
+    expect(piCaptureSelection(messages, issued)).toEqual(selection);
   });
 
   it("the production reviewer capture refuses contradictory duplicate frames with the fold's retained diagnostic (FR-007/AD-9)", () => {
@@ -492,12 +473,10 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
       expect(observation.reason).toContain("contradictory duplicate transport frames for emission tool call call-contradicted");
       expect(observation.reason).toContain("(differing: arguments)");
     }
-    const capture = piReviewerCaptureObservation(messages, issued);
-    expect(capture.kind).toBe("terminal-refusal");
-    if (capture.kind === "terminal-refusal") {
-      expect(capture.reason).toBe("unusable-observation");
-      expect(capture.message).toContain("differing: arguments");
-    }
+    expect(piCaptureSelection(messages, issued)).toMatchObject({
+      kind: "observation-refused",
+      refusal: { code: "unusable-observation", message: expect.stringContaining("differing: arguments") },
+    });
   });
 
   it("observes only ASSISTANT tool calls — user-carried and result-carried tool-call shapes are not emission observations (AD-8)", () => {

@@ -222,7 +222,7 @@ function appendixWords(
     .with({ kind: "spec-check-retry" }, ({ reason }) =>
       ({ frame: specCheckRetryAppendixFrame(), diagnostic: reason }))
     .with({ kind: "refutation-retry" }, ({ diagnostic }) =>
-      ({ frame: refutationRetryAppendixFrame(), diagnostic }))
+      ({ frame: refutationRetryAppendixFrame(route), diagnostic }))
     .with({ kind: "security-verifier-retry" }, ({ diagnostic }) =>
       ({ frame: securityVerifierRetryAppendixFrame(), diagnostic }))
     .with({ kind: "standalone-retry" }, ({ diagnostic, protocolVersion }) =>

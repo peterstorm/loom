@@ -6,7 +6,7 @@
  * - `classifyAttemptTranscript` (PURE) folds a settled child transcript
  *   through the engine's OWN observation and selection kernel —
  *   `piEmissionCallFrames` → `observeEmissionCalls` → `selectCanonicalPayload`
- *   / `selectVerdictSource` → the frozen registry parser — and counts model
+ *   → the frozen registry parser — and counts model
  *   requests, emission calls, errored tool results (Pi's in-child
  *   validation-retry loop), acknowledgments and follow-up turns. Nothing here
  *   re-implements selection; a calibration that measured a private copy of
@@ -33,7 +33,7 @@ import { join } from "node:path";
 import { match } from "ts-pattern";
 import { parseFinalPayload } from "../../engine/src/core/harness-capture";
 import { observeEmissionCalls } from "../../engine/src/core/emission-observation";
-import { selectCanonicalPayload, selectVerdictSource } from "../../engine/src/core/emission-ingestion";
+import { selectCanonicalPayload } from "../../engine/src/core/emission-ingestion";
 import { parseContextDigest } from "../../engine/src/core/orchestration-contract/identity";
 import { piEmissionCallFrames, piResultFinalPayloadCandidates } from "../../pi/transcript-adapter";
 import {
@@ -74,8 +74,6 @@ export type AttemptClassification = Readonly<{
    *  arms, so a blinded assessor cannot infer the arm from formatting). */
   acceptedPayload: unknown;
 }>;
-
-const encoder = new TextEncoder();
 
 /** Which source an accepted payload came from; the fallback flag exists only on extraction. */
 type AcceptedSource =
@@ -127,27 +125,12 @@ function selectEmissionPayload(cellBinding: CellBinding, messages: readonly unkn
   const observation = observeEmissionCalls(frames.value);
   const candidates = piResultFinalPayloadCandidates(messages);
   const finalCandidates = candidates.ok ? candidates.value : [];
-  if (cellBinding.path === "reviewer") {
-    const selection = selectCanonicalPayload(cellBinding.binding, observation, finalCandidates);
-    return match(selection)
-      .with({ kind: "emission-tool-arguments" }, (chosen): PayloadDecision => accepted(EMISSION_TOOL, chosen.payload.bytes))
-      .with({ kind: "final-message-extraction" }, (chosen) => extractFinalMessage(false, candidates, chosen.fallback))
-      .with({ kind: "extraction-over-refused-call" }, (chosen) => extractFinalMessage(true, candidates, chosen.fallback))
-      .with({ kind: "refused-call-no-fallback" }, (chosen) =>
-        rejected({ kind: "refused-call-no-fallback", detail: `${chosen.emissionRefusal.code}: ${chosen.emissionRefusal.message}` }))
-      .with({ kind: "duplicate-emission-call" }, (chosen) => rejected({ kind: "duplicate-call", calls: chosen.calls.length }))
-      .with({ kind: "observation-refused" }, (chosen) =>
-        rejected({ kind: "observation-refused", detail: `${chosen.refusal.code}: ${chosen.refusal.message}` }))
-      .exhaustive();
-  }
-  // The verdict path preserves the caller's existing raw input; PR #52's
-  // fail-closed final-message admission decides what that raw input is.
-  const fallback = parseFinalPayload(finalCandidates);
-  const selection = selectVerdictSource(cellBinding.binding, observation, fallback.ok ? fallback.value.text : "");
-  return match(selection)
-    .with({ kind: "emission-tool-arguments" }, (chosen): PayloadDecision => accepted(EMISSION_TOOL, encoder.encode(chosen.rawJson)))
-    .with({ kind: "final-message-extraction" }, () => extractFinalMessage(false, candidates, fallback))
-    .with({ kind: "extraction-over-refused-call" }, () => extractFinalMessage(true, candidates, fallback))
+  return match(selectCanonicalPayload(cellBinding.binding, observation, finalCandidates))
+    .with({ kind: "emission-tool-arguments" }, (chosen): PayloadDecision => accepted(EMISSION_TOOL, chosen.payload.bytes))
+    .with({ kind: "final-message-extraction" }, (chosen) => extractFinalMessage(false, candidates, chosen.fallback))
+    .with({ kind: "extraction-over-refused-call" }, (chosen) => extractFinalMessage(true, candidates, chosen.fallback))
+    .with({ kind: "refused-call-no-fallback" }, (chosen) =>
+      rejected({ kind: "refused-call-no-fallback", detail: `${chosen.emissionRefusal.code}: ${chosen.emissionRefusal.message}` }))
     .with({ kind: "duplicate-emission-call" }, (chosen) => rejected({ kind: "duplicate-call", calls: chosen.calls.length }))
     .with({ kind: "observation-refused" }, (chosen) =>
       rejected({ kind: "observation-refused", detail: `${chosen.refusal.code}: ${chosen.refusal.message}` }))

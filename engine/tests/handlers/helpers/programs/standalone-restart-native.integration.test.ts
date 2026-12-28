@@ -7,7 +7,9 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { captureSourcePath } from "../../../../src/core/accepted-source";
 import { cliRequestOf } from "../../../../src/core/cli-worker-request";
+import { EMISSION_TOOL_SPECS } from "../../../../src/core/emission-tool";
 import { parseRegistration, type RegisteredStandaloneProgram } from "../../../../src/handlers/helpers/programs/registration";
 import type { FacadeDriveResult, FacadeSpawnRequest } from "../../../../src/handlers/helpers/programs/program-result";
 import { resumeStandaloneFacade, startStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone";
@@ -18,6 +20,7 @@ import { value } from "../../../fixtures/parse-result";
 import { withFixturePiSession } from "../../../fixtures/pi-session";
 import { ballot, CLEAN, REPORTS_LOST_ROW, TYPES } from "../../../fixtures/restarted-review";
 import { nativeSuccessorCapture } from "../../../fixtures/standalone-native-capture";
+import { withVerifiersOnAgy } from "../../../fixtures/verifiers-on-agy";
 
 useBranchReviews();
 
@@ -48,6 +51,19 @@ async function inReview(harness: "claude" | "pi", drive: (review: Driven) => Pro
 }
 const resume = ({ handle, registration }: Driven): Promise<FacadeDriveResult> => resumeStandaloneFacade(handle, registration);
 const transcript = (handle: RunDirHandle, { authority }: FacadeSpawnRequest): string => readFileSync(join(handle.runDirectory, authority.outputSlot.path), "utf8");
+
+/** What the run records of where a captured answer came from; null when it recorded nothing. */
+const sourceOf = (handle: RunDirHandle, { authority }: FacadeSpawnRequest): unknown => {
+  const bytes = value(handle.readArtifactBytes(captureSourcePath(authority.requestId), 16_384));
+  return bytes === null ? null : JSON.parse(Buffer.from(bytes).toString("utf8"));
+};
+
+/** The source of every accepted vote a checkpoint holds, in panel order, wherever in it the panel's events are. */
+function acceptedVoteSources(held: unknown): readonly unknown[] {
+  if (typeof held !== "object" || held === null) return [];
+  if ("type" in held && held.type === "refutation-verdict-accepted" && "source" in held) return [(held.source as { source: unknown }).source];
+  return Object.values(held).flatMap(acceptedVoteSources);
+}
 
 /** Exhaust `request`'s slot through the harness and restart it before any resume judged its last answer: its fresh request. */
 async function restarted(review: Driven, request: FacadeSpawnRequest): Promise<FacadeSpawnRequest> {
@@ -82,7 +98,26 @@ describe.sequential("a restarted slot answered by a harness's own child", { time
     });
   }));
 
-  it("captures the fresh verifier's answer from an agy worker, which reads its request as issued", () => inReview("pi", async (review) => {
+  it("counts the vote of a Pi verifier that answered only through its emission tool, and keeps with each vote where it came from", () => inReview("pi", async (review) => {
+    const { handle, native, first } = review;
+    await native.capture(handle, first, [[REPORTS_LOST_ROW], [CLEAN]]);
+    const panel = spawned(await resume(review));
+    const { toolName } = EMISSION_TOOL_SPECS["refutation-verdict"];
+    for (const { task } of panel) expect(task).toContain(`calling the exact tool ${toolName} exactly once`);
+    const votes = panel.map(({ authority }) => ballot(review, authority, "upheld"));
+
+    await native.capture(handle, panel, votes.map((vote, index) => index === 0
+      ? { emits: { toolName, toolCallId: "call-verdict", arguments: JSON.parse(vote) } } : [vote]));
+
+    expect(JSON.parse(transcript(handle, panel[0]))).toEqual(JSON.parse(votes[0]));
+    expect(sourceOf(handle, panel[0])).toMatchObject({ source: "emission-tool", toolCallId: "call-verdict", producerKind: "refutation-verdict" });
+    expect(sourceOf(handle, panel[1])).toMatchObject({ source: "extraction" });
+    expect(await resume(review)).toMatchObject({ ok: true, action: { kind: "done" } });
+    expect(acceptedVoteSources(JSON.parse(String(await handle.readCheckpoint())))).toEqual(["emission-tool", "extraction", "extraction"]);
+    expect(JSON.parse(readFileSync(join(handle.runDirectory, "result.json"), "utf8"))).toMatchObject({ surviving_critical_findings: [{}] });
+  }));
+
+  it("captures the fresh verifier's answer from an agy worker, which reads its request as issued", () => inReview("pi", (review) => withVerifiersOnAgy(async () => {
     const { handle, native, first } = review;
     await native.capture(handle, first, [[REPORTS_LOST_ROW], [CLEAN]]);
     const verifier = await restarted(review, await panelWithARefusal(review));
@@ -91,5 +126,5 @@ describe.sequential("a restarted slot answered by a harness's own child", { time
     await native.capture(handle, [verifier], [[verdicts]], { backend: "agy", evidence: "agy-result" });
     expect(transcript(handle, verifier)).toBe(verdicts);
     expect(await resume(review)).toMatchObject({ ok: true, action: { kind: "done" } });
-  }));
+  })));
 });

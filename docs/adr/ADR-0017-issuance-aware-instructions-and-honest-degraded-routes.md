@@ -122,7 +122,7 @@ Instruction and descriptor projection:
     stable.
 - reviewerEmissionProjection in `engine/src/handlers/helpers/programs/spawn-task.ts` was the shell (split
   into an observation shell and a pure text core on 2026-10-07, `a6d767cc`).
-  - It gates eligibility with `reviewerEmissionEligible`: reviewer roles on
+  - It gates eligibility with `emissionProducerOf` (reviewerEmissionEligible before ADR-0212): reviewer roles on
     `standalone-review` or `wave-gate` only. Spec-check slots, panel verdicts and
     implementation spawns are projected with no descriptor and their instruction
     verbatim.
