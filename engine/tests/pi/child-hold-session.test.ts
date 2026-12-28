@@ -200,7 +200,7 @@ describe("a held child of the installed Pi", () => {
     const run = await spawnedAndSettled("specified", {
       mode: "rpc", agent: "specify-agent", task: `Use the specify skill. Write the specification to ${spec}.`, files: { "README.md": "# Fixture\n" },
       graph: {
-        current_phase: "specify", phase_artifacts: { brainstorm: "completed" }, skipped_phases: [], spec_file: null, plan_file: null,
+        current_phase: "specify", phase_artifacts: {}, skipped_phases: ["brainstorm"], spec_file: null, plan_file: null,
         spec_dir: specDir, tasks: [], wave_gates: {},
       },
       turns: [

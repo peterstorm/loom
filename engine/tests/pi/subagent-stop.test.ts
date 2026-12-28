@@ -303,8 +303,8 @@ describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR
   /** Settle a specify child that wrote `spec`, after it left `stop` (or no word) and one block count. */
   const settleSpecify = async (spec: string, stop: KeptChildStop | null) => {
     execFileSync("git", ["init", "--quiet"], { cwd: root });
-    process.env.CLAUDE_PROJECT_DIR = root;
-    process.env.LOOM_STATE_PATH = join(root, ".claude/state/active_task_graph.json");
+    // The process runs in `engine/`: only the session's directory names this graph (loom#573).
+    delete process.env.LOOM_STATE_PATH;
     for (const [path, text] of [[SPEC, spec], [".claude/state/active_task_graph.json", JSON.stringify({
       current_phase: "specify", phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null,
       spec_dir: dirname(SPEC), tasks: [], wave_gates: {},
@@ -324,7 +324,7 @@ describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR
         details: { mode: "single", results: [{ agent: "specify-agent", task: "Specify.", exitCode: 0, messages: [
           { role: "assistant", content: [{ type: "toolCall", id: "w1", name: "write", arguments: { path: join(root, SPEC) } }] },
         ] }] },
-      } as unknown as ToolResultEvent, { sessionManager: { getSessionId: () => owner } }, {
+      } as unknown as ToolResultEvent, { cwd: root, sessionManager: { getSessionId: () => owner } }, {
         parentSessions, emissionLaunchBridge: inertEmissionLaunchBridge,
         reviewWitnesses: createTrustedReviewWitnesses(), durableClaimReleases: piDurableClaimReleasePorts,
       }) ?? null);
