@@ -19,7 +19,7 @@
  * so the capture vocabulary's dependency closure stays small.
  */
 
-import { canonicalRecord, canonicalStructuralEquals } from "./orchestration-contract/identity";
+import { boundDiagnosticMessage, canonicalRecord, canonicalStructuralEquals } from "./orchestration-contract/identity";
 import type { EmissionSchemaVersion } from "./emission-tool";
 import type { PayloadProducerKind } from "./agent-catalog-projections";
 
@@ -58,6 +58,14 @@ export type EmissionCallFrame =
   | Readonly<{ kind: "complete"; call: EmissionToolCall }>
   | Readonly<{ kind: "failed"; call: EmissionToolCall; reason: string }>
   | Readonly<{ kind: "incomplete"; toolCallId: string | null; reason: string }>;
+
+/** The frame of a call whose one result says it failed, keeping what that result
+ *  `said`: the harness's or the tool's own reason, which nothing else records. */
+export const failedCallFrame = (call: EmissionToolCall, origin: string, said: string): EmissionCallFrame => Object.freeze({
+  kind: "failed" as const,
+  call,
+  reason: boundDiagnosticMessage(`emission tool call ${call.toolCallId} failed (${origin}): ${said.trim() || "its result gives no reason"}`),
+});
 
 /**
  * The closed emission observation (AD-8): absent, one complete call, one failed

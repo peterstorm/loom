@@ -383,7 +383,7 @@ describe("the real reviewer v2 request-to-ingestion vertical slice", () => {
     const record = sourceRecord(staged);
     expect(record).toMatchObject({
       source: "extraction",
-      emissionRefusal: { code: expected.code, message: expected.message },
+      emissionRefusal: { code: "failed-call", message: expect.stringContaining(`${expected.code}: ${expected.message}`) },
     });
     const rejected = staged.handle.readCaptureRejection(staged.request);
     expect(rejected.ok).toBe(true);

@@ -25,7 +25,7 @@ import {
 } from "../fixtures/emission-registry-cells";
 import { piCaptureSelection } from "../fixtures/pi-capture-selection";
 
-const assistantWithCalls = (calls: readonly { id: string; name: string; arguments?: unknown }[], text = ""): unknown => ({
+const assistantWithCalls = (calls: readonly { id: string; name: string; arguments?: unknown }[], text = "") => ({
   role: "assistant",
   content: [
     ...(text.length > 0 ? [{ type: "text", text }] : []),
@@ -120,6 +120,34 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
     const failed = [called, toolResultLike("call-1", reviewerTool, true)];
     expect(framesOf(failed, issued)).toMatchObject([{ kind: "failed", call: { toolCallId: "call-1", requestId: issued.requestId, arguments: args } }]);
     expect(piCaptureSelection(failed, issued)).toMatchObject({ kind: "refused-call-no-fallback", emissionRefusal: { code: "failed-call" } });
+  });
+
+  it("a failed result does not settle a call whose fate is unclear: two results, another tool's name, or an aborted turn", () => {
+    const args = canonicalArguments(REVIEWER_V2_CELL);
+    const called = assistantWithCalls([{ id: "call-1", name: reviewerTool, arguments: args }]);
+    const failed = toolResultLike("call-1", reviewerTool, true);
+    const answer = { role: "assistant", content: [{ type: "text", text: JSON.stringify(args) }] };
+    for (const [label, messages] of [
+      ["failed twice", [called, failed, failed]],
+      ["failed, then succeeded", [called, failed, toolResultLike("call-1", reviewerTool)]],
+      ["another tool's result", [called, toolResultLike("call-1", "bash", true)]],
+      ["aborted turn", [{ ...called, stopReason: "aborted" }, failed]],
+    ] as const) {
+      expect(framesOf(messages, issued), label).toMatchObject([{ kind: "incomplete", toolCallId: "call-1" }]);
+      expect(piCaptureSelection([...messages, answer], issued), label).toMatchObject({ kind: "observation-refused", refusal: { code: "unusable-observation" } });
+    }
+  });
+
+  it("a call cut off by the token limit keeps that reason, not what is wrong with its half-written arguments", () => {
+    const messages = [
+      { ...assistantWithCalls([{ id: "call-1", name: reviewerTool, arguments: { schemaVersion: 2 } }]), stopReason: "length" },
+      { ...toolResultLike("call-1", reviewerTool, true), content: [{ type: "text", text: "the response hit the output token limit" }] },
+      { role: "assistant", content: [{ type: "text", text: "{}" }] },
+    ];
+    expect(piCaptureSelection(messages, issued)).toMatchObject({
+      kind: "extraction-over-refused-call",
+      emissionRefusal: { code: "failed-call", message: expect.stringContaining("the response hit the output token limit") },
+    });
   });
 
   it("a call the harness failed for its arguments' very shape is a failed call too", () => {
@@ -232,7 +260,7 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
     expect(piCaptureSelection(messages, issued)).toMatchObject({
       kind: "extraction-over-refused-call",
       fallback: { ok: true, value: { text: '{"schemaVersion":2,"kind":"standalone-review","findings":[]}' } },
-      emissionRefusal: { code: expect.stringMatching(/^invalid-/) },
+      emissionRefusal: { code: "failed-call", message: expect.stringContaining("schema rejected") },
     });
   });
 
@@ -530,6 +558,6 @@ function userLike(): unknown {
   return { role: "user", content: [{ type: "text", text: "Emit the issued payload exactly once." }] };
 }
 
-function toolResultLike(id: string, name: string, isError = false): unknown {
+function toolResultLike(id: string, name: string, isError = false) {
   return { role: "toolResult", toolCallId: id, toolName: name, isError, content: [{ type: "text", text: "payload acknowledged" }] };
 }

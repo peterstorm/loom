@@ -129,8 +129,14 @@ describe("the one forward walk", () => {
     const reviewer = EMISSION_TOOL_SPECS["reviewer-payload"].toolName;
     const framesFor = (isError: boolean) =>
       claudeEmissionScan(parseClaudeTranscript([prompt, toolUse("u1", reviewer, ["no", "object"]), toolResult("u1", "refused", isError)]), attributed).frames;
-    expect(framesFor(true)).toMatchObject([{ kind: "failed", call: { toolCallId: "u1", arguments: ["no", "object"] }, reason: expect.stringContaining("u1 failed") }]);
+    expect(framesFor(true)).toMatchObject([{ kind: "failed", call: { toolCallId: "u1", arguments: ["no", "object"] }, reason: expect.stringMatching(/u1 failed .*: refused$/) }]);
     expect(framesFor(false)).toMatchObject([{ kind: "incomplete", toolCallId: "u1", reason: expect.stringContaining("not an object") }]);
+  });
+
+  it("reads a result whose error flag is not a boolean as incomplete, never as a success", () => {
+    const result = line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "u1", content: "ok", is_error: "true" }] } });
+    const transcript = parseClaudeTranscript([prompt, toolUse("u1", EMISSION_TOOL_SPECS["reviewer-payload"].toolName, { schemaVersion: 2 }), result]);
+    expect(claudeEmissionScan(transcript, attributed).frames).toMatchObject([{ kind: "incomplete", toolCallId: "u1", reason: expect.stringContaining("malformed is_error") }]);
   });
 
   it("refuses a prefix-reserved tool the registry does not freeze as an incomplete frame", () => {

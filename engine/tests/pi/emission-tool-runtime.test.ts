@@ -452,7 +452,7 @@ describe("real pi agent loop — terminating execute and the in-child validation
     expect(piCaptureSelection(messages, issued)).toMatchObject({
       kind: "extraction-over-refused-call",
       fallback: { ok: true, value: { text: JSON.stringify(settledPayload, null, 2) } },
-      emissionRefusal: { code: admission.code, message: admission.message },
+      emissionRefusal: { code: "failed-call", message: expect.stringContaining(`${admission.code}: ${admission.message}`) },
     });
   });
 

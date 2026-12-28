@@ -23,7 +23,7 @@
 import { match } from "ts-pattern";
 import { emissionToolFamily, type EmissionSchemaVersion } from "./emission-tool";
 import type { FinalPayloadCandidate } from "./harness-capture";
-import type { EmissionCallFrame, EmissionToolCall } from "./emission-observation";
+import { failedCallFrame, type EmissionCallFrame, type EmissionToolCall } from "./emission-observation";
 import type { PayloadProducerKindName } from "./agent-catalog-projections";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
@@ -43,7 +43,8 @@ interface ToolUseBlock {
   readonly input: unknown;
 }
 
-type ToolResultCount = Readonly<{ isError: unknown; count: number }>;
+/** A call's results: how many, and the last one's flag and content. */
+type ToolResultCount = Readonly<{ isError: unknown; content: unknown; count: number }>;
 
 /** The forward walk's findings: tool calls, their results, the successful
  *  result texts, and the walk's own incompleteness evidence. */
@@ -96,7 +97,7 @@ function tolerantLineOf(line: ParsedLine): TolerantLine {
     : null;
 }
 
-/** The text of one successful tool result: one string, or its text blocks joined. */
+/** The text of one tool result: one string, or its text blocks joined. */
 function toolResultText(content: unknown): string | null {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return null;
@@ -140,7 +141,7 @@ function walkToolBlocks(lines: readonly ParsedLine[]): ToolWalk {
         const toolUseId = record["tool_use_id"];
         if (typeof toolUseId === "string" && toolUseId !== "") {
           const seen = resultCounts.get(toolUseId);
-          resultCounts.set(toolUseId, { isError: record["is_error"], count: (seen?.count ?? 0) + 1 });
+          resultCounts.set(toolUseId, { isError: record["is_error"], content: record["content"], count: (seen?.count ?? 0) + 1 });
         }
         if (record["is_error"] !== true) {
           const text = toolResultText(record["content"]);
@@ -406,7 +407,7 @@ function emissionCallFrame(
   const result = resultsByCallId.get(id);
   // Before the arguments' shape: that may be the very reason the call failed.
   if (result?.count === 1 && result.isError === true) {
-    return Object.freeze({ kind: "failed" as const, call: called(toolUse.input), reason: `emission tool call ${id} failed (${origin})` });
+    return failedCallFrame(called(toolUse.input), origin, toolResultText(result.content) ?? "");
   }
   if (!isRecord(toolUse.input)) {
     return incomplete(id, `emission tool call ${id} was observed with ${JSON.stringify(toolUse.input)} arguments, not an object (${origin})`);
@@ -414,6 +415,10 @@ function emissionCallFrame(
   if (result === undefined) return incomplete(id, `emission tool call ${id} has no finalized tool result (${origin})`);
   if (result.count !== 1) {
     return incomplete(id, `emission tool call ${id} has ${result.count} finalized tool results; exactly one is required (${origin})`);
+  }
+  // Claude Code leaves the flag out of a success; anything but a boolean says nothing.
+  if (result.isError !== undefined && result.isError !== false) {
+    return incomplete(id, `emission tool call ${id} has a malformed is_error ${JSON.stringify(result.isError)} (${origin})`);
   }
   return Object.freeze({ kind: "complete" as const, call: called(Object.freeze({ ...toolUse.input })) });
 }
@@ -428,8 +433,8 @@ function emissionCallFrame(
  * BY SHAPE. Successful execution only (AS-021): a call becomes complete only
  * when its transcript also carries exactly one finalized, successful
  * `tool_result`. One finalized result that failed makes a failed frame, whose
- * arguments are never the payload; aborted, missing, duplicate, or mismatched
- * results become incomplete frames, so a streamed-but-unexecuted call can
+ * arguments are never the payload; a missing, duplicate, or malformed result
+ * makes an incomplete frame, so a streamed-but-unexecuted call can
  * never become authoritative output. An incomplete observation is REPRESENTABLE as
  * itself and the runtime's fold refuses it — never reclassified as absence.
  *

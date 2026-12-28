@@ -4,19 +4,20 @@ import { createHash } from "node:crypto";
 import {
   selectCanonicalPayload,
   type IngestionSelection,
+  type EmissionCallRefusal,
 } from "../../src/core/emission-ingestion";
 import {
   admitIssuedEmissionArguments,
   EMISSION_TOOL_SPECS,
   issueEmissionBinding,
   type EmissionArgumentAdmission,
-  type EmissionParseFailure,
   type IssuedEmissionBinding,
   type IssuedEmissionBindingOf,
 } from "../../src/core/emission-tool";
 import { parseFinalPayload, type CaptureRejection, type FinalPayload } from "../../src/core/harness-capture";
 import {
   canonicalCall,
+  failedCallFrame,
   observeEmissionCalls,
   type EmissionCallFrame,
   type EmissionToolCall,
@@ -351,6 +352,15 @@ describe("observeEmissionCalls", () => {
     expect(observeEmissionCalls([failedFrame(call, "refused at messages[1]")])).toEqual(expected);
     // A replay is seen at another place in the transcript; it is still the same call.
     expect(observeEmissionCalls([failedFrame(call, "refused at messages[1]"), failedFrame(call, "refused at messages[4]")])).toEqual(expected);
+  });
+
+  it("keeps what a failed result said, bounded, and says so when it said nothing", () => {
+    const call = callOf(REVIEWER_V2, "call-1", INVALID_ARGUMENTS);
+    expect(failedCallFrame(call, "messages[1]", " invalid-payload: no claim \n")).toEqual({
+      kind: "failed", call, reason: "emission tool call call-1 failed (messages[1]): invalid-payload: no claim",
+    });
+    expect(failedCallFrame(call, "messages[1]", " ")).toMatchObject({ reason: "emission tool call call-1 failed (messages[1]): its result gives no reason" });
+    expect(failedCallFrame(call, "messages[1]", "x".repeat(10_000))).toMatchObject({ reason: expect.stringMatching(/^emission tool call call-1 failed .*\[truncated\]$/) });
   });
 
   it("counts a failed call among the distinct calls, and refuses one identity that both failed and succeeded", () => {
@@ -881,22 +891,15 @@ describe.each(VERDICT_KINDS)("selectCanonicalPayload on an issued $label", ({ bi
     });
   });
 
-  it("answers with the final message after a failed call, keeping why the engine refuses its arguments", () => {
-    const failed = failedFrame(callOf(binding, "call-1", INVALID_ARGUMENTS));
-    const emissionRefusal = asRefusal(admitIssuedEmissionArguments(binding, INVALID_ARGUMENTS));
+  it.each([["invalid", INVALID_ARGUMENTS], ["valid", valid]])("answers with the final message after a failed call with %s arguments, keeping why it failed", (_label, args) => {
+    const failed = failedFrame(callOf(binding, "call-1", args), "the response hit the output token limit");
+    const emissionRefusal = { code: "failed-call", message: "the response hit the output token limit" };
     expect(select([failed])).toMatchObject({
       kind: "extraction-over-refused-call", fallback: { ok: true, value: { text: "the captured attempt bytes" } }, emissionRefusal,
     });
     expect(selectCanonicalPayload(binding, observeEmissionCalls([failed]), [])).toMatchObject({
       kind: "refused-call-no-fallback", emissionRefusal, extraction: { reason: "no-final-payload" },
     });
-  });
-
-  it("never takes a failed call's arguments, valid as they are: it names the failure beside the final message", () => {
-    const failed = failedFrame(callOf(binding, "call-1", valid), "emission tool call call-1 failed");
-    const emissionRefusal = { code: "failed-call", message: "emission tool call call-1 failed" };
-    expect(select([failed])).toMatchObject({ kind: "extraction-over-refused-call", fallback: { ok: true }, emissionRefusal });
-    expect(selectCanonicalPayload(binding, observeEmissionCalls([failed]), [])).toMatchObject({ kind: "refused-call-no-fallback", emissionRefusal });
   });
 
   it("rejects a failed call beside its corrected one: no later call replaces an earlier one", () => {
@@ -1387,6 +1390,6 @@ void _baselineHasNoRefusalField;
  *  arm exists only because a refusal was observed. */
 const _refusalIsRetained: (
   selection: Extract<IngestionSelection, { kind: "extraction-over-refused-call" }>,
-) => EmissionParseFailure = (selection) => selection.emissionRefusal;
+) => EmissionCallRefusal = (selection) => selection.emissionRefusal;
 void _refusalIsRetained;
 

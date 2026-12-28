@@ -97,9 +97,7 @@ import {
  * from the input frames.
  */
 type ObservationDecision =
-  | Readonly<{ kind: "absent" }>
-  | Readonly<{ kind: "single-call"; call: EmissionToolCall }>
-  | Readonly<{ kind: "failed-call"; call: EmissionToolCall; reason: string }>
+  | Extract<EmissionObservation, Readonly<{ kind: "absent" | "single-call" | "failed-call" }>>
   | Readonly<{ kind: "duplicate-emission-call"; calls: readonly EmissionToolCall[] }>
   | Readonly<{ kind: "observation-refused"; refusal: EmissionObservationRefusal }>;
 
@@ -151,11 +149,8 @@ function observationCalls(observation: EmissionObservation): readonly EmissionTo
   }
 }
 
-/**
- * Why the attempt's one emission call supplies no payload (FR-006): the
- * admission refuses its arguments, or the call failed although they are
- * admissible (the harness blocked it, or holds a stricter schema).
- */
+/** Why the attempt's one emission call supplies no payload (FR-006): the engine
+ *  refuses its arguments here, or the call had already failed in the child. */
 export type EmissionCallRefusal = EmissionParseFailure | Readonly<{ code: "failed-call"; message: string }>;
 
 /** The retained single-call refusal (FR-006): the admission's code and
@@ -185,17 +180,15 @@ function decideBoundObservation(
   // so a new observation arm fails to compile here instead of silently
   // selecting the extraction baseline.
   switch (observation.kind) {
+    case "absent":
     case "single-call":
-      return canonicalRecord({ kind: "single-call" as const, call: observation.call });
     case "failed-call":
-      return canonicalRecord({ kind: "failed-call" as const, call: observation.call, reason: observation.reason });
+      return observation;
     case "multiple-calls":
       return canonicalRecord({
         kind: "duplicate-emission-call" as const,
         calls: Object.freeze([...observation.calls]),
       });
-    case "absent":
-      return canonicalRecord({ kind: "absent" as const });
   }
 }
 
@@ -215,8 +208,7 @@ function decideBoundObservation(
  *   existing issuance joins still decide admission downstream.
  * - One correctly bound call that failed, or whose arguments the engine
  *   refuses: the arguments are never ingested (FR-006), and a failed call's are
- *   not even when they are valid. The refusal says what is wrong with them, or
- *   that the call failed. Usable final extraction is accepted with the
+ *   not even read. The refusal is the engine's, or what the failed result said. Usable final extraction is accepted with the
  *   refusal RETAINED and no retry consumed; unusable extraction is the
  *   `refused-call-no-fallback` rejection carrying BOTH causes — one rejection,
  *   not two (AD-9).
@@ -330,13 +322,8 @@ export function selectCanonicalPayload(
       }
       return selectOverRefusedCall(retainedRefusalOf(admitted), finalMessageCandidates);
     }
-    case "failed-call": {
-      const admitted = admitIssuedEmissionArguments(expected, decision.call.arguments);
-      return selectOverRefusedCall(
-        admitted.kind === "refused" ? retainedRefusalOf(admitted) : { code: "failed-call", message: decision.reason },
-        finalMessageCandidates,
-      );
-    }
+    case "failed-call":
+      return selectOverRefusedCall({ code: "failed-call", message: decision.reason }, finalMessageCandidates);
     case "absent":
       return canonicalRecord({
         kind: "final-message-extraction" as const,

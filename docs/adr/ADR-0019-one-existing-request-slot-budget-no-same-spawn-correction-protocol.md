@@ -7,7 +7,8 @@ Amended 2026-12-28. The row for one refused call never applied to a real one. Th
 ([ADR-0013](ADR-0013-model-initiated-emission-terminating-success.md)), Pi records that as a failed result, and both
 transcript adapters reported a failed result as an incomplete observation. So the attempt was lost although the child
 had answered in its final message, as its instruction tells it to. A failed call is now observed as itself. The decision
-is unchanged; two rows below say what it covers.
+is unchanged; two rows below say what it covers. Only an attempt that was issued the tool gains by it: a call seen under
+extraction-only authority, which is every attempt under Claude Code, is refused as unexpected, failed or not.
 
 ## Context
 Grammar-constrained decoding gives a producer Agent (reviewer v2/v3, judge verdict, refutation verdict) a second way to hand its payload to the engine. It can call a per-kind emission tool, or it can write the existing final message that the unchanged extraction parser reads. Either path can fail. Engine argument admission can refuse a tool call: the live route is classified as *unconstrained emission*, and frozen JSON Schema does not enforce Zod refinements, byte bounds, canonical paths or issuance joins. Extraction can also fail on a malformed final message. The engine already bounds semantic failure with request-slot attempts: attempt 1, then one fresh engine-issued attempt-2 spawn, and attempt 2 is terminal.
@@ -43,7 +44,7 @@ The pure selection kernel in `engine/src/core/emission-ingestion.ts` applies thi
 |---|---|---|
 | Zero emission calls | `final-message-extraction`: existing extraction result unchanged | Accept if usable; otherwise one existing rejection |
 | One complete, correctly bound call; engine admits arguments | `emission-tool-arguments`, regardless of final text | Existing issuance joins still decide admission |
-| One correctly bound call that failed, or whose arguments the engine refuses; extraction usable | `extraction-over-refused-call`, retaining the refusal: the engine's own, or `failed-call` when the arguments are admissible | Accept; no retry consumed |
+| One correctly bound call that failed, or whose arguments the engine refuses; extraction usable | `extraction-over-refused-call`, retaining the refusal: the engine's own, or `failed-call` with what the failed result said | Accept; no retry consumed |
 | One refused call; extraction unusable | `refused-call-no-fallback`, carrying both causes | One rejection, not two |
 | Two distinct calls (failed then corrected, or identical arguments under different call IDs) | `duplicate-emission-call` ambiguity, even with valid final text | One rejection |
 | Exact replay of one transport call observation | Collapses to the same single observation | No additional consumption or publication |

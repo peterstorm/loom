@@ -16,7 +16,7 @@ import { plainReading } from "../engine/src/core/shell-line-lexer";
 import { extractTestEvidence, testEvidenceOf, type TestEvidence } from "../engine/src/core/test-evidence";
 import { boundedThrownCause, describeUnknown } from "../engine/src/core/orchestration-contract/identity";
 import { emissionToolFamily, type IssuedEmissionBinding } from "../engine/src/core/emission-tool";
-import type { EmissionCallFrame, EmissionToolCall } from "../engine/src/core/emission-observation";
+import { failedCallFrame, type EmissionCallFrame, type EmissionToolCall } from "../engine/src/core/emission-observation";
 import { isRecord } from "../engine/src/core/plain-record";
 import { agentFault, environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import {
@@ -24,6 +24,7 @@ import {
   piTranscriptToolCall,
   piWriteTargetPaths,
   type PiWriteTargetPathsResult,
+  piText,
 } from "../engine/src/core/harness-tool-call";
 import type { BashToolOutcome, HarnessTool, HarnessToolCall } from "../engine/src/machine/harness-tool-call-types";
 
@@ -855,7 +856,7 @@ export function piEmissionCallFrames(
       const [only] = results;
       // Before the arguments' shape: that may be the very reason the call failed.
       if (only !== undefined && results.length === 1 && only["toolName"] === block["name"] && toolResultFlag(only) === "failed") {
-        frames.push(Object.freeze({ kind: "failed" as const, call: called(block["arguments"]), reason: `emission tool call ${toolCallId} failed (${origin})` }));
+        frames.push(failedCallFrame(called(block["arguments"]), origin, piText(only["content"])));
         continue;
       }
       if (!isRecord(block["arguments"])) {

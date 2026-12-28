@@ -84,7 +84,7 @@ Two functions share this decision and differ only in how they build output:
 **Invariants.**
 - The binding parameter is refined to its path (`IssuedEmissionBindingOf<K>`), so the reviewer path can admit only through the reviewer parser and a verdict attempt is bound to exactly one verdict kind. A reviewer call in a verdict attempt refuses as `unexpected-kind`.
 - An arm exists only when its data exists. For example, `emissionRefusal` is required on `extraction-over-refused-call` and absent from the baseline extraction arm. No nullable "maybe a refusal" fields exist.
-- Containment law (ADR-0019): in the zero-call state, and in the single-engine-refused-call state where extraction is selected, the extraction result equals `parseFinalPayload` (or the existing raw input) on the same final candidates. There is deliberately no containment claim for duplicate or misbound calls. Those outcomes are asserted as rejections in `engine/tests/core/emission-ingestion.test.ts`.
+- Containment law (ADR-0019): in the zero-call state, and in the state of one failed or engine-refused call where extraction is selected, the extraction result equals `parseFinalPayload` (or the existing raw input) on the same final candidates. There is deliberately no containment claim for duplicate or misbound calls. Those outcomes are asserted as rejections in `engine/tests/core/emission-ingestion.test.ts`.
 - If a source is accepted as emission and then rejected by an issuance join, the path never falls back to final text.
 
 **Per-path construction and authoritative joins (retained).**
