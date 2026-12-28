@@ -4,7 +4,9 @@
 Accepted (2026-12-13). Closes loom#378 and the subagent-guard half of loom#315. Amends
 [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) (the D6 fence's path rule). Amended by
 [ADR-0150](ADR-0150-an-interpreter-s-inline-programs-are-read-by-its-own-option-grammar.md) (an interpreter's inline
-programs are read by its own option grammar). Extended by
+programs are read by its own option grammar) and
+[ADR-0209](ADR-0209-one-table-says-how-each-interpreter-reads-its-words.md) (which here-documents are a program).
+Extended by
 [ADR-0179](ADR-0179-a-command-is-judged-as-written-and-in-its-plain-spelling.md) (from the word to the line).
 
 ## Context

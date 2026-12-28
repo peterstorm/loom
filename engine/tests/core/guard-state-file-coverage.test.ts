@@ -5,9 +5,9 @@ import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 import { MODERN_BASH } from "../fixtures/modern-bash";
 
 /**
- * `busyboxExecutesStdin` — the applet classifier inside the heredoc guard.
+ * `readApplet` — how the one interpreter table reads busybox.
  *
- * `busybox` is in `HEREDOC_SCRIPT_HEADS`, but unlike every other head there it
+ * `busybox` is a row of `INTERPRETERS`, but unlike every other head there it
  * is a MULTIPLEXER: whether its heredoc body is a script or data depends on the
  * applet name that follows. `busybox sh` executes stdin; `busybox cat` does not.
  * The token `busybox` appeared nowhere in the test suite, so that dispatch —
@@ -47,8 +47,8 @@ describe("guard-state-file — busybox applet dispatch decides script vs data", 
 });
 
 /**
- * `MODULE_CONTINUE_FLAGS` — flags that PRELOAD a module and then keep looking
- * for the real program source.
+ * Options whose value is a module to PRELOAD (`value` in the grammar of
+ * core/shell-inline-program): the real program source is still to come.
  *
  * `node -r ./x.js` has not yet said where the program comes from, so a bare
  * `node -r ./x.js << EOF` still reads stdin as a script. If these flags were
