@@ -77,7 +77,7 @@ const toolCallEvent = (part: Record<string, unknown>, messageId: string): Transc
   }
   const command = asString(args["command"]);
   if (part["name"] === "bash" && command !== "") return { kind: "command", callId, messageId, command };
-  return part["name"] === "write" && path !== ""
+  return (part["name"] === "write" || part["name"] === "edit") && path !== ""
     ? { kind: "write", callId, messageId, path }
     : { kind: "other-call", callId, messageId };
 };
@@ -95,9 +95,24 @@ const assistantPartEvents = (part: Record<string, unknown>, messageId: string): 
   return [];
 };
 
+/**
+ * How many lines a `read` returned when Pi cut it at 2000 lines or 50 KB. A line
+ * over 50 KB comes back as none at all; it counts as returned, because no read
+ * can ever show it and the file would otherwise stay unread for good.
+ */
+const returnedLines = (details: unknown): number | null => {
+  const truncation = isRecord(details) ? details["truncation"] : undefined;
+  if (!isRecord(truncation) || truncation["truncated"] !== true) return null;
+  const outputLines = truncation["outputLines"];
+  return typeof outputLines === "number" ? Math.max(1, outputLines) : null;
+};
+
 const messageEvents = (message: Record<string, unknown>, messageId: string): readonly TranscriptEvent[] => {
   if (message["role"] === "toolResult") {
-    return [{ kind: "result", callId: asString(message["toolCallId"]), ok: message["isError"] !== true }];
+    const callId = asString(message["toolCallId"]);
+    return [message["isError"] === true
+      ? { kind: "result", callId, ok: false }
+      : { kind: "result", callId, ok: true, returnedLines: returnedLines(message["details"]) }];
   }
   if (message["role"] === "user") return skillCommands(message["content"]);
   if (message["role"] !== "assistant" || !Array.isArray(message["content"])) return [];
