@@ -9,7 +9,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { directTestFinder, fileTurn, foundTestsOf, mayStart, NO_MUTATION_EVIDENCE, mutationEvidenceText, type FoundTest } from "../../src/core/direct-tests";
 import type { MatrixTestRun, ModuleRead } from "../../src/core/owner-verification/types";
-import { MAX_STRUCTURED_REPORT_BYTES } from "../../src/core/structured-test-report";
+import { MAX_READ_ONCE_REPORT_BYTES } from "../../src/core/structured-test-report";
 import { RUN_ROOT } from "../fixtures/mocha-report";
 
 const produced = (xml: string): MatrixTestRun =>
@@ -25,6 +25,11 @@ describe("foundTestsOf", () => {
       { path: "engine/tests/a.test.ts", tookMs: 750 },
       { path: "engine/tests/b.test.ts", tookMs: 2_000 },
     ]);
+  });
+
+  it("still reads a report of exactly the byte limit", () => {
+    const run = produced(suite(["a.test.ts", "1"]).padEnd(MAX_READ_ONCE_REPORT_BYTES));
+    expect(foundTestsOf(run, [], ".")).toEqual([{ path: "a.test.ts", tookMs: 1_000 }]);
   });
 
   it("reads a path from the runner's own directory, or an absolute one from the root of the run", () => {
@@ -57,7 +62,7 @@ describe("foundTestsOf", () => {
     ["left no report", { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } }],
     ["left a report that is not JUnit", produced("{}")],
     ["left a report cut short", produced("<testsuites><testsuite")],
-    ["left a report over the byte limit", produced(suite(["a.test.ts", "1"]).padEnd(MAX_STRUCTURED_REPORT_BYTES + 1))],
+    ["left a report over the byte limit", produced(suite(["a.test.ts", "1"]).padEnd(MAX_READ_ONCE_REPORT_BYTES + 1))],
   ])("finds nothing in a run that %s", (_how, run) => {
     expect(foundTestsOf(run, [], ".")).toEqual([]);
   });

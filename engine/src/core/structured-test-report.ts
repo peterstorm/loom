@@ -1221,9 +1221,10 @@ function testcaseMs({ attributes: { time } }: ReportElement): number | null {
  * The files of a JUnit report, each once in report order, with how long each
  * took. A time is a hint for ordering runs, never evidence, so it is read here
  * and not kept on `ReportTestcase`. Empty for bytes that are no JUnit report,
- * or one over the byte limit, which `parseJunitDocument` holds.
+ * or over the byte limit.
  */
 export function reportedFileTimes(bytes: Uint8Array): readonly ReportedFileTime[] {
+  if (bytes.byteLength > MAX_READ_ONCE_REPORT_BYTES) return [];
   const document = parseJunitDocument(new TextDecoder().decode(bytes));
   if (document.kind !== "report") return [];
   const times = new Map<string, number | null>();
