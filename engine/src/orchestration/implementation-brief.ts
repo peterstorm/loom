@@ -15,8 +15,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
-import { observeTaskGraphProjectBoundary } from "../config";
+import { join } from "node:path";
 import {
   invariantOwnershipSourceOf,
   PLAN_BINDINGS_AGREE,
@@ -34,7 +33,7 @@ import { reopenedFindings } from "../core/reopening-findings";
 import type { RestoreSourceRead } from "../core/i6-restore-scope";
 import { runGit } from "../utils/git-execution-policy";
 import { captureDeclaredArtifactBaselineAtRevision } from "../utils/declared-artifact-snapshot";
-import { resolveBaseDirectory } from "../utils/no-follow-fs";
+import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import { dispatchHoldMessage, dispatchHoldOf } from "../core/dispatch-holds";
 import { loomCommands, type LoomPackageRoot } from "../core/loom-cli-command";
 import type { DomainResult } from "../core/orchestration-contract";
@@ -47,6 +46,7 @@ import { StateManager } from "../state-manager";
 import type { PlanInvariant, Task, TaskGraph } from "../types";
 import { captureNextAttemptBaseline } from "./attempt-worktree-readiness";
 import { observeSkeletons } from "./skeleton-observation";
+import { locateInProject, observeGraphProject } from "./graph-project";
 import { observeSpecIndex } from "./spec-index-observation";
 
 /** The check a stamped graph that records no plan gets: nothing to compare the stamp with, said aloud. */
@@ -98,9 +98,8 @@ function frozenSignaturesOf(projectRoot: string, graph: TaskGraph, task: Task, p
  * fails is carried as `unread` with why: the repair then restores nothing
  * from a commit, so a failed read can never cost a file.
  */
-export function readRestoreSource(projectRoot: string, task: Pick<Task, "start_sha" | "file_list">): RestoreSourceRead {
+export function readRestoreSource(root: ResolvedBaseDirectory, task: Pick<Task, "start_sha" | "file_list">): RestoreSourceRead {
   try {
-    const root = resolveBaseDirectory(projectRoot);
     const revision = task.start_sha ?? runGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { output: "text", cwd: root }).trim();
     return Object.freeze({ kind: "read", revision, files: captureDeclaredArtifactBaselineAtRevision(root, revision, task.file_list ?? []) });
   } catch (error) {
@@ -168,13 +167,16 @@ export function renderTaskImplementationBrief(
     if (derivation.kind === "invalid-attestation") {
       return { ok: false, error: `Task ${taskId} cannot derive its attestation context: ${derivation.error}` };
     }
-    const projectRoot = observeTaskGraphProjectBoundary(graphPath).root;
+    const observed = observeGraphProject(graphPath);
+    if (!observed.ok) return { ok: false, error: `Task ${taskId}: ${observed.error}` };
+    const project = observed.value;
+    const projectRoot = project.root;
     // A run moved from another checkout names documents that are not here;
     // say how to re-anchor them rather than fail on the first read (ADR-0107).
     const foreign = foreignDocumentsRefusal(graph, projectRoot);
     if (foreign !== null) return { ok: false, error: `Task ${taskId}: ${foreign}` };
     const inProject = (path: string | null | undefined): string | null =>
-      path === null || path === undefined ? null : isAbsolute(path) ? path : resolve(projectRoot, path);
+      path === null || path === undefined ? null : locateInProject(project, path);
     const specFile = inProject(graph.spec_file);
     const planFile = inProject(graph.plan_file);
     // A stamped graph needs no plan read; a pre-feature one (plan AD-10: owed no owner duty) renders the plan's Invariants.
@@ -189,7 +191,7 @@ export function renderTaskImplementationBrief(
       task,
       dispatch: derivation.dispatch,
       planFile: graph.plan_file ?? null,
-      spec: observeSpecIndex(specFile),
+      spec: observeSpecIndex(specFile, project),
       rules,
       roster: graph.tasks,
       ownership: ownership.value,
@@ -200,7 +202,7 @@ export function renderTaskImplementationBrief(
       i6Repair: restoreSourceFor(task, graph, {
         startCommit: () => readRestoreSource(projectRoot, task),
         // Unreadable, it refuses the brief: registration needs the same bytes and would refuse the attempt.
-        nextAttempt: () => captureNextAttemptBaseline(resolveBaseDirectory(projectRoot), graphPath, graph, task),
+        nextAttempt: () => captureNextAttemptBaseline(projectRoot, graphPath, graph, task),
       }),
       commands: loomCommands(packageRoot),
       operatorNotes: request.operatorNotes,

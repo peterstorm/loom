@@ -11,6 +11,9 @@ Amended by [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-
 selection (selectVerdictSource and the panel's own fold) is deleted. `selectCanonicalPayload` serves every producer
 kind, once, at capture; the panel records the source capture stored. The text below describes the two as they were.
 
+Amended 2026-12-28: a call whose one result failed is an outcome of its own, `failed-call`, and no longer `unusable`.
+See [ADR-0019](ADR-0019-one-existing-request-slot-budget-no-same-spawn-correction-protocol.md).
+
 ## Context
 Grammar-constrained decoding (plan `.claude/plans/2026-09-16-grammar-constrained-decoding.md`) adds a second way for a structured-payload producer to deliver its payload: a per-kind emission tool call, alongside the existing final-message extraction (PR #52's `parseFinalPayload`). There are three producer kinds: `reviewer-payload` v2/v3, `judge-verdict` v1 and `refutation-verdict` v1. They enter the engine on two different ingestion paths. The reviewer path builds canonical `FinalPayload` bytes in the harness capture runtime and then passes them through authoritative reviewer protocol admission. The verdict paths hand `rawJson` to the panel submission seam, which parses it under the issuance's criterion, lens and roster bindings. On every path, one issued request attempt now has two candidate sources, and something has to choose between them.
 
@@ -44,11 +47,12 @@ The decision also feeds the retry budget (ADR-0019: one existing request-slot bu
 **Fold harness tool-call observations once, bind every observed call to the one issued request attempt, decide by distinct-call count in one pure kernel, and let each path build its own payload from that decision before its unchanged authoritative join.**
 
 **Observation (`engine/src/core/emission-observation.ts`).**
-- `observeEmissionCalls(frames)` is the single fold from transport frames to the closed `EmissionObservation`, which has four arms: `absent | single-call | multiple-calls | unusable{reason}`.
+- `observeEmissionCalls(frames)` is the single fold from transport frames to the closed `EmissionObservation`, which has five arms: `absent | single-call | failed-call{reason} | multiple-calls | unusable{reason}`.
 - The fold does not look at the binding. It groups frames by tool-call identity:
   - Exact replays are idempotent.
-  - Contradictory frames that share an identity make the observation `unusable`, and the reason names the first differing field in order: request id, kind, version, arguments.
-  - Any incomplete or failed frame makes the observation `unusable`. It is never reclassified as absence.
+  - Contradictory frames that share an identity make the observation `unusable`, and the reason names the first differing field in order: request id, kind, version, arguments, outcome.
+  - Any incomplete frame makes the observation `unusable`. It is never reclassified as absence.
+  - A frame whose one result failed is a call that failed. It counts as a call, and its arguments are never the payload.
   - A call with an empty identity makes the observation `unusable`.
 - Distinct identities are counted in first-observed order.
 - Adapters supply only assistant tool-call frames. Text in user or tool-result content is never an observation.
@@ -58,7 +62,7 @@ The decision also feeds the retry budget (ADR-0019: one existing request-slot bu
 **Selection kernel (`engine/src/core/emission-ingestion.ts`).** The decision runs in a fixed order:
 1. An unusable observation refuses.
 2. Every observed call is checked against the issued binding, in order: request attempt, then producer kind, then schema version. A misbound call is never filtered out, never decoded with its own decoder, and never absorbed into an ambiguity count.
-3. The distinct-call count decides: zero means extraction verbatim, one goes to schema admission, two or more is `duplicate-emission-call`, and that arm carries the observed calls.
+3. The distinct-call count decides: zero means extraction verbatim, one that succeeded goes to schema admission, one that failed goes to extraction with its refusal kept, two or more is `duplicate-emission-call`, and that arm carries the observed calls.
 4. Only the single-call state reaches `admitIssuedEmissionArguments`: the schema-driven wire-form canonicalization, then the parse through the issued binding's frozen registry cell. The Pi execute shell admits through the same function. The binding is nominal (only `issueEmissionBinding` mints it), so its registry cell is certified by type and the kernel does not re-verify it.
 
 Wrong kind, version or request, and unusable observations, therefore reject before schema selection. They are refusals, not absence.
@@ -80,7 +84,7 @@ Two functions share this decision and differ only in how they build output:
 **Invariants.**
 - The binding parameter is refined to its path (`IssuedEmissionBindingOf<K>`), so the reviewer path can admit only through the reviewer parser and a verdict attempt is bound to exactly one verdict kind. A reviewer call in a verdict attempt refuses as `unexpected-kind`.
 - An arm exists only when its data exists. For example, `emissionRefusal` is required on `extraction-over-refused-call` and absent from the baseline extraction arm. No nullable "maybe a refusal" fields exist.
-- Containment law (ADR-0019): in the zero-call state, and in the single-engine-refused-call state where extraction is selected, the extraction result equals `parseFinalPayload` (or the existing raw input) on the same final candidates. There is deliberately no containment claim for duplicate or misbound calls. Those outcomes are asserted as rejections in `engine/tests/core/emission-ingestion.test.ts`.
+- Containment law (ADR-0019): in the zero-call state, and in the state of one failed or engine-refused call where extraction is selected, the extraction result equals `parseFinalPayload` (or the existing raw input) on the same final candidates. There is deliberately no containment claim for duplicate or misbound calls. Those outcomes are asserted as rejections in `engine/tests/core/emission-ingestion.test.ts`.
 - If a source is accepted as emission and then rejected by an issuance join, the path never falls back to final text.
 
 **Per-path construction and authoritative joins (retained).**

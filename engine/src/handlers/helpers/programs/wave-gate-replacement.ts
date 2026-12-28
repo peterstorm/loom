@@ -11,7 +11,8 @@ import { parseArtifactDigest, parseOrchestrationRunId } from '../../../core/orch
 import { captureKey } from '../../../core/harness-capture';
 import { inspectRunDirectoryEntry, type RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { observeWavePlan } from '../../../orchestration/wave-spec-check-documents';
-import { observeTaskGraphProjectBoundary, TASK_GRAPH_PATH, type TaskGraphProjectBoundary } from '../../../config';
+import { observeGraphProject } from '../../../orchestration/graph-project';
+import { TASK_GRAPH_PATH, type ResolvedTaskGraphProjectBoundary } from '../../../config';
 import { StateManager } from '../../../state-manager';
 import { observeGraphActivity } from '../../../machine';
 import type { TaskGraph } from '../../../types';
@@ -36,12 +37,11 @@ import { parseRegisteredFacadeProgram } from './registration';
 import { reportNotCarried, reportUncaughtWaveGateFailure } from './wave-gate-outcome';
 import { issuedWaveProtocol } from './wave-review-context';
 import { resumeWaveGateFacade } from './wave-gate';
-import type { ResolvedBaseDirectory } from '../../../utils/no-follow-fs';
 
 /**
  * What restart observes for its carry decision (ADR-0089): every reviewed
- * registered Task's current workspace under `root`, the plan's current bytes
- * under `projectBoundary`, and the predecessor's attempt-1 Wave reviewer
+ * registered Task's current workspace and the plan's current bytes, both in
+ * the graph's `project`, and the predecessor's attempt-1 Wave reviewer
  * requests with the batch epoch and Task each loaded context names.
  * `publishedRostersOf` decides which of them published a roster; this shell
  * only loads, and refuses a context or a plan it cannot read.
@@ -50,8 +50,7 @@ export function observeRestartCarry(
   handle: RunDirHandle,
   graph: TaskGraph,
   registration: RegisteredWaveGateProgram,
-  projectBoundary: TaskGraphProjectBoundary,
-  root?: ResolvedBaseDirectory,
+  project: ResolvedTaskGraphProjectBoundary,
 ): Readonly<{ ok: true; value: RestartCarryObservation }> | Readonly<{ ok: false; message: string }> {
   const issued = handle.readIssuedRequests();
   if (!issued.ok) return { ok: false, message: issued.error.message };
@@ -66,11 +65,11 @@ export function observeRestartCarry(
       ? { authority, batchEpoch: context.value.batchEpoch, taskId: context.value.taskRun?.taskId ?? null }
       : { authority, batchEpoch: null, taskId: null });
   }
-  const plan = observeWavePlan(graph.plan_file, projectBoundary);
+  const plan = observeWavePlan(graph.plan_file, project);
   if (!plan.ok) return { ok: false, message: plan.error };
   const reviewed = waveReviewView(graph.tasks.filter(({ id }) => registration.taskIds.includes(id))).reviewed;
   return { ok: true, value: Object.freeze({
-    workspaces: observeReviewedWorkspace(reviewed, root),
+    workspaces: observeReviewedWorkspace(reviewed, project.root),
     plan: plan.value,
     issuedRosters: publishedRostersOf(candidates, graph.wave_review_epoch?.batchEpoch),
   }) };
@@ -187,7 +186,9 @@ export async function restartWaveGateFacade(
     } else {
       const exhausted = await exhaustedWaveReviewerAttempts(previousHandle, before, previousRegistration);
       if (!exhausted.ok) return failed(exhausted.message);
-      const carry = observeRestartCarry(previousHandle, before, previousRegistration, observeTaskGraphProjectBoundary(TASK_GRAPH_PATH));
+      const project = observeGraphProject(TASK_GRAPH_PATH);
+      if (!project.ok) return failed(`Wave Gate restart refused: ${project.error}`);
+      const carry = observeRestartCarry(previousHandle, before, previousRegistration, project.value);
       if (!carry.ok) return failed(carry.message);
       const candidate = prepareExhaustedWaveGateRestart(
         before,

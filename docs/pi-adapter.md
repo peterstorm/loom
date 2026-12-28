@@ -114,6 +114,8 @@ Output is deduplicated in declaration order. Any other name (a Pi name written i
 
 Shared core functions decide phase order; Wave, dependency and review order; unresolved prompt-template variables; the expected model and Skill; direct-edit policy; and state-path Bash policy. Claude Code handlers adapt hook JSON to those inputs, and Pi `tool_call` handlers adapt Pi input. Both use the same protected-state read seam, so "no active orchestration" and malformed-state behaviour cannot drift.
 
+When `LOOM_STATE_PATH` names an existing graph, that graph orders every Pi batch. Otherwise a batch whose items' `cwd` leads to a graph is ordered by that graph, and an item that names no `cwd` has the batch's, else the session's. When no item's `cwd` leads to one, the graph found from the directory the Pi process runs in applies. In every case, the relative spec and plan paths a graph records are read in the project that owns it.
+
 A guard shared by both harnesses needs:
 
 1. a harness-neutral input/result function;
@@ -167,9 +169,9 @@ The engine parser stays authoritative on every route. On the qualified route the
 |---|---|
 | No emission call | Final-message extraction, unchanged |
 | One complete, correctly bound call with engine-valid arguments | That call, whatever the final text says |
-| Exactly one call the engine refused, and a usable final message | Extraction; the refusal is retained and no retry is consumed |
-| A refused call and no usable final message | One rejection through the shared attempt budget |
-| Two distinct calls | Rejected as ambiguous, even when a final message is valid |
+| Exactly one call that failed or that the engine refused, and a usable final message | Extraction; the refusal is retained and no retry is consumed. A failed call's arguments are never used, even when they are valid |
+| A failed or refused call and no usable final message | One rejection through the shared attempt budget, naming both causes |
+| Two distinct calls, a failed one included | Rejected as ambiguous, even when a final message is valid |
 | A call for the wrong request, kind or version, or an incomplete or unusable observation | A typed rejection; it is never treated as "no call" |
 | An exact transport replay of one call | Idempotent; not a second call |
 

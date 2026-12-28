@@ -321,7 +321,7 @@ describe("transcript classification through the engine's own selection", () => {
     expect(result.observation).toMatchObject({ emissionCalls: 0, outcome: { kind: "accepted", source: "extraction", fallbackOverRefusal: false } });
   });
 
-  it("records Pi's validation re-prompt and refuses the incomplete observation (no silent recovery)", () => {
+  it("records Pi's validation re-prompt and rejects the corrected second call (no silent recovery)", () => {
     const result = classify("judge-verdict/v1", [
       toolCall("c1", "loom_emit_judge_verdict", { ...judgePayload, rankings: [{ ...judgePayload.rankings[0], score: 12 }] }),
       toolResult("c1", "loom_emit_judge_verdict", true, "Validation failed for tool \"loom_emit_judge_verdict\":\n  - score: must be <= 10"),
@@ -330,7 +330,16 @@ describe("transcript classification through the engine's own selection", () => {
     ]);
     expect(result.observation.toolErrors).toEqual([{ class: "harness-schema-validation" }]);
     expect(result.observation.emissionCalls).toBe(2);
-    expect(result.observation.outcome).toMatchObject({ kind: "rejected", cause: { kind: "observation-refused" } });
+    expect(result.observation.outcome).toEqual({ kind: "rejected", cause: { kind: "duplicate-call", calls: 2 } });
+  });
+
+  it("accepts the final message after one failed call, as a fallback over that refusal", () => {
+    const result = classify("judge-verdict/v1", [
+      toolCall("c1", "loom_emit_judge_verdict", {}),
+      toolResult("c1", "loom_emit_judge_verdict", true, "Validation failed for tool \"loom_emit_judge_verdict\":\n  - criterion: required"),
+      finalText(JSON.stringify(judgePayload)),
+    ]);
+    expect(result.observation).toMatchObject({ emissionCalls: 1, outcome: { kind: "accepted", source: "extraction", fallbackOverRefusal: true } });
   });
 
   it("rejects two distinct successful calls as duplicate-call ambiguity, even with valid final text", () => {

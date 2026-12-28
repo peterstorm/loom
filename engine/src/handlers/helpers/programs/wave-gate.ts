@@ -10,18 +10,18 @@ import type { CompletedWaveGateRegistration } from '../../../types';
 import { waveAcceptanceNotice } from '../../../core/contract-status';
 import { isRecord } from '../../../core/plain-record';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
-import { observeTaskGraphProjectBoundary, TASK_GRAPH_PATH } from '../../../config';
+import { TASK_GRAPH_PATH } from '../../../config';
 import { commitActiveWaveGateCompletion, StateManager } from '../../../state-manager';
 import { commitWaveGateCompletion, deriveWaveReadiness } from '../../../core/wave-gate-machine';
 import { reanchorVerifiedClaims } from '../../../core/verified-claim-hashes';
 import { deriveWaveStartReadiness } from '../../../core/wave-gate-checks';
 import { CURRENT_PI_CATALOG, type PiCatalog } from '../../../core/model-profiles';
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
-import { inspectFilePresence, loadPlanModelsSource } from '../wave-gate-observers';
+import { gateObserversIn } from '../wave-gate-observers';
+import { observeGraphProject, type GraphProjectObservation } from '../../../orchestration/graph-project';
 import { runFullTierWaveLint } from '../lint-wave-gate';
 import { ensureWaveCompletionSuite, observeWaveCompletionWorkspace } from '../wave-completion-suite';
 import { parseManifestedTaskGraph } from '../../../core/manifested-task-graph';
-import { observeReviewedWorkspace } from '../reviewed-workspace';
 import { observeWaveSpecCheckDocuments } from '../../../orchestration/wave-spec-check-documents';
 import type { TaskGraph } from '../../../types';
 import {
@@ -49,15 +49,18 @@ import { issuedWaveProtocol, readRegisteredWaveProgram } from './wave-review-con
 import { reconcileWaveReviewIssuance } from './wave-review-requests';
 import { driveWaveReviewRetries, driveWaveSpecCheckRetry } from './wave-review-retries';
 
-const waveGateDeps = Object.freeze({
-  loadPlanModels: loadPlanModelsSource,
-  filePresence: inspectFilePresence,
-  reviewedWorkspace: observeReviewedWorkspace,
-});
-
-/** The gate deps plus the current workspace and frozen paths the suite receipt is judged against. */
-function currentWaveGateDeps(graph: TaskGraph, authorityStartPath: string) {
-  return Object.freeze({ ...waveGateDeps, ...observeWaveCompletionWorkspace(graph, authorityStartPath) });
+/**
+ * What readiness is judged from: the plan, the Lifecycle Machines and the
+ * reviewed bytes, read in the graph's `project` as `loom status` reads them;
+ * and the workspace and frozen paths the suite receipt is compared with, read
+ * in the repository of the Run Directory, which the suite proved to be the
+ * State File's.
+ */
+function currentWaveGateDeps(project: GraphProjectObservation, graph: TaskGraph, runDirectory: string) {
+  return Object.freeze({
+    ...gateObserversIn(project),
+    ...observeWaveCompletionWorkspace(graph, runDirectory),
+  });
 }
 
 /** Canonical structural equality to a typed witness proves the raw value carries the witness's type. */
@@ -172,11 +175,14 @@ async function resumeWaveGateAfter(
         active.authorityDigest !== registration.authorityDigest || active.terminalOutcome !== null) {
       return waveBlocked(handle, "protected active Wave Gate authority differs from the registered façade run");
     }
+    // Every file this pass reads of the graph's own is read in this one project.
+    const project = observeGraphProject(manager.getPath());
+    if (!project.ok) return waveBlocked(handle, project.error);
     if (graph.wave_review_epoch !== undefined) {
       const currentDocuments = observeWaveSpecCheckDocuments({
         specFile: graph.spec_file,
         planFile: graph.plan_file,
-        projectBoundary: observeTaskGraphProjectBoundary(manager.getPath()),
+        projectBoundary: project.value,
       }).authority;
       if (!waveSpecCheckDocumentsMatch(graph.wave_review_epoch.specCheckDocuments, currentDocuments)) {
         return waveBlocked(handle, "current spec/plan bytes differ from the active Wave spec-check authority; refresh spec-check evidence");
@@ -231,7 +237,7 @@ async function resumeWaveGateAfter(
     if (acceptanceProblems.length > 0) {
       return waveBlocked(handle, `current Wave review lacks exact accepted reviewer protocol authority: ${acceptanceProblems.join("; ")}`);
     }
-    const current = deriveWaveReadiness(refreshed, currentWaveGateDeps(refreshed, handle.runDirectory));
+    const current = deriveWaveReadiness(refreshed, currentWaveGateDeps(project, refreshed, handle.runDirectory));
     if (!current.ok) return waveBlocked(handle, current.error.reasons.map(({ message }) => message).join("; "));
     const refutation = await driveWaveRefutation(context, current.value, catalog, refreshed.acceptance_contracts ?? []);
     if (refutation.kind !== "proceed") return conclude(refutation);
@@ -242,12 +248,12 @@ async function resumeWaveGateAfter(
     if (drive.kind !== "ready-to-complete") {
       return waveBlocked(handle, `Wave Gate lifecycle produced unexpected drive step ${drive.kind}`);
     }
-    const lint = runFullTierWaveLint(current.value.waveTasks);
+    const lint = runFullTierWaveLint(current.value.waveTasks, project.value.root);
     if (lint.kind === "block") return waveBlocked(handle, lint.message);
     const completionObservation = observeWaveSpecCheckDocuments({
       specFile: refreshed.spec_file,
       planFile: refreshed.plan_file,
-      projectBoundary: observeTaskGraphProjectBoundary(manager.getPath()),
+      projectBoundary: project.value,
     });
     const completionDocuments = completionObservation.authority;
     const committed = await commitActiveWaveGateCompletion(manager, (locked) => {
@@ -261,7 +267,7 @@ async function resumeWaveGateAfter(
           },
         };
       }
-      const lockedReadiness = deriveWaveReadiness(locked, currentWaveGateDeps(locked, handle.runDirectory));
+      const lockedReadiness = deriveWaveReadiness(locked, currentWaveGateDeps(project, locked, handle.runDirectory));
       if (!lockedReadiness.ok) {
         return {
           ok: false as const,

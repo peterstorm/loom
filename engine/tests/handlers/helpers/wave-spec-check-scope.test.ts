@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import fc from "fast-check";
+import { resolveBaseDirectory } from "../../../src/utils/no-follow-fs";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { createRunDirectory } from "../../../src/orchestration/run-directory-handle";
 import { installWaveReviewRuns, waveRequests as waveRequestsWithBoundary } from "../../../src/handlers/helpers/programs/wave-review-requests";
@@ -55,7 +56,7 @@ const projectRootForDocuments = (specFile: string | null, planFile: string | nul
   return document === null ? process.cwd() : dirname(document);
 };
 
-const projectBoundaryAt = (root: string) => Object.freeze({ kind: "state-layout" as const, root });
+const projectBoundaryAt = (root: string) => Object.freeze({ kind: "state-layout" as const, root: resolveBaseDirectory(root) });
 
 function waveRequests(
   handle: Parameters<typeof waveRequestsWithBoundary>[0],

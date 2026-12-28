@@ -15,9 +15,10 @@ import { engineRevisionOf, engineRevisionPinAtPopulation, isSelfHosted, type Eng
 import type { HookHandler, HookResult, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { runningEngineIdentity, StateManager } from "../../state-manager";
-import { productionModelBindingDeps, type ParsedPlan, type PlanBindingDeps } from "./validate-model-bindings";
-import { admitCollectedDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
-import { observePopulationAuthority, type CanonicalGitRootObservation, type PopulationAuthority } from "./population-authority";
+import { graphBindingDeps, type GraphBindingDeps, type ParsedPlan } from "./validate-model-bindings";
+import { admitCollectedDecomposition, observeGraphPlan, renderAdmissionFailure } from "./decompose-admission";
+import { observePopulationManifest } from "./population-authority";
+import type { GraphProject } from "../../orchestration/graph-project";
 import { populationPlanDesignRequirement } from "../../core/plan-design-review";
 import { argumentValue, hasFlag } from "./cli-args";
 import {
@@ -25,6 +26,7 @@ import {
   deriveProjectVerificationCoverage,
   renderProjectVerificationCoverage,
   type FrozenVerificationManifest,
+  type I6EraVerificationManifest,
 } from "../../core/verification-manifest";
 import { renderCollectionNotice } from "../../core/test-collection";
 import { probeCollection, type ProbeCollection } from "../../orchestration/test-collection-probe";
@@ -76,20 +78,20 @@ const isUnreadableCaptureSource = (error: unknown): error is Error =>
  *  boundary rather than a partially captured one. A defect inside capture
  *  propagates and fails population instead. */
 function captureProofBoundary(
-  repositoryRoot: CanonicalGitRootObservation,
+  project: GraphProject,
   tasks: readonly [AuthoredTask, ...AuthoredTask[]],
 ): PopulationProofBoundary {
-  if (repositoryRoot.kind !== "repository") {
-    return proofBoundaryAbsent(`no Git repository root: ${repositoryRoot.cause}`);
+  if (project.kind !== "git-repository") {
+    return proofBoundaryAbsent(`no Git repository root: the TaskGraph's project ${project.root} is in no Git repository`);
   }
-  const head = observeExactHead(repositoryRoot.root);
+  const head = observeExactHead(project.root);
   if (!head.ok) return proofBoundaryAbsent(head.error);
   try {
     return Object.freeze({
       kind: "captured",
       baselines: new Map(tasks.map((task) => [
         task.id,
-        captureDeclaredArtifactBaselineAtRevision(repositoryRoot.root, head.headSha, task.file_list),
+        captureDeclaredArtifactBaselineAtRevision(project.root, head.headSha, task.file_list),
       ])),
       revision: head.headSha,
     });
@@ -146,9 +148,6 @@ type LockedPopulation =
   | Extract<TaskGraphPopulationResult, { ok: true }>
   | Readonly<{ ok: false; message: string }>;
 
-/** Port: the one read population makes of the plan, the binding check's own. */
-type ReadPlan = PlanBindingDeps["readPlan"];
-
 /** What population wrote: the roster size, the engine-added distill passes among it, and the Waves. */
 function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, { ok: true }>["value"]): string {
   const distill = state.tasks.filter(isDistillTask).map(({ id }) => id);
@@ -163,7 +162,7 @@ function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, 
  * admission (ADR-0129): trusted verdicts exist only via the evidence ledger.
  */
 async function populateFromDecompose(
-  { readPlan, materialize, openStore, probe }: PopulationPorts,
+  { bindingDepsOf, materialize, openStore, probe }: PopulationPorts,
   stdin: string,
   args: string[],
 ): Promise<HookResult> {
@@ -184,16 +183,16 @@ async function populateFromDecompose(
   // Checked first, so a hand-edited payload is refused as that, not by its defects.
   const captureProblem = populationCaptureRefusal(existing.value.decompose_capture, reply.digest);
   if (captureProblem !== null) return { kind: "error", message: `populate-task-graph: ${captureProblem}` };
-  const authority = observePopulationAuthority(statePath);
-  if (!authority.ok) return { kind: "error", message: authority.error };
-  const bindingDeps = { ...productionModelBindingDeps, readPlan };
-  const plan = observeRecordedPlan(existing.value, readPlan);
-  if (plan.kind === "unavailable") return { kind: "error", message: `Decompose admission unavailable: ${plan.cause}` };
+  const graphPlan = observeGraphPlan(existing.value, statePath, bindingDepsOf);
+  if (!graphPlan.ok) return { kind: "error", message: `Decompose admission unavailable: ${graphPlan.error}` };
+  const { project } = graphPlan.value;
+  const manifest = observePopulationManifest(project);
+  if (!manifest.ok) return { kind: "error", message: manifest.error };
   // Admitted again here, not trusted from the capture: the plan or the
   // repository may have moved since the agent answered.
-  const admission = await admitCollectedDecomposition(reply, { plan, population: authority.value, bindingDeps }, probe);
+  const admission = await admitCollectedDecomposition(reply, { ...graphPlan.value, manifest: manifest.value }, probe);
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
-  const prepared = preparePopulation(authority.value, existing.value, admission.decompose, admission.plan, parsedArgs.value);
+  const prepared = preparePopulation(project, manifest.value, existing.value, admission.decompose, admission.plan, parsedArgs.value);
   if (!prepared.ok) return prepared.result;
   const applied = await applyPopulation(
     store, existing.value, prepared.value.command, admission.plan, reply.digest, prepared.value.runnerHint,
@@ -260,7 +259,8 @@ type PreparedPopulation = Readonly<{
  * bytes and never consults decompose input.
  */
 function preparePopulation(
-  { repositoryRoot, manifest }: PopulationAuthority,
+  project: GraphProject,
+  manifest: I6EraVerificationManifest,
   existingState: TaskGraph,
   decompose: DecomposeInput,
   plan: ParsedPlan,
@@ -270,22 +270,22 @@ function preparePopulation(
   if (observationProblem !== null) return refusal(observationProblem);
 
   const observedSpecFile = resolvedSpecFile(existingState.spec_file, decompose.spec_file);
-  const specIndex = observeAnnouncedSpecIndex(observedSpecFile);
+  const specIndex = observeAnnouncedSpecIndex(observedSpecFile, project);
 
   const taskRoster = parseAuthoredTaskRoster(decompose.tasks);
   if (!taskRoster.ok) return refusal(taskRoster.error);
 
   // The graph is created at planning BEFORE any work exists, so the proof
   // boundary always predates production.
-  const proofBoundary = captureProofBoundary(repositoryRoot, taskRoster.value);
+  const proofBoundary = captureProofBoundary(project, taskRoster.value);
   return { ok: true, value: {
     manifest,
-    runnerHint: () => repositoryRoot.kind === "repository"
-      ? affectedRunnerHintFor(observeRunnerFacts(repositoryRoot.root), VERIFICATION_MANIFEST_SOURCE_PATH)
+    runnerHint: () => project.kind === "git-repository"
+      ? affectedRunnerHintFor(observeRunnerFacts(project.root), VERIFICATION_MANIFEST_SOURCE_PATH)
       : null,
     command: populationCommand(decompose, plan, args, {
       tasks: taskRoster.value, verificationManifest: manifest, specIndex, observedSpecFile, proofBoundary,
-      engineRevision: observeEngineRevision(repositoryRoot),
+      engineRevision: observeEngineRevision(project),
     }),
   } };
 }
@@ -295,8 +295,8 @@ function preparePopulation(
  * it cannot index and any Requirement id the index does not define; only a
  * plan with no spec_file and no Requirement trace reaches the warning here.
  */
-function observeAnnouncedSpecIndex(observedSpecFile: string | null): ReturnType<typeof observeSpecIndex> {
-  const specIndex = observeSpecIndex(observedSpecFile);
+function observeAnnouncedSpecIndex(observedSpecFile: string | null, project: GraphProject): ReturnType<typeof observeSpecIndex> {
+  const specIndex = observeSpecIndex(observedSpecFile, project);
   if (specIndex.kind === "unavailable") {
     process.stderr.write(
       `Requirement content hashes NOT recorded: ${specIndexUnavailableMessage(specIndex.reason)}\n` +
@@ -318,10 +318,10 @@ type ObservedPopulation = Pick<
  * holds the engine package itself (each Wave would change the engine it runs on).
  */
 export function observeEngineRevision(
-  repositoryRoot: CanonicalGitRootObservation,
+  project: Pick<GraphProject, "kind" | "root">,
   identity: Readonly<{ packageRoot: string; revision: string }> = runningEngineIdentity(),
 ): EngineRevisionObservation {
-  const selfHosted = repositoryRoot.kind === "repository" && isSelfHosted(identity.packageRoot, repositoryRoot.root, sep);
+  const selfHosted = project.kind === "git-repository" && isSelfHosted(identity.packageRoot, project.root, sep);
   return Object.freeze({ kind: "observed" as const, pin: engineRevisionPinAtPopulation(engineRevisionOf(identity.revision), selfHosted) });
 }
 
@@ -436,25 +436,26 @@ export type OpenPopulationStore = (statePath: string) => PopulationStore | null;
 
 /** What population does outside its own process; production's are the defaults below. */
 type PopulationPorts = Readonly<{
-  readPlan: ReadPlan;
+  bindingDepsOf: GraphBindingDeps;
   materialize: () => MaterializePinnedEngine;
   openStore: OpenPopulationStore;
   probe: ProbeCollection;
 }>;
 
 /**
- * The populate helper over `readPlan`, the one read it makes of the plan,
- * `materialize`, the engine store write it makes, `openStore`, the
- * TaskGraph it reads and writes under the lock, and `probe`, the question it
- * asks the affected runner; production reads the file, materializes the
- * running package, opens the StateManager and runs the runner.
+ * The populate helper over `bindingDepsOf`, the reads it makes of the plan
+ * (once) and of the files the plan names, `materialize`, the engine store
+ * write it makes, `openStore`, the TaskGraph it reads and writes under the
+ * lock, and `probe`, the question it asks the affected runner; production
+ * reads in the graph's project, materializes the running package, opens the
+ * StateManager and runs the runner.
  */
 export const createPopulateTaskGraphHandler = (
-  readPlan: ReadPlan = productionModelBindingDeps.readPlan,
+  bindingDepsOf: GraphBindingDeps = graphBindingDeps,
   materialize: () => MaterializePinnedEngine = () => materializeRunningEngine(runningEngineIdentity().packageRoot),
   openStore: OpenPopulationStore = (statePath) => StateManager.fromPath(statePath),
   probe: ProbeCollection = probeCollection,
 ): HookHandler =>
-  (stdin, args) => populateFromDecompose({ readPlan, materialize, openStore, probe }, stdin, args);
+  (stdin, args) => populateFromDecompose({ bindingDepsOf, materialize, openStore, probe }, stdin, args);
 
 export default createPopulateTaskGraphHandler();

@@ -21,7 +21,7 @@ import {
   type WorktreeLeafSelection,
 } from "./git-leaves";
 import { runGit, type GitOutput, type GitOutputValue, type GitRun } from "./git-execution-policy";
-import { resolveBaseDirectory, resolveDeclaredWorkingDirectory, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "./no-follow-fs";
+import { resolveDeclaredWorkingDirectory, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "./no-follow-fs";
 
 /**
  * Resolve the git repository root FRESH: CLAUDE_PROJECT_DIR > git rev-parse >
@@ -180,16 +180,6 @@ export function repositoryContext(cwd?: string): GitRepositoryContext {
  */
 export function repositoryRoot(): ResolvedBaseDirectory | undefined {
   return currentRepoRoot("repositoryRoot");
-}
-
-/**
- * The base a shell reads repository paths against when it must answer even
- * outside a resolvable repository: the repository root, else the process's own
- * working directory, either way resolved once (ADR-0116). Throws the cause when
- * the working directory itself cannot be resolved (it was removed).
- */
-export function repositoryRootOrWorkingDirectory(): ResolvedBaseDirectory {
-  return repositoryRoot() ?? resolveBaseDirectory(process.cwd());
 }
 
 export type GitHeadObservation =

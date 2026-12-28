@@ -57,6 +57,7 @@ const DEPS: ModelBindingDeps = { ...EVERY_PATH_PRESENT, readFile: () => ({ ok: f
 /** The populate / repair / validate entry point over plan text: only the plan, `PLAN_FILE`, is readable. */
 const DEPS_WITH_PLAN = (text: string): PlanBindingDeps => ({
   ...DEPS,
+  baseDir: "/the/project",
   readPlan: (path) => path === PLAN_FILE ? { ok: true, bytes: Buffer.from(text) } : { ok: false, error: "ENOENT" },
 });
 

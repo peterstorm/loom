@@ -1,14 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// The gate is armed only while a graph exists.
+await vi.hoisted(async () => (await import("../../fixtures/own-task-graph")).ownTaskGraph());
+
 import validateAgentSkill, {
   parseSkillsFromFrontmatter,
   promptReferencesSkill,
   VALIDATED_AGENTS,
 } from "../../../src/handlers/pre-tool-use/validate-agent-skill";
-import { TASK_GRAPH_PATH } from "../../../src/config";
 import { AGENT_POLICIES } from "../../../src/core/model-profiles";
 import { SECURITY_AUDIT_AGENTS } from "../../../src/core/agent-catalog-projections";
 
@@ -178,29 +181,20 @@ describe("promptReferencesSkill", () => {
 
 describe("validate-agent-skill — integration scenarios", () => {
   it("blocks unknown reserved names and preserves external utility pass-through", async () => {
-    const createdGraph = !existsSync(TASK_GRAPH_PATH);
-    if (createdGraph) {
-      mkdirSync(dirname(TASK_GRAPH_PATH), { recursive: true });
-      writeFileSync(TASK_GRAPH_PATH, "{}");
-    }
-    try {
-      const unknown = await validateAgentSkill(JSON.stringify({
-        tool_name: "Task",
-        tool_input: { subagent_type: "loom:not-a-real-agent", prompt: "review" },
-      }), []);
-      expect(unknown).toMatchObject({
-        kind: "block",
-        message: expect.stringContaining("unknown Loom agent"),
-      });
+    const unknown = await validateAgentSkill(JSON.stringify({
+      tool_name: "Task",
+      tool_input: { subagent_type: "loom:not-a-real-agent", prompt: "review" },
+    }), []);
+    expect(unknown).toMatchObject({
+      kind: "block",
+      message: expect.stringContaining("unknown Loom agent"),
+    });
 
-      const external = await validateAgentSkill(JSON.stringify({
-        tool_name: "Task",
-        tool_input: { subagent_type: "external-agent", prompt: "outside workflow" },
-      }), []);
-      expect(external).toEqual({ kind: "allow" });
-    } finally {
-      if (createdGraph) rmSync(TASK_GRAPH_PATH, { force: true });
-    }
+    const external = await validateAgentSkill(JSON.stringify({
+      tool_name: "Task",
+      tool_input: { subagent_type: "external-agent", prompt: "outside workflow" },
+    }), []);
+    expect(external).toEqual({ kind: "allow" });
   });
 
   it("enforces skill policy for the panel designer", () => {
@@ -210,12 +204,7 @@ describe("validate-agent-skill — integration scenarios", () => {
   });
 
   it("blocks a namespaced panel designer spawn that omits architecture-tech-lead", async () => {
-    const createdGraph = !existsSync(TASK_GRAPH_PATH);
     const previousRoot = process.env.CLAUDE_PLUGIN_ROOT;
-    if (createdGraph) {
-      mkdirSync(dirname(TASK_GRAPH_PATH), { recursive: true });
-      writeFileSync(TASK_GRAPH_PATH, "{}");
-    }
     process.env.CLAUDE_PLUGIN_ROOT = REPO_ROOT;
     try {
       const result = await validateAgentSkill(JSON.stringify({
@@ -227,19 +216,13 @@ describe("validate-agent-skill — integration scenarios", () => {
     } finally {
       if (previousRoot === undefined) delete process.env.CLAUDE_PLUGIN_ROOT;
       else process.env.CLAUDE_PLUGIN_ROOT = previousRoot;
-      if (createdGraph) rmSync(TASK_GRAPH_PATH, { force: true });
     }
   });
 
   it("uses the checkout agent definition for an unnamespaced spawn instead of skipping skill policy", async () => {
-    const createdGraph = !existsSync(TASK_GRAPH_PATH);
     const previousRoot = process.env.CLAUDE_PLUGIN_ROOT;
     const previousHome = process.env.HOME;
     const empty = mkdtempSync(join(tmpdir(), "loom-checkout-agent-resolution-"));
-    if (createdGraph) {
-      mkdirSync(dirname(TASK_GRAPH_PATH), { recursive: true });
-      writeFileSync(TASK_GRAPH_PATH, "{}");
-    }
     process.env.CLAUDE_PLUGIN_ROOT = empty;
     process.env.HOME = empty;
     try {
@@ -255,17 +238,11 @@ describe("validate-agent-skill — integration scenarios", () => {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
       rmSync(empty, { recursive: true, force: true });
-      if (createdGraph) rmSync(TASK_GRAPH_PATH, { force: true });
     }
   });
 
   it("allows a namespaced panel designer spawn with its declared skill", async () => {
-    const createdGraph = !existsSync(TASK_GRAPH_PATH);
     const previousRoot = process.env.CLAUDE_PLUGIN_ROOT;
-    if (createdGraph) {
-      mkdirSync(dirname(TASK_GRAPH_PATH), { recursive: true });
-      writeFileSync(TASK_GRAPH_PATH, "{}");
-    }
     process.env.CLAUDE_PLUGIN_ROOT = REPO_ROOT;
     try {
       const result = await validateAgentSkill(JSON.stringify({
@@ -279,7 +256,6 @@ describe("validate-agent-skill — integration scenarios", () => {
     } finally {
       if (previousRoot === undefined) delete process.env.CLAUDE_PLUGIN_ROOT;
       else process.env.CLAUDE_PLUGIN_ROOT = previousRoot;
-      if (createdGraph) rmSync(TASK_GRAPH_PATH, { force: true });
     }
   });
 
@@ -291,12 +267,7 @@ describe("validate-agent-skill — integration scenarios", () => {
     // the one input that let a Task run without its required skill.
     // CLAUDE_PLUGIN_ROOT points somewhere with no agents/ directory, so the
     // resolver finds the repo copy and we shadow it with a broken one.
-    const createdGraph = !existsSync(TASK_GRAPH_PATH);
     const previousRoot = process.env.CLAUDE_PLUGIN_ROOT;
-    if (createdGraph) {
-      mkdirSync(dirname(TASK_GRAPH_PATH), { recursive: true });
-      writeFileSync(TASK_GRAPH_PATH, "{}");
-    }
     mkdirSync(join(TMP, "agents"), { recursive: true });
     writeFileSync(join(TMP, "agents", "arch-designer-agent.md"), "no frontmatter at all\n");
     process.env.CLAUDE_PLUGIN_ROOT = TMP;
@@ -316,20 +287,14 @@ describe("validate-agent-skill — integration scenarios", () => {
     } finally {
       if (previousRoot === undefined) delete process.env.CLAUDE_PLUGIN_ROOT;
       else process.env.CLAUDE_PLUGIN_ROOT = previousRoot;
-      if (createdGraph) rmSync(TASK_GRAPH_PATH, { force: true });
     }
   });
 
   it("blocks when a validated Loom agent definition cannot be resolved", async () => {
     // A validated Loom agent without definition authority cannot prove its
     // required skill preload, so the spawn fails closed.
-    const createdGraph = !existsSync(TASK_GRAPH_PATH);
     const previousRoot = process.env.CLAUDE_PLUGIN_ROOT;
     const previousHome = process.env.HOME;
-    if (createdGraph) {
-      mkdirSync(dirname(TASK_GRAPH_PATH), { recursive: true });
-      writeFileSync(TASK_GRAPH_PATH, "{}");
-    }
     // A plugin root and a HOME that both hold no agents/ directory, so every
     // candidate path misses. (The git-root candidate resolves to this repo,
     // which has agents/ — so use a name no agent file exists for, but which IS
@@ -358,7 +323,6 @@ describe("validate-agent-skill — integration scenarios", () => {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
       rmSync(empty, { recursive: true, force: true });
-      if (createdGraph) rmSync(TASK_GRAPH_PATH, { force: true });
     }
   });
 
@@ -416,12 +380,7 @@ describe("the Agent Catalog against the skill gate", () => {
     const declared = parseSkillsFromFrontmatter(join(REPO_ROOT, "agents", `${agent}.md`));
     expect(declared.kind).not.toBe("unreadable");
     const skills = declared.kind === "skills" ? declared.names : [];
-    const createdGraph = !existsSync(TASK_GRAPH_PATH);
     const previousRoot = process.env.CLAUDE_PLUGIN_ROOT;
-    if (createdGraph) {
-      mkdirSync(dirname(TASK_GRAPH_PATH), { recursive: true });
-      writeFileSync(TASK_GRAPH_PATH, "{}");
-    }
     process.env.CLAUDE_PLUGIN_ROOT = REPO_ROOT;
     const spawn = (prompt: string) => validateAgentSkill(JSON.stringify({
       tool_name: "Task",
@@ -436,7 +395,6 @@ describe("the Agent Catalog against the skill gate", () => {
     } finally {
       if (previousRoot === undefined) delete process.env.CLAUDE_PLUGIN_ROOT;
       else process.env.CLAUDE_PLUGIN_ROOT = previousRoot;
-      if (createdGraph) rmSync(TASK_GRAPH_PATH, { force: true });
     }
   });
 

@@ -20,10 +20,18 @@ import { platformWorkerBudget } from "./vitest-worker-budget";
  *   `onTaskUpdate` RPC, and the worker's fixed 60s RPC timer fails a fully
  *   green run with "[vitest-worker]: Timeout calling \"onTaskUpdate\"". The
  *   file documents the event-loop mechanism.
+ * - `engine-state-untouched` fails a test that writes state under `engine/`,
+ *   where every other running file would read it as its own graph (loom#484).
  *
  * `testTimeout`: integration suites drive real `bun`/`git` children and full
  * reviewer fixtures; 15s is the one per-test budget for every entry point.
  * A test that is intrinsically heavier states its own timeout and why.
+ *
+ * `chaiConfig.truncateThreshold`: how much of a compared value a failure's
+ * message prints. The default of 40 characters gives a refused spawn as
+ * `{ block: true, …(1) }`, and a reader of the message alone, such as the
+ * Change Gate, never learns the reason. A value over the limit is still
+ * shortened.
  *
  * `maxWorkers` is this host's `platformWorkerBudget`; that module documents
  * the per-platform caps.
@@ -44,8 +52,9 @@ export default defineConfig({
   test: {
     include: [...configDefaults.include, "../calibration/**/*.test.ts", "../probes/**/*.test.{ts,mjs}"],
     globalSetup: ["./tests/setup/run-temp-root.ts", "./tests/setup/isolated-home.ts", "./tests/setup/fixture-pi-route.ts"],
-    setupFiles: ["./tests/setup/scrub-parent-model.ts", "./tests/setup/task-update-yield.ts"],
+    setupFiles: ["./tests/setup/scrub-parent-model.ts", "./tests/setup/task-update-yield.ts", "./tests/setup/engine-state-untouched.ts"],
     testTimeout: 15_000,
+    chaiConfig: { truncateThreshold: 4_000 },
     maxWorkers: platformWorkerBudget(process.platform, availableParallelism()),
   },
 });

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { canonicalTempDir, fakeResolvedBase } from "../../fixtures/canonical-temp-dir";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
@@ -40,6 +40,9 @@ const baseTask: Task = {
 function makeTask(overrides: Partial<TaskCommonMetadata> = {}): Task {
   return taskFixture({ ...baseTask, ...overrides });
 }
+
+/** The root of a lint whose Tasks wrote nothing: no file is looked for in it. */
+const NO_FILES_READ = fakeResolvedBase("/nowhere");
 
 function makeFileLintResult(file: string, result: LintResult): FileLintResult {
   return { file, result, output: formatOutput(result, file) };
@@ -373,20 +376,21 @@ describe("lintFiles batch path", () => {
 
 describe("runFullTierWaveLint", () => {
   it("allows a Wave that modified nothing", () => {
-    expect(runFullTierWaveLint([makeTask()])).toEqual({ kind: "allow" });
+    expect(runFullTierWaveLint([makeTask()], NO_FILES_READ)).toEqual({ kind: "allow" });
   });
 
   it("converts a target-resolution failure into the WAVE-GATE LINT ENGINE ERROR block", () => {
+    const root = canonicalTempDir("loom-lint-engine-error-project-");
     const outside = canonicalTempDir("loom-lint-engine-error-");
     try {
       writeFileSync(join(outside, "secret.ts"), "export {};\n");
-      const result = runFullTierWaveLint([makeTask({ files_modified: [join(outside, "secret.ts")] })]);
+      const result = runFullTierWaveLint([makeTask({ files_modified: [join(outside, "secret.ts")] })], root);
       expect(result.kind).toBe("block");
       if (result.kind === "block") {
         expect(result.message).toMatch(/^🚫 WAVE-GATE LINT ENGINE ERROR: .*must identify a file inside the repository/);
       }
     } finally {
-      rmSync(outside, { recursive: true, force: true });
+      for (const path of [root, outside]) rmSync(path, { recursive: true, force: true });
     }
   });
 });
@@ -394,7 +398,7 @@ describe("runFullTierWaveLint", () => {
 // --- lint runtime skew (issue #57 D6) ---
 
 /** Write `files` (root-relative path → contents) under a fresh temp root. */
-function ruleTree(prefix: string, files: Readonly<Record<string, string>>): string {
+function ruleTree(prefix: string, files: Readonly<Record<string, string>>): ResolvedBaseDirectory {
   const root = canonicalTempDir(prefix);
   for (const [relative, contents] of Object.entries(files)) {
     const absolute = join(root, relative);
@@ -502,18 +506,15 @@ describe("runFullTierWaveLint under runtime skew", () => {
       "engine/src/linter/index.ts": "export const changed = true;\n",
       "src/noisy.ts": "export function noisy(): void {\n  console.log(\"debug\");\n}\n",
     });
-    const previous = process.cwd();
     try {
       git(branch, ["init", "-q"]);
-      process.chdir(branch);
-      const result = runFullTierWaveLint([makeTask({ files_modified: ["src/noisy.ts"] })], runtime);
+      const result = runFullTierWaveLint([makeTask({ files_modified: ["src/noisy.ts"] })], branch, runtime);
       expect(result.kind).toBe("block");
       if (result.kind !== "block") return;
       expect(result.message).toContain("no-console-log");
       expect(result.message).toContain("runtime skew, not a code defect");
       expect(result.message).toContain("engine/src/linter/index.ts");
     } finally {
-      process.chdir(previous);
       for (const root of [runtime, branch]) rmSync(root, { recursive: true, force: true });
     }
   });
@@ -522,15 +523,12 @@ describe("runFullTierWaveLint under runtime skew", () => {
     const branch = ruleTree("loom-skew-project-", {
       "src/noisy.ts": "export function noisy(): void {\n  console.log(\"debug\");\n}\n",
     });
-    const previous = process.cwd();
     try {
       git(branch, ["init", "-q"]);
-      process.chdir(branch);
-      const result = runFullTierWaveLint([makeTask({ files_modified: ["src/noisy.ts"] })]);
+      const result = runFullTierWaveLint([makeTask({ files_modified: ["src/noisy.ts"] })], branch);
       expect(result.kind).toBe("block");
       if (result.kind === "block") expect(result.message).not.toContain("⚠");
     } finally {
-      process.chdir(previous);
       rmSync(branch, { recursive: true, force: true });
     }
   });
@@ -587,16 +585,6 @@ function populatedRepository(prefix: string, files: Readonly<Record<string, stri
   return { root, startSha: gitResult(root, ["rev-parse", "HEAD"]).stdout.trim() };
 }
 
-function inRepository<T>(root: string, body: () => T): T {
-  const previous = process.cwd();
-  process.chdir(root);
-  try {
-    return body();
-  } finally {
-    process.chdir(previous);
-  }
-}
-
 /** A `declared-artifact` snapshot of literal file contents: its raw bytes' digest. */
 const snapshotOf = (contents: string) => ({ kind: "sha256" as const, digest: sha256Bytes(Buffer.from(contents)) });
 
@@ -619,7 +607,7 @@ describe("waveLintPaths", () => {
       writeFileSync(join(root, "src", "edited.ts"), "export const clean = 2;\n");
       const task = makeTask({ start_sha: startSha, file_list: ["src/edited.ts"], files_modified: ["src/Restored.ts", "src/edited.ts"] });
       expect(waveLintPaths(root, [task])).toEqual({ linted: ["src/edited.ts"], dropped: ["src/Restored.ts"] });
-      expect(inRepository(root, () => runFullTierWaveLint([task], undefined, () => {}))).toEqual({ kind: "allow" });
+      expect(runFullTierWaveLint([task], root, undefined, () => {})).toEqual({ kind: "allow" });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -631,7 +619,7 @@ describe("waveLintPaths", () => {
       writeFileSync(join(root, "src", "noisy.ts"), `${NOISY}export const touched = true;\n`);
       const task = makeTask({ start_sha: startSha, files_modified: ["src/noisy.ts"] });
       expect(waveLintPaths(root, [task])).toEqual({ linted: ["src/noisy.ts"], dropped: [] });
-      const result = inRepository(root, () => runFullTierWaveLint([task]));
+      const result = runFullTierWaveLint([task], root);
       expect(result.kind).toBe("block");
       if (result.kind === "block") expect(result.message).toContain("no-console-log");
     } finally {
@@ -788,7 +776,7 @@ describe("waveLintPaths", () => {
       rmSync(join(root, "src", "gone.ts"));
       const task = makeTask({ start_sha: startSha, files_modified: ["src/gone.ts"] });
       expect(waveLintPaths(root, [task]).linted).toEqual(["src/gone.ts"]);
-      expect(inRepository(root, () => runFullTierWaveLint([task]))).toEqual({ kind: "allow" });
+      expect(runFullTierWaveLint([task], root)).toEqual({ kind: "allow" });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -799,7 +787,7 @@ describe("waveLintPaths", () => {
     try {
       const task = makeTask({ id: "T9", start_sha: "0".repeat(40), files_modified: ["src/a.ts"] });
       expect(() => waveLintPaths(root, [task])).toThrow(/T9.*start_sha/);
-      const result = inRepository(root, () => runFullTierWaveLint([task]));
+      const result = runFullTierWaveLint([task], root);
       expect(result.kind).toBe("block");
       if (result.kind === "block") expect(result.message).toMatch(/^🚫 WAVE-GATE LINT ENGINE ERROR: .*T9/);
     } finally {
@@ -823,7 +811,7 @@ describe("skipped paths are reported, never silent", () => {
       writeFileSync(join(root, "src", "edited.ts"), "export const clean = 2;\n");
       const task = makeTask({ wave: 4, start_sha: startSha, files_modified: ["src/Restored.ts", "src/edited.ts"] });
       const { lines, report } = recordedReport();
-      expect(inRepository(root, () => runFullTierWaveLint([task], undefined, report))).toEqual({ kind: "allow" });
+      expect(runFullTierWaveLint([task], root, undefined, report)).toEqual({ kind: "allow" });
       expect(lines).toEqual(["lint-wave-gate: wave 4 — skipped 1 path(s) restored to their baseline: src/Restored.ts\n"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -832,7 +820,7 @@ describe("skipped paths are reported, never silent", () => {
 
   it("runFullTierWaveLint reports nothing when it dropped nothing", () => {
     const { lines, report } = recordedReport();
-    expect(runFullTierWaveLint([makeTask()], undefined, report)).toEqual({ kind: "allow" });
+    expect(runFullTierWaveLint([makeTask()], NO_FILES_READ, undefined, report)).toEqual({ kind: "allow" });
     expect(lines).toEqual([]);
   });
 });
@@ -843,7 +831,7 @@ describe("lintSelectedWave", () => {
     try {
       const task = makeTask({ start_sha: startSha, files_modified: ["src/Restored.ts"] });
       const { lines, report } = recordedReport();
-      expect(inRepository(root, () => lintSelectedWave(2, [task], report))).toEqual({ kind: "allow" });
+      expect(lintSelectedWave(2, [task], root, report)).toEqual({ kind: "allow" });
       expect(lines).toEqual([
         "lint-wave-gate: wave 2 — skipped 1 path(s) restored to their baseline: src/Restored.ts\n",
         "lint-wave-gate: wave 2 — no files to lint: every written path is restored to its baseline or no longer exists.\n",
@@ -855,7 +843,7 @@ describe("lintSelectedWave", () => {
 
   it("says no modified files when the Wave wrote nothing", () => {
     const { lines, report } = recordedReport();
-    expect(lintSelectedWave(1, [makeTask()], report)).toEqual({ kind: "allow" });
+    expect(lintSelectedWave(1, [makeTask()], NO_FILES_READ, report)).toEqual({ kind: "allow" });
     expect(lines).toEqual(["lint-wave-gate: wave 1 — no modified files to lint.\n"]);
   });
 
@@ -865,7 +853,7 @@ describe("lintSelectedWave", () => {
       writeFileSync(join(root, "src", "edited.ts"), "export const clean = 2;\n");
       const task = makeTask({ start_sha: startSha, files_modified: ["src/Restored.ts", "src/edited.ts"] });
       const { lines, report } = recordedReport();
-      expect(inRepository(root, () => lintSelectedWave(5, [task], report))).toEqual({ kind: "allow" });
+      expect(lintSelectedWave(5, [task], root, report)).toEqual({ kind: "allow" });
       expect(lines).toEqual([
         "lint-wave-gate: wave 5 — skipped 1 path(s) restored to their baseline: src/Restored.ts\n",
         "lint-wave-gate: wave 5 — running full-tier lint over 1 file(s)...\n",
@@ -882,7 +870,7 @@ describe("lintSelectedWave", () => {
       writeFileSync(join(root, "src", "noisy.ts"), NOISY);
       const task = makeTask({ start_sha: startSha, files_modified: ["src/noisy.ts"] });
       const { lines, report } = recordedReport();
-      const result = inRepository(root, () => lintSelectedWave(1, [task], report));
+      const result = lintSelectedWave(1, [task], root, report);
       expect(result.kind).toBe("block");
       expect(lines).toEqual(["lint-wave-gate: wave 1 — running full-tier lint over 1 file(s)...\n"]);
     } finally {

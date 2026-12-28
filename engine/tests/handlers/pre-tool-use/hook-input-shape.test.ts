@@ -4,7 +4,7 @@
  * each guard's own malformed-input direction, exactly as unparseable text does.
  */
 
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { rmSync } from "node:fs";
 import fc from "fast-check";
 import {
@@ -28,9 +28,10 @@ import { SUBAGENT_DIR } from "../../../src/config";
 import { bindMachineAgent, ledgerPath, machineBindingPath, unbindMachineAgent } from "../../../src/machine/ledger";
 import type { HookHandler, HookResult } from "../../../src/types";
 import { notAJsonObject } from "../../fixtures/json-wire";
-import { whileOrchestrating } from "../../fixtures/orchestration-armed";
 import { agentIdOf, agentTypeOf, sessionIdOf } from "../../fixtures/machine-identities";
 import { inMemorySessionRegistry } from "../../machine/fake-session-registry";
+
+await vi.hoisted(async () => (await import("../../fixtures/own-task-graph")).ownTaskGraph());
 
 /** The one block text every fail-closed guard gives a payload it cannot parse. */
 const malformedBlock = (guard: FailClosedGuard, detail: string) =>
@@ -197,8 +198,8 @@ describe("a wrong-shaped PreToolUse payload takes each guard's malformed-input d
     "guard-subagent-authority": (stdin) => runGuardSubagentAuthority(stdin, () => []),
     "ready-attempt-worktree": readyAttemptWorktree,
     "validate-agent-model": validateAgentModel,
-    // Armed only while a TaskGraph exists; unarmed it allows (spawn-gates-fail-closed).
-    "validate-agent-skill": whileOrchestrating(validateAgentSkill),
+    // Armed only while a TaskGraph exists, as this file's does; unarmed it allows (spawn-gates-fail-closed).
+    "validate-agent-skill": validateAgentSkill,
     "validate-phase-order": validatePhaseOrder,
     "validate-task-execution": validateTaskExecution,
     "validate-template-substitution": validateTemplateSubstitution,
