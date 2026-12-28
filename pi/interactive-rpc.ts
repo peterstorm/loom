@@ -1,6 +1,10 @@
 import { StringDecoder } from "node:string_decoder";
 
-export const MAX_INTERACTIVE_RPC_FRAME_BYTES = 4 * 1024 * 1024;
+/** How much of a run's messages is kept in all. */
+export const MAX_RETAINED_MESSAGE_BYTES = 64 * 1024 * 1024;
+
+/** Pi's last event repeats every message of the run in one frame. */
+export const MAX_INTERACTIVE_RPC_FRAME_BYTES = MAX_RETAINED_MESSAGE_BYTES + 1024 * 1024;
 
 export type RpcParseResult<T> =
   | Readonly<{ ok: true; value: T }>
@@ -201,23 +205,23 @@ export const confirmUiResponse = (id: string, confirmed: boolean): ExtensionUiRe
 export class StrictLfJsonlDecoder {
   private readonly decoder = new StringDecoder("utf8");
   private buffer = "";
+  private bufferBytes = 0;
 
+  /** Looks at each chunk once, however long the frame is that it belongs to. */
   push(chunk: Uint8Array): RpcParseResult<readonly string[]> {
-    this.buffer += this.decoder.write(Buffer.from(chunk));
+    const parts = this.decoder.write(Buffer.from(chunk)).split("\n");
     const lines: string[] = [];
-    while (true) {
-      const newline = this.buffer.indexOf("\n");
-      if (newline < 0) break;
-      let line = this.buffer.slice(0, newline);
-      this.buffer = this.buffer.slice(newline + 1);
-      if (line.endsWith("\r")) line = line.slice(0, -1);
-      if (Buffer.byteLength(line, "utf8") > MAX_INTERACTIVE_RPC_FRAME_BYTES) {
-        return failure(`Pi RPC frame exceeds ${MAX_INTERACTIVE_RPC_FRAME_BYTES} bytes`);
+    for (const [index, part] of parts.entries()) {
+      this.buffer += part;
+      this.bufferBytes += Buffer.byteLength(part, "utf8");
+      const isEnded = index < parts.length - 1;
+      if (this.bufferBytes > MAX_INTERACTIVE_RPC_FRAME_BYTES) {
+        return failure(`Pi RPC frame exceeds ${MAX_INTERACTIVE_RPC_FRAME_BYTES} bytes${isEnded ? "" : " before LF delimiter"}`);
       }
-      lines.push(line);
-    }
-    if (Buffer.byteLength(this.buffer, "utf8") > MAX_INTERACTIVE_RPC_FRAME_BYTES) {
-      return failure(`Pi RPC frame exceeds ${MAX_INTERACTIVE_RPC_FRAME_BYTES} bytes before LF delimiter`);
+      if (!isEnded) break;
+      lines.push(this.buffer.endsWith("\r") ? this.buffer.slice(0, -1) : this.buffer);
+      this.buffer = "";
+      this.bufferBytes = 0;
     }
     return success(Object.freeze(lines));
   }

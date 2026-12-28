@@ -12,7 +12,7 @@ import { planEnvironment, type CliLineShows, type CliProcessEnd, type CliProcess
 export type CliChildSetup = Readonly<{
   /** Its `directory` takes the files the program needs. */
   job: CliChildJob;
-  /** Where the program works: an attempt's worktree, or for one that only reads where a Pi child would. */
+  /** Where the program works: an attempt's worktree, or for one that does not implement where a Pi child would. */
   root: string;
   /** The project that folder belongs to. */
   project: string;

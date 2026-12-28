@@ -120,3 +120,19 @@ export function wordPieces(spelled: string, origin: WordOrigin): readonly PathPi
  *  between a word's separators. */
 export const codeTokens = (code: string): readonly string[] =>
   code.split(EMBEDDED_SEPARATORS).filter((token) => !isPunctuation(token));
+
+/**
+ * A path with its empty and `.` segments dropped and each `..` folded into the
+ * segment before it, as text: a/b, a//b, a/./b and a/x/../b all read a/b, so
+ * a guarded path cannot hide behind a spelling. A `..` with nothing before it
+ * stays, so a target climbing out of the working directory keeps its climb.
+ */
+export function lexicalPath(path: string): string {
+  const kept: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === ".." && kept.length > 0 && kept[kept.length - 1] !== "..") kept.pop();
+    else kept.push(part);
+  }
+  return `${path.startsWith("/") ? "/" : ""}${kept.join("/")}`;
+}

@@ -31,7 +31,7 @@ import {
 import { plainReading } from "../core/shell-line-lexer";
 import { scanSubstitutions } from "../core/shell-substitution";
 import { headBase, resolvedInterpreter, shellWords, unquote } from "../core/shell-command-head";
-import { inlinePrograms, SH_FAMILY_HEADS } from "../core/shell-inline-program";
+import { readInterpreter } from "../core/shell-inline-program";
 import { extractShellWriteTargets } from "../core/shell-write-targets";
 import { parseEngineTestRunReceipt } from "../core/engine-test-run";
 import { parseProblemReportReceipt } from "../core/problem-report";
@@ -415,7 +415,7 @@ const SANDBOX_NONCE_WORD = /^[0-9a-f]{16,64}$/;
 
 /**
  * The option words of the sandbox script a segment RUNS — its head, behind any
- * wrapper, or the script argument of a `bash`/`sh` head — or null when the
+ * wrapper, or the one script a shell head runs — or null when the
  * segment runs something else. `echo scripts/security-sandbox.sh --nonce …`
  * runs `echo`, so it is no invocation.
  */
@@ -425,15 +425,14 @@ function sandboxScriptArgs(words: readonly string[]): readonly string[] | null {
   const resolved = resolvedInterpreter(head, rest);
   if (resolved === null) return null;
   if (resolved.head === SANDBOX_SCRIPT) return resolved.args;
-  if (!SH_FAMILY_HEADS.has(resolved.head)) return null;
-  // `bash [-x …] scripts/security-sandbox.sh …`: the first operand is the
-  // script — unless an inline program (`-c`, in any cluster) makes it the
-  // program text instead.
-  if (inlinePrograms(resolved.head, resolved.args).length > 0) return null;
-  const at = resolved.args.findIndex((arg) => !unquote(arg).startsWith("-"));
-  const script = at === -1 ? undefined : resolved.args[at];
-  if (script === undefined) return null;
-  return headBase(unquote(script)) === SANDBOX_SCRIPT ? resolved.args.slice(at + 1) : null;
+  // `bash [-x …] scripts/security-sandbox.sh …`: the script must be the one
+  // program the shell may run. Where shells differ, or stdin may be a program
+  // too, the script is not shown to run.
+  const reading = readInterpreter(resolved.head, resolved.args);
+  if (reading?.family !== "shell" || reading.sources.length !== 1) return null;
+  const [source] = reading.sources;
+  if (source.kind !== "file" || headBase(unquote(source.word)) !== SANDBOX_SCRIPT) return null;
+  return resolved.args.slice(resolved.args.indexOf(source.word) + 1);
 }
 
 /**

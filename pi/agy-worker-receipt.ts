@@ -9,8 +9,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   AGY_WORKER_RECEIPT_FILE,
@@ -23,6 +22,7 @@ import {
   AGY_WORKER_RECEIPT_DIR_ENV,
   AGY_WORKER_RECEIPT_TOKEN_ENV,
 } from "./agy-worker-boundary";
+import { inRunFolder } from "./run-folder";
 
 export const AGY_WORKER_RECEIPT_FAILURE_PREFIX = "agy worker receipt verification failed";
 
@@ -32,12 +32,6 @@ type AgyWorkerReceiptSession = Readonly<{
 }>;
 
 type AgyWorkerReceiptReadError = Readonly<{ message: string }>;
-
-function createReceiptSession(): AgyWorkerReceiptSession {
-  const directory = mkdtempSync(join(tmpdir(), "loom-agy-worker-receipt-"));
-  chmodSync(directory, 0o700);
-  return Object.freeze({ directory, token: randomBytes(32).toString("hex") });
-}
 
 function receiptEnvOf(session: AgyWorkerReceiptSession): Readonly<Record<string, string>> {
   return Object.freeze({
@@ -104,14 +98,11 @@ function verifyAgyWorkerRunReceipt(
 }
 
 /** Run `use` with a private child-only receipt environment, then verify its result before cleanup. */
-export async function runAgyWorkerWithReceipt(
+export function runAgyWorkerWithReceipt(
   use: (receiptEnv: Readonly<Record<string, string>>) => Promise<AgyWorkerResult>,
 ): Promise<AgyWorkerResult> {
-  const session = createReceiptSession();
-  try {
-    const result = await use(receiptEnvOf(session));
-    return verifyAgyWorkerRunReceipt(result, session);
-  } finally {
-    rmSync(session.directory, { recursive: true, force: true });
-  }
+  return inRunFolder("loom-agy-worker-receipt", async (directory) => {
+    const session: AgyWorkerReceiptSession = Object.freeze({ directory, token: randomBytes(32).toString("hex") });
+    return verifyAgyWorkerRunReceipt(await use(receiptEnvOf(session)), session);
+  });
 }

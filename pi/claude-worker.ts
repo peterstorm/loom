@@ -10,8 +10,7 @@
  * reaches it (`cliEnvironment`).
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   NO_CLAUDE_RUN,
@@ -23,6 +22,7 @@ import type { CliStep } from "../engine/src/core/cli-backend";
 import { isRecord } from "../engine/src/core/plain-record";
 import { cliProgram } from "../engine/src/utils/cli-login";
 import { cliEnvironment, runCliProcess, type CliLimits, type CliProcessEnd } from "./cli-process";
+import { inRunFolder } from "./run-folder";
 
 export type ClaudeWorkerRequest = Readonly<{
   prompt: string;
@@ -71,9 +71,8 @@ export const claudeWorkerArgs = ({ schema, readable, ...run }: ClaudeArguments):
   ...(schema === null ? [] : ["--json-schema", schemaArgument(schema)]),
 ]);
 
-export async function runClaudeWorker(request: ClaudeWorkerRequest): Promise<ClaudeWorkerResult> {
-  const directory = mkdtempSync(join(tmpdir(), "loom-claude-worker-"));
-  try {
+export function runClaudeWorker(request: ClaudeWorkerRequest): Promise<ClaudeWorkerResult> {
+  return inRunFolder("loom-claude-worker", async (directory) => {
     const systemPromptFile = join(directory, "system-prompt.md");
     writeFileSync(systemPromptFile, request.systemPrompt, { mode: 0o600 });
     let run = NO_CLAUDE_RUN;
@@ -96,7 +95,5 @@ export async function runClaudeWorker(request: ClaudeWorkerRequest): Promise<Cla
       },
     });
     return Object.freeze({ run, end });
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  });
 }

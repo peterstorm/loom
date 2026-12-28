@@ -60,7 +60,7 @@ import { NO_REOPENED_FINDINGS } from "../../src/core/reopening-findings-section"
 import { findingFixture } from "../fixtures/finding";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 import { frozenDocument } from "../fixtures/manifest-documents";
-import { UNREAD_RESTORE_SOURCE } from "../fixtures/restore-source";
+import { NO_I6_REPAIR } from "../../src/core/i6-restore-scope";
 import { addTask, adoptRedWindowWaivers, parseAddTaskArgs } from "../../src/core/task-addition";
 import { addedBeforeTheRule } from "../fixtures/sealed-wave";
 
@@ -152,7 +152,7 @@ const input = (value: Task, overrides: Partial<ImplementationBriefInput> = {}): 
   ownership: planOwnership(),
   contracts: [],
   repositoryRoot: "/repo",
-  restoreSource: UNREAD_RESTORE_SOURCE,
+  i6Repair: NO_I6_REPAIR,
   commands: loomCommandsAt("/loom"),
   operatorNotes: [], advisories: NO_TASK_ADVISORIES, reopenedFindings: [],
   frozenSignatures: unobservedSkeletons(graphFixture(ROSTER)),
@@ -270,7 +270,8 @@ describe("renderImplementationBrief", () => {
     } as Task;
     const repair = (use: "on" | "off"): string => {
       const rendered = renderImplementationBrief(input(value, {
-        dispatch: dispatchFor(value), roster: [value], restoreSource: proofBaselineSource(value),
+        dispatch: dispatchFor(value), roster: [value],
+        i6Repair: { kind: "after-i6-failure", failures: ["proof:red-then-green-unproven:red-missing"], source: proofBaselineSource(value) },
         verificationManifest: frozenDocument({ testFileSuffixes: [".test.ts"], attemptWorktrees: { use, ignoredFiles: [] } }),
       }));
       if (!rendered.ok) throw new Error(rendered.error.message);

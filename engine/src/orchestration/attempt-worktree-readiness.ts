@@ -12,17 +12,21 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { observeSharedRepositoryRoot, type IsolatedCodeRoot } from "../attempt-workspace";
 import { subagentDir } from "../config";
+import type { ArtifactBaseline } from "../core/artifact-baseline";
 import { attemptsToContinue, unfinishedAttempts } from "../core/attempt-predecessors";
 import type { AttemptGraph, AttemptName } from "../core/attempt-name";
 import { attemptTreeOf } from "../core/attempt-worktree";
+import { isDistillTask } from "../core/distill-task";
 import { PREPARATION_LOCK_WAIT } from "../core/lock-wait";
 import { attemptWorktreesSetting, isolatesAttempts } from "../core/verification-manifest";
 import type { ImplementationAttemptAuthority, ImplementationAuthorityDigest } from "../core/implementation-completion";
 import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import type { StateManager } from "../state-manager";
 import type { Task, TaskGraph } from "../types";
+import { captureContinuedArtifactBaseline, captureDeclaredArtifactBaseline } from "../utils/declared-artifact-snapshot";
 import { describeCause } from "../utils/describe-cause";
 import { withLockSync } from "../utils/lock";
+import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
 import { attemptGraphOf, isolatedAttempt, type IsolatedAttempt } from "./attempt-code-root";
 import { describePreparationFailure, prepareAttempt, preparedCodeRoot, treeToContinue, type AttemptPreparation, type Prepared } from "./attempt-worktree";
@@ -78,6 +82,25 @@ export function treeOfNextAttempt(stateFilePath: string, task: Task): DomainResu
   } catch (cause) {
     return failure(describeCause(cause));
   }
+}
+
+/**
+ * The scope of the Task's next attempt as its agent will find it: what
+ * registration records as the attempt baseline, and what the brief compares
+ * with the proof baseline (ADR-0210). A retry with a worktree of its own finds
+ * the declared files its unfinished predecessor left (ADR-0167), so they are
+ * read there. A Distill Task's are read from the main tree all the same: they
+ * are what a failed attempt is restored to, and an unfinished distill's edits
+ * were never proven. Throws when an artifact cannot be read.
+ */
+export function captureNextAttemptBaseline(root: ResolvedBaseDirectory, stateFilePath: string, { verification_manifest }: Pick<TaskGraph, "verification_manifest">, task: Task): ArtifactBaseline<"declared-artifact"> {
+  const declared = task.file_list ?? [];
+  const scope = [...new Set([...declared, ...(task.files_modified ?? [])])];
+  const continued = isolatesAttempts(verification_manifest) && !isDistillTask(task) ? treeOfNextAttempt(stateFilePath, task) : success(null);
+  if (!continued.ok) throw new Error(continued.error);
+  return continued.value === null
+    ? captureDeclaredArtifactBaseline(root, scope)
+    : captureContinuedArtifactBaseline(root, { root: continued.value, declared }, scope);
 }
 
 const lockOf = (authorityDigest: ImplementationAuthorityDigest): string => {

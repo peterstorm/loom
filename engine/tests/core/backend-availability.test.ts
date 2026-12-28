@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { backendOutagesWith, MAX_OUTAGE_MS, parseBackendOutages } from "../../src/core/backend-availability";
+import { MAX_OUTAGE_MS, outageOf, parseBackendOutages } from "../../src/core/backend-availability";
 
 const NOW = 1_000_000;
 const file = (outages: unknown, schemaVersion: unknown = 1): string => JSON.stringify({ schemaVersion, outages });
@@ -46,20 +46,14 @@ describe("parseBackendOutages", () => {
   });
 });
 
-describe("backendOutagesWith", () => {
-  const outage = (until: number, reason = "rate limited") => ({ reason, until: NOW + until });
-  const added = (raw: string | null, provider: string, more: ReturnType<typeof outage>) => parseBackendOutages(backendOutagesWith(raw, provider, more, NOW), NOW);
+describe("outageOf", () => {
+  const outage = (reason: string) => ({ reason, until: NOW + 1 });
+  const ARGON = { provider: "agy", model: "argon" };
 
-  it("adds an outage to a file that is there, absent or broken, and drops the ones that have ended", () => {
-    expect(added(null, "claude", outage(5))).toEqual({ claude: outage(5) });
-    expect(added("{", "claude", outage(5))).toEqual({ claude: outage(5) });
-    expect(added(file({ agy: outage(9), old: outage(-1) }), "claude", outage(5))).toEqual({ agy: outage(9), claude: outage(5) });
-  });
-
-  it("keeps the outage of a provider that ends last", () => {
-    const known = file({ claude: outage(9, "usage limit reached") });
-    expect(added(known, "claude", outage(5))).toEqual({ claude: outage(9, "usage limit reached") });
-    expect(added(known, "claude", outage(12))).toEqual({ claude: outage(12) });
-    expect(added(null, "toString", outage(5))).toEqual({ toString: outage(5) });
+  it("is the backend's own, or the model's alone", () => {
+    expect(outageOf({ agy: outage("login refused"), "agy/argon": outage("usage limit reached") }, ARGON)).toEqual(outage("login refused"));
+    expect(outageOf({ "agy/argon": outage("usage limit reached") }, ARGON)).toEqual(outage("usage limit reached"));
+    expect(outageOf({ "agy/neon": outage("usage limit reached"), claude: outage("rate limited") }, ARGON)).toBeUndefined();
+    expect(outageOf({}, { provider: "toString", model: "x" })).toBeUndefined();
   });
 });

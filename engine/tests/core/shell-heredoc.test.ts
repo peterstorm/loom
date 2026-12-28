@@ -47,6 +47,9 @@ describe("a here-document body is what the program reading it makes of it", () =
       "bash -c 'python3; sh' <<'EOF'\nrm x\nEOF",
       [{ kind: "shell", text: "rm x\n" }],
     ],
+    // It reads stdin once its inline program is done, and that program runs a shell on it: the stronger run is the body's.
+    ["an interpreter that runs stdin beside a program that runs a shell", "python3 -ic 'sh' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["the same with a program held in a variable", "python3 -ic \"$P\" <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
     // #315: the inline program is read by the shell's option grammar, in any cluster.
     ["a clustered `-ec` inline program runs a shell", "bash -ec 'sh' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
     ["each of perl's inline programs is read", "perl -e 1 -e 'exec \"sh\"' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
@@ -122,6 +125,12 @@ describe("a here-document body is what the program reading it makes of it", () =
     // An inline program in a cluster is the program: stdin is the program's data.
     ["python3 -Sc reads its program from its argument", "python3 -Sc 'print(1)' <<'EOF'\nrm x\nEOF", []],
     ["node -pe reads its program from its argument", "node -pe 'process.stdin' <<'EOF'\nrm x\nEOF", []],
+    ["a shell in the text eval is given", "eval 'sh' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    // A shell's program that bash may not parse may run all of its stdin; another interpreter's text is not bash's to parse.
+    ["a shell program that does not parse", "bash -c 'echo $(' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["code that is no shell text", "python3 -c 'a = \"$(\"' <<'EOF'\nrm x\nEOF", []],
+    // An awk program is no command line: what it spells runs nothing.
+    ["an awk program is not followed", "awk 'sh' <<'EOF'\nrm x\nEOF", []],
     // An inline-program option with no program word still names no stdin program.
     ["node -e with no program word", "node -e <<'EOF'\nrm x\nEOF", []],
     ["a quoted body written to a file is inert", "cat > f <<'EOF'\n/** Javadoc */\nEOF", []],

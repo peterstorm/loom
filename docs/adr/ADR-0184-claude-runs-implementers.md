@@ -2,8 +2,11 @@
 
 ## Status
 Accepted (2026-12-26). Amended by [ADR-0186](ADR-0186-agy-runs-implementers.md), which adds `agy`, and by
-[ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which judges reviewers the same way. Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
+[ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which judges reviewers the same way, and by
+[ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md), which takes from these runs what a Pi child may write
+outside its worktree. Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
 answer settles to a CLI backend.
+Amended by [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md): a program that never got to work is out with the model that was asked for.
 
 ## Context
 A Pi implementer is a Pi process that loads Loom's extension. The extension refuses what the Task may not do, records what
@@ -49,7 +52,12 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
   program that sets out to could write into `claude`'s own output, or into the file a long output was moved to.
 - **It reads its project and writes only its worktree.** `--add-dir` names the project, so a plan that is not committed can be
   read as a Pi child reads it. `claude` would let its tools write there too; the extension refuses
-  that as it refuses a Pi child, whose one exception is a note in the project's retrospective folder.
+  that as it refuses a Pi child.
+- **A path means one file, or the call is refused.** Loom judges the text of a path and the program opens the file. A path
+  that goes up with `..` can pass a link on the way and end elsewhere, so it is refused, and so is one with a space around it,
+  which a program may cut off. Pi's own tools take a leading `@` or
+  `~`, a `file://` address and unusual spaces for another path than the one written, so a Pi child may not name a file that
+  way either (2026-12-28: an implementer could write to the main tree like that).
 - **Nothing starts in the worktree but `claude`.** The process and the hook run on bun, which runs what a configuration file
   in its folder names. The child writes there, and could so answer for the hook.
 - **Every command starts at the root of the worktree,** as a Pi child's does. `claude` would carry a `cd` over to the next
@@ -66,8 +74,9 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
 - **An unknown exit is a failure.** Pi reads a result without an error as exit 0.
 - **No second backend for one attempt.** The grant is spent when the run starts. A run that fails settles as an environment
   fault, and its retry chooses a route anew. A `claude` that never got to work, because the model does not exist or the
-  program breaks at once, counts as out for five minutes: the retries would otherwise all come back to it. Outages are kept per
-  program, so for that time subagents that only read lose it too, also where their target names another model.
+  program breaks at once, counts as out for five minutes: the retries would otherwise all come back to it. This holds for
+  the model that was asked for, also for subagents that only read. Another model of `claude` is still tried
+  ([ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md)).
 
 ## Consequences
 - A project that does not isolate its attempts keeps its implementers on Pi models.

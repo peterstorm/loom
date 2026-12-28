@@ -6,6 +6,7 @@ Accepted (2026-10-25). Fixes the guard-scope defect on branch `fix/direct-edit-g
 (2026-11-01, #138): one shared session-graph resolver for both harnesses, and scoped-grant confinement
 decided in core. Amended (2026-12-25): on Claude Code a write inside is judged by the caller's own roster
 row; see [Whose write it is](#whose-write-it-is).
+Amended by [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md): `agy` and `claude` run some of these Agents.
 
 ## Context
 `block-direct-edits` refuses the parent session's Edit/Write/MultiEdit while a TaskGraph is live, so
