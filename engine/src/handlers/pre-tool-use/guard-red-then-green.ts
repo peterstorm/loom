@@ -34,7 +34,7 @@ import {
   redThenGreenStandDown,
   type RedThenGreenAttemptResolution,
   type RedThenGreenFeedbackPorts,
-} from "../red-then-green-feedback";
+} from "../write-order-feedback";
 import { parsePreToolUseInput } from "./pre-tool-use-input";
 
 export type GuardRedThenGreenDeps = Readonly<{

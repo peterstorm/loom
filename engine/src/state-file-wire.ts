@@ -97,12 +97,10 @@ import {
   redThenGreenScope,
   taskRedThenGreenEra,
   testFileTaskFiles,
-  testsOnlyScopeOfProof,
-  commentsOnlyScopeOfProof,
-  refactorScopeOfProof,
+  reopenScopeOfProof,
   frozenRedThenGreenEra,
   type ArtifactScopeInput,
-  type CommentsOnlyProofScope,
+  type ReopenProofScope,
   writtenContract,
   type RedThenGreenScope,
   type ProofObligation,
@@ -110,27 +108,19 @@ import {
   type FailedTaskProof,
   type PendingTaskProof,
   type TaskProof,
-  type TestsOnlyScope,
-  type RefactorProofScope,
 } from "./core/proof-obligations";
 import {
   classifyRefactorScope,
   classifyTestsOnlyScope,
-  commentsOnlyProofScope,
   isCommentsOnlyScope,
   parseReopenBaseline,
   parseReopenScope,
   partitionsFileList,
-  refactorProofScope,
   scopedFileListOf,
   type ScopedFileList,
   reopenProofScope,
-  reopenProofScopeKind,
   type ReopenScopeKind,
-  reopenProofScopeReopening,
-  reopenScopeKind,
   RESCOPE_NEEDS,
-  type ReopenProofScope,
   type RecordedReopenNeeds,
 } from "./core/reopen-scope";
 import { latestScopeOf, unpairedScopeGrant } from "./core/reopen-scope-standing";
@@ -2844,8 +2834,6 @@ const SCOPE_PURPOSE: Readonly<Record<ReopenScopeKind, string>> = Object.freeze({
   refactor: "for a refactor",
 });
 
-const scopePurpose = (scope: ReopenProofScope): string => SCOPE_PURPOSE[reopenProofScopeKind(scope)];
-
 /**
  * The reopen scope a stored Task's Proof was derived under, or null (ADR-0093,
  * ADR-0149, ADR-0151): its `reopen_scope` while one is in force, which must
@@ -2876,10 +2864,10 @@ function taskReopenScope(
   if (!reading.ok) return refused(reading.error);
   const read = reading.value.scope;
   if (read === null) return reading;
-  if (t.implementation_attestation === true) return refused(`a ${reopenProofScopeKind(read)} Task cannot be in attestation mode`);
-  if (isDistillTask(t)) return refused(`a Distill Task cannot be reopened ${scopePurpose(read)}`);
+  if (t.implementation_attestation === true) return refused(`a ${read.kind} Task cannot be in attestation mode`);
+  if (isDistillTask(t)) return refused(`a Distill Task cannot be reopened ${SCOPE_PURPOSE[read.kind]}`);
   if (writtenContract(scope, task.id) !== undefined) {
-    return refused(`an Acceptance Contract writer cannot be reopened ${scopePurpose(read)}`);
+    return refused(`an Acceptance Contract writer cannot be reopened ${SCOPE_PURPOSE[read.kind]}`);
   }
   return reading;
 }
@@ -2900,24 +2888,19 @@ function liveReopenScope(
 ): ParseResult<ReopenScopeReading> {
   const parsed = toParseResult(parseReopenScope(t.reopen_scope, files, "reopen_scope"));
   if (!parsed.ok) return parsed;
+  const scope = reopenProofScope(parsed.value);
+  if (status !== "pending") return parseErr(`a ${scope.kind} reopen_scope requires pending status; its lineage's settlement ends it`);
   if (isCommentsOnlyScope(parsed.value)) {
-    if (status !== "pending") return parseErr("a comments-only reopen_scope requires pending status; its lineage's settlement ends it");
-    if (t.reopen_baseline !== undefined) {
-      return parseErr("a comments-only reopen_scope carries no reopen_baseline: it is measured from its Review Basis fingerprints");
-    }
-    return parseOk({ scope: { commentsOnly: commentsOnlyProofScope(parsed.value) }, reopening: { reopen_scope: parsed.value } });
+    return t.reopen_baseline === undefined
+      ? parseOk({ scope, reopening: { reopen_scope: parsed.value } })
+      : parseErr("a comments-only reopen_scope carries no reopen_baseline: it is measured from its Review Basis fingerprints");
   }
-  const kind = reopenScopeKind(parsed.value);
-  if (status !== "pending") return parseErr(`a ${kind} reopen_scope requires pending status; its lineage's settlement ends it`);
   const baseline = t.reopen_baseline === undefined ? parseOk(undefined) : toParseResult(parseReopenBaseline(t.reopen_baseline, files.fileList));
   if (!baseline.ok) return baseline;
   if (baseline.value === undefined && (t.active_implementation_attempt !== undefined || t.attempt_artifact_baseline !== undefined)) {
-    return parseErr(`a registered ${kind} attempt requires its captured reopen_baseline`);
+    return parseErr(`a registered ${scope.kind} attempt requires its captured reopen_baseline`);
   }
-  return parseOk({
-    scope: reopenProofScope(parsed.value),
-    reopening: { reopen_scope: parsed.value, ...present("reopen_baseline", baseline.value) },
-  });
+  return parseOk({ scope, reopening: { reopen_scope: parsed.value, ...present("reopen_baseline", baseline.value) } });
 }
 
 /**
@@ -2931,25 +2914,17 @@ function settledReopenScope(
   proof: TaskProof,
   files: ScopedFileList,
 ): ParseResult<ReopenScopeReading> {
-  if (status !== "implemented" && status !== "completed") return parseOk({ scope: null, reopening: {} });
-  const tests = testsOnlyScopeOfProof(proof.obligations);
-  if (tests !== null) {
-    return partitionsFileList(tests.testFiles, tests.implementationFiles, files)
-      ? parseOk({ scope: { testsOnly: tests }, reopening: {} })
-      : parseErr(`a settled tests-only Proof's test and implementation files ${SETTLED_PARTITION}`);
+  const recorded = status === "implemented" || status === "completed" ? reopenScopeOfProof(proof.obligations) : null;
+  if (recorded === null) return parseOk({ scope: null, reopening: {} });
+  if (recorded.kind !== "comments-only") {
+    return partitionsFileList(recorded.testFiles, recorded.implementationFiles, files)
+      ? parseOk({ scope: recorded, reopening: {} })
+      : parseErr(`a settled ${recorded.kind} Proof's test and implementation files ${SETTLED_PARTITION}`);
   }
-  const refactor = refactorScopeOfProof(proof.obligations);
-  if (refactor !== null) {
-    return partitionsFileList(refactor.testFiles, refactor.implementationFiles, files)
-      ? parseOk({ scope: { refactor }, reopening: {} })
-      : parseErr(`a settled refactor Proof's test and implementation files ${SETTLED_PARTITION}`);
-  }
-  const comments = commentsOnlyScopeOfProof(proof.obligations);
-  if (comments === null) return parseOk({ scope: null, reopening: {} });
   const testFiles = files.fileList.filter((file) =>
-    !comments.implementationFiles.includes(file) && !files.deleted.includes(file) && !files.support.includes(file));
-  return partitionsFileList(testFiles, comments.implementationFiles, files)
-    ? parseOk({ scope: { commentsOnly: { ...comments, testFiles } }, reopening: {} })
+    !recorded.implementationFiles.includes(file) && !files.deleted.includes(file) && !files.support.includes(file));
+  return partitionsFileList(testFiles, recorded.implementationFiles, files)
+    ? parseOk({ scope: { ...recorded, testFiles }, reopening: {} })
     : parseErr("a settled comments-only Proof's implementation files must be file_list entries, in its order");
 }
 
@@ -2973,8 +2948,8 @@ function reopenScopeLinkError(
   for (const parsed of tasks) {
     const claimed = claimedReopenScope(parsed);
     if (claimed === null) continue;
-    const reopening = reopenProofScopeReopening(claimed);
-    const label = `Task ${parsed.id}: ${reopenProofScopeKind(claimed)} reopening ${reopening}`;
+    const { kind, reopening } = claimed;
+    const label = `Task ${parsed.id}: ${kind} reopening ${reopening}`;
     const audit = audits[reopening];
     if (audit === undefined) return `${label} names no task_reopening_history entry`;
     const named = (ids: readonly string[]) => ids.some((taskId) => taskId === parsed.id);
@@ -2989,19 +2964,24 @@ function reopenScopeLinkError(
 
 /** The scope a parsed Task carries, or its settled Proof records. */
 function claimedReopenScope(parsed: ParsedTask): ReopenProofScope | null {
-  if (parsed.reopen_scope !== undefined) {
-    return reopenProofScope(parsed.reopen_scope);
-  }
+  if (parsed.reopen_scope !== undefined) return reopenProofScope(parsed.reopen_scope);
   if ((parsed.status !== "implemented" && parsed.status !== "completed") || parsed.proof === undefined) return null;
-  const tests = testsOnlyScopeOfProof(parsed.proof.obligations);
-  if (tests !== null) return { testsOnly: tests };
-  const refactor = refactorScopeOfProof(parsed.proof.obligations);
-  if (refactor !== null) return { refactor };
-  const comments = commentsOnlyScopeOfProof(parsed.proof.obligations);
-  return comments === null ? null : { commentsOnly: { ...comments, testFiles: [] } };
+  const recorded = reopenScopeOfProof(parsed.proof.obligations);
+  return recorded?.kind === "comments-only" ? { ...recorded, testFiles: [] } : recorded;
 }
 
-/** The backing and classification check of a claimed scope, by its kind, as a suffix of its label, or null. */
+/** The needs a reopening, or a re-scope of it, must have granted to back each scope kind, and the refusal when none did. */
+const SCOPE_BACKING: Readonly<Record<ReopenScopeKind, Readonly<{ needs: RecordedReopenNeeds; unbacked: string }>>> = Object.freeze({
+  "tests-only": { needs: "tests", unbacked: ` names a reopening that did not record needs "tests"` },
+  "comments-only": { needs: "comments", unbacked: ` names a reopening that neither recorded needs "comments" nor was re-scoped to comments for this Task` },
+  refactor: { needs: "refactor", unbacked: ` names a reopening that neither recorded needs "refactor" nor was re-scoped to a refactor for this Task` },
+});
+
+/**
+ * The backing and classification check of a claimed scope, as a suffix of its
+ * label, or null. A reopening backs the scope when the last scope it gave this
+ * Task, by its own needs or a re-scope (ADR-0159), is of the claimed kind.
+ */
 function scopeLinkError(
   parsed: ParsedTask,
   claimed: ReopenProofScope,
@@ -3009,73 +2989,30 @@ function scopeLinkError(
   rescopes: readonly PendingReopeningRescopeAudit[],
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
-  if (latestScopeOf(audit, reopenProofScopeReopening(claimed), parsed.id, rescopes).kind === "widened") {
+  const latest = latestScopeOf(audit, claimed.reopening, parsed.id, rescopes);
+  if (latest.kind === "widened") {
     return " names a reopening that was widened to a full re-implementation for this Task, which ended the scope";
   }
-  if (claimed.testsOnly !== undefined) return testsOnlyLinkError(parsed, claimed.testsOnly, audit, rescopes, manifest);
-  if (claimed.commentsOnly !== undefined) return commentsOnlyLinkError(parsed, claimed.commentsOnly, audit, rescopes, manifest);
-  return refactorLinkError(parsed, claimed.refactor, audit, rescopes, manifest);
-}
-
-/** Whether a reopening backs a scope that needs `needs`: the last scope it gave this Task, by its own needs or a re-scope (ADR-0159), is that one. */
-function backsScope(
-  audit: TaskReopeningAudit,
-  needs: RecordedReopenNeeds,
-  reopening: number,
-  taskId: string,
-  rescopes: readonly PendingReopeningRescopeAudit[],
-): boolean {
-  const latest = latestScopeOf(audit, reopening, taskId, rescopes);
-  return latest.kind === "granted" && latest.needs === needs;
-}
-
-/** A refactor scope's backing and classification check (ADR-0151), as a suffix of its label, or null. */
-function refactorLinkError(
-  parsed: ParsedTask,
-  claimed: RefactorProofScope,
-  audit: TaskReopeningAudit,
-  rescopes: readonly PendingReopeningRescopeAudit[],
-  manifest: FrozenVerificationManifest | undefined,
-): string | null {
-  if (!backsScope(audit, "refactor", claimed.reopening, parsed.id, rescopes)) {
-    return ` names a reopening that neither recorded needs "refactor" nor was re-scoped to a refactor for this Task`;
-  }
-  const frozen = classifyRefactorScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredAsGone(parsed));
-  return frozen.ok && canonicalStructuralEquals(refactorProofScope(frozen.value), claimed)
-    ? null
-    : "'s test and implementation files are not the frozen Test-File Classification of its file_list";
-}
-
-/** A tests-only scope's audit and classification check, as a suffix of its label, or null. */
-function testsOnlyLinkError(
-  parsed: ParsedTask,
-  claimed: TestsOnlyScope,
-  audit: TaskReopeningAudit,
-  rescopes: readonly PendingReopeningRescopeAudit[],
-  manifest: FrozenVerificationManifest | undefined,
-): string | null {
-  if (!backsScope(audit, "tests", claimed.reopening, parsed.id, rescopes)) return ` names a reopening that did not record needs "tests"`;
-  const frozen = classifyTestsOnlyScope(parsed.file_list ?? [], manifest, claimed.reopening, declaredAsGone(parsed));
-  return frozen.ok && canonicalStructuralEquals(frozen.value, claimed)
+  const { needs, unbacked } = SCOPE_BACKING[claimed.kind];
+  if (latest.kind !== "granted" || latest.needs !== needs) return unbacked;
+  if (claimed.kind === "comments-only") return commentsOnlySplitError(parsed, claimed, manifest);
+  const classify = claimed.kind === "refactor" ? classifyRefactorScope : classifyTestsOnlyScope;
+  const frozen = classify(parsed.file_list ?? [], manifest, claimed.reopening, declaredAsGone(parsed));
+  return frozen.ok && canonicalStructuralEquals(reopenProofScope(frozen.value), claimed)
     ? null
     : "'s test and implementation files are not the frozen Test-File Classification of its file_list";
 }
 
 /**
- * A comments-only scope's backing and classification check, as a suffix of
- * its label, or null. A settled Proof records only its implementation files,
- * so only a live scope's test files are compared.
+ * Why a comments-only scope's file lists are not the frozen classification's,
+ * as a suffix of its label, or null. A settled Proof records only its
+ * implementation files, so only a live scope's test files are compared.
  */
-function commentsOnlyLinkError(
+function commentsOnlySplitError(
   parsed: ParsedTask,
-  claimed: CommentsOnlyProofScope,
-  audit: TaskReopeningAudit,
-  rescopes: readonly PendingReopeningRescopeAudit[],
+  claimed: Extract<ReopenProofScope, { kind: "comments-only" }>,
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
-  if (!backsScope(audit, "comments", claimed.reopening, parsed.id, rescopes)) {
-    return ` names a reopening that neither recorded needs "comments" nor was re-scoped to comments for this Task`;
-  }
   const era = frozenRedThenGreenEra(manifest);
   if (era.kind === "not-owed") return " names no frozen Test-File Classification to split its file_list";
   const frozen = classifyTaskFiles(parsed.file_list ?? [], era.testFiles, undefined, declaredAsGone(parsed));
@@ -3174,7 +3111,7 @@ function storedObligationsDerived(
     ...artifactScope,
     redThenGreen: taskRedThenGreenEra(scope, id),
   });
-  if (reopenScope !== null) return proofObligationsMatch(stored, derive(reopenScope));
+  if (reopenScope !== null) return proofObligationsMatch(stored, derive({ proofScope: reopenScope }));
   const task = { ...shape, id, implementation_attestation: t.implementation_attestation };
   const testFileTask = testFileTaskFiles(scope, declaredTaskFiles(task));
   if (proofObligationsMatch(stored, derive(taskArtifactScope(task, testFileTask)))) return true;

@@ -25,6 +25,7 @@ import {
   TRUSTED_LEDGER_ONLY_POLICY,
   type SatisfiedTaskProof,
 } from "../../src/core/proof-obligations";
+import { observedRescopeRequest, type ObservedRescopeRequest, type ReopeningRescopeRequest } from "../../src/core/reopening-rescope";
 import {
   parseTaskReopeningArgs,
   reopenImplementedTasks,
@@ -214,6 +215,10 @@ export function attemptedReopening(
     observedAttemptBytes(live, before, after),
   ), isApplied);
 }
+
+/** `request` as the re-scope decides it, for one that reads no Review Basis: asking for one fails the test. */
+export const observingNothing = (request: ReopeningRescopeRequest): ObservedRescopeRequest =>
+  observedRescopeRequest(request, () => { throw new Error(`a re-scope to ${request.needs} read a Review Basis`); });
 
 /** `state` with T1's terminal escalation `receiptId` remediated, as `helper orchestration remediate` writes it. */
 export function remediatedEscalation(state: TaskGraph, receiptId: string): TaskGraph {

@@ -187,7 +187,7 @@ describe("redThenGreenOwing — the one red-then-green duty rule, against the re
       const scopeInput = taskArtifactScope(EXPECTATION_SOURCE[task.expectation], testFileTaskFiles(scope, task));
       // One rule answers both: the derivation takes the tests-only Proof exactly when the duty rule's exemption is the file half.
       const exemption = redThenGreenOwing(scope, task, task.policy);
-      expect(scopeInput.testFileTask !== undefined).toBe(exemption.kind === "not-owed" && exemption.exemption.kind === "test-file-task");
+      expect(scopeInput.proofScope?.kind === "test-file-task").toBe(exemption.kind === "not-owed" && exemption.exemption.kind === "test-file-task");
       const populated = deriveProofObligations({
         ...scopeInput,
         verificationPolicy: task.policy,

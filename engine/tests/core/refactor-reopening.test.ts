@@ -35,6 +35,7 @@ import {
   parseTaskProof,
   redThenGreenScope,
   refactorScopeOfProof,
+  reopenScopeOfProof,
   TRUSTED_LEDGER_ONLY_POLICY,
   type ObservedProofEvidence,
   type ProofObligation,
@@ -94,6 +95,7 @@ import {
   implemented,
   NEW_TESTS_WAIVED,
   observedAttemptBytes as observedBytes,
+  observingNothing,
   parseWithStoredTask,
   registeredAttempt as registered,
   remediatedEscalation as remediated,
@@ -266,7 +268,7 @@ describe("the refactor Proof", () => {
   const OBLIGATIONS = deriveProofObligations({
     verificationPolicy: REQUIRED_VERIFICATION_POLICY,
     declaredArtifacts: [IMPL, HELPER, TEST],
-    refactor: { implementationFiles: [IMPL, HELPER], testFiles: [TEST], reopening: 0 },
+    proofScope: { kind: "refactor", implementationFiles: [IMPL, HELPER], testFiles: [TEST], reopening: 0 },
     redThenGreen: "owed-if-new-tests",
   });
   /** The attempt's observed facts; `"unjudged"` stands for a settlement no green-baseline judgment reached. */
@@ -285,6 +287,7 @@ describe("the refactor Proof", () => {
       .toEqual(["task-completed", "regression-test-pass", "implementation-changed", "green-before-implementation-write"]);
     expect(isReopenScopedProof(OBLIGATIONS)).toBe(true);
     expect(refactorScopeOfProof(OBLIGATIONS)).toEqual({ implementationFiles: [IMPL, HELPER], testFiles: [TEST], reopening: 0 });
+    expect(reopenScopeOfProof(OBLIGATIONS)).toEqual({ kind: "refactor", implementationFiles: [IMPL, HELPER], testFiles: [TEST], reopening: 0 });
   });
 
   it("is satisfied by a changed implementation file after a green, with both as evidence", () => {
@@ -631,12 +634,12 @@ const rescopeRequest = (extra: Partial<Pick<ReopeningRescopeRequest, "wave" | "t
   ...extra,
 });
 const rescoped = (state: TaskGraph, req = rescopeRequest()): ReopeningRescope => {
-  const result = rescopePendingReopening(state, req, undefined);
+  const result = rescopePendingReopening(state, observingNothing(req));
   if (!result.ok) throw new Error(`expected a re-scope, got ${result.error.kind}: ${result.error.message}`);
   return result.value;
 };
 const rescopeRefusal = (state: TaskGraph, req = rescopeRequest()): ReopeningRescopeRefusal => {
-  const result = rescopePendingReopening(state, req, undefined);
+  const result = rescopePendingReopening(state, observingNothing(req));
   if (result.ok) throw new Error(`expected a refusal, got ${result.value.kind}`);
   return result.error;
 };

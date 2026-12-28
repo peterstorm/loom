@@ -26,7 +26,7 @@ import {
   type RedThenGreenAttemptResolution,
   type RedThenGreenFeedbackPorts,
   type RedThenGreenSource,
-} from "../../src/handlers/red-then-green-feedback";
+} from "../../src/handlers/write-order-feedback";
 import { epochOf, type SessionRegistry } from "../../src/machine";
 import type { MachineBinding } from "../../src/machine/evidence";
 import type { Evidence } from "../../src/machine/types";
@@ -271,7 +271,7 @@ describe("a refactor reopening owes its green baseline in flight (ADR-0151)", ()
     proof: derivePendingTaskProof({
       verificationPolicy: REQUIRED_VERIFICATION_POLICY,
       declaredArtifacts: [IMPL, TEST_A, FIXTURE, TEST_B],
-      refactor: { implementationFiles: [IMPL, FIXTURE], testFiles: [TEST_A, TEST_B], reopening: 0 },
+      proofScope: { kind: "refactor", implementationFiles: [IMPL, FIXTURE], testFiles: [TEST_A, TEST_B], reopening: 0 },
       redThenGreen: OWED_ERA,
     }),
   });

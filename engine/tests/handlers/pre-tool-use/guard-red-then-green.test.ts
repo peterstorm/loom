@@ -25,7 +25,7 @@ import {
   type RedThenGreenAttempt,
   type RedThenGreenAttemptResolution,
   type RedThenGreenFeedbackPorts,
-} from "../../../src/handlers/red-then-green-feedback";
+} from "../../../src/handlers/write-order-feedback";
 import { publishImplementationAttemptSidecar } from "../../../src/implementation-attempt-sidecar";
 import { epochOf, type SessionRegistry } from "../../../src/machine";
 import { AGENT_COMMAND_ORIGIN } from "../../../src/machine/types";

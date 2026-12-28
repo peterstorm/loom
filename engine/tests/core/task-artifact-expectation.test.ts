@@ -95,17 +95,22 @@ describe("proofArtifactChanges", () => {
   });
 
   it("judges a tests-only Proof by the delta since its reopening (ADR-0093)", () => {
-    const testsOnly = { testFiles: ["src/attempt.test.ts"] as const, implementationFiles: ["src/attempt.ts"], reopening: 0 };
-    expect(proofArtifactChanges({ testsOnly }, changes)).toBe(changes.sinceReopen);
+    const proofScope = { kind: "tests-only", testFiles: ["src/attempt.test.ts"], implementationFiles: ["src/attempt.ts"], reopening: 0 } as const;
+    expect(proofArtifactChanges({ proofScope }, changes)).toBe(changes.sinceReopen);
+  });
+
+  it("judges a refactor Proof by the delta since its reopening (ADR-0151)", () => {
+    const proofScope = { kind: "refactor", testFiles: ["src/attempt.test.ts"], implementationFiles: ["src/attempt.ts"], reopening: 0 } as const;
+    expect(proofArtifactChanges({ proofScope }, changes)).toBe(changes.sinceReopen);
   });
 
   it("judges a comments-only Proof by its files changed beyond comments since the Review Basis (ADR-0149)", () => {
-    const commentsOnly = { implementationFiles: ["src/attempt.lua"] as const, testFiles: [], reopening: 0 };
-    expect(proofArtifactChanges({ commentsOnly }, changes)).toBe(changes.beyondComments);
+    const proofScope = { kind: "comments-only", implementationFiles: ["src/attempt.lua"], testFiles: [], reopening: 0 } as const;
+    expect(proofArtifactChanges({ proofScope }, changes)).toBe(changes.beyondComments);
   });
 
   it("judges a Test-File Task's Proof by the cumulative delta: it has no earlier implementation to miscount (ADR-0144)", () => {
-    expect(proofArtifactChanges({ testFileTask: ["src/attempt.test.ts"] }, changes)).toBe(changes.cumulative);
+    expect(proofArtifactChanges({ proofScope: { kind: "test-file-task", testFiles: ["src/attempt.test.ts"] } }, changes)).toBe(changes.cumulative);
   });
 });
 
@@ -118,15 +123,22 @@ describe("taskArtifactScope", () => {
   });
 
   it("is the Task's one scope value for a Task with one, whatever the Test-File Task answer", () => {
-    expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope }, null)).toEqual({ testsOnly: scope });
-    expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope }, ["src/a.test.ts"])).toEqual({ testsOnly: scope });
+    const tagged = { proofScope: { kind: "tests-only", ...scope } };
+    expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope }, null)).toEqual(tagged);
+    expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: scope }, ["src/a.test.ts"])).toEqual(tagged);
+  });
+
+  it("is a refactor scope's lists and reopening, without the stored needs, for a Task under one (ADR-0151)", () => {
+    const refactor = { needs: "refactor", implementationFiles: ["src/a.ts"], testFiles: ["src/a.test.ts"], reopening: 2 } as const;
+    expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: refactor }, null))
+      .toEqual({ proofScope: { kind: "refactor", implementationFiles: ["src/a.ts"], testFiles: ["src/a.test.ts"], reopening: 2 } });
   });
 
   it("is a comments-only scope's paths and reopening for a Task under one (ADR-0149)", () => {
     const before = { kind: "file", sha256: "a".repeat(64), stripped: "b".repeat(64) } as const;
     const comments = { needs: "comments", implementationFiles: [{ path: "src/a.lua", before }], testFiles: ["src/a_spec.lua"], reopening: 2 } as const;
     expect(taskArtifactScope({ agent: "code-implementer-agent", reopen_scope: comments }, ["src/a_spec.lua"]))
-      .toEqual({ commentsOnly: { implementationFiles: ["src/a.lua"], testFiles: ["src/a_spec.lua"], reopening: 2 } });
+      .toEqual({ proofScope: { kind: "comments-only", implementationFiles: ["src/a.lua"], testFiles: ["src/a_spec.lua"], reopening: 2 } });
   });
 
   it("is the Test-File Task's test files for a changed-expectation Task, and never overrides attestation or a Distill Task (ADR-0144)", () => {
@@ -135,7 +147,7 @@ describe("taskArtifactScope", () => {
     // The rule decides, from the same facts the duty rule reads; taskArtifactScope only folds its answer in.
     const scoped = (source: Readonly<{ agent: string; implementation_attestation?: true }>) =>
       taskArtifactScope(source, testFileTaskFiles(graphScope, declaredTaskFiles({ ...source, id: "T1", file_list: files })));
-    expect(scoped({ agent: "code-implementer-agent" })).toEqual({ testFileTask: files });
+    expect(scoped({ agent: "code-implementer-agent" })).toEqual({ proofScope: { kind: "test-file-task", testFiles: files } });
     expect(scoped({ agent: "code-implementer-agent", implementation_attestation: true })).toEqual({ declaredArtifactExpectation: "attested" });
     expect(scoped({ agent: DISTILL_AGENT })).toEqual({ declaredArtifactExpectation: "preserved" });
   });

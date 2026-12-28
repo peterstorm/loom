@@ -31,16 +31,18 @@ import {
 import type { DomainResult, NonEmpty } from "../../core/orchestration-contract";
 import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
 import { owedTestFilesPass, refactorScopeOfProof, type ProofEvaluationPolicy } from "../../core/proof-obligations";
-import { judgeDistillBaseline, type DistillBaselineObservation } from "../../core/distill-baseline";
+import { judgeDistillBaseline } from "../../core/distill-baseline";
 import { distillBaselineQuestion } from "../../core/distill-baseline-question";
-import { judgeGreenBaseline, type GreenBaselineObservation } from "../../core/green-baseline";
+import { judgeGreenBaseline } from "../../core/green-baseline";
 import { installAttemptOf } from "../../orchestration/attempt-settlement";
 import { discardDistillSnapshots, gitDistillSnapshots } from "../../orchestration/distill-snapshot";
 import type { NewTestRunEvidence } from "../../core/new-test-observation";
 import { judgeRedThenGreen } from "../../core/red-then-green";
-import type { LedgerObservation, RedThenGreenObservation } from "../../core/red-then-green-types";
+import type { LedgerObservation } from "../../core/red-then-green-types";
+import type { TestEvidencePolicy } from "../../core/test-evidence-policy";
+import type { Evidence } from "../../machine/types";
 import { observeTaskFiles } from "../../utils/declared-deletion-observation";
-import { judgeTestFilesPass, type TestFilesPassObservation } from "../../core/test-files-pass";
+import { judgeTestFilesPass } from "../../core/test-files-pass";
 import { testEvidencePolicyAt } from "../../utils/test-evidence-policy-at";
 import { taskVerificationPolicy, type NewTestWaiverReason, type VerificationRequirement } from "../../core/verification-policy";
 import { observeContractTask } from "../../orchestration/contract-task-observation";
@@ -186,19 +188,45 @@ function unavailable(
   });
 }
 
-/** One ledger judgment for one settlement (I6, or test-files-pass): nothing
- *  owed, the judge's verdict, or the environment fault that kept the ledger
- *  from being judged. */
-type LedgerJudgment<Observation> =
-  | Readonly<{ kind: "not-owed" }>
-  | Readonly<{ kind: "judged"; observation: Observation }>
-  | Readonly<{ kind: "unavailable"; fault: EnvironmentFault }>;
+/** The judgments of the attempt epoch's ledger, each present exactly when the Task owes it. */
+type LedgerJudgments = Pick<IncomingImplementationEvidence, "redThenGreen" | "testFilesPass" | "greenBaseline" | "distillBaseline">;
 
-const unreadableLedger = (task: Task, facts: ExactImplementationTransportFacts, reason: string): LedgerJudgment<never> =>
-  ({
-    kind: "unavailable",
-    fault: environmentFault("evidence-ledger-unreadable", `${facts.transport} evidence ledger unreadable for ${task.id}: ${reason}`),
+/** One judgment's outcome: what it adds (nothing for a Task that does not owe it), or the environment fault that kept the ledger from being judged. */
+type LedgerJudgment = DomainResult<LedgerJudgments, EnvironmentFault>;
+
+const NOT_OWED: LedgerJudgment = Object.freeze({ ok: true, value: Object.freeze({}) });
+const judged = (judgments: LedgerJudgments): LedgerJudgment => ({ ok: true, value: judgments });
+const unjudgeable = (kind: EnvironmentFaultKind, reason: string): LedgerJudgment => ({ ok: false, error: environmentFault(kind, reason) });
+
+/** The attempt epoch as every judge reads it. */
+type JudgedEpoch = Readonly<{
+  events: readonly Evidence[];
+  root: string;
+  piStructured: boolean;
+  policy: TestEvidencePolicy;
+}>;
+
+/**
+ * The one step every ledger judgment takes: nothing for a Task that owes none
+ * (`owed` null), so its ledger is never consulted; infrastructure, never a
+ * semantic failure, when the ledger it owes a judgment of is unreadable; else
+ * `judge` over the epoch this attempt's transport observed.
+ */
+function judgeOwed<Owed>(
+  { state, task, facts, ports }: SettlementContext,
+  owed: Owed | null,
+  judge: (owed: Owed, epoch: JudgedEpoch) => LedgerJudgment,
+): LedgerJudgment {
+  if (owed === null) return NOT_OWED;
+  const { ledger, transport } = facts;
+  if (ledger.kind === "unreadable") {
+    return unjudgeable("evidence-ledger-unreadable", `${transport} evidence ledger unreadable for ${task.id}: ${ledger.reason}`);
+  }
+  const { root } = ports.repository;
+  return judge(owed, {
+    events: ledger.events, root, piStructured: piStructuredTestResult(facts), policy: testEvidencePolicyAt(state.test_evidence, root, task),
   });
+}
 
 /** Whether the transport's test result is a Pi-structured verdict: tests ran, but no ledger run backs them. */
 const piStructuredTestResult = (facts: ExactImplementationTransportFacts): boolean => {
@@ -212,105 +240,36 @@ const piStructuredTestResult = (facts: ExactImplementationTransportFacts): boole
  * `owed` duty carries, the Task's first artifact baseline (which names the
  * files it creates, FR-007a) and the Declared Deletions observed gone
  * (ADR-0134), handed ready to the pure judge. The in-flight feedback reads the
- * same function, so it judges the files settlement will. Only an `owed` Task
- * consults the ledger; the epoch it judges is the one this attempt's
- * transport observed (I6 is judged per attempt epoch). A deletion whose
+ * same function, so it judges the files settlement will. A deletion whose
  * absence cannot be observed is infrastructure, never a semantic failure.
  */
-function judgeAttemptRedThenGreen(
-  task: Task,
-  duty: RedThenGreenDuty,
-  facts: ExactImplementationTransportFacts,
-  repositoryRoot: string,
-  testEvidence: TaskGraph["test_evidence"],
-): LedgerJudgment<RedThenGreenObservation> {
-  switch (duty.kind) {
-    case "not-owed":
-      return { kind: "not-owed" };
-    case "classification-unfrozen":
-      return { kind: "unavailable", fault: environmentFault("red-then-green-classification-unfrozen", duty.reason) };
-    case "owed": {
-      const { ledger } = facts;
-      if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
-      const files = observeTaskFiles(repositoryRoot, task, duty.testFiles);
-      if (!files.ok) {
-        return { kind: "unavailable", fault: environmentFault("deletion-observation-unavailable", `${facts.transport} ${files.error}`) };
-      }
-      return { kind: "judged", observation: judgeRedThenGreen(ledger.events, files.classification, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot, task)) };
-    }
-    default: {
-      const unreachable: never = duty;
-      return unreachable;
-    }
-  }
+function judgeAttemptRedThenGreen(context: SettlementContext): LedgerJudgment {
+  const { task, duty, facts } = context;
+  if (duty.kind === "classification-unfrozen") return unjudgeable("red-then-green-classification-unfrozen", duty.reason);
+  return judgeOwed(context, duty.kind === "not-owed" ? null : duty, ({ testFiles }, { events, root, piStructured, policy }) => {
+    const files = observeTaskFiles(root, task, testFiles);
+    return files.ok
+      ? judged({ redThenGreen: judgeRedThenGreen(events, files.classification, root, piStructured, policy) })
+      : unjudgeable("deletion-observation-unavailable", `${facts.transport} ${files.error}`);
+  });
 }
 
 /**
- * test-files-pass for one settlement (ADR-0106): only a Task whose frozen
- * Proof owes it consults the ledger, judged over the obligation's own test
- * files in the epoch this attempt's transport observed. An unreadable ledger
- * is infrastructure, as it is for I6.
+ * Every ledger judgment a settlement makes, in the order their faults are
+ * reported: I6; test-files-pass over its obligation's own test files
+ * (ADR-0106); the green baseline over a refactor scope's own files
+ * (ADR-0151); and a Distill Task's baseline over its scope and its Wave's
+ * files (ADR-0177).
  */
-function judgeAttemptTestFilesPass(
-  task: Task,
-  facts: ExactImplementationTransportFacts,
-  repositoryRoot: string,
-  testEvidence: TaskGraph["test_evidence"],
-): LedgerJudgment<TestFilesPassObservation> {
-  const owed = owedTestFilesPass(task.proof.obligations);
-  if (owed === null) return { kind: "not-owed" };
-  const { ledger } = facts;
-  if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
-  return {
-    kind: "judged",
-    observation: judgeTestFilesPass(ledger.events, owed.testFiles, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot, task)),
-  };
-}
-
-/**
- * The green baseline for one settlement (ADR-0151): only a Task whose frozen
- * Proof is a refactor scope's consults the ledger, judged over that scope's
- * own files in the epoch this attempt's transport observed. An unreadable
- * ledger is infrastructure, as it is for I6.
- */
-function judgeAttemptGreenBaseline(
-  task: Task,
-  facts: ExactImplementationTransportFacts,
-  repositoryRoot: string,
-  testEvidence: TaskGraph["test_evidence"],
-): LedgerJudgment<GreenBaselineObservation> {
-  const scope = refactorScopeOfProof(task.proof.obligations);
-  if (scope === null) return { kind: "not-owed" };
-  const { ledger } = facts;
-  if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
-  return {
-    kind: "judged",
-    observation: judgeGreenBaseline(ledger.events, scope, repositoryRoot, piStructuredTestResult(facts), testEvidencePolicyAt(testEvidence, repositoryRoot, task)),
-  };
-}
-
-/**
- * The distill baseline for one settlement (ADR-0177): only a Distill Task
- * consults the ledger, judged over its own scope and its Wave's files in the
- * epoch this attempt's transport observed. An unreadable ledger is
- * infrastructure, as it is for I6.
- */
-function judgeAttemptDistillBaseline(
-  state: TaskGraph,
-  task: Task,
-  facts: ExactImplementationTransportFacts,
-  repositoryRoot: string,
-): LedgerJudgment<DistillBaselineObservation> {
-  if (!isDistillTask(task)) return { kind: "not-owed" };
-  const { ledger } = facts;
-  if (ledger.kind === "unreadable") return unreadableLedger(task, facts, ledger.reason);
-  return {
-    kind: "judged",
-    observation: judgeDistillBaseline(
-      ledger.events, distillBaselineQuestion(state, task), repositoryRoot, testEvidencePolicyAt(state.test_evidence, repositoryRoot, task),
-    ),
-  };
-}
+const LEDGER_JUDGMENTS: readonly ((context: SettlementContext) => LedgerJudgment)[] = Object.freeze([
+  judgeAttemptRedThenGreen,
+  (context) => judgeOwed(context, owedTestFilesPass(context.task.proof.obligations), ({ testFiles }, { events, root, piStructured, policy }) =>
+    judged({ testFilesPass: judgeTestFilesPass(events, testFiles, root, piStructured, policy) })),
+  (context) => judgeOwed(context, refactorScopeOfProof(context.task.proof.obligations), (scope, { events, root, piStructured, policy }) =>
+    judged({ greenBaseline: judgeGreenBaseline(events, scope, root, piStructured, policy) })),
+  (context) => judgeOwed(context, isDistillTask(context.task) ? context.task : null, (task, { events, root, policy }) =>
+    judged({ distillBaseline: judgeDistillBaseline(events, distillBaselineQuestion(context.state, task), root, policy) })),
+]);
 
 /** One live attempt, proven current and owed a settlement: what every observation below reads. */
 type SettlementContext = Readonly<{
@@ -376,27 +335,15 @@ function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByte
     : observed(bytes);
 }
 
-/** The judgments of the attempt epoch's ledger, each present exactly when the Task owes it. */
-type LedgerJudgments = Pick<IncomingImplementationEvidence, "redThenGreen" | "testFilesPass" | "greenBaseline" | "distillBaseline">;
-
-/** I6, test-files-pass, the green baseline and the distill baseline, or the infrastructure settlement of the first the environment withheld. */
+/** Every judgment the Task owes, or the infrastructure settlement of the first the environment withheld. */
 function judgeAttemptLedger(context: SettlementContext, bytes: TaskLocalByteObservation): Observed<LedgerJudgments> {
-  const { state, task, duty, facts, ports } = context;
-  const { root } = ports.repository;
-  const redThenGreen = judgeAttemptRedThenGreen(task, duty, facts, root, state.test_evidence);
-  if (redThenGreen.kind === "unavailable") return withheld(unavailable(state, facts, redThenGreen.fault, bytes));
-  const testFilesPass = judgeAttemptTestFilesPass(task, facts, root, state.test_evidence);
-  if (testFilesPass.kind === "unavailable") return withheld(unavailable(state, facts, testFilesPass.fault, bytes));
-  const greenBaseline = judgeAttemptGreenBaseline(task, facts, root, state.test_evidence);
-  if (greenBaseline.kind === "unavailable") return withheld(unavailable(state, facts, greenBaseline.fault, bytes));
-  const distillBaseline = judgeAttemptDistillBaseline(state, task, facts, root);
-  if (distillBaseline.kind === "unavailable") return withheld(unavailable(state, facts, distillBaseline.fault, bytes));
-  return observed({
-    ...(redThenGreen.kind === "judged" ? { redThenGreen: redThenGreen.observation } : {}),
-    ...(testFilesPass.kind === "judged" ? { testFilesPass: testFilesPass.observation } : {}),
-    ...(greenBaseline.kind === "judged" ? { greenBaseline: greenBaseline.observation } : {}),
-    ...(distillBaseline.kind === "judged" ? { distillBaseline: distillBaseline.observation } : {}),
-  });
+  let judgments: LedgerJudgments = {};
+  for (const judge of LEDGER_JUDGMENTS) {
+    const judgment = judge(context);
+    if (!judgment.ok) return withheld(unavailable(context.state, context.facts, judgment.error, bytes));
+    judgments = { ...judgments, ...judgment.value };
+  }
+  return observed(judgments);
 }
 
 /** What the transport did not carry and the shell observes: new tests, the ledger judgments, the contract observation and the lint of the changed files. */
@@ -429,8 +376,8 @@ function observeAttemptEvidence(
     return withheldBecause(context, "new-test-observation-unavailable", "new-test observation",
       describeNewTestObservationError(newTests.error), bytes);
   }
-  const judged = judgeAttemptLedger(context, bytes);
-  if (!judged.ok) return judged;
+  const judgments = judgeAttemptLedger(context, bytes);
+  if (!judgments.ok) return judgments;
   // Conformance against the frozen contracts (AD-5, INV-5) and the frozen
   // paths a contract writer holds (ADR-0104), in one read; a read failure is infrastructure.
   const contractTask = observeContractTask(ports.repository.root, state, task);
@@ -444,7 +391,7 @@ function observeAttemptEvidence(
   }
   return observed({
     newTests: newTests.value,
-    ...judged.value,
+    ...judgments.value,
     contractTask: contractTask.value,
     changedFileLint: lint.value,
   });

@@ -35,9 +35,9 @@ import { fail, isRecord, ok, type ParseResult } from "./panel-kernel";
 import {
   commentsOnlyScopeRunsTests,
   frozenRedThenGreenEra,
-  type CommentsOnlyProofScope,
   type FrozenRedThenGreenEra,
   type RefactorProofScope,
+  type ReopenProofScope,
   type TestsOnlyPassProof,
   type TestsOnlyScope,
 } from "./proof-obligations";
@@ -98,9 +98,9 @@ export type RefactorScope = Readonly<{ needs: "refactor" }> & RefactorProofScope
 export type ReopenScope = TestsOnlyScope | CommentsOnlyScope | RefactorScope;
 
 /** Which scope a reopen scope is, as operators and the brief name it. */
-export type ReopenScopeKind = "tests-only" | "comments-only" | "refactor";
+export type ReopenScopeKind = ReopenProofScope["kind"];
 
-/** The kind of `scope`: a tests-only scope is the one that records no needs. */
+/** The kind of a stored `scope`: a tests-only scope is the one that records no needs. */
 export function reopenScopeKind(scope: ReopenScope): ReopenScopeKind {
   switch (scope.needs) {
     case undefined:
@@ -120,54 +120,25 @@ export const isCommentsOnlyScope = (scope: ReopenScope): scope is CommentsOnlySc
 /** Whether a scope is measured from the reopen baseline its first attempt captures: tests-only and refactor are, comments-only is not. */
 export const measuredFromReopenBaseline = (scope: ReopenScope): boolean => !isCommentsOnlyScope(scope);
 
-/** What a comments-only scope's Proof is derived from: its files' paths and its reopening. */
-export const commentsOnlyProofScope = (scope: CommentsOnlyScope): CommentsOnlyProofScope => Object.freeze({
-  implementationFiles: mapNonEmpty(scope.implementationFiles, ({ path }) => path),
-  testFiles: scope.testFiles,
-  reopening: scope.reopening,
-});
-
-/** What a refactor scope's Proof is derived from: its two file lists and its reopening. */
-export const refactorProofScope = (scope: RefactorScope): RefactorProofScope => Object.freeze({
-  implementationFiles: scope.implementationFiles,
-  testFiles: scope.testFiles,
-  reopening: scope.reopening,
-});
-
-/** The Proof scope a Reopen Scope derives its Proof from, keyed by its kind. */
-export type ReopenProofScope =
-  | Readonly<{ testsOnly: TestsOnlyScope; commentsOnly?: never; refactor?: never }>
-  | Readonly<{ testsOnly?: never; commentsOnly: CommentsOnlyProofScope; refactor?: never }>
-  | Readonly<{ testsOnly?: never; commentsOnly?: never; refactor: RefactorProofScope }>;
-
-/** The Proof scope `scope` derives its Proof from. */
+/**
+ * What a stored Reopen Scope's Proof is derived from: its two file lists and
+ * its reopening, tagged with its kind. A comments-only scope's fingerprints
+ * stay behind: its Proof names the paths alone.
+ */
 export function reopenProofScope(scope: ReopenScope): ReopenProofScope {
+  const { reopening } = scope;
   switch (scope.needs) {
     case undefined:
-      return { testsOnly: scope };
+      return Object.freeze({ kind: "tests-only", implementationFiles: scope.implementationFiles, testFiles: scope.testFiles, reopening });
     case "comments":
-      return { commentsOnly: commentsOnlyProofScope(scope) };
+      return Object.freeze({
+        kind: "comments-only", implementationFiles: mapNonEmpty(scope.implementationFiles, ({ path }) => path), testFiles: scope.testFiles, reopening,
+      });
     case "refactor":
-      return { refactor: refactorProofScope(scope) };
+      return Object.freeze({ kind: "refactor", implementationFiles: scope.implementationFiles, testFiles: scope.testFiles, reopening });
     default:
       return assertNever(scope);
   }
-}
-
-/** The kind of a Proof scope, as `reopenScopeKind` names a stored one: each arm checked, so a new one fails to compile here. */
-export function reopenProofScopeKind(scope: ReopenProofScope): ReopenScopeKind {
-  if (scope.testsOnly !== undefined) return "tests-only";
-  if (scope.commentsOnly !== undefined) return "comments-only";
-  if (scope.refactor !== undefined) return "refactor";
-  return assertNever(scope);
-}
-
-/** The `task_reopening_history` position a Proof scope cites. */
-export function reopenProofScopeReopening(scope: ReopenProofScope): number {
-  if (scope.testsOnly !== undefined) return scope.testsOnly.reopening;
-  if (scope.commentsOnly !== undefined) return scope.commentsOnly.reopening;
-  if (scope.refactor !== undefined) return scope.refactor.reopening;
-  return assertNever(scope);
 }
 
 /** The Task fields this module reads and writes; an absent scope is a full re-implementation. */

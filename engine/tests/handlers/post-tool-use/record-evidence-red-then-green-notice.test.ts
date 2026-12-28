@@ -16,7 +16,7 @@ import {
   watchRedThenGreenCall,
   type RedThenGreenAttempt,
   type RedThenGreenFeedbackPorts,
-} from "../../../src/handlers/red-then-green-feedback";
+} from "../../../src/handlers/write-order-feedback";
 import { epochOf, eventsForEpoch, type SessionRegistry } from "../../../src/machine";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../../src/machine/types";
 import type { HookResult, TaskGraph } from "../../../src/types";

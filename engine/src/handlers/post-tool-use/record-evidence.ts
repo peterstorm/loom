@@ -67,7 +67,7 @@ import {
   stderrNote,
   watchRedThenGreenCall,
   type RedThenGreenWatch,
-} from "../red-then-green-feedback";
+} from "../write-order-feedback";
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
 
 /** Why a call recorded nothing, as the audit line the operator sees; null

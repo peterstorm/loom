@@ -36,6 +36,7 @@ import {
   NO_CONTRACT_TASK_OBSERVATION,
   parseTaskProof,
   redThenGreenScope,
+  reopenScopeOfProof,
   TRUSTED_LEDGER_ONLY_POLICY,
   type ProofObligation,
   type TaskProof,
@@ -286,7 +287,7 @@ describe("the tests-only Proof", () => {
   const OBLIGATIONS = deriveProofObligations({
     verificationPolicy: REQUIRED_VERIFICATION_POLICY,
     declaredArtifacts: [IMPL, "src/helper.ts", TEST],
-    testsOnly: { testFiles: [TEST], implementationFiles: [IMPL, "src/helper.ts"], reopening: 0 },
+    proofScope: { kind: "tests-only", testFiles: [TEST], implementationFiles: [IMPL, "src/helper.ts"], reopening: 0 },
     redThenGreen: "owed-if-new-tests",
   });
   const evaluate = (filesModified: readonly string[], testResult: "trusted-pass" | "trusted-fail" = "trusted-pass") =>
@@ -297,6 +298,7 @@ describe("the tests-only Proof", () => {
   it("owes completion, regression, a changed test file and unchanged implementation files, never I6 or new-tests", () => {
     expect(OBLIGATIONS.map((obligation) => obligation.kind))
       .toEqual(["task-completed", "regression-test-pass", "test-files-changed", "implementation-files-unchanged"]);
+    expect(reopenScopeOfProof(OBLIGATIONS)).toEqual({ kind: "tests-only", testFiles: [TEST], implementationFiles: [IMPL, "src/helper.ts"], reopening: 0 });
   });
 
   it("is satisfied by a test-only change, with the changed test file as evidence", () => {

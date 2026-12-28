@@ -12,12 +12,12 @@ import {
   createPiRedThenGreenFeedback,
   piRedThenGreenAttempt,
   withRedThenGreenNotice,
-} from "../../../pi/red-then-green-feedback";
+} from "../../../pi/write-order-feedback";
 import { createPiChildWriteGrants, type ActiveChildWriteGrant, type PiChildWriteGrants } from "../../../pi/child-write-grant";
 import { createPiEvidenceRecorder } from "../../../pi/evidence-recorder";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
-import type { RedThenGreenFeedbackPorts, RedThenGreenWatch } from "../../src/handlers/red-then-green-feedback";
-import { productionRedThenGreenFeedbackPorts } from "../../src/handlers/red-then-green-feedback";
+import type { RedThenGreenFeedbackPorts, RedThenGreenWatch } from "../../src/handlers/write-order-feedback";
+import { productionRedThenGreenFeedbackPorts } from "../../src/handlers/write-order-feedback";
 import { epochOf, type SessionRegistry, type SessionTaskGraphPointerBinding } from "../../src/machine";
 import type { PiEvidenceLedgerAddress } from "../../src/machine/harness-tool-call-types";
 import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "../fixtures/machine-identities";

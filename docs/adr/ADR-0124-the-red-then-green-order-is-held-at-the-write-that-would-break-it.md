@@ -71,7 +71,7 @@ implementation write is noticed as soon as it is recorded, on both harnesses, th
   `engine/src/core/red-then-green-wording.ts`. The implementation brief and the in-flight feedback both import it,
   so the red step the brief describes and the red step a refusal asks for are spelled once. The decision module holds
   no text.
-- **One shell sequence for both harnesses.** `engine/src/handlers/red-then-green-feedback.ts` runs the whole guard:
+- **One shell sequence for both harnesses.** `engine/src/handlers/write-order-feedback.ts` runs the whole guard:
   `guardRedThenGreenCall` takes the pending call, resolves its attempt, reads the Task and the epoch, and decides,
   returning `admit`, `refuse(message)` or `stand-down(reason)`. `watchRedThenGreenCall` reads the attempt before a
   recorded call's facts are appended and returns `watching` (a pure `noticeAfter`), `none` or `stand-down(reason)`.

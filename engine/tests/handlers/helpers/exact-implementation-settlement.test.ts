@@ -22,7 +22,7 @@ import {
   type ExactImplementationSettlementPorts,
   type ExactImplementationTransportFacts,
 } from "../../../src/handlers/helpers/exact-implementation-settlement";
-import type { TaskGraph, TaskTestResult } from "../../../src/types";
+import type { Task, TaskGraph, TaskTestResult } from "../../../src/types";
 import { taskFixture } from "../../fixtures/task-lifecycle";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import { changedFileLintOf, lintFindingOf } from "../../../src/core/changed-file-lint";
@@ -223,6 +223,34 @@ describe("shared exact implementation settlement shell", () => {
       { events: [write], repositoryRoot: "/fixture", policy: { kind: "agent-command" } },
       null,
     ]);
+  });
+
+  it.each(TRANSPORTS)("names one fault for every ledger judgment a %s Task owes over an unreadable ledger, and none for a Task that owes none", (transport) => {
+    const waived = {
+      regression: { kind: "waived" as const, reason: "acceptance-red-window" as const },
+      newTests: { kind: "required" as const },
+    };
+    const required = { regression: { kind: "required" as const }, newTests: { kind: "required" as const } };
+    const scope = { testFiles: ["src/a.test.ts"], implementationFiles: ["src/a.ts"], reopening: 0 } as const;
+    const settledUnder = (proof: Task["proof"] | undefined) => {
+      const attempt = authority(`unreadable-${transport}`);
+      const state = graph(attempt);
+      return settleExactImplementation(
+        proof === undefined ? state : { ...state, tasks: state.tasks.map((task) => taskFixture({ ...task, proof })) },
+        { ...facts(transport, attempt), ledger: { kind: "unreadable", reason: "ledger torn" } },
+        ports(),
+      ).application;
+    };
+    const owing = [
+      derivePendingTaskProof({ verificationPolicy: waived, declaredArtifacts: [], proofScope: { kind: "tests-only", ...scope } }),
+      derivePendingTaskProof({ verificationPolicy: required, declaredArtifacts: [], proofScope: { kind: "refactor", ...scope } }),
+    ];
+    for (const proof of owing) {
+      const application = settledUnder(proof);
+      expect(application).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
+      expect(environmentBlockDetail(application)).toBe(`${transport} evidence ledger unreadable for T1: ledger torn`);
+    }
+    expect(settledUnder(undefined)).toMatchObject({ kind: "applied", transition: { kind: "implemented" } });
   });
 
   it.each(TRANSPORTS)("settles accepted %s facts through the same operation", (transport) => {

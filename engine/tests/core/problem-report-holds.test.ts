@@ -19,7 +19,7 @@ import type { Task, TaskGraph } from "../../src/types";
 import { present, refusal, value } from "../fixtures/parse-result";
 import { BUG, decisionOf, recordOf, reportingAttempt, reportOf, SCOPE_NEED } from "../fixtures/problem-report";
 import { handoverOf } from "../fixtures/report-handover";
-import { IMPL, reopeningGraph, reopeningOperations, reopenRequest, TEST } from "../fixtures/scoped-reopening";
+import { IMPL, observingNothing, reopeningGraph, reopeningOperations, reopenRequest, TEST } from "../fixtures/scoped-reopening";
 import { printedOperationArgs } from "../fixtures/shell-arguments";
 import { distillTaskFixture, graphFixture, taskFixture, type TaskFixtureInput } from "../fixtures/task-lifecycle";
 
@@ -128,7 +128,7 @@ describe("handProblemReport", () => {
     const graph: TaskGraph = { ...reopeningOperations(request).committed(reopeningGraph(), request), problem_reports: [onImpl, onTest] };
     expect(value(handProblemReport(graph, onTest.id, to("T1"))).kind).toBe("handed");
     const args = printedOperationArgs(refusal(handProblemReport(graph, onImpl.id, to("T1"))), "rescope-reopening");
-    const widened = value(rescopePendingReopening(graph, value(parseReopeningRescopeArgs(args)), undefined));
+    const widened = value(rescopePendingReopening(graph, observingNothing(value(parseReopeningRescopeArgs(args)))));
     if (widened.kind !== "widened") throw new Error("the printed command widens the reopening");
     expect(value(handProblemReport(widened.graph, onImpl.id, to("T1"))).kind).toBe("handed");
   });

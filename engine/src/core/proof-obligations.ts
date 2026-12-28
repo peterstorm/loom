@@ -163,6 +163,19 @@ export type RefactorProofScope = Readonly<{
 }>;
 
 /**
+ * The reopen scope a Proof is derived under, tagged by its kind: tests-only
+ * (ADR-0093), comments-only (ADR-0149) or refactor (ADR-0151). The stored
+ * `reopen_scope` keeps its own shape; `reopenProofScope` tags it.
+ */
+export type ReopenProofScope =
+  | (Readonly<{ kind: "tests-only" }> & TestsOnlyScope)
+  | (Readonly<{ kind: "comments-only" }> & CommentsOnlyProofScope)
+  | (Readonly<{ kind: "refactor" }> & RefactorProofScope);
+
+/** A scope whose own rule replaces the declared-artifact obligations: a reopening's, or a Test-File Task's test files, the whole of its kept `file_list` (ADR-0144). */
+export type ProofScope = ReopenProofScope | Readonly<{ kind: "test-file-task"; testFiles: NonEmpty<string> }>;
+
+/**
  * A TaskGraph's I6 era, with what the era brings. `owed-if-new-tests` marks a
  * TaskGraph populated after I6 existed and carries the test-file
  * classification its manifest froze, the one the judge and the brief split a
@@ -363,7 +376,7 @@ export function redThenGreenRule(era: RedThenGreenEra, policy: VerificationPolic
  * answer is `redThenGreenRule` over `taskRedThenGreenEra` for every other
  * Task by construction: both read the era half through `eraExemption` and the
  * new-test half through `newTestExemption`. The Proof derivation applies the
- * file half through its input (`taskArtifactScope`'s `testFileTask` arm).
+ * file half through its input (`taskArtifactScope`'s `test-file-task` scope).
  */
 export function redThenGreenOwing(scope: RedThenGreenScope, task: TaskFileScope, policy: VerificationPolicy): RedThenGreenOwing {
   const exemption = eraExemption(scope, task.id) ?? fileExemption(scope, task) ?? newTestExemption(policy);
@@ -391,24 +404,16 @@ const isDeclaredArtifactExpectation = (value: unknown): value is DeclaredArtifac
   DECLARED_ARTIFACT_EXPECTATIONS.some((expectation) => expectation === value);
 
 /**
- * What the declared artifacts owe: one `DeclaredArtifactExpectation`, a
- * tests-only (ADR-0093), comments-only (ADR-0149) or refactor (ADR-0151)
- * reopening's scope, or a Test-File Task's test files (ADR-0144), exactly
- * one of them. None may be left out, so no derivation
- * can drop a Task's scope by omission.
+ * What the declared artifacts owe: one `DeclaredArtifactExpectation`, or a
+ * `ProofScope` whose own rule replaces it, exactly one of the two. Neither may
+ * be left out, so no derivation can drop a Task's scope by omission.
  * `taskArtifactScope` is the one reader of a Task that builds it.
  */
 export type ArtifactScopeInput =
   /** `mayChange`: the May-Change Files among the declared artifacts (ADR-0174). Only the `changed` expectation has any. */
-  | Readonly<{ declaredArtifactExpectation: "changed"; mayChange?: readonly string[]; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor?: never }>
-  | Readonly<{ declaredArtifactExpectation: Exclude<DeclaredArtifactExpectation, "changed">; mayChange?: never; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor?: never }>
-  | Readonly<{ declaredArtifactExpectation?: never; mayChange?: never; testsOnly: TestsOnlyScope; testFileTask?: never; commentsOnly?: never; refactor?: never }>
-  /** A Test-File Task (ADR-0144): its test files, the whole of its kept `file_list` (`testFileTaskFiles`). */
-  | Readonly<{ declaredArtifactExpectation?: never; mayChange?: never; testsOnly?: never; testFileTask: NonEmpty<string>; commentsOnly?: never; refactor?: never }>
-  /** A comments-only reopening (ADR-0149). */
-  | Readonly<{ declaredArtifactExpectation?: never; mayChange?: never; testsOnly?: never; testFileTask?: never; commentsOnly: CommentsOnlyProofScope; refactor?: never }>
-  /** A refactor reopening (ADR-0151). */
-  | Readonly<{ declaredArtifactExpectation?: never; mayChange?: never; testsOnly?: never; testFileTask?: never; commentsOnly?: never; refactor: RefactorProofScope }>;
+  | Readonly<{ declaredArtifactExpectation: "changed"; mayChange?: readonly string[]; proofScope?: never }>
+  | Readonly<{ declaredArtifactExpectation: Exclude<DeclaredArtifactExpectation, "changed">; mayChange?: never; proofScope?: never }>
+  | Readonly<{ declaredArtifactExpectation?: never; mayChange?: never; proofScope: ProofScope }>;
 
 /**
  * Small decomposition-owned input from which obligations are deterministically
@@ -843,10 +848,7 @@ const normalizedPaths = (paths: readonly string[]): readonly string[] =>
 export function deriveProofObligations(input: ProofObligationInput): NonEmpty<ProofObligation> {
   const artifacts = normalizedPaths(input.declaredArtifacts);
   const policy = input.verificationPolicy ?? verificationPolicyFromLegacy(input.newTestsRequired);
-  if (input.testsOnly !== undefined) return testsOnlyObligations(input.testsOnly, policy);
-  if (input.commentsOnly !== undefined) return commentsOnlyObligations(input.commentsOnly, policy);
-  if (input.refactor !== undefined) return refactorObligations(input.refactor, policy);
-  if (input.testFileTask !== undefined) return testFileTaskObligations(input.testFileTask, policy);
+  if (input.proofScope !== undefined) return proofScopeObligations(input.proofScope, policy);
   const expectation = input.declaredArtifactExpectation;
   const tail: ProofObligation[] = [
     ...(requiresRegression(policy) ? [REGRESSION_OBLIGATION] : []),
@@ -860,6 +862,22 @@ export function deriveProofObligations(input: ProofObligationInput): NonEmpty<Pr
     ...scopeObligations(expectation, artifacts, normalizedPaths(input.mayChange ?? [])),
   ];
   return nonEmptyOf(Object.freeze({ kind: "task-completed" }), ...tail);
+}
+
+/** The Proof each scope owes in place of the declared-artifact obligations. */
+function proofScopeObligations(scope: ProofScope, policy: VerificationPolicy): NonEmpty<ProofObligation> {
+  switch (scope.kind) {
+    case "tests-only":
+      return testsOnlyObligations(scope, policy);
+    case "comments-only":
+      return commentsOnlyObligations(scope, policy);
+    case "refactor":
+      return refactorObligations(scope, policy);
+    case "test-file-task":
+      return testFileTaskObligations(scope.testFiles, policy);
+    default:
+      return assertNever(scope);
+  }
 }
 
 /** A tests-only scope's Proof: completion, its passing-tests proof, then its two scope obligations. */
@@ -1504,9 +1522,23 @@ export function refactorScopeOfProof(obligations: readonly ProofObligation[]): R
     : Object.freeze({ implementationFiles: changed.implementationFiles, testFiles: green.testFiles, reopening: changed.reopening });
 }
 
+/** A reopen scope as a Proof records it: a comments-only one without its test files, which no obligation names. */
+export type RecordedReopenScope =
+  | Exclude<ReopenProofScope, { kind: "comments-only" }>
+  | Omit<Extract<ReopenProofScope, { kind: "comments-only" }>, "testFiles">;
+
+/** The reopen scope a Proof was derived under, tagged, or null: the one place that tells the three apart by their obligations. */
+export function reopenScopeOfProof(obligations: readonly ProofObligation[]): RecordedReopenScope | null {
+  const tests = testsOnlyScopeOfProof(obligations);
+  if (tests !== null) return Object.freeze({ kind: "tests-only", ...tests });
+  const refactor = refactorScopeOfProof(obligations);
+  if (refactor !== null) return Object.freeze({ kind: "refactor", ...refactor });
+  const comments = commentsOnlyScopeOfProof(obligations);
+  return comments === null ? null : Object.freeze({ kind: "comments-only", ...comments });
+}
+
 /** Whether a Proof was derived under a reopen scope: tests-only (ADR-0093), comments-only (ADR-0149) or refactor (ADR-0151). */
-export const isReopenScopedProof = (obligations: readonly ProofObligation[]): boolean =>
-  isTestsOnlyProof(obligations) || commentsOnlyScopeOfProof(obligations) !== null || refactorScopeOfProof(obligations) !== null;
+export const isReopenScopedProof = (obligations: readonly ProofObligation[]): boolean => reopenScopeOfProof(obligations) !== null;
 
 type SatisfiedProofResult = Extract<EvaluatedProofResult, { state: "satisfied" }>;
 

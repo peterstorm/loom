@@ -18,6 +18,7 @@
 
 import { observeTaskGraphProjectBoundary } from "../../config";
 import {
+  observedRescopeRequest,
   parseReopeningRescopeArgs,
   rescopePendingReopening,
   wideningReport,
@@ -71,10 +72,11 @@ export function createRescopeReopeningOperation(
     try {
       const outcome = await updateQuiescentGraph(COMMAND, OPERATION, subagentActive, (locked, statePath) => {
         const task = locked.tasks.find(({ id }) => id === request.value.taskId);
-        const observation = task === undefined || request.value.needs !== "comments"
-          ? undefined
-          : observeCommentScope(task, request.value.runsRoot, resolveBaseDirectory(observeTaskGraphProjectBoundary(statePath).root));
-        const decided = rescopePendingReopening(locked, request.value, observation);
+        // A Task the graph does not hold has no Review Basis; the decision refuses it by name first.
+        const observed = observedRescopeRequest(request.value, ({ runsRoot }) => task === undefined
+          ? { kind: "no-review-basis" }
+          : observeCommentScope(task, runsRoot, resolveBaseDirectory(observeTaskGraphProjectBoundary(statePath).root)));
+        const decided = rescopePendingReopening(locked, observed);
         if (!decided.ok) throw new RescopeRefused(decided.error);
         return { state: decided.value.kind === "already-rescoped" ? locked : decided.value.graph, value: decided.value };
       });

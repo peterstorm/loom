@@ -19,7 +19,7 @@
  *   on stderr.
  *
  * The sequence and the fail-open rule are the shell's
- * (`engine/src/handlers/red-then-green-feedback.ts`), so a Pi child and a
+ * (`engine/src/handlers/write-order-feedback.ts`), so a Pi child and a
  * Claude Code Agent are told the same thing at the same event; nothing here
  * throws.
  */
@@ -37,7 +37,7 @@ import {
   type RedThenGreenSource,
   type RedThenGreenWatch,
   type StandDownNote,
-} from "../engine/src/handlers/red-then-green-feedback";
+} from "../engine/src/handlers/write-order-feedback";
 import { epochOf } from "../engine/src/machine";
 import type { Evidence } from "../engine/src/machine/types";
 import type { ActiveChildWriteGrant, PiChildWriteGrants } from "./child-write-grant";

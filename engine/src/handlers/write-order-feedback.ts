@@ -171,15 +171,51 @@ function failingOpen<T>(step: () => T | RedThenGreenStandDown): T | RedThenGreen
 
 // ─── Reading the attempt ──────────────────────────────────────────────────
 
+/** What an order says of an epoch's `events`, in the text the Agent reads. */
+type OrderFeedback = Readonly<{
+  /** The refusal of a call's pending writes, or null when the order admits them. */
+  refusalOf: (events: readonly Evidence[], pending: PendingWrites) => string | null;
+  /** The notice a recorded call's `minted` facts owe, or null. */
+  noticeAfter: (events: readonly Evidence[], minted: readonly Evidence[]) => string | null;
+}>;
+
 /**
- * The order an attempt's Task owes, with the frozen facts its judge reads:
- * I6 (`red-then-green-owed`) or a refactor reopening's green baseline
- * (`green-baseline-owed`, ADR-0151). A Proof owes at most one of them: a
- * refactor Proof that also owes `red-then-green` does not parse.
+ * The order an attempt's Task owes, with the frozen facts its judge reads and
+ * the feedback it gives over them: I6 (`red-then-green-owed`) or a refactor
+ * reopening's green baseline (`green-baseline-owed`, ADR-0151). A Proof owes
+ * at most one of them: a refactor Proof that also owes `red-then-green` does
+ * not parse.
  */
-export type OwedOrder =
+export type OwedOrder = OrderFeedback & (
   | Readonly<{ kind: "red-then-green-owed"; context: RedThenGreenFeedbackContext }>
-  | Readonly<{ kind: "green-baseline-owed"; context: GreenBaselineFeedbackContext }>;
+  | Readonly<{ kind: "green-baseline-owed"; context: GreenBaselineFeedbackContext }>
+);
+
+const redThenGreenOrder = (context: RedThenGreenFeedbackContext): OwedOrder => Object.freeze({
+  kind: "red-then-green-owed",
+  context,
+  refusalOf: (events, pending) => {
+    const decision = decideImplementationWrite(events, pending, context);
+    return decision.kind === "admit" ? null : renderImplementationWriteRefusal(decision, context);
+  },
+  noticeAfter: (events, minted) => {
+    const notice = redThenGreenNoticeAfter(events, minted, context);
+    return notice === null ? null : renderRedThenGreenNotice(notice, context);
+  },
+});
+
+const greenBaselineOrder = (context: GreenBaselineFeedbackContext): OwedOrder => Object.freeze({
+  kind: "green-baseline-owed",
+  context,
+  refusalOf: (events, pending) => {
+    const decision = decideRefactorWrite(events, pending, context);
+    return decision.kind === "admit" ? null : renderRefactorWriteRefusal(decision, context);
+  },
+  noticeAfter: (events, minted) => {
+    const notice = greenBaselineNoticeAfter(events, minted, context);
+    return notice === null ? null : renderGreenBaselineNotice(notice);
+  },
+});
 
 /** Which order a Task's Proof owes, before any file or root is read: the one place that decides it. */
 type OwedDuty =
@@ -226,17 +262,11 @@ export function observeOwedOrder(
       const files = observeTaskFiles(root, task, testFiles);
       if (!files.ok) return redThenGreenStandDown(files.error);
       const { classification } = files;
-      return Object.freeze({
-        kind: "red-then-green-owed",
-        context: Object.freeze({ classification, repositoryRoot: root, trustedRun: trustedRunOver(classification.testFiles) }),
-      });
+      return redThenGreenOrder(Object.freeze({ classification, repositoryRoot: root, trustedRun: trustedRunOver(classification.testFiles) }));
     })
     .with({ kind: "green-baseline" }, ({ scope }) => {
       const files = Object.freeze({ testFiles: scope.testFiles, implementationFiles: scope.implementationFiles });
-      return Object.freeze({
-        kind: "green-baseline-owed",
-        context: Object.freeze({ files, repositoryRoot: root, trustedRun: trustedRunOver(files.testFiles) }),
-      });
+      return greenBaselineOrder(Object.freeze({ files, repositoryRoot: root, trustedRun: trustedRunOver(files.testFiles) }));
     })
     .exhaustive();
 }
@@ -254,36 +284,6 @@ function observeOwed(source: RedThenGreenSource): OwedAttempt | Readonly<{ kind:
   return Object.freeze({ kind: "owed", order: observed, events: ports.readEpoch(resolved.attempt.ledger, resolved.attempt.epoch) });
 }
 
-/** The refusal text the order's decision gives a call's pending writes, or null when it admits them. */
-function refusalOf(order: OwedOrder, events: readonly Evidence[], pending: PendingWrites): string | null {
-  return match(order)
-    .returnType<string | null>()
-    .with({ kind: "red-then-green-owed" }, ({ context }) => {
-      const decision = decideImplementationWrite(events, pending, context);
-      return decision.kind === "admit" ? null : renderImplementationWriteRefusal(decision, context);
-    })
-    .with({ kind: "green-baseline-owed" }, ({ context }) => {
-      const decision = decideRefactorWrite(events, pending, context);
-      return decision.kind === "admit" ? null : renderRefactorWriteRefusal(decision, context);
-    })
-    .exhaustive();
-}
-
-/** The notice text the order owes a recorded call's `minted` facts, or null. */
-function noticeOf(order: OwedOrder, events: readonly Evidence[], minted: readonly Evidence[]): string | null {
-  return match(order)
-    .returnType<string | null>()
-    .with({ kind: "red-then-green-owed" }, ({ context }) => {
-      const notice = redThenGreenNoticeAfter(events, minted, context);
-      return notice === null ? null : renderRedThenGreenNotice(notice, context);
-    })
-    .with({ kind: "green-baseline-owed" }, ({ context }) => {
-      const notice = greenBaselineNoticeAfter(events, minted, context);
-      return notice === null ? null : renderGreenBaselineNotice(notice);
-    })
-    .exhaustive();
-}
-
 // ─── The two entries ──────────────────────────────────────────────────────
 
 /**
@@ -298,7 +298,7 @@ export function guardRedThenGreenCall(call: PendingToolCall, source: RedThenGree
     const owed = observeOwed(source);
     if (owed.kind === "none") return ADMIT;
     if (owed.kind === "stand-down") return owed;
-    const message = refusalOf(owed.order, owed.events, pending);
+    const message = owed.order.refusalOf(owed.events, pending);
     return message === null ? ADMIT : Object.freeze({ kind: "refuse", message });
   });
 }
@@ -318,7 +318,7 @@ export function watchRedThenGreenCall(tool: HarnessTool, source: RedThenGreenSou
     return Object.freeze({
       kind: "watching",
       noticeAfter: (minted: readonly Evidence[]) => failingOpen<RedThenGreenNoticeOutcome>(() => {
-        const text = noticeOf(order, events, minted);
+        const text = order.noticeAfter(events, minted);
         return text === null ? NONE : Object.freeze({ kind: "notice", text });
       }),
     });

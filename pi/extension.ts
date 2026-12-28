@@ -119,9 +119,9 @@ import {
 } from "./child-write-grant";
 import { shutdownPiSession } from "./session-shutdown";
 import { createPiEvidenceRecorder } from "./evidence-recorder";
-import { createPiRedThenGreenFeedback, withRedThenGreenNotice } from "./red-then-green-feedback";
+import { createPiRedThenGreenFeedback, withRedThenGreenNotice } from "./write-order-feedback";
 import { loomCommands } from "../engine/src/core/loom-cli-command";
-import { productionRedThenGreenFeedbackPorts } from "../engine/src/handlers/red-then-green-feedback";
+import { productionRedThenGreenFeedbackPorts } from "../engine/src/handlers/write-order-feedback";
 import {
   registerPiEmissionReadiness,
   type PiEmissionReadinessHost,

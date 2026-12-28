@@ -90,13 +90,22 @@ export type ReopeningRescopeRequest = Readonly<{
   reason: string;
 }> & RescopeNeedsRequest;
 
-/** What a re-scope narrows to, with what only that scope reads. */
-type NarrowingRequest =
+/** What a re-scope names: a scope to narrow to, with what only that scope reads, or a full re-implementation to widen to. */
+export type RescopeNeedsRequest =
   | Readonly<{ needs: "comments"; runsRoot: string }>
-  | Readonly<{ needs: "refactor"; runsRoot?: never }>;
+  | Readonly<{ needs: "refactor"; runsRoot?: never }>
+  | Readonly<{ needs: "implementation"; runsRoot?: never }>;
 
-/** What a re-scope names: a scope to narrow to, or a full re-implementation to widen to. */
-export type RescopeNeedsRequest = NarrowingRequest | Readonly<{ needs: "implementation"; runsRoot?: never }>;
+/** A request with what the shell observed for it: the Task's Review Basis and worktree for a comments-only re-scope, which alone reads them. */
+export type ObservedRescopeRequest =
+  | (Extract<ReopeningRescopeRequest, { needs: "comments" }> & Readonly<{ observation: CommentScopeObservation }>)
+  | Exclude<ReopeningRescopeRequest, { needs: "comments" }>;
+
+/** `request` with its observation, `observe` asked only for a comments-only re-scope. */
+export const observedRescopeRequest = (
+  request: ReopeningRescopeRequest,
+  observe: (request: Extract<ReopeningRescopeRequest, { needs: "comments" }>) => CommentScopeObservation,
+): ObservedRescopeRequest => request.needs === "comments" ? freeze({ ...request, observation: observe(request) }) : request;
 
 /** The scope a re-scope puts a Task under. */
 export type RescopedScope = CommentsOnlyScope | RefactorScope;
@@ -377,7 +386,7 @@ function scopedTask(graph: TaskGraph, task: PendingTask, scope: RescopedScope): 
     proof: derivePendingTaskProof({
       verificationPolicy: taskVerificationPolicy(task),
       declaredArtifacts: task.file_list ?? [],
-      ...reopenProofScope(scope),
+      proofScope: reopenProofScope(scope),
       redThenGreen: taskRedThenGreenEra(rtgScope, task.id),
     }),
   });
@@ -388,12 +397,11 @@ function rescopedScope(
   graph: TaskGraph,
   task: PendingTask,
   reopening: number,
-  request: NarrowingRequest,
-  observation: CommentScopeObservation | undefined,
+  request: Exclude<ObservedRescopeRequest, { needs: "implementation" }>,
 ): DomainResult<RescopedScope, ReopeningRescopeRefusal> {
   const fallback = "let its full re-implementation run instead (helper orchestration brief)";
   return request.needs === "comments"
-    ? commentsOnlyTargetScope(graph, task, reopening, observation, fallback)
+    ? commentsOnlyTargetScope(graph, task, reopening, request.observation, fallback)
     : refactorTargetScope(graph, task, reopening, fallback);
 }
 
@@ -453,14 +461,13 @@ function widenedReopening(graph: TaskGraph, task: PendingTask, request: Reopenin
 
 /**
  * Re-scope the pending reopening `request` names: narrow it to comments only
- * (from `observation`, what the shell read of the Task's Review Basis and
- * worktree) or to a refactor, or widen it to a full re-implementation (both
- * observe nothing); or refuse with the first precondition that failed.
+ * (from the observation it carries) or to a refactor, or widen it to a full
+ * re-implementation (both observe nothing); or refuse with the first
+ * precondition that failed.
  */
 export function rescopePendingReopening(
   graph: TaskGraph,
-  request: ReopeningRescopeRequest,
-  observation: CommentScopeObservation | undefined,
+  request: ObservedRescopeRequest,
 ): DomainResult<ReopeningRescope, ReopeningRescopeRefusal> {
   const repeated = repeatedRescope(graph, request);
   if (repeated !== undefined) return freeze({ ok: true as const, value: freeze({ kind: "already-rescoped" as const, audit: repeated }) });
@@ -479,7 +486,7 @@ export function rescopePendingReopening(
   if (request.needs === "implementation") return widenedReopening(graph, task, request);
   const reopening = narrowableReopening(graph, task, wave, request.needs);
   if (!reopening.ok) return reopening;
-  const scope = rescopedScope(graph, task, reopening.value, request, observation);
+  const scope = rescopedScope(graph, task, reopening.value, request);
   if (!scope.ok) return scope;
   const audit = rescopeAudit(request, reopening.value);
   return freeze({
