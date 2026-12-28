@@ -24,17 +24,21 @@ import {
 } from "../../../src/core/decompose-capture";
 import { artifactDigestOfBytes } from "../../../src/core/digest";
 import type { JsonValue } from "../../../src/core/review-packet";
-import { productionModelBindingDeps } from "../../../src/handlers/helpers/validate-model-bindings";
+import { success } from "../../../src/core/orchestration-contract/identity";
+import { modelBindingDepsAt } from "../../../src/handlers/helpers/validate-model-bindings";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import type { TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { directoryWithRefusedPlan, graphOfUnknownProject, unknownProjectOf } from "../../fixtures/graph-project";
 import { AFFECTED_RUNNER } from "../../fixtures/stop-check-runners";
 import { collectingAllBut, collectionUndetermined } from "../../fixtures/test-collection";
 import { decomposeAgentId, MISSING_DEPENDS_ON, singleTaskPayload } from "../../fixtures/decompose-capture";
 
 let dirs: string[] = [];
+const originalCwd = process.cwd();
 
 afterEach(() => {
+  process.chdir(originalCwd);
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   dirs = [];
   delete process.env.CLAUDE_PROJECT_DIR;
@@ -201,12 +205,38 @@ describe("captureDecomposeStop", () => {
     const { store, current } = memoryStore(graph);
     const outcome = await captureDecomposeStop({
       store, statePath, agentId: A1, answer: text(payload(plan)), liveness: LIVE, now: "2026-12-06T00:00:00.000Z",
-      bindingDeps: { ...productionModelBindingDeps, readPlan: () => ({ ok: false, error: "EACCES" }) },
+      bindingDepsOf: () => success({ ...modelBindingDepsAt(dirname(plan)), readPlan: () => ({ ok: false, error: "EACCES" }) }),
     });
     expect(outcome).toEqual({
       kind: "failed",
       message: `decompose capture failed: cannot read the run's plan '${plan}': EACCES; nothing was recorded, so populate-task-graph will refuse`,
     });
+    expect(current().decompose_capture).toBeUndefined();
+  });
+
+  it("reads the run's plan in the graph's project when it runs in another checkout that holds a plan of the same name (loom#484)", async () => {
+    const { plan, statePath, graph, planDigest } = project();
+    const { store, current } = memoryStore({ ...graph, plan_file: "plan.md" });
+    const elsewhere = directoryWithRefusedPlan("plan.md");
+    dirs.push(elsewhere);
+    process.chdir(elsewhere);
+
+    await stop(store, statePath, text({ ...singleTaskPayload(plan, {}), plan_file: "plan.md" }));
+    expect(current().decompose_capture).toMatchObject({ kind: "refused", planSha256: planDigest });
+
+    expect((await stop(store, statePath, text({ ...payload(plan), plan_file: "plan.md" }))).kind).toBe("admitted");
+  });
+
+  it("records nothing, naming the cause, when the graph's project cannot be known (loom#484)", async () => {
+    const { plan, graph } = project();
+    const { store, current } = memoryStore(graph);
+    const unknown = graphOfUnknownProject(graph);
+    dirs.push(unknown.dir);
+
+    const outcome = await stop(store, unknown.statePath, text(payload(plan)));
+
+    expect(outcome.kind).toBe("failed");
+    expect(messageOf(outcome)).toContain(`decompose capture failed: ${unknownProjectOf(unknown.statePath)}`);
     expect(current().decompose_capture).toBeUndefined();
   });
 });

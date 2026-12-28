@@ -28,14 +28,16 @@ import {
   prepareStandaloneDispositionFacadeStart, readStandaloneDispositionSource, startStandaloneDispositionFacade,
 } from "../../../src/handlers/helpers/programs/standalone-disposition";
 import { WHOLE_DOCUMENT_BASE } from "../../../src/handlers/helpers/programs/standalone-requests";
-import { realArtifactProbe } from "../../../src/orchestration/artifact-probe";
+import { artifactProbeOf } from "../../../src/orchestration/artifact-probe";
 import { createRunDirectory, type RunDirHandle } from "../../../src/orchestration/run-directory-handle";
 import { resolveInitialState } from "../../../src/phase-init";
 import { StateManager } from "../../../src/state-manager";
 import type { HookResult } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { standalonePayload } from "../../fixtures/cited-review";
+import { withEnvOverlay } from "../../fixtures/env-overlay";
 import { git } from "../../fixtures/git-repository";
+import { failedToStart, scriptedGitSpawn } from "../../fixtures/scripted-git";
 import { value } from "../../fixtures/parse-result";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../fixtures/pi-session";
 import { captureReviewedTranscript } from "../../fixtures/read-coverage";
@@ -122,7 +124,7 @@ const recorded = (root: string) =>
   inDirectory(root, async () => StateManager.fromPath(STATE)!.load().plan_design_review);
 
 const decomposeGate = (root: string) =>
-  inDirectory(root, async () => checkArtifacts("decompose", StateManager.fromPath(STATE)!.load(), realArtifactProbe));
+  inDirectory(root, async () => checkArtifacts("decompose", StateManager.fromPath(STATE)!.load(), artifactProbeOf(STATE)));
 
 /** Publish a disposition deferring every advisory of the review at `run`; returns its reference flags. */
 async function publishDisposition(root: string, run: string, policyRun: string): Promise<readonly string[]> {
@@ -318,19 +320,47 @@ describe.sequential("plan design review", { timeout: 60_000 }, () => {
   });
 
   /** The real plan probe, with `afterFirstDigest` run once, right after the pre-lock digest is taken. */
-  const probeEditingAfterJudging = (afterFirstDigest: () => void): PlanProbe => {
+  const probeEditingAfterJudging = (afterFirstDigest: () => void) => (statePath: string): PlanProbe => {
+    const probe = artifactProbeOf(statePath);
     let digests = 0;
     return {
-      exists: realArtifactProbe.exists,
+      ...probe,
       sha256: (path) => {
-        const digest = realArtifactProbe.sha256(path);
+        const digest = probe.sha256(path);
         if (++digests === 1) afterFirstDigest();
         return digest;
       },
     };
   };
-  const acceptWith = (root: string, run: string, probe: PlanProbe): Promise<HookResult> =>
-    inDirectory(root, () => createAcceptPlanDesignReviewHandler(probe)("", ["--runs-root", join(root, "runs"), "--run", run]));
+  const acceptWith = (root: string, run: string, probeOf: (statePath: string) => PlanProbe): Promise<HookResult> =>
+    inDirectory(root, () => createAcceptPlanDesignReviewHandler(probeOf)("", ["--runs-root", join(root, "runs"), "--run", run]));
+
+  it.each([
+    ["relative", () => PLAN],
+    ["absolute", (root: string) => join(root, PLAN)],
+  ])("reads a plan recorded by its %s path in the graph's project, as the gate does, when it runs in another checkout holding other bytes", async (_form, recordedAs) => {
+    const root = project();
+    const graph = JSON.parse(readFileSync(join(root, STATE), "utf8")) as Record<string, unknown>;
+    writeFileSync(join(root, STATE), JSON.stringify({ ...graph, plan_file: recordedAs(root) }));
+    const { handle, requests } = await start(root, "design");
+    await review(root, handle, requests);
+    const elsewhere = project();
+    writeFileSync(join(elsewhere, PLAN), "# The other checkout's plan\n");
+    expect(await inDirectory(elsewhere, () => withEnvOverlay({ LOOM_STATE_PATH: join(root, STATE) }, () =>
+      acceptPlanDesignReview("", ["--runs-root", join(root, "runs"), "--run", "design"])))).toEqual({ kind: "allow" });
+    expect(await recorded(root)).toMatchObject({ status: "accepted", planSha256: sha256Bytes(Buffer.from(PLAN_TEXT)) });
+    expect(await decomposeGate(root)).toBeNull();
+  });
+
+  it("refuses, naming the cause, when the graph's project cannot be known", async () => {
+    const root = project();
+    const unknown = (statePath: string): PlanProbe => artifactProbeOf(statePath, scriptedGitSpawn([failedToStart("spawnSync git ENOENT", "ENOENT")]).spawn);
+    expect(await acceptWith(root, "design", unknown)).toEqual({
+      kind: "error",
+      message: expect.stringMatching(/^accept-plan-design-review: the project of the TaskGraph .* cannot be determined: git rev-parse could not start/),
+    });
+    expect(await recorded(root)).toEqual({ status: "required" });
+  });
 
   it("re-hashes the plan under the lock and refuses bytes that changed after they were judged", async () => {
     const root = project();
@@ -365,7 +395,10 @@ describe.sequential("plan design review", { timeout: 60_000 }, () => {
     const { handle, requests } = await start(root, "design");
     await review(root, handle, requests);
     const digested: string[] = [];
-    const counting: PlanProbe = { exists: realArtifactProbe.exists, sha256: (path) => { digested.push(path); return realArtifactProbe.sha256(path); } };
+    const counting = (statePath: string): PlanProbe => {
+      const probe = artifactProbeOf(statePath);
+      return { ...probe, sha256: (path) => { digested.push(path); return probe.sha256(path); } };
+    };
     expect(await acceptWith(root, "design", counting)).toEqual({ kind: "allow" });
     // Once before judging, once under the lock.
     expect(digested).toEqual([PLAN, PLAN]);

@@ -15,8 +15,8 @@ import { engineRevisionOf, engineRevisionPinAtPopulation, isSelfHosted, type Eng
 import type { HookHandler, HookResult, TaskGraph } from "../../types";
 import { taskGraphPath } from "../../config";
 import { runningEngineIdentity, StateManager } from "../../state-manager";
-import { productionModelBindingDeps, type ParsedPlan, type PlanBindingDeps } from "./validate-model-bindings";
-import { admitCollectedDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
+import { graphBindingDeps, type GraphBindingDeps, type ParsedPlan } from "./validate-model-bindings";
+import { admitCollectedDecomposition, observeGraphPlan, renderAdmissionFailure } from "./decompose-admission";
 import { observePopulationAuthority, type CanonicalGitRootObservation, type PopulationAuthority } from "./population-authority";
 import { populationPlanDesignRequirement } from "../../core/plan-design-review";
 import { argumentValue, hasFlag } from "./cli-args";
@@ -146,9 +146,6 @@ type LockedPopulation =
   | Extract<TaskGraphPopulationResult, { ok: true }>
   | Readonly<{ ok: false; message: string }>;
 
-/** Port: the one read population makes of the plan, the binding check's own. */
-type ReadPlan = PlanBindingDeps["readPlan"];
-
 /** What population wrote: the roster size, the engine-added distill passes among it, and the Waves. */
 function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, { ok: true }>["value"]): string {
   const distill = state.tasks.filter(isDistillTask).map(({ id }) => id);
@@ -163,7 +160,7 @@ function populationSummary({ state, waves }: Extract<TaskGraphPopulationResult, 
  * admission (ADR-0129): trusted verdicts exist only via the evidence ledger.
  */
 async function populateFromDecompose(
-  { readPlan, materialize, openStore, probe }: PopulationPorts,
+  { bindingDepsOf, materialize, openStore, probe }: PopulationPorts,
   stdin: string,
   args: string[],
 ): Promise<HookResult> {
@@ -186,12 +183,11 @@ async function populateFromDecompose(
   if (captureProblem !== null) return { kind: "error", message: `populate-task-graph: ${captureProblem}` };
   const authority = observePopulationAuthority(statePath);
   if (!authority.ok) return { kind: "error", message: authority.error };
-  const bindingDeps = { ...productionModelBindingDeps, readPlan };
-  const plan = observeRecordedPlan(existing.value, readPlan);
-  if (plan.kind === "unavailable") return { kind: "error", message: `Decompose admission unavailable: ${plan.cause}` };
+  const graphPlan = observeGraphPlan(existing.value, statePath, bindingDepsOf);
+  if (!graphPlan.ok) return { kind: "error", message: `Decompose admission unavailable: ${graphPlan.error}` };
   // Admitted again here, not trusted from the capture: the plan or the
   // repository may have moved since the agent answered.
-  const admission = await admitCollectedDecomposition(reply, { plan, population: authority.value, bindingDeps }, probe);
+  const admission = await admitCollectedDecomposition(reply, { ...graphPlan.value, population: authority.value }, probe);
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
   const prepared = preparePopulation(authority.value, existing.value, admission.decompose, admission.plan, parsedArgs.value);
   if (!prepared.ok) return prepared.result;
@@ -436,25 +432,26 @@ export type OpenPopulationStore = (statePath: string) => PopulationStore | null;
 
 /** What population does outside its own process; production's are the defaults below. */
 type PopulationPorts = Readonly<{
-  readPlan: ReadPlan;
+  bindingDepsOf: GraphBindingDeps;
   materialize: () => MaterializePinnedEngine;
   openStore: OpenPopulationStore;
   probe: ProbeCollection;
 }>;
 
 /**
- * The populate helper over `readPlan`, the one read it makes of the plan,
- * `materialize`, the engine store write it makes, `openStore`, the
- * TaskGraph it reads and writes under the lock, and `probe`, the question it
- * asks the affected runner; production reads the file, materializes the
- * running package, opens the StateManager and runs the runner.
+ * The populate helper over `bindingDepsOf`, the reads it makes of the plan
+ * (once) and of the files the plan names, `materialize`, the engine store
+ * write it makes, `openStore`, the TaskGraph it reads and writes under the
+ * lock, and `probe`, the question it asks the affected runner; production
+ * reads in the graph's project, materializes the running package, opens the
+ * StateManager and runs the runner.
  */
 export const createPopulateTaskGraphHandler = (
-  readPlan: ReadPlan = productionModelBindingDeps.readPlan,
+  bindingDepsOf: GraphBindingDeps = graphBindingDeps,
   materialize: () => MaterializePinnedEngine = () => materializeRunningEngine(runningEngineIdentity().packageRoot),
   openStore: OpenPopulationStore = (statePath) => StateManager.fromPath(statePath),
   probe: ProbeCollection = probeCollection,
 ): HookHandler =>
-  (stdin, args) => populateFromDecompose({ readPlan, materialize, openStore, probe }, stdin, args);
+  (stdin, args) => populateFromDecompose({ bindingDepsOf, materialize, openStore, probe }, stdin, args);
 
 export default createPopulateTaskGraphHandler();

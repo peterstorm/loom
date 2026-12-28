@@ -11,7 +11,6 @@
  * an acceptance is `judgePlanDesignEvidence` (core/plan-design-review), which
  * sees nothing the caller typed except which Run and which disposition to read.
  */
-import { resolve } from "node:path";
 import { taskGraphPath } from "../../config";
 import { parseArtifactDigest } from "../../core/orchestration-contract/identity";
 import {
@@ -25,8 +24,8 @@ import { parseRepositoryPath } from "../../core/repository-path";
 import { parseReviewPath } from "../../core/review-packet";
 import { standalonePublicationReferenceSchema } from "../../core/standalone-lineage-contract";
 import type { StandaloneDispositionPublicationReference } from "../../core/standalone-review-model";
-import { planArtifactOf, type ArtifactProbe } from "../../core/validate-phase-order";
-import { realArtifactProbe } from "../../orchestration/artifact-probe";
+import { planArtifactOf } from "../../core/validate-phase-order";
+import { artifactProbeOf, type GraphArtifactProbe } from "../../orchestration/artifact-probe";
 import { StateManager } from "../../state-manager";
 import type { HookHandler, HookResult, TaskGraph } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
@@ -40,8 +39,8 @@ const USAGE =
 
 const refused = (message: string): HookResult => ({ kind: "error", message: `${ACCEPT_PLAN_DESIGN_REVIEW_HELPER}: ${message}` });
 
-/** The plan reads this helper needs: whether the named plan exists, and the digest of its bytes. */
-export type PlanProbe = Pick<ArtifactProbe, "exists" | "sha256">;
+/** The plan reads this helper needs: the graph's project, whether the named plan exists there, and the digest of its bytes. */
+export type PlanProbe = Pick<GraphArtifactProbe, "project" | "exists" | "sha256">;
 
 type Request = Readonly<{
   runsRoot: string;
@@ -66,12 +65,11 @@ function parseRequest(args: readonly string[]): ProgramParse<Request> {
 
 /**
  * The plan as a Standalone Review scope names it: canonical and relative to the
- * working directory, the root both the review and the phase gate resolve it
- * against, through the same path parsers the review's scope passes; and the
- * digest of its bytes now.
+ * graph's project, where the phase gate reads it too, through the same path
+ * parsers the review's scope passes; and the digest of its bytes now.
  */
-function currentPlan(plan: string, probe: PlanProbe): ProgramParse<CurrentPlan> {
-  const located = parseRepositoryPath(resolve("."), plan, "plan_file");
+function currentPlan(plan: string, project: string, probe: PlanProbe): ProgramParse<CurrentPlan> {
+  const located = parseRepositoryPath(project, plan, "plan_file");
   if (!located.ok) return failed(located.errors.join("; "));
   const path = parseReviewPath(located.value.relative, "plan_file");
   if (!path.ok) return failed(path.errors.join("; "));
@@ -102,9 +100,11 @@ function namedPlan(manager: StateManager, statePath: string, probe: PlanProbe): 
  * plan's bytes now are the bytes judged. Read under the lock, so the stored
  * `planSha256` is the plan's digest at the moment it is written.
  */
-function lockedAcceptanceProblem(state: TaskGraph, planPath: string, accepted: AcceptedPlanDesignReview, probe: PlanProbe): string | null {
+function lockedAcceptanceProblem(
+  state: TaskGraph, planPath: string, project: string, accepted: AcceptedPlanDesignReview, probe: PlanProbe,
+): string | null {
   if (planArtifactOf(state, probe) !== planPath) return "the task graph names a different plan than the one judged; run the helper again";
-  const now = currentPlan(planPath, probe);
+  const now = currentPlan(planPath, project, probe);
   if (!now.ok) return now.message;
   return now.value.sha256 === accepted.planSha256
     ? null
@@ -112,8 +112,8 @@ function lockedAcceptanceProblem(state: TaskGraph, planPath: string, accepted: A
       "run the helper again, and review the plan afresh if its edit is meant to stay";
 }
 
-/** The helper over a plan probe: the real filesystem in production, a plain fake in tests. */
-export function createAcceptPlanDesignReviewHandler(probe: PlanProbe): HookHandler {
+/** The helper over the plan probe of the graph it writes: the real filesystem in production, a plain fake in tests. */
+export function createAcceptPlanDesignReviewHandler(probeOf: (statePath: string) => PlanProbe): HookHandler {
   return async (_stdin, args) => {
     const request = parseRequest(args);
     if (!request.ok) return refused(request.message);
@@ -121,9 +121,13 @@ export function createAcceptPlanDesignReviewHandler(probe: PlanProbe): HookHandl
     const statePath = taskGraphPath();
     const manager = StateManager.fromPath(statePath);
     if (manager === null) return refused(`no task graph at ${statePath}`);
+    const probe = probeOf(statePath);
+    // Asked before the plan is looked for: a relative read with no project throws.
+    const project = probe.project();
+    if (!project.ok) return refused(project.error);
     const planPath = namedPlan(manager, statePath, probe);
     if (!planPath.ok) return refused(planPath.message);
-    const plan = currentPlan(planPath.value, probe);
+    const plan = currentPlan(planPath.value, project.value, probe);
     if (!plan.ok) return refused(plan.message);
 
     const evidence = await readPlanDesignEvidence(request.value.runsRoot, request.value.run, request.value.disposition);
@@ -135,7 +139,7 @@ export function createAcceptPlanDesignReviewHandler(probe: PlanProbe): HookHandl
     let problem: string | null;
     try {
       problem = await manager.updateAndReturn((state) => {
-        const found = lockedAcceptanceProblem(state, planPath.value, accepted, probe);
+        const found = lockedAcceptanceProblem(state, planPath.value, project.value, accepted, probe);
         return found === null
           ? { state: { ...state, plan_design_review: accepted }, value: null }
           : { state, value: found };
@@ -150,4 +154,4 @@ export function createAcceptPlanDesignReviewHandler(probe: PlanProbe): HookHandl
   };
 }
 
-export default createAcceptPlanDesignReviewHandler(realArtifactProbe);
+export default createAcceptPlanDesignReviewHandler(artifactProbeOf);

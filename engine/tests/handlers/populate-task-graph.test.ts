@@ -31,7 +31,8 @@ import { CANONICAL_SPEC, canonicalSpecBeside, ownerOfRemaining } from "../fixtur
 import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { collectingAllBut, collectionUndetermined } from "../fixtures/test-collection";
 import { artifactDigestOfBytes, sha256Hex } from "../../src/core/digest";
-import { parseArtifactDigest, parseOrchestrationRunId, type ArtifactDigest } from "../../src/core/orchestration-contract/identity";
+import { parseArtifactDigest, parseOrchestrationRunId, success, type ArtifactDigest } from "../../src/core/orchestration-contract/identity";
+import { graphBindingDeps, type GraphBindingDeps, type PlanBindingDeps } from "../../src/handlers/helpers/validate-model-bindings";
 import {
   PLAN_DESIGN_REVIEW_REQUIRED,
   PLAN_DESIGN_REVIEW_SKIPPED,
@@ -973,12 +974,15 @@ describe("populate-task-graph — asks the plan design gate on first population 
 
   describe("reads the plan once, through its injected read", () => {
     const REVIEWED = "# Plan\n\nThe reviewed bytes.\n";
+    /** Production's reads of the graph's project, but for the plan's own. */
+    const readingPlan = (readPlan: PlanBindingDeps["readPlan"]): GraphBindingDeps => (statePath) =>
+      success({ ...value(graphBindingDeps(statePath)), readPlan });
     /** A plan read that serves `plan` whatever the file holds, recording each path it was asked for. */
     const servingPlan = (plan: string | Uint8Array, reads: string[]) =>
-      createPopulateTaskGraphHandler((path) => {
+      createPopulateTaskGraphHandler(readingPlan((path) => {
         reads.push(path);
         return { ok: true, bytes: typeof plan === "string" ? Buffer.from(plan) : plan };
-      });
+      }));
 
     it("gates on the digest of the raw bytes, so a plan that is not UTF-8 matches a review of exactly those bytes", async () => {
       // Decoding replaces the 0xff byte, so a digest of the decoded text would not match the review.
@@ -1041,7 +1045,7 @@ describe("populate-task-graph — asks the plan design gate on first population 
       const dir = tempDir();
       const plan = modelFreePlan(dir);
       writeState(dir, plan, [], { current_phase: "decompose" });
-      const unreadable = createPopulateTaskGraphHandler(() => ({ ok: false, error: "EACCES: permission denied" }));
+      const unreadable = createPopulateTaskGraphHandler(readingPlan(() => ({ ok: false, error: "EACCES: permission denied" })));
 
       expect(await unreadable(decomposeJson(plan), [])).toEqual({
         kind: "error",

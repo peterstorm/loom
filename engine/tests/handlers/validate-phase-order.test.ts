@@ -8,7 +8,8 @@ import {
   canRunPanelAgent,
   phaseOrderDepsAt,
 } from "../../src/handlers/pre-tool-use/validate-phase-order";
-import { artifactProbeOf, realArtifactProbe } from "../../src/orchestration/artifact-probe";
+import { artifactProbeOf } from "../../src/orchestration/artifact-probe";
+import { answered, failedToStart, scriptedGitSpawn } from "../fixtures/scripted-git";
 import type { ArtifactProbe, ArtifactState } from "../../src/handlers/pre-tool-use/validate-phase-order";
 import { VALID_TRANSITIONS } from "../../src/core/phase-policy";
 import { classifyAgent, validatePhaseOrder, type PhaseOrderDeps } from "../../src/core/validate-phase-order";
@@ -54,8 +55,8 @@ function baseState(overrides: Partial<ArtifactState> = {}): ArtifactState {
  *
  * The artifact reads are an injected port, so the phase-gating rule can be
  * driven with plain fixtures instead of a real temp directory per case. The
- * blocks that specifically exercise the REAL probe (unreadable file, cwd
- * fallback) keep using `realArtifactProbe` — those are about the shell.
+ * block that exercises the REAL probe uses `artifactProbeOf`: it is about the
+ * shell.
  */
 function memoryProbe(files: Readonly<Record<string, string>>): ArtifactProbe {
   const has = (path: string): boolean => Object.hasOwn(files, path);
@@ -785,54 +786,63 @@ describe("checkArtifacts — existing phases (regression)", () => {
   });
 });
 
-// ─── realArtifactProbe — the shell half of the seam ──────────────────────────
+// ─── artifactProbeOf — the shell half of the seam ────────────────────────────
 
-describe("realArtifactProbe", () => {
+describe("artifactProbeOf", () => {
   let tmp: string;
+  let graph: string;
 
-  beforeEach(() => { tmp = makeTmpDir(); });
+  beforeEach(() => {
+    tmp = makeTmpDir();
+    mkdirSync(join(tmp, ".claude", "state"), { recursive: true });
+    graph = join(tmp, ".claude", "state", "active_task_graph.json");
+  });
   afterEach(() => { rmSync(tmp, { recursive: true, force: true }); });
 
-  it("reports existence and contents from the real filesystem", () => {
-    const spec = writeFile(tmp, "spec.md", "real content");
-    expect(realArtifactProbe.exists(spec)).toBe(true);
-    expect(realArtifactProbe.exists(join(tmp, "absent.md"))).toBe(false);
-    expect(realArtifactProbe.readText(spec)).toBe("real content");
-    expect(realArtifactProbe.sha256(spec)).toBe(sha256Hex("real content"));
+  const writeSpec = (): string => {
+    mkdirSync(join(tmp, "specs", "sub"), { recursive: true });
+    return writeFile(join(tmp, "specs", "sub"), "spec.md", "of the project");
+  };
+
+  it("reads a relative artifact in the project that owns the graph, asking Git for that project once", () => {
+    const spec = writeSpec();
+    // The script holds one answer: a second question fails the case.
+    const probe = artifactProbeOf(graph, scriptedGitSpawn([answered(`${tmp}\n`)]).spawn);
+    expect([probe.exists("specs/sub/spec.md"), probe.exists("specs/absent.md")]).toEqual([true, false]);
+    expect([probe.readText("specs/sub/spec.md"), probe.sha256("specs/sub/spec.md")]).toEqual(["of the project", sha256Hex("of the project")]);
+    expect([probe.findFile("specs", "spec.md"), probe.findFile("specs", "absent.md")]).toEqual([spec, null]);
+    expect(probe.project()).toEqual({ ok: true, value: tmp });
   });
 
-  it("finds a file recursively beneath a directory", () => {
-    const sub = join(tmp, "specs", "sub");
-    mkdirSync(sub, { recursive: true });
-    const alignment = writeFile(sub, "plan-alignment.md");
-    expect(realArtifactProbe.findFile(join(tmp, "specs"), "plan-alignment.md")).toBe(alignment);
-    expect(realArtifactProbe.findFile(join(tmp, "specs"), "absent.md")).toBeNull();
+  it("reads an absolute artifact as named, never asking for the project", () => {
+    const spec = writeSpec();
+    const probe = artifactProbeOf(graph, scriptedGitSpawn([]).spawn);
+    expect([probe.exists(spec), probe.readText(spec), probe.sha256(spec), probe.findFile(join(tmp, "specs"), "spec.md")])
+      .toEqual([true, "of the project", sha256Hex("of the project"), spec]);
+  });
+
+  it("throws from every relative read, saying why, when the graph's project cannot be known", () => {
+    writeSpec();
+    const probe = artifactProbeOf(graph, scriptedGitSpawn([failedToStart("spawnSync git ENOENT", "ENOENT")]).spawn);
+    const unknown = `the project of the TaskGraph ${graph} cannot be determined: git rev-parse could not start: spawnSync git ENOENT`;
+    expect(probe.project()).toEqual({ ok: false, error: unknown });
+    for (const read of [
+      () => probe.exists("specs/sub/spec.md"), () => probe.readText("specs/sub/spec.md"),
+      () => probe.sha256("specs/sub/spec.md"), () => probe.findFile("specs", "spec.md"),
+    ]) expect(read).toThrow(unknown);
   });
 
   it("propagates a read failure for a present-but-unreadable artifact", () => {
     const spec = writeFile(tmp, "spec.md", "content");
+    const probe = artifactProbeOf(graph);
     chmodSync(spec, 0o000);
     try {
-      expect(realArtifactProbe.exists(spec)).toBe(true);
+      expect(probe.exists(spec)).toBe(true);
       // The gate turns this throw into "spec.md unreadable" rather than
       // silently reading the spec as marker-free.
-      expect(() => realArtifactProbe.readText(spec)).toThrow();
+      expect(() => probe.readText(spec)).toThrow();
     } finally {
       chmodSync(spec, 0o644); // restore for cleanup
     }
-  });
-
-  it("reads one graph's relative artifacts in the project that owns the graph, and an absolute one as named", () => {
-    const state = join(tmp, ".claude", "state");
-    const probe = artifactProbeOf(join(state, "active_task_graph.json"));
-    mkdirSync(state, { recursive: true });
-    mkdirSync(join(tmp, "specs"));
-    const spec = writeFile(join(tmp, "specs"), "spec.md", "of the project");
-    expect([probe.exists("specs/spec.md"), probe.exists("specs/absent.md")]).toEqual([true, false]);
-    expect([probe.readText("specs/spec.md"), probe.sha256("specs/spec.md")]).toEqual(["of the project", sha256Hex("of the project")]);
-    expect([probe.findFile("specs", "spec.md"), probe.findFile("specs", "absent.md")]).toEqual([spec, null]);
-    expect(probe.readText(spec)).toBe("of the project");
-    // No layout names this graph's project, so a read that needed one would throw.
-    expect(artifactProbeOf(join(tmp, "elsewhere", "state", "graph.json")).readText(spec)).toBe("of the project");
   });
 });

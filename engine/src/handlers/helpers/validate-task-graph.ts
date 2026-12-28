@@ -35,7 +35,7 @@ import {
   priorUnassessedError,
   RECOVERED_AGENT,
 } from "../../core/findings";
-import { checkPlanModelBindings, productionModelBindingDeps } from "./validate-model-bindings";
+import { checkPlanModelBindings, modelBindingDepsAt, type PlanBindingCheck } from "./validate-model-bindings";
 import {
   orphanExecutionReservationError,
   auditedSameWaveEdges,
@@ -56,7 +56,7 @@ import { adrWaveErrors, waveGapErrors } from "../../core/roster-waves";
 import { decomposeReplyFrom } from "../../core/decompose-capture";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
-import { admitCollectedDecomposition, observeRecordedPlan, renderAdmissionFailure } from "./decompose-admission";
+import { admitCollectedDecomposition, observeGraphPlan, renderAdmissionFailure } from "./decompose-admission";
 import { observePopulationAuthority } from "./population-authority";
 import { renderCollectionNotice } from "../../core/test-collection";
 import { probeCollection } from "../../orchestration/test-collection-probe";
@@ -643,6 +643,14 @@ function tasksOf(json: Record<string, unknown>): Record<string, unknown>[] {
   return Array.isArray(json.tasks) ? (json.tasks as Record<string, unknown>[]) : [];
 }
 
+/**
+ * The binding verdict on JSON given to this CLI. The JSON may be piped or a
+ * copy anywhere, so it names no project: its relative paths are read in the
+ * directory the CLI is run in, like the file argument itself.
+ */
+const checkGivenBindings = (json: Record<string, unknown>): PlanBindingCheck =>
+  checkPlanModelBindings(json.plan_file, tasksOf(json), modelBindingDepsAt(process.cwd()));
+
 const refusedPayload = (message: string): HookResult => ({ kind: "error", message: `validate-task-graph --decompose-payload: ${message}` });
 
 /**
@@ -668,10 +676,9 @@ async function admitDecomposePayload(raw: unknown): Promise<HookResult> {
   }
   const authority = observePopulationAuthority(statePath);
   if (!authority.ok) return refusedPayload(authority.error);
-  const plan = observeRecordedPlan(state, productionModelBindingDeps.readPlan);
-  if (plan.kind === "unavailable") return refusedPayload(`Decompose admission unavailable: ${plan.cause}`);
-  const observed = { plan, population: authority.value, bindingDeps: productionModelBindingDeps };
-  const admission = await admitCollectedDecomposition(reply.value, observed, probeCollection);
+  const graphPlan = observeGraphPlan(state, statePath);
+  if (!graphPlan.ok) return refusedPayload(`Decompose admission unavailable: ${graphPlan.error}`);
+  const admission = await admitCollectedDecomposition(reply.value, { ...graphPlan.value, population: authority.value }, probeCollection);
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
   process.stdout.write(`${admission.reply.digest}\n`);
   process.stderr.write(
@@ -781,7 +788,7 @@ const handler: HookHandler = async (stdin, args) => {
     // structurally fixable, so surface them rather than dropping them.
     // populate-task-graph enforces bindings fail-closed before any state write.
     if (!isMinimal) {
-      const bindings = checkPlanModelBindings(json.plan_file, tasksOf(json), productionModelBindingDeps);
+      const bindings = checkGivenBindings(json);
       if (!bindings.ok) {
         process.stderr.write(`Executable-model binding issues (not fixable by --fix; populate-task-graph will block):\n`);
         for (const err of bindings.errors) process.stderr.write(`  - ${err}\n`);
@@ -803,7 +810,7 @@ const handler: HookHandler = async (stdin, args) => {
   // Fail-closed — an unreadable plan is an error, not a skipped check; plans
   // without model sections produce zero checks (genuine opt-out).
   if (!isMinimal) {
-    const bindings = checkPlanModelBindings(json.plan_file, tasksOf(json), productionModelBindingDeps);
+    const bindings = checkGivenBindings(json);
     if (!bindings.ok) {
       return {
         kind: "error",

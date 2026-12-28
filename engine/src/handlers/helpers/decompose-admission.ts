@@ -45,7 +45,7 @@ import { recordedPlanPath, type DecomposeReply, type PlanRecord } from "../../co
 import { artifactDigestOfBytes } from "../../core/digest";
 import { coupledSetGaps, describeCoupledSetGap } from "../../core/coupled-file-sets";
 import { judgedPathProblems, renderJudgedPathProblem } from "../../core/judged-paths";
-import { nonEmpty, nonEmptyOf, type ArtifactDigest, type NonEmpty } from "../../core/orchestration-contract/identity";
+import { failure, nonEmpty, nonEmptyOf, success, type ArtifactDigest, type DomainResult, type NonEmpty } from "../../core/orchestration-contract/identity";
 import { isRecord } from "../../core/plain-record";
 import { adrWaveErrors, waveGapErrors } from "../../core/roster-waves";
 import { untracedWaveErrors } from "../../core/requirement-coverage";
@@ -55,7 +55,15 @@ import { observeRepository, repositoryDisk, type RepositoryDisk } from "../../ut
 import { collectingRunnerOf, declaredTests, judgeCollection } from "../../core/test-collection";
 import type { ProbeCollection } from "../../orchestration/test-collection-probe";
 import type { PopulationAuthority } from "./population-authority";
-import { checkPlanModelBindings, plannedContractTasks, type ParsedPlan, type PlanBindingDeps, type PlanBindingCheck } from "./validate-model-bindings";
+import {
+  checkPlanModelBindings,
+  graphBindingDeps,
+  plannedContractTasks,
+  type GraphBindingDeps,
+  type ParsedPlan,
+  type PlanBindingCheck,
+  type PlanBindingDeps,
+} from "./validate-model-bindings";
 
 export type DecompositionAdmission =
   | Readonly<{ kind: "admitted"; reply: DecomposeReply; decompose: DecomposeInput; plan: ParsedPlan }>
@@ -84,6 +92,21 @@ export function observeRecordedPlan(
   return read.ok
     ? { kind: "recorded", path, bytes: read.bytes, sha256: artifactDigestOfBytes(read.bytes) }
     : { kind: "unavailable", cause: `cannot read the run's plan '${path}': ${read.error}` };
+}
+
+/** The run's plan and the reads it was made with, for the admission that follows. */
+export type GraphPlan = Readonly<{ plan: PlanObservation; bindingDeps: PlanBindingDeps }>;
+
+/** The plan the TaskGraph at `statePath` records, read in the graph's project; an unknown project is unavailable too. */
+export function observeGraphPlan(
+  state: PlanRecord,
+  statePath: string,
+  bindingDepsOf: GraphBindingDeps = graphBindingDeps,
+): DomainResult<GraphPlan, string> {
+  const bindingDeps = bindingDepsOf(statePath);
+  if (!bindingDeps.ok) return bindingDeps;
+  const plan = observeRecordedPlan(state, bindingDeps.value.readPlan);
+  return plan.kind === "unavailable" ? failure(plan.cause) : success({ plan, bindingDeps: bindingDeps.value });
 }
 
 /** The digest a refusal binds to: the recorded plan's, or null when the run records none. */
@@ -192,7 +215,7 @@ type NotAdmitted = Exclude<DecompositionAdmission, { kind: "admitted" }>;
 export type CollectedAdmission = NotAdmitted | (Admitted & Readonly<{ notices: readonly string[] }>);
 
 /** What the callers observed before a reply is admitted. */
-export type CollectedAdmissionAuthority = Readonly<{ plan: PlanObservation; population: PopulationAuthority; bindingDeps: PlanBindingDeps }>;
+export type CollectedAdmissionAuthority = GraphPlan & Readonly<{ population: PopulationAuthority }>;
 
 /** Admit one decompose reply, its declared test files collected by the affected runner included. */
 export async function admitCollectedDecomposition(

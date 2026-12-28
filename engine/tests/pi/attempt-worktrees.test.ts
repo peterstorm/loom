@@ -68,7 +68,8 @@ afterEach(() => { process.chdir(started); restore(); });
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
 const statePath = () => join(root, ".pi", "state", "active_task_graph.json");
-const savedTask = (id: string) => (JSON.parse(readFileSync(statePath(), "utf8")) as { tasks: Record<string, unknown>[] }).tasks.find((task) => task["id"] === id);
+const savedGraph = () => JSON.parse(readFileSync(statePath(), "utf8")) as { tasks: Record<string, unknown>[] };
+const savedTask = (id: string) => savedGraph().tasks.find((task) => task["id"] === id);
 const worktrees = () => gitResult(root, ["worktree", "list", "--porcelain"]).stdout.split("\n").flatMap((line) => line.startsWith("worktree ") ? [line.slice(9)] : []).slice(1);
 const inMain = (path: string) => readFileSync(join(root, path), "utf8");
 
@@ -103,8 +104,8 @@ const CHILD = "019fca39-f989-7510-8e62-50dadbcae002";
 chai.config.truncateThreshold = 4_000;
 /** What each handler answers a tool call with. A refusal is given as its reason, because a failed comparison of the whole answer prints "…(1)" for it (loom#484). */
 const answers = (given: readonly unknown[]) => given.map((answer) => isRecord(answer) && answer["block"] === true ? `refused: ${String(answer["reason"])}` : answer);
-const dispatch = async (pi: FakePi, toolCallId: string, tasks: Item[]) =>
-  answers(await pi.emit("tool_call", { toolName: "subagent", toolCallId, input: { tasks, agentScope: "user" } }, session(PARENT)));
+const dispatch = async (pi: FakePi, toolCallId: string, tasks: Item[], sessionCwd: string = root) =>
+  answers(await pi.emit("tool_call", { toolName: "subagent", toolCallId, input: { tasks, agentScope: "user" } }, session(PARENT, sessionCwd)));
 const finish = (pi: FakePi, toolCallId: string, tasks: readonly Item[], exitCode = 0) => pi.emit("tool_result", {
   toolName: "subagent", toolCallId, content: [],
   details: { results: tasks.map(({ agent, task }) => ({ agent, task, exitCode, messages: [{ role: "assistant", content: [{ type: "text", text: "Task completed" }] }] })) },
@@ -194,7 +195,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
 
   it("tells the parent session to dispatch the Wave, and never a child", async () => {
     plan();
-    // The resume text is read for the directory the process runs in, which holds no graph.
+    // The process's directory holds no graph, so LOOM_STATE_PATH names the project's graph for the resume text.
     const context = expect.objectContaining({ message: expect.objectContaining({ customType: "loom-context" }) });
     const answersTo = (prompt: string, marker?: string) => withEnvOverlay(
       { LOOM_STATE_PATH: statePath(), [PI_SUBAGENT_ENV]: marker },
@@ -322,7 +323,7 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
 
   describe("dispatched while the extension's process runs in another directory", () => {
     const amend = (change: object) =>
-      write(root, ".pi/state/active_task_graph.json", JSON.stringify({ ...JSON.parse(readFileSync(statePath(), "utf8")), ...change }));
+      write(root, ".pi/state/active_task_graph.json", JSON.stringify({ ...savedGraph(), ...change }));
 
     it("is ordered by its own graph and that project's files, not by a corrupt graph where the process runs (loom#484)", async () => {
       write(elsewhere, ".claude/state/active_task_graph.json", "{}");
@@ -339,6 +340,15 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
       plan("off");
       amend({ current_phase: "specify" });
       expect(await dispatch(piProcess(), "call-1", [item("T1")])).toEqual([expect.stringContaining("Invalid phase transition: specify → execute")]);
+    });
+
+    it("is ordered by the graph of the repository its items name, not by the session's own, which would admit it", async () => {
+      plan("off");
+      committedRepository(elsewhere, { ".gitignore": ".pi/state/\n" });
+      write(elsewhere, ".pi/state/active_task_graph.json", JSON.stringify(savedGraph()));
+      amend({ current_phase: "specify" });
+      expect(await dispatch(piProcess(), "call-1", [{ ...item("T1"), cwd: root }], elsewhere))
+        .toEqual([expect.stringContaining("Invalid phase transition: specify → execute")]);
     });
   });
 });

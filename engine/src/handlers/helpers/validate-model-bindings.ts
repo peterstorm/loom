@@ -54,7 +54,8 @@ import {
 import { parseRuleFile } from "../../linter/loader";
 import type { BindingProblem, ExportBindingsDeclaration } from "../../core/skeleton/types";
 import { artifactDigestOfBytes } from "../../core/digest";
-import type { ArtifactDigest } from "../../core/orchestration-contract/identity";
+import { success, type ArtifactDigest, type DomainResult } from "../../core/orchestration-contract/identity";
+import { artifactProbeOf } from "../../orchestration/artifact-probe";
 import type { OwnershipProblem, PlanInvariant } from "../../types";
 import { observePathPresence, type PathPresence } from "../../utils/path-presence";
 import { changesFamily, invariantRoles, type InvariantRoles, type OwnedInvariant } from "../../core/plan-paths";
@@ -86,30 +87,37 @@ export interface PlanBindingDeps extends ModelBindingDeps {
 /** A caught failure's message: the read errors the adapter reports and the JSON parse errors the check reports. */
 const failureMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** The production filesystem adapter for the binding check, reading each declared path where `locate` places it. */
-const filesystemBindingDeps = (locate: (path: string) => string): PlanBindingDeps => ({
+/** The filesystem adapter of the binding check: a relative path is read under `baseDir`, an absolute one as named. */
+export const modelBindingDepsAt = (baseDir: string): PlanBindingDeps => ({
   readFile: (path) => {
     try {
-      return { ok: true, content: readFileSync(locate(path), "utf-8") };
+      return { ok: true, content: readFileSync(resolve(baseDir, path), "utf-8") };
     } catch (error) {
       return { ok: false, error: failureMessage(error) };
     }
   },
   readPlan: (path) => {
     try {
-      return { ok: true, bytes: readFileSync(locate(path)) };
+      return { ok: true, bytes: readFileSync(resolve(baseDir, path)) };
     } catch (error) {
       return { ok: false, error: failureMessage(error) };
     }
   },
-  pathPresence: (path) => observePathPresence(locate(path)),
+  pathPresence: (path) => observePathPresence(resolve(baseDir, path)),
 });
 
-/** Paths as the helpers read them, from the repository root they are run in. */
-export const productionModelBindingDeps: PlanBindingDeps = filesystemBindingDeps((path) => path);
+/** Port: the binding reads of the TaskGraph at a path, or why its project cannot be known. */
+export type GraphBindingDeps = (statePath: string) => DomainResult<PlanBindingDeps, string>;
 
-/** Paths as a SubagentStop reads them: against the project that owns the TaskGraph, wherever the hook runs. */
-export const modelBindingDepsAt = (baseDir: string): PlanBindingDeps => filesystemBindingDeps((path) => resolve(baseDir, path));
+/**
+ * The binding reads in the project that owns the TaskGraph, wherever the
+ * process runs: the project the phase-order gate reads the same plan in
+ * (`artifactProbeOf`), so no two checks of one graph read two plans (loom#484).
+ */
+export const graphBindingDeps: GraphBindingDeps = (statePath) => {
+  const project = artifactProbeOf(statePath).project();
+  return project.ok ? success(modelBindingDepsAt(project.value)) : project;
+};
 
 function renderOwnershipProblem(problem: OwnershipProblem): string {
   return match(problem)

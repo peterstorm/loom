@@ -14,7 +14,6 @@ import {
   checkPlanDeclarations,
   checkPlanModelBindings,
   modelBindingDepsAt,
-  productionModelBindingDeps,
   type ModelBindingDeps,
   type PlanBindingDeps,
 } from "../../src/handlers/helpers/validate-model-bindings";
@@ -784,12 +783,11 @@ describe("the filesystem adapter of the binding check", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  // One adapter, two bases: the project that owns the TaskGraph, and the directory a helper runs in.
-  it.each<readonly [string, () => PlanBindingDeps, (name: string) => string]>([
-    ["against its base", () => modelBindingDepsAt(root), (name) => name],
-    ["as given", () => productionModelBindingDeps, (name) => join(root, name)],
-  ])("reads a declared path %s: its text, its bytes, its presence, and why it could not", (_name, depsOf, at) => {
-    const deps = depsOf();
+  it.each<readonly [string, () => string, (name: string) => string]>([
+    ["against its base", () => root, (name) => name],
+    ["as named when it is absolute", () => "/nowhere", (name) => join(root, name)],
+  ])("reads a declared path %s: its text, its bytes, its presence, and why it could not", (_name, baseDir, at) => {
+    const deps = modelBindingDepsAt(baseDir());
     expect(deps.readFile(at("plan.md"))).toEqual({ ok: true, content: "# Plán\n" });
     const plan = deps.readPlan(at("plan.md"));
     expect(plan.ok && Buffer.from(plan.bytes).toString("utf-8")).toBe("# Plán\n");
@@ -810,7 +808,9 @@ describe("validate-task-graph handler integration (plan file on disk)", () => {
     return dir;
   }
 
+  const originalCwd = process.cwd();
   afterEach(() => {
+    process.chdir(originalCwd);
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
     dirs = [];
     vi.restoreAllMocks();
@@ -844,6 +844,14 @@ describe("validate-task-graph handler integration (plan file on disk)", () => {
     const result = await handler(graphJson(planFile, ["src/other.ts"]), ["-"]);
     expect(result.kind).toBe("error");
     if (result.kind === "error") expect(result.message).toContain("LC-1");
+  });
+
+  it("reads a relative plan_file in the directory it is run in: the JSON given names no project", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "plan.md"), "# Plan\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** `src/order-machine.ts`\n");
+    process.chdir(dir);
+    expect((await handler(graphJson("plan.md", ["src/order-machine.ts"]), ["-"])).kind).toBe("passthrough");
+    expect(await handler(graphJson("plan.md", ["src/other.ts"]), ["-"])).toMatchObject({ kind: "error", message: expect.stringContaining("LC-1") });
   });
 
   it("FAILS CLOSED with the filesystem cause when plan_file does not exist", async () => {

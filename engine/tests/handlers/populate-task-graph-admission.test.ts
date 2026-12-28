@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import populate, { createPopulateTaskGraphHandler } from "../../src/handlers/helpers/populate-task-graph";
 import type { TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { directoryWithRefusedPlan, graphOfUnknownProject, unknownProjectOf } from "../fixtures/graph-project";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
 import { admittedCaptureOf, captureDecomposition, NO_OBLIGATIONS } from "../fixtures/decompose-capture";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
@@ -157,6 +158,41 @@ describe("populate-task-graph installs only the captured decomposition (loom#328
     });
     expect(messageOf(await racing(captured, []))).toContain("not the decompose agent's captured output");
     expect(tasksOf(statePath)).toEqual([]);
+  });
+});
+
+describe("the run's plan is read in the graph's project (loom#484)", () => {
+  /** The graph at `statePath`, its plan recorded relative to its project, and a captured payload naming it so. */
+  const recordedRelative = (plan: string, statePath: string): string => {
+    writeFileSync(statePath, JSON.stringify({ ...(JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph), plan_file: "plan.md" }));
+    const decomposition = JSON.stringify({ ...(JSON.parse(payload(plan, [task("T1")])) as Record<string, unknown>), plan_file: "plan.md" });
+    captureDecomposition(decomposition);
+    return decomposition;
+  };
+
+  it("populates from it when run in another checkout that holds a plan of the same name", async () => {
+    const { plan, statePath } = repository({});
+    const decomposition = recordedRelative(plan, statePath);
+    const elsewhere = directoryWithRefusedPlan("plan.md");
+    dirs.push(elsewhere);
+    process.chdir(elsewhere);
+
+    const result = await populate(decomposition, []);
+
+    expect(result.kind, messageOf(result)).toBe("passthrough");
+    expect(tasksOf(statePath).map(({ id }) => id)).toContain("T1");
+  });
+
+  it("refuses, naming the cause, when that project cannot be known", async () => {
+    const { plan, statePath } = repository({});
+    const unknown = graphOfUnknownProject(JSON.parse(readFileSync(statePath, "utf-8")));
+    dirs.push(unknown.dir);
+    process.env.LOOM_STATE_PATH = unknown.statePath;
+    const decomposition = payload(plan, [task("T1")]);
+    captureDecomposition(decomposition);
+
+    expect(messageOf(await populate(decomposition, []))).toContain(`Decompose admission unavailable: ${unknownProjectOf(unknown.statePath)}`);
+    expect(tasksOf(unknown.statePath)).toEqual([]);
   });
 });
 

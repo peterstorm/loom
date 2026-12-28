@@ -11,11 +11,8 @@ import { CANONICAL_SPEC } from "../../fixtures/spec-index-fixture";
 const CLI_PATH = join(__dirname, "../../../src/cli.ts");
 
 function makeTmpDir(): string {
-  // mkdtempSync, not a Date.now()+Math.random() name: the OS guarantees the
-  // directory is fresh and exclusively ours, where the hand-rolled name only
-  // made a collision unlikely and mkdirSync({recursive:true}) would silently
-  // ADOPT one that already existed. Canonical, because a StateManager opened
-  // in-process refuses a graph under a symlink, as macOS's `/var` is.
+  // Canonical, because a StateManager opened in-process refuses a graph under
+  // a symlink, as macOS's `/var` is.
   return canonicalTempDir("loom-sp-");
 }
 

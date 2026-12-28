@@ -6,28 +6,28 @@
  * every file running beside it reads that graph as its own (loom#484). Such a
  * test usually removes the file again, so looking for a leftover is not enough:
  * creating or removing an entry also moves the directory's modification time,
- * and that stays.
+ * and that stays. For the same reason the check makes the directories itself:
+ * one that was absent before and after would hide what happened between.
  *
  * Imports no engine module: the setup file loads it before every test file,
  * and a suite may later `vi.mock` one.
  */
-import { lstatSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { lstatSync, mkdirSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 
-/** Where the runtime finds a graph when a test's process runs in `engine/`. */
-export const ENGINE_STATE_DIRECTORIES: readonly string[] = [".claude/state", ".pi/state"]
-  .map((directory) => fileURLToPath(new URL(`../../${directory}`, import.meta.url)));
+/** Where the runtime finds a graph when it runs in `directory`. */
+export const stateDirectoriesOf = (directory: string): readonly string[] =>
+  [".claude/state", ".pi/state"].map((state) => resolve(directory, state));
 
-const stampOf = (path: string): string | null => {
+const stampOf = (path: string): string => {
   const seen = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  return seen === undefined ? null : `${path} ${seen.ino} ${seen.mtimeNs}`;
+  return seen === undefined ? `${path} gone` : `${path} ${seen.ino} ${seen.mtimeNs}`;
 };
 
-/** `directory` and its entries as they are now; any write among them changes it. */
+/** `directory`, made when absent, and its entries as they are now; any write among them changes it. */
 function directoryStamp(directory: string): string {
-  const own = stampOf(directory);
-  return own === null ? "absent" : [own, ...readdirSync(directory).map((entry) => stampOf(join(directory, entry)))].join("\n");
+  mkdirSync(directory, { recursive: true });
+  return [stampOf(directory), ...readdirSync(directory).map((entry) => stampOf(join(directory, entry)))].join("\n");
 }
 
 /** A check that throws when one of `directories` was written since the last check, or since this call. */

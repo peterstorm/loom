@@ -16,10 +16,13 @@ import type { TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { collectingRunnerSource, RUNNER_REPORT } from "../fixtures/collecting-runner";
 import { MISSING_DEPENDS_ON, singleTaskPayload } from "../fixtures/decompose-capture";
+import { directoryWithRefusedPlan, graphOfUnknownProject, unknownProjectOf } from "../fixtures/graph-project";
 
 let dirs: string[] = [];
+const originalCwd = process.cwd();
 
 afterEach(() => {
+  process.chdir(originalCwd);
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   dirs = [];
   delete process.env.LOOM_STATE_PATH;
@@ -117,6 +120,32 @@ describe("validate-task-graph --decompose-payload", () => {
     const untold = await validate(declaring("lib/t1.test.ts"));
     expect(untold.result).toEqual({ kind: "passthrough" });
     expect(untold.stderr).toContain("Test collection: Loom could not tell whether the affectedRunner collects `lib/t1.test.ts`: the runner wrote no report (exit 1).\n");
+  });
+
+  it("reads the run's plan in the graph's project when run in another checkout that holds a plan of the same name (loom#484)", async () => {
+    const { plan, statePath } = repository();
+    writeFileSync(statePath, JSON.stringify({ ...(JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph), plan_file: "plan.md" }));
+    const payload = { ...singleTaskPayload(plan), plan_file: "plan.md" };
+    const elsewhere = directoryWithRefusedPlan("plan.md");
+    dirs.push(elsewhere);
+    process.chdir(elsewhere);
+
+    expect(await validate(JSON.stringify(payload))).toMatchObject({ result: { kind: "passthrough" }, stdout: `${decomposeReplyOf(payload).digest}\n` });
+  });
+
+  it("refuses, naming the cause, when the graph's project cannot be known (loom#484)", async () => {
+    const { plan, statePath } = repository();
+    const unknown = graphOfUnknownProject(JSON.parse(readFileSync(statePath, "utf-8")));
+    dirs.push(unknown.dir);
+    process.env.LOOM_STATE_PATH = unknown.statePath;
+
+    expect(await validate(JSON.stringify(singleTaskPayload(plan)))).toMatchObject({
+      result: {
+        kind: "error",
+        message: expect.stringContaining(`validate-task-graph --decompose-payload: Decompose admission unavailable: ${unknownProjectOf(unknown.statePath)}`),
+      },
+      stdout: "",
+    });
   });
 
   it("refuses without a TaskGraph to admit the payload against, naming where it looked", async () => {
