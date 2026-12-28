@@ -16,7 +16,7 @@
  */
 
 import { match } from "ts-pattern";
-import { piModelPattern, recordedProfileBindings, type PiBinding, type PolicyError, type RecordedLlmProfileId } from "./model-profiles";
+import { currentPiBinding, piModelPattern, type PiBinding, type PolicyError, type RecordedLlmProfileId } from "./model-profiles";
 import { resolveAgentLaunchBinding, type EffectivePiBinding, type PiRoutingContext, type RoutingPolicyError } from "./model-routing";
 import type { ModelRef } from "./model-reference";
 import type { AgentRequestAuthority } from "./orchestration-contract";
@@ -84,7 +84,7 @@ export type RouteReachability =
  * recorded binding is not the profile's current one. A child is launched on
  * its profile's current binding, never on a recorded one, so no probe can
  * make the recorded route runnable and the run must be restarted. The
- * decision carries both bindings, and the operator-facing text is derived
+ * decision carries both, and the operator-facing text is derived
  * from them rather than from any one retirement.
  */
 export type RetiredRoute = Readonly<{
@@ -92,8 +92,8 @@ export type RetiredRoute = Readonly<{
   profile: RecordedLlmProfileId;
   /** The binding the request recorded. */
   recorded: PiBinding;
-  /** The profile's current binding: the one its requests are issued on now. */
-  current: PiBinding;
+  /** The binding the profile's requests are issued on now; `null` when the catalog no longer carries the profile. */
+  current: PiBinding | null;
 }>;
 
 /** Every outcome the Pi spawn gate refuses or admits on. */
@@ -129,7 +129,8 @@ export type SpawnRoutePlan = Readonly<{ launch: readonly EffectivePiBinding[]; r
 
 /**
  * Plan a batch's routes. A request whose recorded Pi binding is not its
- * profile's current one was issued on a route the profile has retired (one
+ * profile's current one, or whose profile the catalog no longer carries, was
+ * issued on a retired route (one
  * {@link RetiredRoute} per profile and recorded binding); every other request
  * launches on {@link resolveAgentLaunchBinding} — the exact binding the
  * generated-agent render carries, routing rules and served models included.
@@ -143,8 +144,8 @@ export function planSpawnRoutes(
   const launch: EffectivePiBinding[] = [];
   const retired = new Map<string, RetiredRoute>();
   for (const { role, modelProfile, harnessBinding: { pi: recorded } } of requests) {
-    const current = recordedProfileBindings(modelProfile).pi[0];
-    if (!samePiBinding(recorded, current)) {
+    const current = currentPiBinding(modelProfile);
+    if (current === null || !samePiBinding(recorded, current)) {
       const key = `${modelProfile}\u0000${piModelPattern(recorded)}`;
       if (!retired.has(key)) retired.set(key, Object.freeze({ kind: "retired", profile: modelProfile, recorded, current }));
       continue;
@@ -281,7 +282,9 @@ const REMEDIES: Readonly<Record<Remedy, string>> = Object.freeze({
 /** The operator-facing refusal of one retired route, derived from the binding it recorded and its profile's current one. */
 function retiredRouteText({ profile, recorded, current }: RetiredRoute): string {
   return `route ${routeName(recorded)} (recorded under profile '${profile}') is retired: ` +
-    `the request records ${piModelPattern(recorded)}, and profile '${profile}' now issues ${piModelPattern(current)}`;
+    `the request records ${piModelPattern(recorded)}, and ` + (current === null
+      ? `the catalog no longer carries profile '${profile}'`
+      : `profile '${profile}' now issues ${piModelPattern(current)}`);
 }
 
 /**

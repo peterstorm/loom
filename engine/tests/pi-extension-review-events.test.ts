@@ -52,6 +52,7 @@ import { committedRepository } from "./fixtures/git-repository";
 import { specCheckFooter } from "./fixtures/spec-check-footer";
 import { piGrantRosterLine } from "./fixtures/graph-agents";
 import { frozenDiffReaderPages, piReadMessages } from "./fixtures/read-coverage";
+import { RETIRED_LOCAL_PI_BINDING } from "./fixtures/local-pi-binding";
 
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => unknown;
 
@@ -140,7 +141,7 @@ const resolveChild = (
     agent: child.agent,
     task: child.task,
     cwd: ROOT,
-    effectiveModel: { provider: "desktop-vllm", id: "glm-5.3-flash-spark-tp2-v14" },
+    effectiveModel: { provider: DESKTOP_VLLM_ROUTE.provider, id: DESKTOP_VLLM_ROUTE.model },
     respond: (reply: unknown) => { replies.push(reply); },
   });
   return replies.at(-1) ?? { kind: "not-admitted" };
@@ -949,9 +950,9 @@ describe("Pi extension review tool_result integration", () => {
     const pi = await extension();
     const staged = await piCaptureRun("pi-retired-qualified-route", "Pi capture context", { kind: "wave", issuance: "retired-qualified-local" });
     // The recorded authority is history: issued under the since-retired
-    // profile, bound to the local emission route it lowered to.
+    // profile, bound to the local model it lowered to then.
     expect(staged.request.modelProfile).toBe("qualified-local-review");
-    expect(staged.request.harnessBinding.pi).toMatchObject(DESKTOP_VLLM_ROUTE);
+    expect(staged.request.harnessBinding.pi).toEqual(RETIRED_LOCAL_PI_BINDING);
     // Today's catalog would refuse to mint it: only stored history may name it.
     expect(parseAgentRequestAuthority(staged.request).ok).toBe(false);
     await captureThroughExtension(pi, staged, { toolCallId: "call-retired-qualified-route-capture", claim: "retired-profile finding" });

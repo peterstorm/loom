@@ -184,10 +184,13 @@ describe("actual LC-2 standalone v3 publication and lineage", () => {
     // (8a705df2…, 26050 bytes) exactly. They moved again, digest only, when
     // every successor packet gained its standalone-assessment-roster section
     // (issue #185): each reviewer's issued context digest is part of the
-    // publication, and its byte length is unchanged.
+    // publication, and its byte length is unchanged. The third move is the local
+    // route's new model (2026-12-28): the first publication with its model name
+    // rewritten to the retired one reproduces the previous golden (6d06c6af…,
+    // 26086 bytes) exactly.
     expect([first, second].map(review => ({ digest: sha256Hex(review.serialization), byteLength: new TextEncoder().encode(review.serialization).length }))).toEqual([
-      { digest: "6d06c6afc2481e76cafe9ba7c6338c15f0b4f5a084c74469e80969bd89abc3bf", byteLength: 26086 },
-      { digest: "e81aac01ca1c7bdaaa824e26c6b4df3ca68c07a30932bead9ffacc26918481a6", byteLength: 44886 },
+      { digest: "bf59ec6336962c747d341d8ad8650f0bae298420c91a8eb629c43edc6da37b2d", byteLength: 26096 },
+      { digest: "9c17da127dc61c6fa8984be5a23c99ad4a3fbb527ed297738872da4fe43d110c", byteLength: 44906 },
     ]);
     expect(second.result.lineage.counts).toMatchObject({ new: 1, inherited: 3, total: 4, resolved: 1, refutedCritical: 1 });
     expect(second.result.lineage.inventory.map(row => row.finding.id)).toEqual(["code-reviewer-1", "code-reviewer-2", "code-reviewer-3", "code-reviewer-4"]);

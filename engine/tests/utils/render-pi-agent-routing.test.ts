@@ -139,6 +139,32 @@ describe("routing-aware Pi agent rendering", () => {
     });
   });
 
+  it("accepts the routed render of the declared model at another thinking level, and no level the policy did not name", () => {
+    // The catalog's model may be the very one the operator's rule names, at a level of its own.
+    const agent = "code-reviewer";
+    const declared = declaredBinding(agent);
+    const parsed = parseModelRoutingConfig({
+      schemaVersion: 1,
+      defaultClass: "cloud",
+      modelClasses: { local: ["desktop-vllm/*"] },
+      targets: { local: { model: `${declared.provider}/${declared.model}`, thinkingLevel: "max" } },
+      rules: [{ id: "local", when: { parentClass: "local" }, use: { kind: "named", target: "local" } }],
+    });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const rendered = (thinking: "max" | "low") => tempAgentFile(
+      renderPiAgentDefinitionWithBinding(source(agent), agent, ROOT, { provider: declared.provider, model: declared.model, thinking }));
+    expect(declared.thinking).toBe("high");
+    expect(validatePiAgentDefinitionFile(rendered("max"), agent, ROOT, routing(LOCAL_PARENT, parsed.value))).toEqual({ ok: true });
+    for (const [path, context] of [
+      [rendered("low"), routing(LOCAL_PARENT, parsed.value)],
+      [rendered("max"), routing(CLOUD_PARENT, parsed.value)],
+      [rendered("max"), null],
+    ] as const) {
+      expect(validatePiAgentDefinitionFile(path, agent, ROOT, context))
+        .toMatchObject({ ok: false, error: expect.stringContaining("differs from active package") });
+    }
+  });
+
   it("keeps the declared model in a definition a firstAvailable list routes, whichever backend is up", () => {
     const agent = "code-reviewer";
     const parsed = parseModelRoutingConfig({

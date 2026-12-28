@@ -16,6 +16,9 @@
 /** Characters after which a `/` starts a regular expression rather than a division. */
 const REGEX_PRECEDERS = new Set(["(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
 
+/** The ones among them that may also end an expression (an object's brace, a non-null assertion, a type argument), after which a `/` divides. */
+const MAY_END_EXPRESSION = new Set(["}", "!", ">"]);
+
 /** Words after which a `/` starts a regular expression rather than a division. */
 const REGEX_KEYWORDS = new Set([
   "return", "typeof", "case", "do", "else", "in", "instanceof", "new", "delete", "void", "throw", "yield", "await", "of",
@@ -45,7 +48,8 @@ type Lexer = {
   previous: string;
   /** The last word emitted, when `previous` ended one. */
   previousWord: string;
-  divisionOnLine: boolean;
+  /** This line holds a `/` that may be a division or open a regular expression. */
+  uncertainSlashOnLine: boolean;
   /** One brace depth per open template substitution. */
   readonly substitutions: number[];
   /** Inside a template literal's text, or in code. */
@@ -55,7 +59,7 @@ type Lexer = {
 /** A lexer at the start of `source`, in code. */
 const newLexer = (source: string): Lexer => ({
   source, index: 0, out: "", pendingSpace: false, pendingBreak: false, previous: "", previousWord: "",
-  divisionOnLine: false, substitutions: [], mode: "code",
+  uncertainSlashOnLine: false, substitutions: [], mode: "code",
 });
 
 /**
@@ -125,14 +129,14 @@ function triviaStep(lexer: Lexer, char: string, next: string): "next" | "refuse"
   const { source, index } = lexer;
   if (char === "\n") {
     lexer.pendingBreak = true;
-    lexer.divisionOnLine = false;
+    lexer.uncertainSlashOnLine = false;
     lexer.index += 1;
     return "next";
   }
   if (char === " " || char === "\t" || char === "\f" || char === "\v") {
-    // After a division a `/` may have opened a regular expression running to
-    // this line's end, whose blanks are its text: keep them as written.
-    if (lexer.divisionOnLine) {
+    // After such a slash the rest of the line may be the text of a regular
+    // expression, whose blanks are its own: keep them as written.
+    if (lexer.uncertainSlashOnLine) {
       lexer.out += char;
       lexer.previousWord = "";
     } else {
@@ -147,7 +151,7 @@ function triviaStep(lexer: Lexer, char: string, next: string): "next" | "refuse"
     return "next";
   }
   if (char !== "/" || (next !== "/" && next !== "*")) return "token";
-  if (lexer.divisionOnLine) return "refuse";
+  if (lexer.uncertainSlashOnLine) return "refuse";
   const end = next === "/" ? source.indexOf("\n", index) : source.indexOf("*/", index + 2);
   if (next === "/") {
     lexer.index = end < 0 ? source.length : end;
@@ -157,7 +161,6 @@ function triviaStep(lexer: Lexer, char: string, next: string): "next" | "refuse"
   const spansLine = source.slice(index, end).includes("\n");
   lexer.pendingBreak ||= spansLine;
   lexer.pendingSpace ||= !spansLine;
-  if (spansLine) lexer.divisionOnLine = false;
   lexer.index = end + 2;
   return "next";
 }
@@ -171,19 +174,18 @@ function tokenStep(lexer: Lexer, char: string): boolean {
     return end !== null;
   }
   if (char === "`") {
-    // A division on this line may have been a pattern holding this backtick;
+    // An uncertain slash on this line may have opened a pattern holding this backtick;
     // a template read from it could misplace its end across lines.
-    if (lexer.divisionOnLine) return false;
     emitCode(lexer, "`");
     lexer.mode = "template";
-    return true;
+    return !lexer.uncertainSlashOnLine;
   }
   if (char === "/") {
     const afterUpdate = lexer.out.endsWith("++") || lexer.out.endsWith("--");
     const regex = !afterUpdate && startsRegex(lexer.previous, lexer.previousWord);
     const end = regex ? regexEnd(source, index) : null;
     if (regex && end === null) return false;
-    lexer.divisionOnLine ||= end === null;
+    lexer.uncertainSlashOnLine ||= end === null || MAY_END_EXPRESSION.has(lexer.previous);
     emitCode(lexer, end === null ? "/" : source.slice(index, end));
     return true;
   }
@@ -216,9 +218,11 @@ function tokenStep(lexer: Lexer, char: string): boolean {
  * space, so automatic semicolon insertion reads the result as it read the
  * source. Between code tokens a run of blanks becomes one space, a run of
  * line breaks one line break, and blanks at a line's start or end vanish;
- * except that after a `/` read as a division the rest of its line keeps its
- * blanks as written, since that `/` may open a regular expression (after `)`
- * it can: `if (x) /a  b/.test(s)`).
+ * except that after an uncertain `/` the rest of its line keeps its blanks as
+ * written. A `/` read as a division is uncertain, since it may open a regular
+ * expression (after `)` it can: `if (x) /a  b/.test(s)`), and so is one read as
+ * opening a regular expression after a `}`, `!` or `>`, since it may divide
+ * (`x = {}` and a `/` on the next line), which moves where the next one opens.
  *
  * Null for a source holding a line terminator the lexer does not read (a lone
  * carriage return, U+2028, U+2029); an unterminated string, template, regular
@@ -226,8 +230,8 @@ function tokenStep(lexer: Lexer, char: string): boolean {
  * slash in one that would open a comment were its `/` a division; a
  * backslash outside a literal; a `#!` outside a literal that is not at the very
  * start, a byte-order mark before it included; and a comment or template literal on a line
- * where an earlier `/` was read as a division, since that `/` may have opened
- * a regular expression holding the comment's marker or the backtick. A `/`
+ * after an uncertain `/`, since a regular expression there may hold the
+ * comment's marker or the backtick. A `/`
  * after `++` or `--` is read as a division. Idempotent: a stripped source strips to
  * itself. For a source the TypeScript parser reads without a syntax error it
  * keeps exactly the tokens that parser reads, and whether a line break precedes

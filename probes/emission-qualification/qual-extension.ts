@@ -1,14 +1,14 @@
 /**
  * FR-002 qualification probe — child extension.
  *
- * Registers the five REAL emission tools — the frozen registry's exact schema
+ * Registers EVERY emission tool of the frozen registry — its exact schema
  * bytes and the production constrained-sampling request shape
  * `strict: "prefer"` — and points the desktop-vllm provider at the driver's
  * recording proxy, so every wire request the child sends is captured verbatim
  * while the upstream server sees a normal request. Tool NAMES follow
  * `probeRegisteredToolName`: the single-version verdict kinds keep their
- * production names, while reviewer v2/v3/v4 (which share one production name)
- * carry a version suffix so all can register at once.
+ * production names, while the reviewer versions (which share one production
+ * name) carry a version suffix so all can register at once.
  *
  * Action methods run inside session_start (loading-time action calls are
  * refused by pi). The execute shell mirrors the production contract: append
@@ -19,14 +19,37 @@
 
 import { EMISSION_TOOL_SPECS, frozenPayloadSchemaParameters, type EmissionSchemaVersion, type EmissionToolSpec } from "../../engine/src/core/emission-tool";
 
+/** One registry cell the probe qualifies. */
+export type ProbedCell = Readonly<{
+  kind: keyof typeof EMISSION_TOOL_SPECS;
+  version: EmissionSchemaVersion;
+  registeredToolName: string;
+  schemaBytes: string;
+}>;
+
 /**
  * The name the child registers one registry cell under — the single source
- * the committed manifest (`fixture-manifest.mts`) derives its
+ * the committed manifest (`fixture-manifest.mts`) takes its
  * `registeredToolName` from, so the driver can never look for a tool the
  * child did not register.
  */
-export const probeRegisteredToolName = (spec: EmissionToolSpec, version: EmissionSchemaVersion): string =>
-  version === "v2" || version === "v3" || version === "v4" ? `${spec.toolName}_${version}` : spec.toolName;
+const probeRegisteredToolName = (spec: EmissionToolSpec, version: string): string =>
+  Object.keys(spec.schemaVersions).length > 1 ? `${spec.toolName}_${version}` : spec.toolName;
+
+/**
+ * Every cell of the frozen registry, in its order. Read off the registry, never
+ * listed: a schema Loom can issue and this probe does not ask about would be
+ * issued unqualified (ADR-0012).
+ */
+export const PROBED_CELLS: readonly ProbedCell[] = (Object.keys(EMISSION_TOOL_SPECS) as (keyof typeof EMISSION_TOOL_SPECS)[]).flatMap((kind) => {
+  const spec: EmissionToolSpec = EMISSION_TOOL_SPECS[kind];
+  return Object.entries(spec.schemaVersions).map(([version, { schemaBytes }]) => ({
+    kind,
+    version: version as EmissionSchemaVersion,
+    registeredToolName: probeRegisteredToolName(spec, version),
+    schemaBytes,
+  }));
+});
 
 /** The part of Pi's extension API this child uses: one narrow port, faked by the manifest test. */
 export type QualProbePi = Readonly<{
@@ -47,29 +70,13 @@ export type QualProbePi = Readonly<{
 
 const proxyBaseUrl = process.env.QUAL_PROXY_BASE_URL ?? "";
 
-const TOOL_DEFS: readonly { kind: keyof typeof EMISSION_TOOL_SPECS; version: EmissionSchemaVersion; spec: EmissionToolSpec }[] = [
-  { kind: "reviewer-payload", version: "v2", spec: EMISSION_TOOL_SPECS["reviewer-payload"] },
-  { kind: "reviewer-payload", version: "v3", spec: EMISSION_TOOL_SPECS["reviewer-payload"] },
-  { kind: "reviewer-payload", version: "v4", spec: EMISSION_TOOL_SPECS["reviewer-payload"] },
-  { kind: "judge-verdict", version: "v1", spec: EMISSION_TOOL_SPECS["judge-verdict"] },
-  { kind: "refutation-verdict", version: "v1", spec: EMISSION_TOOL_SPECS["refutation-verdict"] },
-];
-
 export default function (pi: QualProbePi): void {
   pi.on("session_start", async () => {
-    // Route override ONLY — the models catalog (incl. the served v14 id and
-    // its compat flags) stays exactly as configured.
+    // Route override ONLY — the models catalog (incl. the served model's
+    // compat flags) stays exactly as configured.
     pi.registerProvider("desktop-vllm", { baseUrl: proxyBaseUrl });
 
-    for (const { kind, version, spec } of TOOL_DEFS) {
-      const schemaVersion = spec.schemaVersions[version];
-      if (!schemaVersion) {
-        // A silently dropped tool looks identical to a route that never ran;
-        // the driver's stderr capture (report.stderr) carries the reason.
-        process.stderr.write(`loom(emission-qual): skipping ${kind} ${version} — the frozen registry carries no such schema version\n`);
-        continue;
-      }
-      const uniqueName = probeRegisteredToolName(spec, version);
+    for (const { kind, version, registeredToolName: uniqueName, schemaBytes } of PROBED_CELLS) {
       pi.registerTool({
         name: uniqueName,
         label: `Emission ${kind} ${version}`,
@@ -78,7 +85,7 @@ export default function (pi: QualProbePi): void {
         promptGuidelines: [
           `Use ${uniqueName} when asked to emit the ${kind} ${version} payload; emit exactly one tool call with the requested JSON as arguments.`,
         ],
-        parameters: frozenPayloadSchemaParameters(schemaVersion.schemaBytes),
+        parameters: frozenPayloadSchemaParameters(schemaBytes),
         constrainedSampling: { type: "json_schema", strict: "prefer" },
         async execute(_toolCallId, params) {
           pi.appendEntry("loom-emission-qual-args", { tool: uniqueName, kind, version, args: params });
