@@ -125,7 +125,8 @@ function endOf(result: UnknownRecord): ClaudeEnd {
 /** The model named on a message `claude` writes itself, to tell an error as if the model had. */
 const NO_MODEL = "<synthetic>";
 
-const THINKING: ClaudeLine = Object.freeze({ kind: "assistant", steps: Object.freeze([]), contextTokens: null });
+/** The model thinks, or a tool gave it something. */
+const AT_WORK: ClaudeLine = Object.freeze({ kind: "assistant", steps: Object.freeze([]), contextTokens: null });
 
 function assistantLine(message: unknown): ClaudeLine | null {
   if (isRecord(message) && message.model === NO_MODEL) return null;
@@ -134,7 +135,7 @@ function assistantLine(message: unknown): ClaudeLine | null {
 }
 
 function systemLine(raw: UnknownRecord): ClaudeLine | null {
-  if (raw.subtype === "thinking_tokens") return THINKING;
+  if (raw.subtype === "thinking_tokens") return AT_WORK;
   const model = raw.subtype === "init" ? text(raw.model) : null;
   return model === null ? null : Object.freeze({ kind: "model", model });
 }
@@ -152,6 +153,7 @@ export function parseClaudeLine(line: string): ClaudeLine | null {
     .returnType<ClaudeLine | null>()
     .with("system", () => systemLine(raw))
     .with("assistant", () => assistantLine(raw.message))
+    .with("user", () => AT_WORK)
     .with("rate_limit_event", () => isRecord(raw.rate_limit_info) ? Object.freeze({ kind: "limits", limits: limitsOf(raw.rate_limit_info) }) : null)
     .with("result", () => Object.freeze({ kind: "end", end: endOf(raw) }))
     .otherwise(() => null);

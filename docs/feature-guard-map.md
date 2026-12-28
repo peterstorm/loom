@@ -1982,7 +1982,7 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 ## Appendix C — `pi/` module-by-module
 
 extension.ts (registration shell, about 780 ln); CLI backends (ADR-0183: cli-worker-port,
-cli-worker, cli-worker-brief, cli-process — the port the `subagent` launcher runs them through;
+cli-worker, cli-worker-brief, cli-process, run-clock, run-folder, process-end — the port the `subagent` launcher runs them through, and what ends a run and clears up after it;
 claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
 agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
 ADR-0184, ADR-0186, ADR-0192: cli-task-run, cli-child, cli-child-host — the process in which a `claude` or `agy` stands in for a Pi implementer or reviewer,

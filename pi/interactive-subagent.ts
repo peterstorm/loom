@@ -1,7 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants as fsConstants, readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import {
   type ExtensionAPI,
@@ -22,6 +21,8 @@ import { lowerModelProfile, resolveAgentPolicy, resolveModelProfile } from "../e
 import { byCliBackend, isCliBackend, type CliBackend } from "../engine/src/core/cli-backend";
 import { EMPTY_WORKER_USAGE, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { buildPiRoutingContext } from "../engine/src/utils/model-routing-context";
+import { countDown, waitingClock } from "./run-clock";
+import { inRunFolder } from "./run-folder";
 import { childAgentEnvironment } from "./subagent-process";
 import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { runCliInterview, type DialogRelay } from "./cli-interview";
@@ -33,16 +34,17 @@ import {
   confirmUiResponse,
   type ExtensionUiRequest,
   type ExtensionUiResponse,
+  MAX_RETAINED_MESSAGE_BYTES,
   parsePiRpcLine,
   StrictLfJsonlDecoder,
   valueUiResponse,
 } from "./interactive-rpc";
 
 export const LOOM_INTERACTIVE_SUBAGENT_TOOL = "loom_interactive_subagent";
-const MAX_RETAINED_MESSAGE_BYTES = 64 * 1024 * 1024;
 const MAX_RPC_EVENT_COUNT = 1_000_000;
 const MAX_UI_REQUEST_COUNT = 10_000;
 const MAX_STDERR_BYTES = 1024 * 1024;
+/** How long an interview on a Pi model may take, beside the time it waits for the user. */
 const MAX_INTERACTIVE_RUNTIME_MS = 60 * 60 * 1000;
 
 export type InteractiveRoutingAudit = Readonly<{
@@ -102,6 +104,7 @@ export type InteractiveSubagentDependencies = Readonly<{
   spawnChild?: SpawnRpcChild;
   /** How long a child that is asked to end gets before it is killed. */
   stopGraceMs?: number;
+  runtimeLimitMs?: number;
 }>;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -314,7 +317,7 @@ export async function runInteractiveSubagent(
 ): Promise<InteractiveAgentResult> {
   const launch = interactiveLaunchOf(input);
   const { provider } = launch.effective;
-  return isCliBackend(provider) ? runOnCli(input, launch, provider) : runInPi(input, launch, dependencies);
+  return isCliBackend(provider) ? runOnCli(input, launch, provider) : inRunFolder("loom-pi-interactive", (folder) => runInPi(folder, input, launch, dependencies));
 }
 
 async function runOnCli(
@@ -342,11 +345,11 @@ async function runOnCli(
 }
 
 async function runInPi(
+  promptDir: string,
   input: InteractiveSubagentInput,
   { definition, requestedModel, routing }: InteractiveLaunch,
   dependencies: InteractiveSubagentDependencies,
 ): Promise<InteractiveAgentResult> {
-  const promptDir = await mkdtemp(join(tmpdir(), "loom-pi-interactive-"));
   const promptPath = join(promptDir, "agent.md");
   await writeFile(promptPath, definition.systemPrompt, { encoding: "utf8", mode: 0o600 });
 
@@ -360,15 +363,9 @@ async function runInPi(
     "--tools", piToolsOf(definition).join(","),
     "--append-system-prompt", promptPath,
   ];
-  let child: ChildProcessWithoutNullStreams;
-  try {
-    const invocation = piInvocation(args);
-    child = (dependencies.spawnChild ?? defaultSpawn)(invocation.command, invocation.args, input.cwd,
-      childAgentEnvironment(process.env));
-  } catch (error) {
-    await rm(promptDir, { recursive: true, force: true });
-    throw error;
-  }
+  const invocation = piInvocation(args);
+  const child = (dependencies.spawnChild ?? defaultSpawn)(invocation.command, invocation.args, input.cwd,
+    childAgentEnvironment(process.env));
 
   const messages: unknown[] = [];
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 };
@@ -387,6 +384,7 @@ async function runInPi(
   const decoder = new StrictLfJsonlDecoder();
   const observedUiRequestIds = new Set<string>();
   const childLifetime = new AbortController();
+  const waiting = waitingClock();
   const terminateChild = (): void => {
     childLifetime.abort();
     child.kill("SIGTERM");
@@ -434,7 +432,8 @@ async function runInPi(
       throw new Error(`Pi RPC child repeated UI request id ${request.id}`);
     }
     observedUiRequestIds.add(request.id);
-    const response = await input.relay(request, childLifetime.signal);
+    waiting.begin();
+    const response = await input.relay(request, childLifetime.signal).finally(waiting.end);
     if (response !== null) writeFrame(response);
   };
 
@@ -519,10 +518,8 @@ async function runInPi(
   };
   if (input.signal?.aborted) abort();
   else input.signal?.addEventListener("abort", abort, { once: true });
-  const runtimeTimeout = setTimeout(() => {
-    protocolFailure = `interactive Pi child exceeded ${MAX_INTERACTIVE_RUNTIME_MS}ms`;
-    terminateChild();
-  }, MAX_INTERACTIVE_RUNTIME_MS);
+  const limitMs = dependencies.runtimeLimitMs ?? MAX_INTERACTIVE_RUNTIME_MS;
+  const stopRuntimeLimit = countDown(limitMs, waiting.elapsed, () => failProtocol(`the interview took longer than ${limitMs / 1000} seconds beside the time it waited for you`));
 
   try {
     writeFrame({ type: "prompt", message: `Task: ${input.task}` });
@@ -548,23 +545,14 @@ async function runInPi(
     }
     return currentResult(protocolFailure === null && settled && !aborted ? 0 : Math.max(1, exitCode));
   } finally {
-    clearTimeout(runtimeTimeout);
+    stopRuntimeLimit();
     clearTimeout(forcedKill);
     clearTimeout(pipeTimer);
     input.signal?.removeEventListener("abort", abort);
-    const cleanupErrors: string[] = [];
     try {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     } catch (error) {
-      cleanupErrors.push(`kill child: ${errorText(error)}`);
-    }
-    try {
-      await rm(promptDir, { recursive: true, force: true });
-    } catch (error) {
-      cleanupErrors.push(`remove prompt directory: ${errorText(error)}`);
-    }
-    if (cleanupErrors.length > 0) {
-      process.stderr.write(`loom(pi): interactive subagent cleanup failed: ${cleanupErrors.join("; ")}\n`);
+      process.stderr.write(`loom(pi): interactive subagent cleanup failed: kill child: ${errorText(error)}\n`);
     }
   }
 }

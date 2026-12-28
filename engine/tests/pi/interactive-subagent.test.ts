@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -14,8 +14,10 @@ import {
 
 const ROOT = join(import.meta.dirname, "../../..");
 const temporaries: string[] = [];
+const children: ChildProcess[] = [];
 
 afterEach(() => {
+  for (const child of children.splice(0)) child.kill("SIGKILL");
   for (const path of temporaries.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
@@ -382,7 +384,7 @@ setInterval(() => {}, 1000);
 
   it("ends a child that will not end itself when the session shuts down, and waits for nothing it left running", async () => {
     const piAgentDir = prepareAgentDir();
-    const stubborn = `process.on("SIGTERM", () => {}); require("node:child_process").spawn("sleep", ["12"], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "q", method: "input", title: "Open" }) + "\\n"); setInterval(() => {}, 1000)`;
+    const stubborn = `process.on("SIGTERM", () => {}); require("node:child_process").spawn("sleep", ["12"], { stdio: ["ignore", "inherit", "inherit"], detached: true }); process.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "q", method: "input", title: "Open" }) + "\\n"); setInterval(() => {}, 1000)`;
     let shutDown: (() => Promise<void>) | undefined;
     let execute: ((...args: unknown[]) => Promise<{ details: unknown }>) | undefined;
     let child: ReturnType<typeof spawn> | undefined;
@@ -407,6 +409,23 @@ setInterval(() => {}, 1000);
     await shutDown!();
     expect(child!.signalCode).toBe("SIGKILL");
     expect(performance.now() - began).toBeLessThan(6_000);
+  });
+
+  it("counts no time in which it waits for the user against its limit, and ends a child that takes longer by itself", async () => {
+    const run = (answerAfterMs: number, script: string) => runInteractiveSubagent({
+      agent: "arch-interviewer-agent", task: "interview", cwd: ROOT, packageRoot: ROOT, piAgentDir: prepareAgentDir(),
+      relay: async (request) => { await new Promise((next) => setTimeout(next, answerAfterMs)); return { type: "extension_ui_response", id: request.id, value: "Typed" }; },
+    }, {
+      runtimeLimitMs: 1_500,
+      spawnChild: () => {
+        const child = spawn(process.execPath, ["-e", script], { cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+        children.push(child);
+        return child;
+      },
+    });
+    const [waited, slow] = await Promise.all([run(2_500, fakeRpcChildScript), run(0, "setInterval(() => {}, 1000)")]);
+    expect(waited).toMatchObject({ exitCode: 0, stopReason: "stop" });
+    expect(slow).toMatchObject({ exitCode: 1, stopReason: "error", errorMessage: "the interview took longer than 1.5 seconds beside the time it waited for you" });
   });
 
   it("fails instead of falling back to PATH when the active Pi entry point disappears", async () => {

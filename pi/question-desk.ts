@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { quoteShellArgument } from "../engine/src/core/shell-quoting";
 import { describeCause } from "../engine/src/utils/describe-cause";
+import { waitingClock } from "./run-clock";
 import { answerText, askUser, parseUserQuestions, QUESTION_TOOL_DESCRIPTION, UserQuestionsSchema, type QuestionDialogs } from "./user-questions";
 
 const SERVER = fileURLToPath(new URL("./question-server.mjs", import.meta.url));
@@ -37,17 +38,6 @@ export type QuestionDesk = Readonly<{
   /** Closes the desk, and an open dialog with it. */
   close: () => Promise<void>;
 }>;
-
-/** Counts the time during which at least one question is open. */
-function waitingClock(): Readonly<{ begin: () => void; end: () => void; elapsed: () => number }> {
-  let [open, since, before] = [0, 0, 0];
-  const elapsed = (): number => before + (open === 0 ? 0 : performance.now() - since);
-  return Object.freeze({
-    begin: () => { if (open === 0) since = performance.now(); open += 1; },
-    end: () => { before = elapsed(); since = performance.now(); open -= 1; },
-    elapsed,
-  });
-}
 
 async function questionsIn(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];

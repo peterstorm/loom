@@ -24,7 +24,7 @@ import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { isRecord, type UnknownRecord } from "../engine/src/core/plain-record";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_SEARCH_TOOL } from "../engine/src/core/agy-worker-receipt";
 import type { WorkerOutcome, WorkerUsage } from "../engine/src/core/worker-result";
-import { cliEnvironment, runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd } from "./cli-process";
+import { cliEnvironment, runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd, type CliStop } from "./cli-process";
 
 /** agy's own limit on a run, which starts before the model answers: none, since `pi/cli-process.ts` ends a run that does nothing. */
 export const PRINT_TIMEOUT = "0s";
@@ -243,21 +243,28 @@ function outcomeOf({ stopped, spawnError }: CliProcessEnd, result: UnknownRecord
   if (spawnError !== null) return "failed";
   if (result?.finished_reason === "print_timeout") return "timed-out";
   if (result?.status === "SUCCESS") return Array.isArray(result.denied_actions) && result.denied_actions.length > 0 ? "soft-denied" : "success";
-  return stopped === null ? "failed" : "timed-out";
+  return stopped === null || stopped === "overflow" ? "failed" : "timed-out";
 }
 
 /** What a program that broke off wrote first to stderr: `agy` names the cause there and then prints its usage or a stack. */
 const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
 
+const STOPPED: Readonly<Record<CliStop, string>> = Object.freeze({
+  aborted: "agy worker aborted",
+  unanswered: "agy gave no answer in time",
+  silent: "agy went quiet and was stopped",
+  deadline: "agy ran for too long and was stopped",
+  overflow: "agy printed more than Loom keeps and was stopped",
+});
+
 /** Why a run gave no answer: what this side did first, then the program's own words, then what is known without them. */
 function errorOf({ stopped, spawnError, exitCode, exitSignal, stderr }: CliProcessEnd, result: UnknownRecord | null, outcome: AgyFailure): string {
-  if (stopped === "aborted") return "agy worker aborted";
+  if (stopped === "aborted") return STOPPED.aborted;
   if (spawnError !== null) return spawnError;
-  if (stopped === "unanswered") return "agy gave no answer in time";
+  if (stopped === "unanswered") return STOPPED.unanswered;
   const said = stringOrNull(result?.error);
   if (said !== null && said !== "") return said;
-  if (stopped === "silent") return "agy went quiet and was stopped";
-  if (stopped !== null) return "agy ran for too long and was stopped";
+  if (stopped !== null) return STOPPED[stopped];
   if (result === null) return `agy ended without a result event (exit ${exitCode ?? exitSignal}): ${firstLine(stderr)}`;
   if (outcome === "soft-denied") return "agy soft-denied one or more tool calls";
   if (outcome === "timed-out") return "agy finished with print_timeout";

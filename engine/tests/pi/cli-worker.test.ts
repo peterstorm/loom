@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_RECEIPT_FILE, AGY_WORKER_RECEIPT_MAX_BYTES } from "../../src/core/agy-worker-receipt";
+import { NO_CLAUDE_RUN } from "../../src/core/claude-worker-stream";
 import type { CliStep } from "../../src/core/cli-backend";
 import { writeGrantMarker } from "../../src/core/pi-write-grant-marker";
 import { cliWorkerResult } from "../../src/core/worker-result";
@@ -14,6 +15,7 @@ import { agyWorkerResult, promptArgument } from "../../../pi/agy-worker";
 import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
 import { AGY_WORKER_RECEIPT_FAILURE_PREFIX, runAgyWorkerWithReceipt } from "../../../pi/agy-worker-receipt";
 import { withLeftover } from "../../../pi/agy-task";
+import { claudeEnd } from "../../../pi/claude-task";
 import { CLI_LIMITS } from "../../../pi/cli-process";
 import { runCliWorker, type CliWorkerRequest } from "../../../pi/cli-worker";
 import { LOOM_CLI_WORKER_CHANNEL, registerCliWorkerPort, type CliWorkerPort } from "../../../pi/cli-worker-port";
@@ -76,6 +78,21 @@ describe("a task on either backend", () => {
 });
 
 describe("a program that goes wrong", () => {
+  it.each([
+    ["claude", "CLAUDE_BIN", { type: "assistant", message: { content: [] } }, { type: "system", subtype: "api_retry" }],
+    ["agy", "AGY_BIN", { event: "step_update", step_update: { step_type: "agent_response" } }, { event: "step_update", step_update: { step_type: "error_message" } }],
+  ] as const)("is stopped as quiet when %s only says that it tries again", async (backend, variable, first, again) => {
+    const program = join(env.tempDir(), "retrying.mjs");
+    writeFileSync(program, `#!${process.execPath}\nconst say = (line) => console.log(JSON.stringify(line)); say(${JSON.stringify(first)}); setInterval(() => say(${JSON.stringify(again)}), 20);`, { mode: 0o755 });
+    env.setEnv(variable, program);
+    expect(await runCliWorker(request({ backend }), { ...CLI_LIMITS, silenceMs: 500, totalMs: 15_000 })).toMatchObject({ outcome: "timed-out", errorMessage: `${backend} went quiet and was stopped`, outage: null });
+  });
+
+  it("is stopped when claude prints more than is kept, which is the task's failure", () => {
+    const end = { stdout: "", stderr: "", exitCode: null, exitSignal: "SIGTERM", spawnError: null, stopped: "overflow" } as const;
+    expect(claudeEnd({ run: NO_CLAUDE_RUN, end })).toEqual({ kind: "failed", outcome: "failed", error: "claude printed more than Loom keeps and was stopped" });
+  });
+
   it.each([["agy", agy, "AGY_TOOL_OK"], ["claude", claude, "CLAUDE_OK"]] as const)("after its answer does not cost %s that answer", async (_backend, run, answer) => {
     expect(await run("exit-badly")).toMatchObject({ outcome: "success", answer, outage: null, backendFailed: false });
     const began = Date.now();
