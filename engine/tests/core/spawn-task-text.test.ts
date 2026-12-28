@@ -107,6 +107,8 @@ describe("renderSpawnTaskText", () => {
     // The packet's path ends the command, so what the reader finds after it was appended (loom#511).
     expect(v3).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' '${contextPacketReaderPath("/pkg")}' '--purpose' 'standalone-successor' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
     expect(v3).toContain("This is an explicitly issued standalone successor v3 request.");
+    // Every label `predecessorContextLabel` gives an archived attempt, a restarted slot's included (ADR-0204).
+    expect(v3).toContain("Browse an exact predecessor-context:ROLE[:restart-N][:attempt-2] using --archive LABEL");
     // The one roster wording the wire contract and the retry also carry (issue #185).
     expect(v3).toContain(STANDALONE_SUCCESSOR_ROSTER_RULE);
     expect(v1).not.toContain(STANDALONE_SUCCESSOR_ROSTER_RULE);

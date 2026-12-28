@@ -183,13 +183,21 @@ describe("Pi dispatches a standalone reviewer retry only against its journaled r
     expect(await dispatch(staged, expanded, "call-standalone-marker")).toBe(staged.task);
   }, 60_000);
 
+  it("refuses a retry that was itself rejected, naming the operator's way on", async () => {
+    const staged = await journaledRetry();
+    value(await staged.handle.rejectCapture(staged.request, "agent-failed: it stopped"));
+
+    expect(await refusedDispatch(staged, staged.task, "call-standalone-rejected")).toBe(
+      `issued request ${staged.request.requestId} attempt 2 is terminally rejected; attempt 2 is terminal; no further issuance is permitted in this slot. \`orchestration restart\` gives an exhausted review slot a fresh one`);
+  }, 60_000);
+
   it("refuses an attempt-2 retry the run holds no rejection record for, naming both records it read", async () => {
     // A retry published with no rejected attempt 1 behind it: the run journal
     // has no standalone-result-rejected event and the capture runtime no
     // tombstone, so no durable fact licenses any appendix words.
     const repository = reviewedRepository("loom-standalone-unrecorded-retry-");
     const { handle, registration } = await startedReview(repository, "run.standalone-unrecorded-retry");
-    const authority = value(parsedAuthority(registration));
+    const { registered: authority } = value(parsedAuthority(registration));
     const slot = authority.roster.orderedSlots.find(({ attempts }) => attempts[0].role === "code-reviewer");
     if (slot === undefined) throw new Error("the standalone roster has no code-reviewer slot");
     const published = await recoverOrPublishStandaloneRetry(handle, authority, slot, publicationResolver(handle), registration);

@@ -81,7 +81,14 @@ describe("predecessor traversal: observed-byte budget", () => {
 });
 
 describe("predecessor issued attempt roster", () => {
-  const request = (role: string, attempt: number, program = "standalone-review") => ({ program, role, attempt, id: `${role}#${attempt}` });
+  const request = (role: string, attempt: number, program = "standalone-review", restart = "") =>
+    ({ program, role, attempt, slotId: `slot:${role}${restart}`, id: `${role}${restart}#${attempt}` });
+  const fresh = (attempt: number, restart: number) => request("a", attempt, "standalone-review", `:restart-${restart}`);
+
+  it("orders the attempts of a restarted slot after those of the one it replaced", () => {
+    const roster = predecessorAttemptRoster([fresh(1, 2), request("a", 2), fresh(2, 1), request("a", 1), fresh(1, 1)], ["a"]);
+    expect(roster.ok && roster.value.map(row => row.attempts.map(item => item.id))).toEqual([["a#1", "a#2", "a:restart-1#1", "a:restart-1#2", "a:restart-2#1"]]);
+  });
 
   it("orders each role's attempt 1, then an optional attempt 2", () => {
     const roster = predecessorAttemptRoster([request("b", 2), request("a", 1), request("b", 1), request("a", 1, "wave-gate")], ["a", "b"]);
@@ -94,13 +101,22 @@ describe("predecessor issued attempt roster", () => {
     ["a third attempt", [request("a", 1), request("a", 2), request("a", 3)], ["a"]],
     ["a duplicated first attempt", [request("a", 1), request("a", 1)], ["a"]],
     ["an attempt from another program only", [request("a", 1, "wave-gate")], ["a"]],
+    ["a restart of a slot that still had an attempt", [request("a", 1), fresh(1, 1)], ["a"]],
+    ["a restart without the slot it replaced", [fresh(1, 1)], ["a"]],
+    ["a restart that is missing", [request("a", 1), request("a", 2), fresh(1, 2)], ["a"]],
   ])("refuses %s", (_name, requests, roles) => {
     expect(predecessorAttemptRoster(requests, roles)).toEqual({ ok: false, error: "predecessor context requires exact issued attempt roster" });
   });
 
   it("labels attempt 1 by role and attempt 2 with its suffix", () => {
-    expect(predecessorContextLabel("code-reviewer", 1)).toBe("predecessor-context:code-reviewer");
-    expect(predecessorContextLabel("code-reviewer", 2)).toBe("predecessor-context:code-reviewer:attempt-2");
+    expect(predecessorContextLabel(request("code-reviewer", 1))).toBe("predecessor-context:code-reviewer");
+    expect(predecessorContextLabel(request("code-reviewer", 2))).toBe("predecessor-context:code-reviewer:attempt-2");
+  });
+
+  it("labels the attempts of a restarted slot by its restart too", () => {
+    expect([fresh(1, 1), fresh(2, 1), fresh(1, 2)].map(predecessorContextLabel)).toEqual([
+      "predecessor-context:a:restart-1", "predecessor-context:a:restart-1:attempt-2", "predecessor-context:a:restart-2",
+    ]);
   });
 });
 

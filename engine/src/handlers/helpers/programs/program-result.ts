@@ -16,6 +16,8 @@ import type {
   SpawnRequest,
   OrchestrationRunId,
   ProtectedWaveStateCommitted,
+  RequestId,
+  SlotId,
   SpawnBatchAction,
   VerifiedIndexInstalled,
 } from '../../../core/orchestration-contract';
@@ -48,13 +50,20 @@ export type FacadePublishedSpawnBatch = Readonly<Omit<SpawnBatchAction, "request
   requests: readonly FacadeSpawnRequest[];
 }>;
 
+/** A standalone review with a slot whose both attempts were refused: a reviewer's, or a verifier's of its panel. */
+export type ExhaustedStandaloneSlot =
+  | Extract<StandaloneReviewMachineState, Readonly<{ kind: "terminal-blocked" }>>
+  | Readonly<{ kind: "refutation-verifier-exhausted"; slotId: SlotId; requestId: RequestId; message: string }>;
+
 export type FacadeBlockedDiagnostic =
   | Readonly<{ kind: "wave-gate-blocked"; message: string }>
   | Readonly<{ kind: "defect-family-accounting-blocked"; message: string }>
   /** A security-verification run that can never complete: a brief exhausted its retry, or its audit moved. */
   | Readonly<{ kind: "security-verification-blocked"; message: string }>
   | WaveCompletionSuiteDiagnostic
-  | Extract<StandaloneReviewMachineState, Readonly<{ kind: "terminal-blocked" | "recoverable-blocked" }>>;
+  /** `restart` is the command that gives the slot a fresh one (ADR-0204). */
+  | (ExhaustedStandaloneSlot & Readonly<{ restart: string }>)
+  | Extract<StandaloneReviewMachineState, Readonly<{ kind: "recoverable-blocked" }>>;
 
 export type FacadeBlockedAction = Readonly<{
   kind: "blocked";

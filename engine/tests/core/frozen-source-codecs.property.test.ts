@@ -8,12 +8,12 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { sha256Bytes } from "../../src/core/digest";
 import { frozenSourceFile, type FrozenSourceFile } from "../../src/core/frozen-source-file";
-import {
-  parseStandaloneFrozenSource, renderStandaloneFrozenSource, renderSuccessorFrozenSource, type SuccessorFrozenFile,
-} from "../../src/core/standalone-frozen-source";
+import { parseStandaloneFrozenSource, renderStandaloneFrozenSource, renderSuccessorFrozenSource } from "../../src/core/standalone-frozen-source";
 import { parseWaveFrozenSource, waveFrozenSource } from "../../src/core/wave-frozen-source";
+import { assertNever } from "../fixtures/assert-never";
 import { value } from "../fixtures/parse-result";
 import { observedWorkspace } from "../fixtures/reviewed-workspace";
+import { successorFrozenFile as successorFile } from "../fixtures/successor-frozen-file";
 
 const HEAD = "a".repeat(40);
 const BOM = Uint8Array.from([0xef, 0xbb, 0xbf]);
@@ -30,13 +30,9 @@ function bytesOf(file: FrozenSourceFile): Uint8Array | null {
     case "absent": return null;
     case "text": return new Uint8Array(Buffer.from(file.content, "utf8"));
     case "binary": return new Uint8Array(Buffer.from(file.contentBase64, "base64"));
+    default: return assertNever(file);
   }
 }
-
-/** The successor form of a file: base64 with its mode, whatever its bytes. */
-const successorFile = (path: string, bytes: Uint8Array | null): SuccessorFrozenFile => bytes === null
-  ? { path, kind: "absent", digest: null, byteLength: 0 }
-  : { path, kind: "binary", digest: sha256Bytes(bytes), byteLength: bytes.byteLength, contentBase64: Buffer.from(bytes).toString("base64"), mode: "100755" };
 
 describe("the frozen-source codecs", () => {
   it("property: an entry holds its exact bytes, a byte order mark included, beside their digest and length", () => {

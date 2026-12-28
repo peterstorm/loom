@@ -183,7 +183,7 @@ brief                   # engine-rendered implementation brief and spawn invocat
 inspect                 # one run's program, state, captures and event tail; read-only
 start <architecture|refutation|standalone-review|standalone-disposition|wave-gate|remediation|security-verification>
 resume
-restart                 # exhausted Wave reviewer run only
+restart                 # an exhausted Wave Gate (into --new-run) or standalone review (in its own run)
 recover-orphan          # a Wave Gate whose Run Directory is missing
 abandon                 # retire a run; deletes nothing
 submit                  # compatibility/manual capture path

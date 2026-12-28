@@ -22,8 +22,10 @@ const RULES = [
   "    # indented code", "```", "# never closed", "",
 ].join("\n");
 const source = (over: Partial<CitableSource> = {}): CitableSource => ({
-  scope: ["docs/bin.md", "docs/bom.md", "docs/crlf.md", "docs/rules.md", "gone.ts", "install.sh", "logo.png", "src"],
+  scope: ["docs/OLD.Markdown", "docs/bin.md", "docs/bom.md", "docs/crlf.md", "docs/page.mdx", "docs/rules.md", "gone.ts", "install.sh", "logo.png", "src"],
   files: new Map<string, CitableFile>([
+    ["docs/OLD.Markdown", text("# Old\n")],
+    ["docs/page.mdx", text("# Page\n")],
     ["docs/bin.md", binary(0xff, 0x0a)],
     ["docs/bom.md", text("\uFEFF# Rules\n\n\uFEFF# Not a heading\n")],
     ["docs/crlf.md", text("# Rules\r\n\r\n## Immutability\r\n```sh\r\n# install\r\n```\r\n## Last")],
@@ -113,6 +115,10 @@ describe("a verdict's citations", () => {
       "src/open.ts still contains that code"],
     ["removed code outside the scope", resolved({ kind: "removed-code", file: "lib/b.ts", text: "two" }),
       "lib/b.ts is outside the frozen review scope"],
+    ["the first line of a file behind a byte order mark, copied with the newline before it", resolved({ kind: "removed-code", file: "docs/bom.md", text: "\n# Rules" }),
+      "docs/bom.md still contains that code"],
+    ["the first line of a file without a byte order mark, copied behind one", resolved({ kind: "removed-code", file: "src/a.ts", text: "\uFEFFone" }),
+      "src/a.ts still contains that code"],
   ])("refuses %s", (_name, verdict, problem) => {
     expect(problemsOf(verdict)).toEqual([problem]);
   });
@@ -151,6 +157,15 @@ describe("a verdict's citations", () => {
     });
   });
 
+  it.each<[string, PriorFindingVerdictV6]>([
+    ["a line", present({ kind: "line", file: "lib/b.ts", line: 1 })],
+    ["an absent file", resolved({ kind: "absent-file", file: "lib/b.ts" })],
+    ["removed code", resolved({ kind: "removed-code", file: "lib/b.ts", text: "two" })],
+  ])("offers \"outside-scope\" for %s outside the scope only to the prior Finding that names the file", (_name, verdict) => {
+    expect(problemsOf(verdict, "lib/b.ts")).toEqual(['lib/b.ts is outside the frozen review scope; cite it as "outside-scope"']);
+    for (const other of ["lib/c.ts", null]) expect(problemsOf(verdict, other)).toEqual(["lib/b.ts is outside the frozen review scope"]);
+  });
+
   it("admits a place outside the scope only in the file the prior Finding itself names", () => {
     const outside = present({ kind: "outside-scope", file: "lib/b.ts", line: 7 });
     expect(problemsOf(outside, "lib/b.ts")).toEqual([]);
@@ -169,6 +184,9 @@ describe("a verdict's citations", () => {
 describe("a finding's references", () => {
   it.each<[string, ContractCitation]>([
     ["a heading of a document in the scope", { kind: "document", file: "docs/rules.md", section: "Parse, don't validate" }],
+    ["a heading cited with space around it", { kind: "document", file: "docs/rules.md", section: "  After the fences\n" }],
+    ["a heading of an .mdx document", { kind: "document", file: "docs/page.mdx", section: "Page" }],
+    ["a heading of a .markdown document, whatever the case of its name", { kind: "document", file: "docs/OLD.Markdown", section: "Old" }],
     ["a heading below closed fences", { kind: "document", file: "docs/rules.md", section: "After the fences" }],
     ["the first heading of a document that starts with a byte order mark", { kind: "document", file: "docs/bom.md", section: "Rules" }],
     ["a heading of a CRLF document", { kind: "document", file: "docs/crlf.md", section: "Immutability" }],
@@ -207,6 +225,10 @@ describe("a finding's references", () => {
       'src/a.ts is in the frozen review scope; cite it as "line"'],
     ["a line past the end", { kind: "line", file: "src/a.ts", line: 9 },
       "src/a.ts has 3 line(s) in the frozen snapshot, so it has no line 9"],
+    ["a line of a file outside the scope", { kind: "line", file: "lib/b.ts", line: 1 },
+      'lib/b.ts is outside the frozen review scope; cite it as "outside-scope"'],
+    ["a line of a file its scoped directory does not list", { kind: "line", file: "src/new.ts", line: 1 },
+      "the frozen snapshot holds no file src/new.ts"],
   ])("refuses %s", (_name, contract, problem) => {
     expect(contractProblems(contract)).toEqual([problem]);
   });
@@ -324,6 +346,11 @@ describe("the refusal", () => {
     expect(said({ kind: "outside-scope", file: "a.ts", line: null })).toContain("cites a.ts outside the scope: p");
     expect(said({ kind: "document", file: "a.md", section: "One\nTwo" })).toContain('cites a.md section "One Two": p');
     expect(said({ kind: "unanchored", source: "HTTP" })).toContain('cites "HTTP": p');
+    // Reviewer text is quoted whole up to 120 characters, an emoji as one, and visibly cut after them.
+    for (const [quoted, shown] of [["é".repeat(120), "é".repeat(120)], ["🙂".repeat(121), `${"🙂".repeat(120)}…`]] as const) {
+      expect(said({ kind: "document", file: "a.md", section: quoted })).toContain(`cites a.md section "${shown}": p`);
+      expect(said({ kind: "unanchored", source: quoted })).toContain(`cites "${shown}": p`);
+    }
   });
 });
 
@@ -346,7 +373,7 @@ describe("laws", () => {
   });
 
   it("a refusal advises only forms its field admits, and following one is admitted", () => {
-    const file = fc.constantFrom("docs/bin.md", "docs/rules.md", "gone.ts", "install.sh", "logo.png", "src/a.ts", "src/new.ts", "lib/b.ts");
+    const files = ["docs/bin.md", "docs/rules.md", "gone.ts", "install.sh", "logo.png", "src/a.ts", "src/new.ts", "lib/b.ts"];
     const cited = (kind: ReviewCitation["kind"], path: string): ReviewCitation => {
       switch (kind) {
         case "line": return { kind, file: path, line: 1 };
@@ -374,14 +401,23 @@ describe("laws", () => {
       const payload = payloadSchema.parse({ schemaVersion: 6, kind: "wave-review", ...placed[field](citation) });
       return citationDefects(payload, source({ priorFiles: new Map([["p", own]]) }))[0]?.problem ?? null;
     };
-    const uses = fc.constantFrom(...CITING_FIELDS.flatMap((field) => CITATION_FORMS[field].map(({ kind }) => ({ field, kind }))));
-    fc.assert(fc.property(uses, file, file, ({ field, kind }, path, own) => {
+    // Every field, form, file and judged file there is, so each piece of advice is followed, never only by chance.
+    const uses = CITING_FIELDS.flatMap((field) => CITATION_FORMS[field].flatMap(({ kind }) =>
+      files.flatMap((path) => files.map((own) => ({ field, kind, path, own })))));
+    const advice = uses.flatMap(({ field, kind, path, own }) => {
       const advised = /; cite it as "([a-z-]+)"$/.exec(problemIn(field, cited(kind, path), own) ?? "")?.[1];
+      if (advised === undefined) return [];
       const form = CITATION_FORMS[field].find((candidate) => candidate.kind === advised);
-      if (advised === undefined) return;
       expect(form, `${field} advised ${advised}`).toBeDefined();
       expect(problemIn(field, cited(form!.kind, path), own)).toBeNull();
-    }), { numRuns: 500 });
+      return [`${field} ${advised}`];
+    });
+    expect([...new Set(advice)].sort()).toEqual([
+      "counterEvidence absent-file", "counterEvidence line", "counterEvidence outside-scope",
+      "evidence.reference absent-file", "evidence.reference line", "evidence.reference outside-scope",
+      "fixedAt absent-file", "fixedAt line", "fixedAt outside-scope",
+      "violatedContract.reference line", "violatedContract.reference outside-scope",
+    ]);
   });
 
   it("code still in a file is never admitted as removed, whatever line endings either side has", () => {
@@ -395,10 +431,10 @@ describe("laws", () => {
       }));
   });
 
-  it("a file's line count is the lines its text splits into, for any text", () => {
-    fc.assert(fc.property(fc.array(fc.constantFrom("a", "", "\r", "é"), { minLength: 1, maxLength: 8 }), fc.boolean(), (rows, closed) => {
-      const content = rows.join("\n") + (closed ? "\n" : "");
-      const count = Math.max(1, content.endsWith("\n") ? content.split("\n").length - 1 : content.split("\n").length);
+  it("a file has the lines it was written with: each closed one, then the text after the last, and never fewer than one", () => {
+    fc.assert(fc.property(fc.array(fc.constantFrom("a", "", "\r", "é"), { maxLength: 8 }), fc.constantFrom("", "a", "\r", "é"), (closed, open) => {
+      const content = closed.map((row) => `${row}\n`).join("") + open;
+      const count = Math.max(1, closed.length + (open === "" ? 0 : 1));
       const files = new Map<string, CitableFile>([["src/t.ts", text(content)], ["src/b.ts", binary(...new TextEncoder().encode(content))]]);
       for (const file of ["src/t.ts", "src/b.ts"]) {
         expect(problemsOf(present({ kind: "line", file, line: count }), null, { files })).toEqual([]);

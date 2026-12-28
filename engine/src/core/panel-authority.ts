@@ -25,12 +25,15 @@ import { parseReviewPath } from "./review-packet";
 import { sha256Hex } from "./digest";
 import { safeArray, safeRecord } from "./exact-data";
 import {
+  baseIdentity,
   issueExactRoster,
   parseExactRoster,
   parseOrchestrationRunId,
   parseRequestId,
   parseSlotId,
+  slotRestarts,
   type AgentRequestAuthority,
+  type AgentRosterSlot,
   type AgentRosterSlotIdentities,
   type DomainResult,
   type ExactRoster,
@@ -183,12 +186,25 @@ function parseRefutationVerifierBinding(
   return binding.ok ? binding.value : null;
 }
 
+/** Whether a verifier slot, by its own id and its requests', is the one `binding` derives. */
+type SlotAdmission = (slot: AgentRosterSlot, binding: RefutationVerifierBinding) => boolean;
+
+/** The slot as it was issued. */
+const asIssued: SlotAdmission = ({ slotId, attempts }, binding) =>
+  slotId === binding.slotId && attempts.every(({ requestId }, index) => requestId === binding.requestIds[index]);
+
+/** The slot as it was issued, or one of its restarts (ADR-0204): the same slot, its id and both its requests' carrying one restart count. */
+const asIssuedOrRestarted: SlotAdmission = ({ slotId, attempts }, binding) =>
+  baseIdentity(slotId) === binding.slotId && attempts.every(({ requestId }, index) =>
+    baseIdentity(requestId) === binding.requestIds[index] && slotRestarts(requestId) === slotRestarts(slotId));
+
 function rosterAuthorityErrors(
   roster: ExactRoster,
   runId: OrchestrationRunId,
   semanticEntries: readonly string[],
   findingIds: readonly string[],
   semanticRunId: OrchestrationRunId,
+  admits: SlotAdmission,
 ): readonly string[] {
   const program = "refutation-panel";
   const role = "review-verifier-agent";
@@ -205,9 +221,6 @@ function rosterAuthorityErrors(
     }
     const semanticEntry = semanticEntries[index];
     if (semanticEntry === undefined) continue;
-    const bindingMatches = (binding: RefutationVerifierBinding): boolean =>
-      slot.slotId === binding.slotId &&
-      slot.attempts.every((request, attemptIndex) => request.requestId === binding.requestIds[attemptIndex]);
     const expected = parseRefutationVerifierBinding(semanticRunId, index + 1, semanticEntry, findingIds);
     if (expected === null) {
       // The semantic entry cannot derive a canonical slot binding (e.g. a
@@ -216,7 +229,7 @@ function rosterAuthorityErrors(
       // match would re-pair this slot with whatever semantic entry now lives
       // at its position.
       const legacy = legacyOrdinalBinding(runId, index + 1);
-      if (legacy === null || !bindingMatches(legacy)) {
+      if (legacy === null || !admits(slot, legacy)) {
         errors.push(
           `verifier slot ${index + 1} for ${JSON.stringify(semanticEntry)} has non-canonical slot/request identity`,
         );
@@ -228,7 +241,7 @@ function rosterAuthorityErrors(
     // derivable — ordering/labeling a roster by loose ordinal shape would let
     // a reordered lens or finding list silently relabel previously issued
     // requests as authoritative evidence for different semantics.
-    if (!bindingMatches(expected)) {
+    if (!admits(slot, expected)) {
       errors.push(
         `verifier slot ${index + 1} for ${JSON.stringify(semanticEntry)} has non-canonical slot/request identity`,
       );
@@ -352,19 +365,28 @@ export function boundRefutationLens(
 
 /** Parse a refutation panel authority from untrusted data: an issued
  *  `RefutationPanelAuthorityInput`, or a checkpoint's `authority` field read
- *  back from disk. No shape is assumed of `raw`. */
+ *  back from disk. No shape is assumed of `raw`. Every slot must be as it was
+ *  issued: a panel that may have restarted verifiers is read by
+ *  `parseRestartableRefutationPanelAuthority`. */
 export function parseRefutationPanelAuthority(raw: unknown): PersistentPanelResult<RefutationPanelAuthority> {
-  return refutationPanelAuthority(raw, parseExactRoster);
+  return refutationPanelAuthority(raw, parseExactRoster, asIssued);
+}
+
+/** The same for the panel of a standalone review, the one program whose verifiers are restarted in place (ADR-0204). */
+export function parseRestartableRefutationPanelAuthority(raw: unknown): PersistentPanelResult<RefutationPanelAuthority> {
+  return refutationPanelAuthority(raw, parseExactRoster, asIssuedOrRestarted);
 }
 
 /**
  * The refutation panel authority `raw` describes, over the verifier roster
- * `rosterOf` produces from its `verifierSlots` — the one input the parsing
- * and issuing seams differ in. Every other check is the same for both.
+ * `rosterOf` produces from its `verifierSlots`, each slot one that `admits`
+ * accepts — the two inputs the parsing and issuing seams differ in. Every
+ * other check is the same for all of them.
  */
 function refutationPanelAuthority(
   raw: unknown,
   rosterOf: (verifierSlots: unknown) => DomainResult<ExactRoster, ExactRosterError>,
+  admits: SlotAdmission,
 ): PersistentPanelResult<RefutationPanelAuthority> {
   try {
     const input = safeRecord(raw, ["runId", "identityRunId", "findings", "lenses", "verifierSlots"]) ??
@@ -393,6 +415,7 @@ function refutationPanelAuthority(
         lenses,
         findings.map(({ id }) => id),
         identityRunId.ok ? identityRunId.value : runId.value,
+        admits,
       ));
     }
     const authorityFindings = nonEmpty(findings);
@@ -451,5 +474,5 @@ export function issueRefutationPanelAuthority(
   input: IssuedRefutationPanelAuthorityInput,
 ): DomainResult<RefutationPanelAuthority, RefutationPanelIssuanceError> {
   const roster = mintableRoster(issueExactRoster(input.verifierSlots));
-  return roster.ok ? refutationPanelAuthority(input, () => roster.value) : roster;
+  return roster.ok ? refutationPanelAuthority(input, () => roster.value, asIssued) : roster;
 }

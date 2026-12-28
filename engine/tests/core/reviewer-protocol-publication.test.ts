@@ -15,7 +15,10 @@ import fc from "fast-check";
 import type { ContextPacket } from "../../src/core/context-packets";
 import type { Finding } from "../../src/core/findings-shape";
 import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
-import { REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2, type ReviewerDraftV2 } from "../../src/core/reviewer-contract";
+import {
+  REVIEWER_PROTOCOL_V2, REVIEWER_PROTOCOL_V6, REVIEWER_PAYLOAD_EXAMPLE_V2,
+  type ReviewerDraftV2, type ReviewerDraftV6, type StandaloneReviewerProtocolDescriptor,
+} from "../../src/core/reviewer-contract";
 import { acceptedAgentResult, createPublicationAuthorityResolver, parseArtifactRef, parseEffectId, parseIssuedSpawnRequest, prepareInitialBatchPublicationIntent } from "../../src/core/orchestration-contract";
 import { capturedReviewerResultFromBytes } from "../../src/core/standalone-reviewer-capture";
 import { parseStandaloneReviewAuthority } from "../../src/core/standalone-review-preparation";
@@ -34,11 +37,13 @@ import { value } from "../fixtures/parse-result";
 const bytes = (raw: unknown) => Buffer.from(JSON.stringify(raw));
 const hash = (raw: Uint8Array) => createHash("sha256").update(raw).digest("hex");
 
-/** Every descriptor a schema-2 standalone run can have been registered under, and how each writes a finding (ADR-0182). */
-const PROTOCOLS = [
-  { descriptor: REVIEWER_PROTOCOL_V2, written: (draft: ReviewerDraftV2) => draft },
-  { descriptor: REVIEWER_PROTOCOL_V6, written: citedDraft },
-] as const;
+/** Every descriptor a schema-2 standalone run can have been registered under, and how each writes a finding (ADR-0182). A new version does not compile until it is here. */
+const PROTOCOLS = Object.values({
+  2: { descriptor: REVIEWER_PROTOCOL_V2, written: (draft: ReviewerDraftV2) => draft },
+  6: { descriptor: REVIEWER_PROTOCOL_V6, written: citedDraft },
+} satisfies Record<StandaloneReviewerProtocolDescriptor["version"], Readonly<{
+  descriptor: StandaloneReviewerProtocolDescriptor; written: (draft: ReviewerDraftV2) => ReviewerDraftV2 | ReviewerDraftV6;
+}>>);
 type Protocol = (typeof PROTOCOLS)[number];
 
 function fixture({ descriptor }: Protocol, name = "run.current-publication") {
@@ -87,7 +92,7 @@ describe.each(PROTOCOLS)("current standalone publication authority under reviewe
     expect(c.done.result.reviewerEvidence).toHaveLength(f.authority.reviewers.length);
     const checkpoint = JSON.parse(serializeStandaloneReviewMachineState(c.done));
     expect(checkpoint.schema_version).toBe(2);
-    const replay = value(parseStandaloneReviewMachineState(checkpoint, f.publications, f.protocols, value(parsedAuthority(f.registration))));
+    const replay = value(parseStandaloneReviewMachineState(checkpoint, f.publications, f.protocols, value(parsedAuthority(f.registration)).registered));
     if (replay.kind !== "done") throw new Error("done replay required");
     expect(serializeAdjudicatedStandaloneReview(replay.result)).toBe(serializeAdjudicatedStandaloneReview(c.done.result));
     expect(Object.keys(JSON.parse(serializeAdjudicatedStandaloneReview(replay.result))).slice(0, 3)).toEqual(["schema_version", "reviewer_protocol", "run_id"]);
@@ -101,7 +106,7 @@ describe.each(PROTOCOLS)("current standalone publication authority under reviewe
       if (basis === undefined) throw new Error("example basis required");
       const draft = written({ severity: "advisory", file: "src/a.ts", line: 1, claim: "  exact | <claim>\n text  ", reason: "  honest benefit  ", basis: { ...basis, truthConfidence: confidence } });
       const c = completed(f, Array.from({ length: count }, () => draft));
-      const replay = value(parseStandaloneReviewMachineState(JSON.parse(serializeStandaloneReviewMachineState(c.done)), f.publications, f.protocols, value(parsedAuthority(f.registration))));
+      const replay = value(parseStandaloneReviewMachineState(JSON.parse(serializeStandaloneReviewMachineState(c.done)), f.publications, f.protocols, value(parsedAuthority(f.registration)).registered));
       if (replay.kind !== "done") throw new Error("done required");
       expect(replay.result.advisories).toEqual(Array.from({ length: count }, (_, index) => ({ protocolVersion: schemaVersion, ...draft, id: `code-reviewer-${index + 1}`, agent: "code-reviewer" })));
       expect(serializeAdjudicatedStandaloneReview(replay.result)).toBe(serializeAdjudicatedStandaloneReview(c.done.result));
@@ -155,7 +160,7 @@ describe.each(PROTOCOLS)("current standalone publication authority under reviewe
         retry: { kind: "infrastructure", eligible: true, consumesSemanticAttempt: false }, recovery: { kind: "retry-effect", effectId } },
       intent: { kind: "reserve-agent-requests", effectId, runId: f.authority.runId, requests: [f.issued.authority] },
     }));
-    const registered = value(parsedAuthority(f.registration));
+    const registered = value(parsedAuthority(f.registration)).registered;
     for (const state of [preparing, c.awaiting, c.done, blocked]) {
       const raw = JSON.parse(serializeStandaloneReviewMachineState(state));
       expect(parseStandaloneReviewMachineState(raw, f.publications, f.protocols, registered).ok).toBe(true);
@@ -248,7 +253,7 @@ describe.each(PROTOCOLS)("current standalone publication authority under reviewe
       { ...raw, aggregate: { ...raw.aggregate, schema_version: 1 } },
       { ...raw, result: { ...raw.result, reviewer_protocol: null } },
       { ...raw, aggregate: { ...raw.aggregate, findings: raw.aggregate.findings.map(({ protocolVersion: _removed, ...finding }: { protocolVersion: number }) => finding) } },
-    ]) expect(parseStandaloneReviewMachineState(changed, f.publications, f.protocols, value(parsedAuthority(f.registration))).ok).toBe(false);
+    ]) expect(parseStandaloneReviewMachineState(changed, f.publications, f.protocols, value(parsedAuthority(f.registration)).registered).ok).toBe(false);
     expect(Object.keys(JSON.parse(serializeStandaloneAggregate(c.aggregate))).slice(0, 3)).toEqual(["schema_version", "reviewer_protocol", "run_id"]);
   });
 });

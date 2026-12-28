@@ -5,6 +5,7 @@ import { match } from "ts-pattern";
 import { parseStandaloneReviewerProtocolDescriptor } from "./reviewer-contract";
 import { parseStandaloneReviewerProtocolV3 } from "./standalone-lineage-contract";
 import { compareStrings } from "./ordering";
+import { isRecord } from "./plain-record";
 import {
   canonicalRecord,
   canonicalStructuralEquals,
@@ -30,6 +31,7 @@ import {
   isAuthoritativeStandaloneReviewResult,
   type AuthoritativeStandaloneReviewResult,
 } from "./standalone-review";
+import { parseRestartedSlots } from "./standalone-slot-restart";
 import { parseReviewPath } from "./review-packet";
 import {
   compareCandidateRepositoryWitnesses,
@@ -626,6 +628,7 @@ function parsedCanonicalStandaloneResult(
     "schema_version", "run_id", "subject_id", "scope", "reviewer_evidence",
     "surviving_critical_findings", "advisory_findings", "refuted_critical_findings", "panel",
     ...versionFields,
+    ...(isRecord(raw) && "restarted_slots" in raw ? ["restarted_slots"] : []),
   ], "standaloneResult");
   if (!record.ok || (record.value.schema_version !== 1 && record.value.schema_version !== 2 && record.value.schema_version !== 3) ||
       (record.value.schema_version === 2 && !parseStandaloneReviewerProtocolDescriptor(record.value.reviewer_protocol).ok) ||
@@ -639,6 +642,12 @@ function parsedCanonicalStandaloneResult(
         ? "authoritative standalone result schema or subject is invalid"
         : record.error,
     }));
+  }
+  if ("restarted_slots" in record.value) {
+    const restarted = parseRestartedSlots(record.value.restarted_slots);
+    if (!restarted.ok) {
+      return fail(canonicalRecord({ kind: "invalid-path-authority", field: "standaloneResult.restarted_slots", path: null, message: restarted.error }));
+    }
   }
   // This is the path projection, not a second lineage authority parser. Initial input
   // has LC-2 membership; rehydration independently joins the exact publication below.

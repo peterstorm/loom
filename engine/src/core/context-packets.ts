@@ -396,14 +396,12 @@ function validateReviewerContract(base: LegacyContextPacket,
 }
 
 /** What a packet records of the protocol it was issued under. */
-function packetProtocol(protocol: ReviewerRequestProtocol): ReviewerPacketProtocol {
-  switch (protocol.version) {
-    case 2:
-    case 4: return { reviewerProtocol: protocol };
-    case 5: return { reviewerProtocol: protocol.descriptor, priorRoster: protocol.priorRoster };
-    case 6: return { reviewerProtocol: protocol.descriptor, review: protocol.review };
-  }
-}
+const packetProtocol = (protocol: ReviewerRequestProtocol): ReviewerPacketProtocol => match(protocol)
+  .returnType<ReviewerPacketProtocol>()
+  .with({ version: 2 }, { version: 4 }, (reviewerProtocol) => ({ reviewerProtocol }))
+  .with({ version: 5 }, ({ descriptor, priorRoster }) => ({ reviewerProtocol: descriptor, priorRoster }))
+  .with({ version: 6 }, ({ descriptor, review }) => ({ reviewerProtocol: descriptor, review }))
+  .exhaustive();
 
 /** The schema-2 reviewer packet for one request protocol: its fixed sections
  *  must be exactly the protocol's schema and rubric bytes, which for a keyed
@@ -468,22 +466,22 @@ function storedRequestProtocol(record: Readonly<Record<string, unknown>>): Domai
   const { value } = descriptor;
   if (value.version !== 5 && Object.hasOwn(record, "priorRoster")) return failure("priorRoster", "only a v5 reviewer packet carries a prior roster");
   if (value.version !== 6 && Object.hasOwn(record, "review")) return failure("review", "only a v6 reviewer packet names its review");
-  switch (value.version) {
-    case 2:
-    case 4: return success(value);
-    case 5: {
+  return match(value)
+    .returnType<DomainResult<ReviewerRequestProtocol, ContextPacketError>>()
+    .with({ version: 2 }, { version: 4 }, (unkeyed) => success(unkeyed))
+    .with({ version: 5 }, (v5) => {
       const roster = parseWavePriorRoster(record["priorRoster"]);
       return roster === null
         ? failure("priorRoster", "a v5 reviewer packet must carry its issued prior roster: distinct Finding IDs, within the issued bound")
-        : success(waveRequestProtocol(value, roster));
-    }
-    case 6: {
+        : success(waveRequestProtocol(v5, roster));
+    })
+    .with({ version: 6 }, (v6) => {
       const review = parseReviewRosterV6(record["review"]);
       return review === null
         ? failure("review", "a v6 reviewer packet must name its review: a standalone review, or a Wave review with its issued prior roster of distinct Finding IDs, within the issued bound")
-        : success(requestProtocolV6(value, review));
-    }
-  }
+        : success(requestProtocolV6(v6, review));
+    })
+    .exhaustive();
 }
 
 function standaloneSuccessorPacket(base: LegacyContextPacket): DomainResult<StandaloneReviewerContextPacketV3, ContextPacketError> {
@@ -603,6 +601,21 @@ export function parseStandaloneReviewerContextPacketV3(raw: unknown): DomainResu
     const cause = boundedThrownCause(thrown, "standalone successor context packet");
     return failure("packet", `standalone successor context packet could not be inspected safely (${cause.name}: ${cause.message})`);
   }
+}
+
+/** `packet` issued to another request: the same sections and contract, under that request's own digest (ADR-0204). */
+export function reissuedContextPacket(packet: ContextPacket, requestId: RequestId): DomainResult<ContextPacket, ContextPacketError>;
+export function reissuedContextPacket(
+  packet: ContextPacket | StandaloneReviewerContextPacketV3,
+  requestId: RequestId,
+): DomainResult<ContextPacket | StandaloneReviewerContextPacketV3, ContextPacketError>;
+export function reissuedContextPacket(
+  packet: ContextPacket | StandaloneReviewerContextPacketV3,
+  requestId: RequestId,
+): DomainResult<ContextPacket | StandaloneReviewerContextPacketV3, ContextPacketError> {
+  const reissued = { ...packet, requestId };
+  const raw = { ...reissued, digest: contextPacketDigest(reissued) };
+  return packet.schemaVersion === 3 ? parseStandaloneReviewerContextPacketV3(raw) : parseContextPacket(raw);
 }
 
 /** Exact JSON.stringify bytes; reuse only constructor/parser-owned immutable sections across the roster. */

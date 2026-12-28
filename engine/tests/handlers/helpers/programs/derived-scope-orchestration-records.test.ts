@@ -191,7 +191,7 @@ describe("a Run recorded before ADR-0135 keeps its derived scope", () => {
       reviewerContexts: [{ attempts: [packets[0]!.digest, packets[1]!.digest] }],
     }));
 
-    const reparsed = value(parsedAuthority(standaloneFixtureRegistration(prepared.authority)));
+    const { registered: reparsed } = value(parsedAuthority(standaloneFixtureRegistration(prepared.authority)));
 
     expect(reparsed.scopeSource).toBe("changed-path-union");
     expect(reparsed.scope).toEqual(scope);

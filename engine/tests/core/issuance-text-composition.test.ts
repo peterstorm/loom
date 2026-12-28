@@ -146,6 +146,7 @@ const APPENDIX_OPENINGS = [
   "Your previous attempt was rejected",
   "YOUR PREVIOUS ATTEMPT WAS REJECTED",
   "Attempt 1 was rejected; correct the packet evidence contract.",
+  "Earlier attempts at this review were rejected",
 ];
 
 const spellsAppendix = (text: string): boolean => APPENDIX_OPENINGS.some((opening) => text.includes(opening));

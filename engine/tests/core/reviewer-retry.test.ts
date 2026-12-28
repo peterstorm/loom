@@ -10,6 +10,7 @@ import {
   securityVerifierRetryAppendixFrame,
   SPEC_CHECK_RETRY_TAIL,
   specCheckRetryAppendixFrame,
+  standaloneRestartAppendixFrame,
   standaloneRetryAppendixFrame,
   type StandaloneRetryProtocolVersion,
   WAVE_RETRY_FIXED_TAIL,
@@ -207,10 +208,30 @@ describe("standaloneRetryAppendixFrame", () => {
       expect(found).toEqual(stated);
     });
 
-    it("v6 differs from v2 only by the citation rule, a paragraph of its own before the closing action (ADR-0182)", () => {
-      const [cited, uncited] = ([6, 2] as const).map((version) => frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, version), "bad citation"));
-      expect(cited).toBe(uncited!.replace(RULES.finalAttempt, `${RULES.citations}\n\n${RULES.finalAttempt}`));
+    it("v2 goes from the shared rules straight to the closing action, one blank line between them", () => {
+      const shared = frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 2), "bad payload");
+      expect(shared.endsWith(`or emit an honest null location — never an unfrozen path.\n\n${RULES.finalAttempt}`)).toBe(true);
     });
+
+    it.each([
+      [6, "the citation rule (ADR-0182)", RULES.citations],
+      [3, "the successor rules (issue #185)", `${RULES.successorEnvelope}\n${RULES.successorRoster}`],
+    ] as const)("v%i differs from v2 only by %s, a paragraph of its own before the closing action", (version, _rule, added) => {
+      const [own, shared] = ([version, 2] as const).map((of) => frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, of), "bad payload"));
+      expect(own).toBe(shared!.replace(RULES.finalAttempt, `${added}\n\n${RULES.finalAttempt}`));
+    });
+  });
+
+  it.each<StandaloneRetryProtocolVersion>([1, 2, 3, 6])("a restarted v%i slot hears the refusals before it and the retry's own rules, and not that this is its final attempt (ADR-0204)", (version) => {
+    const refusals = "attempt 1: line one\nattempt 2: line two";
+    const [opening, rules] = frameText(standaloneRestartAppendixFrame(version), refusals)
+      .split(`\n${JSON.stringify(refusals)}\n\nMake your own review. Report each finding named above that holds.\n\n`);
+    expect(opening).toBe("\nEarlier attempts at this review were rejected by the engine's admission check, and none of their findings counted.");
+    const retry = frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, version), "refused");
+    expect(rules).not.toBe("");
+    expect(retry).toContain(`\n\n${rules}`);
+    expect(retry.replace(rules!, "")).not.toMatch(/admission rules|payload also has|citation is checked/u);
+    expect(rules).not.toContain("final attempt");
   });
 
   it("keeps the archived schema-1 retry wording whatever the route", () => {

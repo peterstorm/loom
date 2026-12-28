@@ -28,8 +28,8 @@ import { canonicalRecord, type NonEmpty } from "./orchestration-contract/identit
 import { scopeCovers } from "./path-coverage";
 import {
   CITATION_FORMS,
-  type CitationDefect, type CitationPlace, type CitingField, type InvalidCitations, type PriorFindingVerdictV6, type ReviewCitation,
-  type ReviewerDraftV6,
+  type CitationDefect, type CitationPlace, type InvalidCitations, type InvalidCitationsFields,
+  type PriorFindingVerdictV6, type ReviewCitation, type ReviewerDraftV6,
 } from "./reviewer-contract";
 
 type ContentOf<F> = F extends FrozenSourceFile ? Omit<F, "path" | "digest" | "byteLength"> : never;
@@ -55,19 +55,17 @@ type CitingPayload = Readonly<{
   prior_findings?: Readonly<Record<string, PriorFindingVerdictV6>>;
 }>;
 
-/** Whether a citation may name every file outside the scope, or only the one its prior Finding names. */
-type OutsideScope = Readonly<{ kind: "any-file" }> | Readonly<{ kind: "finding-file"; file: string | null }>;
+/** Where a citation stands, and which files outside the scope it may name there: any from a new Finding, only the judged Finding's own from a verdict. */
+type Citing =
+  | Readonly<{ place: Extract<CitationPlace, { kind: "new-finding" }>; outside: Readonly<{ kind: "any-file" }> }>
+  | Readonly<{ place: Extract<CitationPlace, { kind: "prior-finding" }>; outside: Readonly<{ kind: "finding-file"; file: string | null }> }>;
 
 /** What one citation is checked against: what the request issued, and what the citing field admits. */
-type Check = Readonly<{ source: CitableSource; field: CitingField; outside: OutsideScope }>;
+type Check = Citing & Readonly<{ source: CitableSource }>;
 
 /** The advice to cite `kind` instead, or nothing when the citing field does not take that form. */
-const instead = ({ field }: Check, kind: ReviewCitation["kind"]): string =>
-  CITATION_FORMS[field].some((form) => form.kind === kind) ? `; cite it as "${kind}"` : "";
-
-/** Whether `path` is in the scope, yet the snapshot observed nothing of it, and it is the file the judged Finding names. */
-const unobservedFindingFile = (path: string, { source, outside }: Check): boolean =>
-  outside.kind === "finding-file" && outside.file === path && !source.files.has(path);
+const instead = ({ place }: Check, kind: ReviewCitation["kind"]): string =>
+  CITATION_FORMS[place.field].some((form) => form.kind === kind) ? `; cite it as "${kind}"` : "";
 
 /** Lines as an editor numbers them: a final newline ends the last line and starts none, and an empty file has line 1. */
 function lineCount(file: Exclude<CitableFile, { kind: "absent" }>): number {
@@ -80,13 +78,14 @@ function lineCount(file: Exclude<CitableFile, { kind: "absent" }>): number {
 type Scoped<F> = Readonly<{ ok: true; file: F }> | Readonly<{ ok: false; problem: string }>;
 const problem = (text: string): Readonly<{ ok: false; problem: string }> => ({ ok: false, problem: text });
 
-/** The frozen file at `path`, observed absent or not, or why the request issued none. */
+/** The frozen file at `path`, observed absent or not, or why the request issued none, with `outside-scope` advised where it would hold. */
 function frozenFile(path: string, check: Check): Scoped<CitableFile> {
   const { scope, files } = check.source;
-  if (!scopeCovers(scope, path)) return problem(`${path} is outside the frozen review scope`);
   const file = files.get(path);
-  if (file !== undefined) return { ok: true, file };
-  return problem(`the frozen snapshot holds no file ${path}${unobservedFindingFile(path, check) ? instead(check, "outside-scope") : ""}`);
+  const isScoped = scopeCovers(scope, path);
+  if (isScoped && file !== undefined) return { ok: true, file };
+  const advice = outsideScopeProblem(path, check) === null ? instead(check, "outside-scope") : "";
+  return problem((isScoped ? `the frozen snapshot holds no file ${path}` : `${path} is outside the frozen review scope`) + advice);
 }
 
 /** The frozen file at `path` that exists. */
@@ -114,29 +113,30 @@ function absentFileProblem(path: string, check: Check): string | null {
   return frozen.file.kind === "absent" ? null : `${path} exists in the frozen snapshot`;
 }
 
-/** `text` with every line ending as one newline. */
-const unixLines = (text: string): string => text.replace(/\r\n?/g, "\n");
+/** `text` as a reader sees it: every line ending as one newline, and no byte order mark before the first line. */
+const readableText = (text: string): string => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 
 /**
- * Compared without regard to line endings, which a reviewer's tools may have
- * changed, and with a newline at both ends of the file, so code copied with
- * the newline around it is found on the first and the last line too.
+ * Compared without regard to line endings or a byte order mark, which a
+ * reviewer's tools may have changed or hidden, and with a newline at both ends
+ * of the file, so code copied with the newline around it is found on the first
+ * and the last line too.
  */
 function removedCodeProblem(path: string, code: string, check: Check): string | null {
   const frozen = frozenFile(path, check);
   if (!frozen.ok) return frozen.problem;
   if (frozen.file.kind === "absent") return null;
   if (frozen.file.kind === "binary") return binaryText(path, check);
-  return `\n${unixLines(frozen.file.content)}\n`.includes(unixLines(code)) ? `${path} still contains that code` : null;
+  return `\n${readableText(frozen.file.content)}\n`.includes(readableText(code)) ? `${path} still contains that code` : null;
 }
 
 function outsideScopeProblem(path: string, check: Check): string | null {
   const { source, outside } = check;
   if (scopeCovers(source.scope, path)) {
-    if (unobservedFindingFile(path, check)) return null;
     const file = source.files.get(path);
-    const advice = file === undefined ? "" : instead(check, file.kind === "absent" ? "absent-file" : "line");
-    return `${path} is in the frozen review scope${advice}`;
+    if (file !== undefined) return `${path} is in the frozen review scope${instead(check, file.kind === "absent" ? "absent-file" : "line")}`;
+    // The snapshot observed nothing of it: a verdict may still name the file its own Finding names.
+    return outside.kind === "finding-file" && outside.file === path ? null : `${path} is in the frozen review scope`;
   }
   return outside.kind === "any-file" || outside.file === path
     ? null
@@ -148,15 +148,11 @@ const MARKDOWN_PATH = /\.(?:md|mdx|markdown)$/i;
 const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$/;
 const HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 
-/**
- * The text of every ATX heading of a Markdown document, without its marks. A
- * line of a fenced code block is no heading, and a byte order mark that starts
- * the document is no part of its first line.
- */
+/** The text of every ATX heading of a Markdown document, without its marks. A line of a fenced code block is no heading. */
 function headings(content: string): readonly string[] {
   const found: string[] = [];
   let fence: string | null = null;
-  for (const line of unixLines(content.replace(/^\uFEFF/, "")).split("\n")) {
+  for (const line of readableText(content).split("\n")) {
     const [, marks, rest] = FENCE.exec(line) ?? [null, null, ""];
     if (fence === null) {
       const heading = HEADING.exec(line);
@@ -202,7 +198,7 @@ function citationProblem(citation: ReviewCitation, check: Check): string | null 
 }
 
 /** One citation of a payload with everything a check of it needs. */
-type PlacedCitation = Omit<CitationDefect, "problem"> & Readonly<{ outside: OutsideScope }>;
+type PlacedCitation = Citing & Readonly<{ citation: ReviewCitation }>;
 
 function verdictCitations(findingId: string, verdict: PriorFindingVerdictV6, file: string | null): readonly PlacedCitation[] {
   const [field, citations] = verdict.verdict === "resolved_by_remediation"
@@ -227,13 +223,13 @@ function draftCitations({ basis }: ReviewerDraftV6, finding: number): readonly P
  * parse has proved.
  */
 export function citationDefects(payload: CitingPayload, source: CitableSource): readonly CitationDefect[] {
-  const placed = [
+  const placed: readonly PlacedCitation[] = [
     ...Object.entries(payload.prior_findings ?? {}).flatMap(([id, verdict]) => verdictCitations(id, verdict, source.priorFiles.get(id) ?? null)),
     ...payload.findings.flatMap(draftCitations),
   ];
-  return placed.flatMap(({ outside, ...at }) => {
-    const wrong = citationProblem(at.citation, { source, field: at.place.field, outside });
-    return wrong === null ? [] : [canonicalRecord({ ...at, problem: wrong })];
+  return placed.flatMap(({ citation, ...citing }) => {
+    const wrong = citationProblem(citation, { source, ...citing });
+    return wrong === null ? [] : [canonicalRecord({ place: citing.place, citation, problem: wrong })];
   });
 }
 
@@ -308,10 +304,12 @@ function defectList([first, ...others]: NonEmpty<CitationDefect>, budget: number
  */
 export function invalidCitations(defects: NonEmpty<CitationDefect>, beside: string | null = null): InvalidCitations {
   const lead = beside === null ? "" : `${escapedWithin(oneLine(beside), BESIDE_BYTES)}; `;
-  return canonicalRecord({
+  // Checked as fields first: the cast adds the brand and nothing else.
+  const fields: InvalidCitationsFields = {
     kind: "reviewer-protocol-failed", code: "invalid-citation", path: citationPointer(defects[0].place),
     message: `${lead}${defects.length} citation(s) do not hold against what this review was issued. ` +
       `Correct each one; never invent a place. ${defectList(defects, DEFECT_LIST_BYTES - escapedByteLength(lead))}`,
     defects,
-  });
+  };
+  return canonicalRecord(fields) as InvalidCitations;
 }

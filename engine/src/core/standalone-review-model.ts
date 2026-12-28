@@ -20,6 +20,7 @@ import type {
 import type {
   StandaloneChangedPaths, StandaloneReviewMetadata, StandaloneReviewerRole, StandaloneScopeSafety, StandaloneScopeSource,
 } from "./standalone-review-scope";
+import type { RestartedSlot } from "./standalone-slot-restart";
 
 /** Complete immutable authority produced before any reviewer is spawnable. */
 export type StandaloneReviewProtocol =
@@ -91,6 +92,8 @@ export type AdjudicatedStandaloneReview = StandaloneAggregateProtocol & Readonly
   readonly advisories: readonly Finding[];
   readonly refutedCriticals: readonly RefutedFinding[];
   readonly panel: ParsedPanelOutcomes | null;
+  /** The slots an operator restarted (ADR-0204), and how often; absent when there was none. */
+  readonly restartedSlots?: NonEmpty<RestartedSlot>;
 }>;
 
 export type StandaloneSuccessorReviewHistory = Readonly<{
