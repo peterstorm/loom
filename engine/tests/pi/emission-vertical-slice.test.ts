@@ -363,21 +363,17 @@ describe("the real reviewer v2 request-to-ingestion vertical slice", () => {
     if (rejected.ok) expect(rejected.value).toBeNull();
   });
 
-  it("accepts extraction over a single engine-refused complete call with the refusal retained in the source record", async () => {
+  it("captures the final message a real child writes after the engine refused its call, with the refusal in the source record", async () => {
     const staged = await stagedReviewerRequest("pi-vertical-refusal");
-    // A COMPLETE correctly bound call whose arguments the engine refuses, with
-    // usable final text: extraction is accepted, no retry is consumed, and the
-    // retained single-call refusal is published beside the accepted source
-    // (FR-006/AD-9). The real Pi child classifies a THROWN execute refusal as
-    // an incomplete observation (its own terminal posture, proven by the Pi
-    // runtime loop suite's thrown-refusal case); this case exercises the
-    // kernel's complete-call row through the same production scan and seam.
+    // The production tool throws the refusal and Pi records a failed result.
+    // The child then answers in its final message: that is accepted, no retry
+    // is consumed, and the refusal is published beside the source (FR-006/AD-9).
     const refusalArgs = whitespaceOnlyArguments("reviewer-payload");
     const finalPayload = validReviewerArgumentsV2("settled after the refusal");
-    const messages: readonly unknown[] = [
-      ...acknowledgedEmissionCall("call-refused", V2_SPEC.toolName, refusalArgs),
+    const { messages } = await runScriptedLoop([observedEmissionTool(staged.issued, [])], scriptTurns([
+      assistantToolCallMessage([{ type: "toolCall", id: "call-refused", name: V2_SPEC.toolName, arguments: refusalArgs }]),
       assistantFinalTextMessage(JSON.stringify(finalPayload, null, 2)),
-    ];
+    ]));
     const outcome = await captureThroughSeam(staged, productionObservation(messages, staged.issued));
     expect(outcome.kind).toBe("captured");
     if (outcome.kind !== "captured") return;

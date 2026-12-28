@@ -23,7 +23,7 @@
 import { match } from "ts-pattern";
 import { emissionToolFamily, type EmissionSchemaVersion } from "./emission-tool";
 import type { FinalPayloadCandidate } from "./harness-capture";
-import type { EmissionCallFrame } from "./emission-observation";
+import type { EmissionCallFrame, EmissionToolCall } from "./emission-observation";
 import type { PayloadProducerKindName } from "./agent-catalog-projections";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
@@ -397,28 +397,25 @@ function emissionCallFrame(
   if (id === null) {
     return incomplete(null, `an emission tool call to ${JSON.stringify(toolUse.name)} was observed without a recoverable tool-call identity (${origin})`);
   }
-  if (attributed.version === null) {
+  const { requestId, version } = attributed;
+  if (version === null) {
     return incomplete(id, `emission tool call ${id} carries no issued schema version to bind against (${origin})`);
+  }
+  const called = (args: unknown): EmissionToolCall =>
+    Object.freeze({ requestId, toolCallId: id, kind: Object.freeze({ kind: producerKind }), version, arguments: args });
+  const result = resultsByCallId.get(id);
+  // Before the arguments' shape: that may be the very reason the call failed.
+  if (result?.count === 1 && result.isError === true) {
+    return Object.freeze({ kind: "failed" as const, call: called(toolUse.input), reason: `emission tool call ${id} failed (${origin})` });
   }
   if (!isRecord(toolUse.input)) {
     return incomplete(id, `emission tool call ${id} was observed with ${JSON.stringify(toolUse.input)} arguments, not an object (${origin})`);
   }
-  const result = resultsByCallId.get(id);
   if (result === undefined) return incomplete(id, `emission tool call ${id} has no finalized tool result (${origin})`);
   if (result.count !== 1) {
     return incomplete(id, `emission tool call ${id} has ${result.count} finalized tool results; exactly one is required (${origin})`);
   }
-  if (result.isError === true) return incomplete(id, `emission tool call ${id} failed (${origin})`);
-  return Object.freeze({
-    kind: "complete" as const,
-    call: Object.freeze({
-      requestId: attributed.requestId,
-      toolCallId: id,
-      kind: Object.freeze({ kind: producerKind }),
-      version: attributed.version,
-      arguments: Object.freeze({ ...toolUse.input }),
-    }),
-  });
+  return Object.freeze({ kind: "complete" as const, call: called(Object.freeze({ ...toolUse.input })) });
 }
 
 /**
@@ -430,9 +427,10 @@ function emissionCallFrame(
  * `FinalPayloadCandidate`, never an emission frame. FAMILY BY REGISTRY, NOT
  * BY SHAPE. Successful execution only (AS-021): a call becomes complete only
  * when its transcript also carries exactly one finalized, successful
- * `tool_result` — aborted, failed, missing, duplicate, or mismatched results
- * become incomplete frames, so a streamed-but-unexecuted call can never
- * become authoritative output. An incomplete observation is REPRESENTABLE as
+ * `tool_result`. One finalized result that failed makes a failed frame, whose
+ * arguments are never the payload; aborted, missing, duplicate, or mismatched
+ * results become incomplete frames, so a streamed-but-unexecuted call can
+ * never become authoritative output. An incomplete observation is REPRESENTABLE as
  * itself and the runtime's fold refuses it — never reclassified as absence.
  *
  * The walk's own incompleteness is returned BESIDE the call frames, not as

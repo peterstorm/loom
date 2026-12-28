@@ -17,6 +17,7 @@ import {
   claudeTranscriptSpawnPrompt,
   parseClaudeTranscript,
 } from "../../src/core/claude-transcript-projection";
+import { EMISSION_TOOL_SPECS } from "../../src/core/emission-tool";
 
 const line = (value: object): string => JSON.stringify(value);
 const prompt = line({ type: "user", message: { role: "user", content: "LOOM_REQUEST_ID: request:a:1" } });
@@ -122,6 +123,14 @@ describe("the one forward walk", () => {
     expect(frames[0]).toMatchObject({ kind: "incomplete", toolCallId: null });
     expect(JSON.stringify(frames[0])).toContain("1 unclassifiable line(s), first at transcript.line[1]");
     expect(JSON.stringify(frames[0])).toContain("1 orphan tool result(s) with call ids ghost");
+  });
+
+  it("reads a call whose result failed as a failed call, whatever its arguments look like, and a malformed one that did not fail as incomplete", () => {
+    const reviewer = EMISSION_TOOL_SPECS["reviewer-payload"].toolName;
+    const framesFor = (isError: boolean) =>
+      claudeEmissionScan(parseClaudeTranscript([prompt, toolUse("u1", reviewer, ["no", "object"]), toolResult("u1", "refused", isError)]), attributed).frames;
+    expect(framesFor(true)).toMatchObject([{ kind: "failed", call: { toolCallId: "u1", arguments: ["no", "object"] }, reason: expect.stringContaining("u1 failed") }]);
+    expect(framesFor(false)).toMatchObject([{ kind: "incomplete", toolCallId: "u1", reason: expect.stringContaining("not an object") }]);
   });
 
   it("refuses a prefix-reserved tool the registry does not freeze as an incomplete frame", () => {

@@ -107,6 +107,12 @@ const incompleteFrame = (toolCallId: string | null, reason: string): EmissionCal
   reason,
 });
 
+const failedFrame = (call: EmissionToolCall, reason = "the tool said no"): Extract<EmissionCallFrame, { kind: "failed" }> => ({
+  kind: "failed",
+  call,
+  reason,
+});
+
 const INVALID_ARGUMENTS = { arbitrary: "not a payload" };
 
 const USABLE_CANDIDATES = [{ origin: "content[0].text", text: "prose payload" }];
@@ -273,7 +279,9 @@ const incompleteFrameArb = fc.record({
   reason: proseArb,
 }).map(({ toolCallId, reason }) => incompleteFrame(toolCallId, reason));
 
-const framesArb = fc.array(fc.oneof(completeFrameArb, incompleteFrameArb), { maxLength: 5 });
+const failedFrameArb = fc.record({ frame: completeFrameArb, reason: proseArb }).map(({ frame, reason }) => failedFrame(frame.call, reason));
+
+const framesArb = fc.array(fc.oneof(completeFrameArb, failedFrameArb, incompleteFrameArb), { maxLength: 5 });
 
 describe("observeEmissionCalls", () => {
   it("classifies zero frames as absent", () => {
@@ -334,6 +342,29 @@ describe("observeEmissionCalls", () => {
     expect(observeEmissionCalls([incompleteFrame(null, "frame lost")])).toEqual({
       kind: "unusable",
       reason: "an emission tool call was observed incomplete: frame lost",
+    });
+  });
+
+  it("observes one failed call as itself, neither absent nor unusable, whatever order or place its replays come in", () => {
+    const call = callOf(REVIEWER_V2, "call-1", INVALID_ARGUMENTS);
+    const expected = { kind: "failed-call", call: { ...call, kind: { kind: "reviewer-payload" } }, reason: "refused at messages[1]" };
+    expect(observeEmissionCalls([failedFrame(call, "refused at messages[1]")])).toEqual(expected);
+    // A replay is seen at another place in the transcript; it is still the same call.
+    expect(observeEmissionCalls([failedFrame(call, "refused at messages[1]"), failedFrame(call, "refused at messages[4]")])).toEqual(expected);
+  });
+
+  it("counts a failed call among the distinct calls, and refuses one identity that both failed and succeeded", () => {
+    const [a, b] = [callOf(REVIEWER_V2, "call-a", INVALID_ARGUMENTS), callOf(REVIEWER_V2, "call-b", INVALID_ARGUMENTS)];
+    for (const frames of [[failedFrame(a), frameOf(b)], [frameOf(a), failedFrame(b)], [failedFrame(a), failedFrame(b)]]) {
+      expect(observeEmissionCalls(frames)).toMatchObject({ kind: "multiple-calls", calls: [{ toolCallId: "call-a" }, { toolCallId: "call-b" }] });
+    }
+    for (const frames of [[failedFrame(a), frameOf(a)], [frameOf(a), failedFrame(a)]]) {
+      expect(observeEmissionCalls(frames)).toEqual({
+        kind: "unusable", reason: "contradictory duplicate transport frames for emission tool call call-a (differing: outcome)",
+      });
+    }
+    expect(observeEmissionCalls([failedFrame({ ...a, toolCallId: "" })])).toMatchObject({
+      kind: "unusable", reason: expect.stringContaining("empty tool-call identity"),
     });
   });
 
@@ -774,6 +805,17 @@ describe("selectCanonicalPayload", () => {
     expect(canonicalStructuralEquals(fromFull, fromBase)).toBe(true);
   });
 
+  it("reads the final message after one failed call exactly as it does with no call, for any arguments and candidates (containment law)", () => {
+    fc.assert(
+      fc.property(fc.oneof(invalidArgsArb, fc.constant(REVIEWER_PAYLOAD_EXAMPLE_V2), fc.anything()), candidatesArb, (args, candidates) => {
+        const baseline = parseFinalPayload(candidates);
+        const selection = selectCanonicalPayload(REVIEWER_V2, observeEmissionCalls([failedFrame(callOf(REVIEWER_V2, "call-1", args))]), candidates);
+        if (baseline.ok) expect(selection).toMatchObject({ kind: "extraction-over-refused-call", fallback: baseline });
+        else expect(selection).toMatchObject({ kind: "refused-call-no-fallback", extraction: baseline.error });
+      }),
+    );
+  });
+
   it("is deterministic over arbitrary frame lists and candidates", () => {
     fc.assert(
       fc.property(framesArb, candidatesArb, (frames, candidates) => {
@@ -837,6 +879,35 @@ describe.each(VERDICT_KINDS)("selectCanonicalPayload on an issued $label", ({ bi
     expect(selectCanonicalPayload(binding, observeEmissionCalls([call("call-1", INVALID_ARGUMENTS)]), [])).toMatchObject({
       kind: "refused-call-no-fallback", emissionRefusal: asRefusal(refused), extraction: { reason: "no-final-payload" },
     });
+  });
+
+  it("answers with the final message after a failed call, keeping why the engine refuses its arguments", () => {
+    const failed = failedFrame(callOf(binding, "call-1", INVALID_ARGUMENTS));
+    const emissionRefusal = asRefusal(admitIssuedEmissionArguments(binding, INVALID_ARGUMENTS));
+    expect(select([failed])).toMatchObject({
+      kind: "extraction-over-refused-call", fallback: { ok: true, value: { text: "the captured attempt bytes" } }, emissionRefusal,
+    });
+    expect(selectCanonicalPayload(binding, observeEmissionCalls([failed]), [])).toMatchObject({
+      kind: "refused-call-no-fallback", emissionRefusal, extraction: { reason: "no-final-payload" },
+    });
+  });
+
+  it("never takes a failed call's arguments, valid as they are: it names the failure beside the final message", () => {
+    const failed = failedFrame(callOf(binding, "call-1", valid), "emission tool call call-1 failed");
+    const emissionRefusal = { code: "failed-call", message: "emission tool call call-1 failed" };
+    expect(select([failed])).toMatchObject({ kind: "extraction-over-refused-call", fallback: { ok: true }, emissionRefusal });
+    expect(selectCanonicalPayload(binding, observeEmissionCalls([failed]), [])).toMatchObject({ kind: "refused-call-no-fallback", emissionRefusal });
+  });
+
+  it("rejects a failed call beside its corrected one: no later call replaces an earlier one", () => {
+    const failed = failedFrame(callOf(binding, "call-1", INVALID_ARGUMENTS));
+    expect(select([failed, call("call-2")])).toMatchObject({ kind: "duplicate-emission-call", calls: [{ toolCallId: "call-1" }, { toolCallId: "call-2" }] });
+  });
+
+  it("refuses a failed call that is bound to another request or kind, whatever the final message says", () => {
+    const own = callOf(binding, "call-1", INVALID_ARGUMENTS);
+    expect(select([failedFrame({ ...own, requestId: OTHER_REQUEST_ID })])).toMatchObject({ kind: "observation-refused", refusal: { code: "wrong-request" } });
+    expect(select([failedFrame({ ...own, kind: foreign.kind })])).toMatchObject({ kind: "observation-refused", refusal: { code: "unexpected-kind" } });
   });
 
   it("rejects two distinct calls, naming both in the order they were observed", () => {

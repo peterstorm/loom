@@ -99,7 +99,7 @@ describe("a verdict submitted with its accepted source", () => {
     const event = submitted.recordedEvent!;
     if (event.type !== "refutation-verdict-rejected") throw new Error(`expected rejection, got ${event.type}`);
     expect(event.category).toBe("malformed-result");
-    expect(event.message).toContain("emission arguments were refused [invalid-schema]: verdict must be upheld or refuted");
+    expect(event.message).toContain("the emission call was refused [invalid-schema]: verdict must be upheld or refuted");
     expect(event.message).toContain("refutation verdict is not valid JSON");
   });
 });

@@ -111,22 +111,23 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
     expect(JSON.parse(selection.payload.text)).toEqual(args);
   });
 
-  it("a missing or failed finalized tool result makes valid-looking arguments unusable", () => {
+  it("a call without a finalized result is unusable, and one whose result failed is a failed call that never supplies the payload", () => {
     const args = canonicalArguments(REVIEWER_V2_CELL);
-    for (const [label, messages] of [
-      ["missing", [assistantWithCalls([{ id: "call-unexecuted", name: reviewerTool, arguments: args }])]],
-      ["failed", [
-        assistantWithCalls([{ id: "call-refused", name: reviewerTool, arguments: args }]),
-        toolResultLike("call-refused", reviewerTool, true),
-      ]],
-    ] as const) {
-      const frames = framesOf(messages, issued);
-      expect(frames, label).toHaveLength(1);
-      expect(frames[0], label).toMatchObject({ kind: "incomplete" });
-      expect(observeEmissionCalls(frames).kind, label).toBe("unusable");
-      expect(piCaptureSelection(messages, issued), label)
-        .toMatchObject({ kind: "observation-refused", refusal: { code: "unusable-observation" } });
-    }
+    const called = assistantWithCalls([{ id: "call-1", name: reviewerTool, arguments: args }]);
+    expect(framesOf([called], issued)).toMatchObject([{ kind: "incomplete", toolCallId: "call-1" }]);
+    expect(piCaptureSelection([called], issued)).toMatchObject({ kind: "observation-refused", refusal: { code: "unusable-observation" } });
+
+    const failed = [called, toolResultLike("call-1", reviewerTool, true)];
+    expect(framesOf(failed, issued)).toMatchObject([{ kind: "failed", call: { toolCallId: "call-1", requestId: issued.requestId, arguments: args } }]);
+    expect(piCaptureSelection(failed, issued)).toMatchObject({ kind: "refused-call-no-fallback", emissionRefusal: { code: "failed-call" } });
+  });
+
+  it("a call the harness failed for its arguments' very shape is a failed call too", () => {
+    const frames = framesOf([
+      assistantWithCalls([{ id: "call-1", name: reviewerTool, arguments: ["not", "an", "object"] }]),
+      toolResultLike("call-1", reviewerTool, true),
+    ], issued);
+    expect(frames).toMatchObject([{ kind: "failed", call: { toolCallId: "call-1", arguments: ["not", "an", "object"] } }]);
   });
 
   it("refuses duplicate finalized toolResult entries with one toolCallId instead of treating either as authoritative", () => {
@@ -201,7 +202,7 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
     expect(observeEmissionCalls(frames).kind).toBe("unusable");
   });
 
-  it("a failed singleton typed-block emission refuses the exact final-message fallback reproduction", () => {
+  it("a failed singleton typed-block emission answers with the final message that follows it", () => {
     const messages = [
       {
         role: "assistant",
@@ -227,16 +228,15 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
 
     const frames = framesOf(messages, issued);
     expect(frames).toHaveLength(1);
-    expect(frames[0]).toMatchObject({
-      kind: "incomplete",
-      toolCallId: "call-1",
-      reason: expect.stringContaining("failed"),
+    expect(frames[0]).toMatchObject({ kind: "failed", call: { toolCallId: "call-1" }, reason: expect.stringContaining("failed") });
+    expect(piCaptureSelection(messages, issued)).toMatchObject({
+      kind: "extraction-over-refused-call",
+      fallback: { ok: true, value: { text: '{"schemaVersion":2,"kind":"standalone-review","findings":[]}' } },
+      emissionRefusal: { code: expect.stringMatching(/^invalid-/) },
     });
-    expect(piCaptureSelection(messages, issued))
-      .toMatchObject({ kind: "observation-refused", refusal: { code: "unusable-observation" } });
   });
 
-  it("normalizes array and singleton typed-block emissions to the same unusable observation (property)", () => {
+  it("normalizes array and singleton typed-block emissions to the same failed call (property)", () => {
     fc.assert(
       fc.property(
         fc.stringMatching(/^[a-z0-9]{1,12}$/),
@@ -255,8 +255,8 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
               toolResultLike(id, reviewerTool, true),
             ], issued);
             expect(frames).toHaveLength(1);
-            expect(frames[0]).toMatchObject({ kind: "incomplete", toolCallId: id });
-            expect(observeEmissionCalls(frames).kind).toBe("unusable");
+            expect(frames[0]).toMatchObject({ kind: "failed", call: { toolCallId: id } });
+            expect(observeEmissionCalls(frames).kind).toBe("failed-call");
           }
         },
       ),
@@ -371,7 +371,7 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
     expect(noIdentity[0]).toMatchObject({ kind: "incomplete", toolCallId: null });
     const badArguments = framesOf([
       { role: "assistant", content: [{ type: "toolCall", id: "call-bad", name: reviewerTool, arguments: "not-an-object" }] },
-      toolResultLike("call-bad", reviewerTool, true),
+      toolResultLike("call-bad", reviewerTool),
     ], issued);
     expect(badArguments).toHaveLength(1);
     expect(badArguments[0]).toMatchObject({ kind: "incomplete", toolCallId: "call-bad" });
@@ -418,7 +418,7 @@ describe("piEmissionCallFrames — complete, request-bound emission observations
       assistantWithCalls([{ id: "call-good", name: reviewerTool, arguments: args }]),
       { role: "assistant", content: [{ type: "toolCall", id: "call-broken", name: reviewerTool, arguments: "nope" }] },
       toolResultLike("call-good", reviewerTool),
-      toolResultLike("call-broken", reviewerTool, true),
+      toolResultLike("call-broken", reviewerTool),
     ], issued));
     expect(mixed.kind).toBe("unusable");
   });

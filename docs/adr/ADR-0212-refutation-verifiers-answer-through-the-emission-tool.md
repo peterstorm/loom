@@ -56,9 +56,10 @@ Two parts of the engine stood in the way.
   that was never offered the tool gets no record.
 
 **Negative:**
-- A tool call that fails in the child ends the attempt even when a good final message follows it, as it does for
-  reviewers (ADR-0018, ADR-0019), although the instructions send the child to the final message then. The retry is told
-  that the call failed, not what was wrong with its arguments.
+- *(Fixed 2026-12-28, see the amendment of
+  [ADR-0019](ADR-0019-one-existing-request-slot-budget-no-same-spawn-correction-protocol.md).)* A tool call that failed in
+  the child ended the attempt even when a good final message followed it, as it did for reviewers, although the
+  instructions send the child to the final message then.
 - A verifier that calls the tool twice loses the attempt, where two JSON objects in a message lost it before.
 - The launcher can no longer hand a verifier that was issued the tool to `agy` or `claude` when the local route fails while
   it works; that launch fails, as a reviewer's does
