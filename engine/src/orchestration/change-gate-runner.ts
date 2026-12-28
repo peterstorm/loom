@@ -43,9 +43,10 @@ import type { ChangedLineAnswer, ChangedLineMutation, MutationOrder } from "./ta
 /**
  * How long one test run may take. The manifest's own limit fits the stop
  * hook's budget, which the gate does not run in, and a change to a module most
- * of the project imports affects most of its tests.
+ * of the project imports affects most of its tests. It is there to end a run
+ * that hangs, so it leaves room for a slow machine.
  */
-const CHANGE_GATE_TEST_TIMEOUT_MS = 30 * 60_000;
+export const CHANGE_GATE_TEST_TIMEOUT_MS = 45 * 60_000;
 
 /** How long every run of the mutation step together may take, the direct tests' runs left out: they have a budget of their own. */
 const CHANGE_GATE_MUTATION_BUDGET_MS = 30 * 60_000;
@@ -56,8 +57,11 @@ const CHANGE_GATE_MUTANT_RUN_LIMIT_MS = 5 * 60_000;
 /** How long one test file may take alone, unmutated, to be asked about mutants. */
 const CHANGE_GATE_TEST_ALONE_LIMIT_MS = 60_000;
 
-/** How long asking the direct tests may take, beside the mutation budget (ADR-0208). The CI job's own limit counts on it. */
+/** How long asking the direct tests may take, beside the mutation budget (ADR-0208). */
 const CHANGE_GATE_DIRECT_TESTS_BUDGET_MS = 10 * 60_000;
+
+/** The longest the test steps may take together: the affected tests, the mutants and the fix proof. The CI job's own limit must outlast it, or a slow run leaves no receipt. */
+export const CHANGE_GATE_LONGEST_MS = 2 * CHANGE_GATE_TEST_TIMEOUT_MS + CHANGE_GATE_MUTATION_BUDGET_MS + CHANGE_GATE_DIRECT_TESTS_BUDGET_MS;
 
 /** How many direct tests one file gets: enough for its own tests, while a file that most tests import has hundreds. */
 const DIRECT_TESTS_PER_FILE = 24;
