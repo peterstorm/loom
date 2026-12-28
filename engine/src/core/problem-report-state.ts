@@ -140,7 +140,7 @@ export function problemReportRecovery(graph: TaskGraph, record: ProblemReportRec
   const { id, taskId, wave, report: { kind, file } } = record;
   const contract = (graph.acceptance_contracts ?? []).find((candidate) =>
     candidate.freeze.state !== "awaiting-red" && listsFile(frozenPaths(candidate), file));
-  if (contract !== undefined) return `correct the frozen file, then: helper revise-contract --contract ${contract.id} --reason '<why>'`;
+  if (contract !== undefined) return `with a patch that corrects the frozen file: helper revise-contract --contract ${contract.id} --reason '<why>' --apply '<patch file>'`;
   const handed = handedTo(graph, record);
   if (handed?.task.status === "pending") {
     return repairObstacle(graph, handed.task, file) ?? `${handed.task.id}'s brief carries it; answer it once ${handed.task.id} is implemented`;

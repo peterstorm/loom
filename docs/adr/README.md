@@ -81,7 +81,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0064](ADR-0064-bun-reports-file-identity-and-console-collection-errors.md) | Bun reports — file identity from the `file` attribute, collection errors from the console | Accepted (2026-11-09) | — |
 | [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | — |
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
-| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147, ADR-0178 |
+| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147, ADR-0178, ADR-0215 |
 | [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130, ADR-0177, ADR-0178 |
 | [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | amended by ADR-0114 |
 | [ADR-0070](ADR-0070-the-plan-design-review-gates-decompose.md) | The plan design review gates decompose | Accepted (2026-11-12) | — |
@@ -227,4 +227,6 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) | Refutation verifiers answer through the emission tool, and capture alone selects | Accepted (2026-12-28) | amends ADR-0018; completes ADR-0016 |
 | [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md) | The architecture panel's judges are an issued program | Accepted (2026-12-28) | amends ADR-0096; completes ADR-0016; follows ADR-0067, ADR-0212 |
 | [ADR-0214](ADR-0214-a-request-states-the-format-of-the-answer-the-engine-parses.md) | A request states the format of the answer the engine parses | Accepted (2026-12-28) | closes loom#377; follows ADR-0115, ADR-0212, ADR-0213 |
+| [ADR-0215](ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md) | A Contract Revision can apply the patch it records | Accepted (2026-12-28) | closes loom#259; extends ADR-0057, ADR-0185; amends ADR-0067 |
 | [ADR-0216](ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md) | A Pi child is held open by the same stop checks | Accepted (2026-12-28) | implements loom#571; amends ADR-0028, ADR-0171, ADR-0202 |
+| [ADR-0217](ADR-0217-parts-of-a-split-review-are-cut-along-imports.md) | Parts of a split review are cut along imports | Accepted (2026-12-28) | part of loom#295; extends ADR-0166 |

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { judgeBranchReview, latestEarlierFixRound, parseRecorded, placementOf, renderBranchReview,
   type BranchReviewRecord, type BranchReviewVerdict, type ChangedFile, type FixRoundRecord, type PlacedReview } from "../../src/core/branch-review";
 import { sha256Hex } from "../../src/core/digest";
-import { planFixReview, planFullReview } from "../../src/core/branch-review-plan";
+import { planFixReview, planFullReview, type BranchFiles } from "../../src/core/branch-review-plan";
 import { parseGitSha, type GitSha } from "../../src/core/git-sha";
 
 const sha = (index: number): GitSha => {
@@ -45,7 +45,10 @@ const judge = (changed: readonly ChangedFile[], placed: readonly PlacedReview[],
 function render(verdict: BranchReviewVerdict): string {
   if (!("next" in verdict)) return renderBranchReview(verdict);
   const { next } = verdict;
-  const small = (scope: readonly string[]) => scope.map((path) => ({ kind: "readable" as const, path, units: 1 }));
+  const small: BranchFiles = {
+    measure: (scope) => scope.map((path) => ({ kind: "readable", path, units: 1 })),
+    importsAmong: () => ({ between: [], unknown: [] }),
+  };
   return renderBranchReview({ ...verdict, next: next.kind === "full-review" ? planFullReview(next, small) : planFixReview(next, { kind: "prepared", files: [] }, small) });
 }
 const answers = (...runs: readonly string[]) => runs.map(digestOf);

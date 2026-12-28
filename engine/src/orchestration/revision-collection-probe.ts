@@ -38,8 +38,17 @@ import { canonicalContractSkeletons } from "./skeleton-refresh";
 /** What the probe learned, and why its isolated copy is still on disk, or null when it is gone. */
 export type RevisionProbe = Readonly<{ collection: RevisionCollection; leftover: string | null }>;
 
-/** Port: whether the acceptance tests of the graph's contract `contractId`, as they are on disk now, load. */
-export type ProbeRevision = (root: CanonicalRepositoryRoot, graph: TaskGraph, contractId: string) => Promise<RevisionProbe>;
+/**
+ * Port: whether the acceptance tests of the graph's contract `contractId` load,
+ * as they are on disk now but for the files in `planned`, which hold the text
+ * given there: what a patch is about to write (ADR-0215).
+ */
+export type ProbeRevision = (
+  root: CanonicalRepositoryRoot,
+  graph: TaskGraph,
+  contractId: string,
+  planned?: ReadonlyMap<string, string>,
+) => Promise<RevisionProbe>;
 
 type RunnerAnswer = Readonly<{ run: MatrixTestRun; ends: readonly string[] }>;
 
@@ -73,18 +82,18 @@ async function loadRunIn(copy: CanonicalRepositoryRoot, runner: AcceptanceRunner
   return readLoadRun(run, files, ends);
 }
 
-/** The stubs the revised types describe, at the files `stubsToStage` picks. */
-function stubsOf(root: CanonicalRepositoryRoot, graph: TaskGraph, contract: AcceptanceContract): DomainResult<NonEmpty<GeneratedSkeleton>, string> {
+/** The stubs the revised types in the copy describe, at the files `stubsToStage` picks. */
+function stubsOf(copy: CanonicalRepositoryRoot, graph: TaskGraph, contract: AcceptanceContract): DomainResult<NonEmpty<GeneratedSkeleton>, string> {
   const typed = typedContract(contract);
   if (typed === null) return { ok: false, error: "the contract has no types file" };
   const bindings = (graph.export_bindings ?? []).filter((binding) => binding.contract === contract.id);
-  const canonical = canonicalContractSkeletons(root, typed, bindings);
+  const canonical = canonicalContractSkeletons(copy, typed, bindings);
   if (!canonical.ok) return canonical;
   const { candidates, problems } = canonical.value;
   if (problems.length > 0) return { ok: false, error: problems.map(renderSkeletonProblem).join("; ") };
   const wrote = (graph.skeletons ?? []).filter((record) => record.contract === contract.id).map(({ path }) => path);
   const described = candidates.map(({ skeleton }) => skeleton);
-  const existing = described.map(({ path }) => path).filter((path) => existsSync(join(root, path)));
+  const existing = described.map(({ path }) => path).filter((path) => existsSync(join(copy, path)));
   const stubs = nonEmpty(stubsToStage(described, wrote, existing));
   return stubs === null ? { ok: false, error: "the engine wrote no stub for it" } : { ok: true, value: stubs };
 }
@@ -132,7 +141,7 @@ function controlsOf(graph: TaskGraph, runner: AcceptanceRunner, beside: string, 
 }
 
 /** The production probe. */
-export const probeRevision: ProbeRevision = async (root, graph, contractId) => {
+export const probeRevision: ProbeRevision = async (root, graph, contractId, planned = new Map()) => {
   const contract = graph.acceptance_contracts?.find(({ id }) => id === contractId);
   if (contract === undefined) return untold(`the TaskGraph holds no ${contractId}`);
   const runner = graph.verification_manifest?.acceptanceRunner;
@@ -142,11 +151,16 @@ export const probeRevision: ProbeRevision = async (root, graph, contractId) => {
   const listing = listRepositoryFiles(root);
   if (!listing.ok) return untold(listing.error);
   const controls = controlsOf(graph, runner, first.path, listing.files);
-  const stubs = stubsOf(root, graph, contract);
   // A copy that cannot be removed fails the whole use, but the runs in it are over and what they showed holds.
   const settled: { collection: RevisionCollection | null } = { collection: null };
   const used = await withIsolatedWorktree({ repositoryRoot: root, runnerCwd: runner.cwd }, async (copy) => {
-    settled.collection = await observeRevisionCollection(() => loadRunIn(copy, runner, files), stubbedTry(copy, runner, files, controls, stubs));
+    const fault = copyFault(() => { for (const [path, text] of planned) replaceInCopy(copy, path, text); });
+    settled.collection = fault === null
+      ? await observeRevisionCollection(
+        () => loadRunIn(copy, runner, files),
+        stubbedTry(copy, runner, files, controls, stubsOf(copy, graph, contract)),
+      )
+      : { kind: "untold", reason: fault };
     return settled.collection;
   });
   if (used.ok) return { collection: used.value, leftover: null };

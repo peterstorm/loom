@@ -12,6 +12,13 @@ export const directoryOf = (path: string): string => {
   return slash < 0 ? "" : path.slice(0, slash);
 };
 
+/** The paths `names` have in each directory from `start` up to the repository root: the nearest directory first, and in the order of `names` within one. */
+export const upwardOf = (start: string, names: readonly string[]): readonly string[] => {
+  const paths: string[] = [];
+  for (let directory = start; directory !== ""; directory = directoryOf(directory)) paths.push(...names.map((name) => `${directory}/${name}`));
+  return [...paths, ...names];
+};
+
 /** A repository-relative join that collapses `.`, `..` and empty segments; null when it escapes the repository. */
 export const within = (directory: string, relative: string): string | null => {
   const segments = `${directory}/${relative}`.split("/").reduce<readonly string[] | null>((kept, segment) => {

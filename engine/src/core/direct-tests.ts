@@ -27,8 +27,9 @@ import { filesLoadedBy } from "./owner-verification/coverage";
 import { moduleEdges, type ModuleEdges } from "./owner-verification/import-graph";
 import { ownerLanguageOf } from "./owner-verification/language";
 import { directoryOf, within } from "./owner-verification/repo-path";
-import { pathAliasesOf } from "./owner-verification/tsconfig-paths";
+import { importAliasesIn } from "./owner-verification/tsconfig-paths";
 import type { MatrixTestRun, PathAliases, ReadModule } from "./owner-verification/types";
+import { remembered } from "./remembered";
 import { repositoryRelative } from "./report-file-attribution";
 import { reportedFileTimes } from "./structured-test-report";
 import { namesakesFirst } from "./task-mutation-check";
@@ -56,16 +57,6 @@ export function foundTestsOf(run: MatrixTestRun, named: readonly string[], cwd: 
   });
 }
 
-/** `derive`, asked once per key. */
-function remembered<T>(derive: (key: string) => T): (key: string) => T {
-  const known = new Map<string, Readonly<{ value: T }>>();
-  return (key) => {
-    const seen = known.get(key) ?? { value: derive(key) };
-    known.set(key, seen);
-    return seen.value;
-  };
-}
-
 /** What a test loads: the modules it imports itself, and those it reaches through their re-exports as well. */
 type Loads = Readonly<{ straight: ReadonlySet<string>; all: ReadonlySet<string> }>;
 
@@ -80,7 +71,7 @@ function importReader(read: ReadModule): Readonly<{ loadsOf: (test: string) => L
     return isTypescript(path) ? moduleEdges(path, file.text) : [];
   });
   const aliasesIn = remembered((directory): PathAliases => {
-    const resolved = pathAliasesOf(`${directory}/test.ts`, read, parseJsoncText);
+    const resolved = importAliasesIn(directory, read, parseJsoncText);
     if (resolved.ok) return resolved.value;
     const { error } = resolved;
     unread.push(`import aliases in ${directory === "" ? "." : directory} are unknown: ${error.kind === "unreadable" ? error.failure.detail : error.reason}`);

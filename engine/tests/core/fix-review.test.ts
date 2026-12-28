@@ -70,6 +70,10 @@ describe("renderFixReviewLens", () => {
     expect(lens).toContain("Do not report advisories");
   });
 
+  it("asks how the repairs act on each other", () => {
+    expect(renderFixReviewLens([])).toContain("- Do the repairs work together?");
+  });
+
   it("says so when no critical was left standing", () => {
     expect(renderFixReviewLens([])).toContain("The earlier review left no critical standing.");
   });

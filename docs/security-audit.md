@@ -249,7 +249,9 @@ notice naming why and which policy applies.
   separate fact), so every writing operation (`start`, `assign`, `submit`, `defer`,
   `merge-critic`, `verify`, `publish`, `disposition`; `orchestration start`,
   `resume`, `submit`, `correlate`, `decide`, `abandon`, …) is refused, as is an
-  operation the guard cannot name statically.
+  operation the guard cannot name statically. `helper revise-contract` is
+  refused whole, as `parent-only-helper`: it changes what every Task is measured
+  against ([ADR-0215](adr/ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md)).
 - **Harness entrypoints.** A Loom CLI hook route (`subagent-stop`,
   `post-tool-use`, …, including running `hooks/scripts/*.sh`) and a nested
   harness (`claude`, `pi`, `npx`/`bunx`/`pnpm dlx` of either) are refused.

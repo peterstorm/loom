@@ -47,6 +47,7 @@ These questions are for inspection only; do not rate or score a type.
 
 - a representable state that is illegal (a flag combination, an optional field that is required in one state): make it unrepresentable
 - a boolean check where the code should parse and return validated data
+- a function documented as not checking its input, whose result a caller trusts as checked: the comment does not excuse it
 - invariants that live only in documentation or in the callers
 - exposed mutable internals, or an aggregate that mutates in place
 - a missing check at a construction boundary

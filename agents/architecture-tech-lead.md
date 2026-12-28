@@ -47,11 +47,15 @@ Identify the languages in scope and read only the matching files; they are your 
 - state encapsulation: god objects, leaked implementation details
 - component coupling: dependency direction, circular dependencies
 - shared mutable state, and mutation where an immutable transformation would do
+- a cached answer (ready, connected, allowed) that nothing clears when what it was read from changes: name the event that makes it stale, such as a reconnect, and who still trusts it
+- state kept in the shell that a pure decision takes as a fact: the decision is only as right as the moment that state was read
 
 **Concurrency**
 - `Arc<Mutex>` overuse (Rust) or excessive synchronization elsewhere
 - shared state where message passing fits
 - race and deadlock potential; thread safety and ownership
+- a lock held across a call with no time limit (I/O, a build, a callback)
+- a close or shutdown that waits for such a call, or for a lock held across one
 
 **Error handling strategy**
 - errors are typed, not strings

@@ -160,6 +160,10 @@ _Avoid_: Successor review (a full roster that assesses each earlier Finding), re
 The engine's answer to whether a branch, as it stands, has been reviewed: some completed review read each changed file's present bytes, and no surviving critical is unanswered. Computed from records each review leaves outside the worktree, never declared.
 _Avoid_: Approved, review status, clean review
 
+**Review Part**:
+The files one full review reads of a change too large for a single review. The Branch Review cuts the parts, each within the read-coverage budget, so that files that import each other share one where they fit (ADR-0217). Each part is its own Standalone Review Run.
+_Avoid_: Partition, chunk, batch
+
 **Self-Inflicted Advisory**:
 An advisory of a later Fix Round whose line, at that round's reviewed head, was last written by a first-parent commit after the previous round's reviewed head: the previous round's own fixes. Traced by blaming the line, never inferred from the claim.
 _Avoid_: Regression, repeat Finding, churn

@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  holdsItsFreeze,
   parseContractRevisionArgs,
+  repeatedRevision,
   reviseAcceptanceContract,
   revisionOutcomeMessage,
   type ContractRevisionRefusal,
+  type ContractRevisionRequest,
 } from "../../src/core/contract-revision";
 import {
   acceptanceExpectation,
@@ -11,7 +14,7 @@ import {
   type AcceptanceContract,
   type FrozenPathObservation,
 } from "../../src/core/acceptance-contract";
-import { digest, seen } from "../fixtures/acceptance-fixtures";
+import { contentDigest, digest, seen } from "../fixtures/acceptance-fixtures";
 import { createImplementationAttemptAuthority } from "../../src/core/implementation-completion";
 import { labelledValue } from "../fixtures/parse-result";
 import { newWaveGate } from "../../src/core/wave-gate-model";
@@ -95,7 +98,7 @@ const observed = (types: FrozenPathObservation, acceptance: FrozenPathObservatio
   new Map([[TYPES, types], [ACCEPTANCE, acceptance]]);
 
 const REVISED = observed(seen(digest("c")), seen(digest("b")));
-const REQUEST = { contract: "CT-1", reason: "AS-001 asserted the wrong error variant" };
+const REQUEST: ContractRevisionRequest = { contract: "CT-1", reason: "AS-001 asserted the wrong error variant" };
 
 const revised = (graph: TaskGraph, digests = REVISED, request = REQUEST) => {
   const result = reviseAcceptanceContract(graph, request, digests);
@@ -151,6 +154,48 @@ describe("reviseAcceptanceContract", () => {
     expect(parseTaskGraph(JSON.parse(JSON.stringify(graph)))).toMatchObject({ ok: true });
   });
 
+  it("records the digest of the patch it applied, says it, and the parser reloads exactly that (ADR-0215)", () => {
+    const patchSha256 = contentDigest("the patch");
+    const patched = revised(populated(), REVISED, { ...REQUEST, patchSha256 });
+    expect(patched.revision.patchSha256).toBe(patchSha256);
+    expect(revisionOutcomeMessage(patched)).toContain(`\nIt applied the patch sha256:${patchSha256}.\n`);
+    const stored = JSON.stringify(patched.graph);
+    const reloaded = parseTaskGraph(JSON.parse(stored));
+    expect(reloaded.ok && reloaded.value.acceptance_contracts![0]!.revisions).toEqual([patched.revision]);
+    expect(parseTaskGraph(JSON.parse(stored.replace(patchSha256, "not-a-digest"))))
+      .toMatchObject({ ok: false, error: expect.stringContaining("patchSha256 must be a sha256 digest") });
+
+    const edited = revised(populated());
+    expect(edited.revision).not.toHaveProperty("patchSha256");
+    expect(revisionOutcomeMessage(edited)).not.toContain("patch");
+  });
+
+  it("knows a repeat by the latest revision's patch over the bytes it froze, and by nothing less (ADR-0215)", () => {
+    const [patch, reverse] = [contentDigest("the patch"), contentDigest("its reverse")];
+    const FROZEN = observed(seen(digest("a")), seen(digest("b")));
+    expect(repeatedRevision(populated(), "CT-1", patch, FROZEN)).toBeNull();
+
+    const once = revised(populated(), REVISED, { ...REQUEST, patchSha256: patch });
+    expect(repeatedRevision(once.graph, "CT-1", patch, REVISED)).toEqual(once.revision);
+    expect(repeatedRevision(once.graph, "CT-1", reverse, REVISED)).toBeNull();
+    expect(repeatedRevision(once.graph, "CT-1", patch, FROZEN)).toBeNull();
+    expect(repeatedRevision(once.graph, "CT-9", patch, REVISED)).toBeNull();
+
+    // Taken back since: the first patch is a new revision again, not a repeat of revision 1.
+    const back = revised(once.graph, FROZEN, { ...REQUEST, patchSha256: reverse });
+    expect(repeatedRevision(back.graph, "CT-1", patch, FROZEN)).toBeNull();
+    expect(repeatedRevision(back.graph, "CT-1", reverse, FROZEN)).toEqual(back.revision);
+  });
+
+  it("knows whether the files hold what the contract froze", () => {
+    const FROZEN = observed(seen(digest("a")), seen(digest("b")));
+    const awaiting = populated({ acceptance_contracts: [{ ...CONTRACT, freeze: { state: "awaiting-red" } }] });
+    expect(holdsItsFreeze(populated(), "CT-1", FROZEN)).toBe(true);
+    expect(holdsItsFreeze(populated(), "CT-1", REVISED)).toBe(false);
+    expect(holdsItsFreeze(populated(), "CT-9", FROZEN)).toBe(false);
+    expect(holdsItsFreeze(awaiting, "CT-1", FROZEN)).toBe(false);
+  });
+
   it("numbers a second revision after the first and chains its previous bytes", () => {
     const first = revised(populated()).graph;
     const again = observed(seen(digest("c")), seen(digest("d")));
@@ -162,7 +207,9 @@ describe("reviseAcceptanceContract", () => {
   });
 
   it("refuses an unknown contract", () => {
-    expect(refusal(populated(), REVISED, { ...REQUEST, contract: "CT-9" })).toMatchObject({ kind: "unknown-contract" });
+    expect(refusal(populated(), REVISED, { ...REQUEST, contract: "CT-9" })).toEqual({
+      kind: "unknown-contract", message: "CT-9 is not an Acceptance Contract of this TaskGraph (contracts: CT-1)",
+    });
   });
 
   it("refuses outside the execute Phase", () => {
@@ -392,7 +439,23 @@ describe("parseContractRevisionArgs", () => {
       .toEqual({ ok: true, value: { contract: "CT-2", reason: "wrong variant" } });
   });
 
+  it("takes the patch file to apply, spelled as it was given", () => {
+    expect(parseContractRevisionArgs(["--apply", "/tmp/a fix.patch", "--contract", "CT-2", "--reason", "wrong variant"]))
+      .toEqual({ ok: true, value: { contract: "CT-2", reason: "wrong variant", apply: "/tmp/a fix.patch" } });
+  });
+
+  it("says what is wrong with an argument, and shows the usage", () => {
+    const errorOf = (args: readonly string[]) => {
+      const parsed = parseContractRevisionArgs(args);
+      return parsed.ok ? "" : parsed.error;
+    };
+    expect(errorOf(["--contract", "CT-2", "--reason", "x", "--apply", " "])).toMatch(/^--apply must name a patch file\. Usage: .*\[--apply <patch file>\]$/);
+    expect(errorOf(["--force", "x"])).toContain("unknown argument '--force'");
+  });
+
   it.each([
+    [["--contract", "CT-2", "--reason", "x", "--apply"]],
+    [["--contract", "CT-2", "--reason", "x", "--apply", "a", "--apply", "b"]],
     [[]],
     [["--contract", "CT-2"]],
     [["--contract", "contract-2", "--reason", "x"]],
