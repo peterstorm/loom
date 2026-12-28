@@ -73,8 +73,9 @@ declare const REPORT_SUMMARY_PARSED: unique symbol;
  * the collection-error rule and can never be a green.
  *
  * An engine run over several toolchains (ADR-0207) whose runners wrote
- * different formats is recorded as `junit-xml`: `joinedReport` restates each
- * part under that rule before it joins them.
+ * different formats is recorded as `junit-xml`: before it joins the parts,
+ * `joinedReport` counts each file that failed to load and has no failed
+ * testcase as one executed, failed testcase.
  */
 export const REPORT_SOURCES = Object.freeze(["vitest-json", "junit-xml", "bun-console", "runner-crash"] as const);
 

@@ -1,6 +1,6 @@
 /** Pure parsing and authority construction for the operator verification manifest. */
 
-import { match } from "ts-pattern";
+import { isMatching, match } from "ts-pattern";
 import { compareStrings } from "./ordering";
 import { COMPLETION_REPORT_ROOT } from "./engine-owned-paths";
 import {
@@ -1371,12 +1371,15 @@ function joinedToolchains(runners: readonly ToolchainRunner[], testFiles: readon
 /**
  * A frozen form's runners (ADR-0207): its `toolchainRunners` and its
  * classification name the same directories, an `affectedRunner` stands beside
- * them, and an engine default has none.
+ * them, and an engine default has none. A list that did not parse is refused
+ * for that alone (`frozenFieldErrors`), so the lists are not compared then.
  */
 function parseFrozenRunners({ source, affected, toolchainRunners, testFiles }: FrozenFields): Parsed<RunnerPair<FrozenToolchain>> {
   const path = "frozenVerificationManifest.toolchainRunners";
   const runners = valueOrNull(toolchainRunners);
-  const joined = joinedToolchains(runners ?? [], valueOrNull(testFiles)?.toolchains ?? []);
+  const joined = errorsOf(toolchainRunners, testFiles).length === 0
+    ? joinedToolchains(runners ?? [], valueOrNull(testFiles)?.toolchains ?? [])
+    : [];
   const pair = parseRunnerPair(valueOrNull(affected), nonEmpty(joined ?? []), path);
   const errors = [
     ...(joined === null ? [`${path} and testFiles.toolchains must name the same directories`] : []),
@@ -1453,6 +1456,8 @@ function canonicalFrozenManifest(
       });
 }
 
+const EVERY_PART_PARSED = { source: { ok: true }, checks: { ok: true }, declaredDigest: { ok: true }, runners: { ok: true } } as const;
+
 /**
  * Rehydrate only exact frozen authority whose canonical digest still matches
  * and whose `engine-default` classification is exactly the engine default.
@@ -1468,21 +1473,12 @@ export function parseFrozenVerificationManifest(raw: unknown): Parsed<FrozenVeri
     );
     if (!record.ok) return record;
     const fields = parseFrozenFields(record.value, declared);
-    const { source, checks, declaredDigest } = fields;
-    const runners = parseFrozenRunners(fields);
-    const errors = [...frozenTagErrors(record.value), ...frozenFieldErrors(fields, runners)];
-    // A field that did not parse is among the errors, so the second arm always has one to report.
-    return match({ refused: errors.length > 0, source, checks, declaredDigest, runners })
-      .returnType<Parsed<FrozenVerificationManifest>>()
-      .with(
-        { refused: false, source: { ok: true }, checks: { ok: true }, declaredDigest: { ok: true }, runners: { ok: true } },
-        (admitted) => sealedAsDeclared(
-          canonicalFrozenManifest(admitted.source.value, admitted.checks.value, admitted.runners.value, fields),
-          admitted.declaredDigest.value,
-          valueOrNull(fields.testFiles),
-        ),
-      )
-      .otherwise(() => failure(errors));
+    const parts = { source: fields.source, checks: fields.checks, declaredDigest: fields.declaredDigest, runners: parseFrozenRunners(fields) };
+    const errors = [...frozenTagErrors(record.value), ...frozenFieldErrors(fields, parts.runners)];
+    // A part that did not parse is among the errors, so there is always one to report.
+    if (errors.length > 0 || !isMatching(EVERY_PART_PARSED, parts)) return failure(errors);
+    const { source, checks, declaredDigest, runners } = parts;
+    return sealedAsDeclared(canonicalFrozenManifest(source.value, checks.value, runners.value, fields), declaredDigest.value, valueOrNull(fields.testFiles));
   });
 }
 
