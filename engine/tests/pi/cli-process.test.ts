@@ -229,7 +229,8 @@ describe.skipIf(process.platform === "win32")("the parent process", () => {
 
 it("keeps the parent session, its harness and any other account out of the worker's environment", () => {
   const env = { PATH: "/bin", HOME: "/h", PI_CODING_AGENT: "1", LOOM_RUN_DIR: "/r", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "u", CLAUDE_CONFIG_DIR: "/c", PIP_INDEX: "i",
-    GEMINI_API_KEY: "k", GOOGLE_API_KEY: "k", GOOGLE_APPLICATION_CREDENTIALS: "/k", GOOGLE_GENAI_USE_VERTEXAI: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+    GEMINI_API_KEY: "k", GOOGLE_API_KEY: "k", GOOGLE_APPLICATION_CREDENTIALS: "/k", GOOGLE_GENAI_USE_VERTEXAI: "1",
+    GOOGLE_GEMINI_BASE_URL: "u", AGY_LLM_GATEWAY_URL: "u", AGY_LLM_GATEWAY_API_KEY: "k", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
   expect(Object.keys(planEnvironment(env)).filter((name) => !(name in cliEnvironment(env))).every((name) => /^(?:PI_|LOOM_)/.test(name))).toBe(true);
   expect(Object.keys(cliEnvironment(env))).toEqual(["PATH", "HOME", "CLAUDE_CONFIG_DIR", "PIP_INDEX", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]);
 });

@@ -49,8 +49,8 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
   reported with the answer, not in place of it.
 - **Evidence.** A result carries `evidence: "agy-result"` or `"claude-result"`. Every step that needs a Pi transcript refuses it.
 - **Read-only, for `claude`.** It runs in the real folder with three reading tools, confined to the repository, and loads
-  no project or user setup. `ANTHROPIC_*` is removed from its environment, and Google's key variables for `agy`, so that no
-  key in the environment is billed in place of the plan. What the operator set up inside either program is theirs.
+  no project or user setup. `ANTHROPIC_*` is removed from its environment, and for `agy` Google's key variables and those
+  that name another gateway (`AGY_LLM_GATEWAY_*`), so that no key in the environment is billed in place of the plan. What the operator set up inside either program is theirs.
 - **Read-only, for `agy`.** It has no such switch. It runs in a disposable worktree that carries the uncommitted changes and
   no customizations, with an agent, permission rules and a hook of ours. The hook's receipt must show that no other tool
   ran, and must hold every call `agy` itself reports: `agy` goes on without a hook that fails. A call the hook denied never

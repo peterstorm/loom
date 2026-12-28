@@ -88,7 +88,7 @@ const without = (env: Environment, names: RegExp): Environment =>
  * told `claude` not to do still holds.
  */
 export const planEnvironment = (env: Environment): Environment =>
-  without(env, /^(?:CLAUDE_CODE_(?!DISABLE_)|CLAUDECODE$|ANTHROPIC_|GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_GENAI_)/);
+  without(env, /^(?:CLAUDE_CODE_(?!DISABLE_)|CLAUDECODE$|ANTHROPIC_|GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_GENAI_|GOOGLE_GEMINI_BASE_URL$|AGY_LLM_GATEWAY_)/);
 
 /** The environment of a worker that only answers: also without what belongs to the Pi session that starts it. */
 export const cliEnvironment = (env: Environment): Environment => without(planEnvironment(env), /^(?:PI_|LOOM_)/);

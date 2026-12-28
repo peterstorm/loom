@@ -59,7 +59,8 @@ call judged by Loom's Pi extension, and only when hook and stream agree.**
   machine. A long one is written to a file in the run's own folder, and `agy` is told to read that first.
 - **Customizations of the operator's own make `agy` unavailable,** as for a reader (ADR-0183). For an implementer that is said
   before the route is chosen, because a run that found out would have spent the attempt.
-- **The transcript is named `agy-transcript`.**
+- **The transcript is named `agy-transcript`.** `agy` also keeps its own record of each run below `~/.gemini/antigravity-cli/`,
+  and 1.6.1 has no switch against that. `claude` keeps none (`--no-session-persistence`).
 
 ## Consequences
 - An implementer's route may list `local`, `claude` and `agy` in any order, and falls back across all of them.
