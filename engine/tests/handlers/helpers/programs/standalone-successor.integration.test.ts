@@ -703,14 +703,14 @@ describe.sequential("actual standalone successor CLI lifecycle", { timeout: 60_0
     });
   });
 
-  it("refuses a native successor's tool payload over the byte budget and records no source for it", async () => {
+  it("refuses a native successor's answer over the byte budget, by tool or as final message, and records no source for it", async () => {
     const root = project();
     await ownedSession(root, async () => {
       const f = await predecessor(root);
       const p = await policy(root, "source", "policy-oversize-tool", f.publisher);
       writeFileSync(join(root, "a.ts"), "export const value = 2;\n");
       const s = await successor(root, "emission-oversize", p, f, "pi");
-      const { authority } = s.started.requests[0]!;
+      const [{ authority }, { authority: untooled }] = [s.started.requests[0]!, s.started.requests[1]!];
       value(await s.handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "pi", nativeId: "native-emission-oversize",
         requestId: authority.requestId, role: authority.role, attempt: authority.attempt }));
       const runtime = await import("../../../../src/orchestration/harness-capture-runtime");
@@ -723,6 +723,13 @@ describe.sequential("actual standalone successor CLI lifecycle", { timeout: 60_0
       });
       expect(outcome).toMatchObject({ kind: "terminal-rejection", reason: "emission-and-extraction-refused",
         message: expect.stringContaining("[payload-too-large]") });
+      // A Claude child has no tool to answer with: its final message is held to the same budget.
+      value(await s.handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "claude", nativeId: "native-message-oversize",
+        requestId: untooled.requestId, role: untooled.role, attempt: untooled.attempt }));
+      expect(await runtime.captureHarnessResult({
+        harness: "claude", runsRoot: join(root, "runs"), runDirectory: s.handle.runDirectory, nativeId: "native-message-oversize",
+        observe: () => runtime.captureEmissionObservation([], [{ origin: "content[0].text", text: `${payload(s)}${" ".repeat(1_048_577)}` }]),
+      })).toMatchObject({ kind: "terminal-rejection", reason: "payload-byte-limit" });
       expect(existsSync(join(s.handle.runDirectory, "capture-sources"))).toBe(false);
     });
   });
