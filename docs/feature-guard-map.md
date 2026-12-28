@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 232 docs incl. **203 ADRs** (index test-enforced) | — |
+| `docs/` | 233 docs incl. **204 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -392,7 +392,7 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-command.ts` / `shell-command-head.ts` | segment splitting (an `&` or `\|` binds to a redirect only after a `>` the walk read unquoted: `>&`, `>\|`; `readShellOperator` owns that walk for the splitter and the heredoc group walk alike), tokenizer (`( ) { }` standalone so compound syntax never hides a head), wrapper unwrap (`sudo env timeout …`), the read-only head | truncated-body analysis; `echo \>& rm <state>` read as one `echo` |
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
-| `shell-inline-program.ts` | THE one reader of an interpreter's inline programs, by its own option grammar (`InlineGrammar`: clusters, attached and repeated programs, letters that take values; ADR-0150) | `perl -lne`, `python3 -Sc`, `bash -ec`, `perl -e a -e b` read as no program: friction on a brace regex, and code never judged (#315) |
+| `shell-inline-program.ts` | THE one table of interpreters and the one reading of an invocation (`readInterpreter`): its inline programs, where its program comes from (`ProgramSource`: inline, file, module, stdin) and whether stdin is a program or data, by its own option grammar (`InlineGrammar`; ADR-0150, ADR-0209) | `perl -lne`, `python3 -Sc`, `bash -ec`, `perl -e a -e b` read as no program: friction on a brace regex, and code never judged (#315); three lists of interpreters and a second flag scan for stdin (#388) |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory | guards missing brace/class/parameter spellings of a path |
 | `shell-path-pieces.ts` | where a path may hide in a word or a token of code, and whether the shell globs it there (`PieceExpansion`: a whole word is `globbed`, text inside one or code is `embedded`) | a Javadoc `/**` inside a quoted script read as a glob reaching `/tmp` (#378) |
 | `shell-write-targets.ts` | the ledger-side reader: redirect targets (`redirectTargetsOf`: by kind, valued by the normalizer), `tee`, `mv`/`git mv`/`cp` destinations (device streams never targets) | evidence missing writes the guard would see |
@@ -417,8 +417,8 @@ that code hands a known expanding call (`glob.glob("/t*")`, `code-pattern-expand
 reaches as a globbed piece does (loom#418). A redirect
 fused to the word before it is a write. A here-document is classified by what reads it
 (`HeredocBody` in `shell-heredoc.ts`): shell text, an interpreter's code (its `program`
-judged by `judgeCode`, never as shell lines), or data. An interpreter's inline programs are read by its own option
-grammar (`shell-inline-program.ts`, ADR-0150), judged as code, and their words are never path arguments of the segment.
+judged by `judgeCode`, never as shell lines), or data. Which commands are interpreters, their inline programs and whether
+they run their stdin come from one table (`shell-inline-program.ts`, ADR-0209). Inline programs are judged as code, and their words are never path arguments of the segment.
 A refusal names the rule that matched.
 The sole bare `helper report-problem` invocation passes before any of this, since its quoted statement is
 prose and no path (`isProblemReportCommand`, ADR-0178). Any other command that runs it, also through a wrapper,
@@ -1396,7 +1396,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (203 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (204 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.

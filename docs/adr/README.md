@@ -218,3 +218,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md) | A phase ends only when the later phase's parser accepts its artifact | Accepted (2026-12-27) | part of loom#329; follows ADR-0129 |
 | [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066 |
 | [ADR-0204](ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md) | An exhausted standalone review is restarted in its own run | Accepted (2026-12-27) | closes loom#350; exception to ADR-0089 |
+| [ADR-0209](ADR-0209-one-table-says-how-each-interpreter-reads-its-words.md) | One table says how each interpreter reads its words | Accepted (2026-12-28) | closes loom#388; amends ADR-0147, ADR-0150 |

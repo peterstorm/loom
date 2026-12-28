@@ -180,14 +180,13 @@ import {
 } from "./shell-directory-moves";
 import {
   MAX_SUBSTITUTION_DEPTH,
-  readsProgramFromStdin,
   heredocsAsLines,
   heredocsForFunctions,
   splitHeredocs,
   type HeredocBody,
   type HeredocCode,
 } from "./shell-heredoc";
-import { inlinePrograms, readInlinePrograms, receivedPrograms, SH_FAMILY_HEADS } from "./shell-inline-program";
+import { readInterpreter, receivedPrograms, SH_FAMILY_HEADS, type InterpreterReading } from "./shell-inline-program";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
   collapseVariants,
@@ -1381,10 +1380,10 @@ const FIND_EXEC_ACTIONS: ReadonlySet<string> = new Set(["-exec", "-execdir", "-o
  *  (`bash -c '…' _ <path>`) stays a path argument. */
 type ExecutedPrograms = Readonly<{ programs: readonly string[]; words: ReadonlySet<string> }>;
 
-function executedPrograms(head: string, args: readonly string[]): ExecutedPrograms {
+function executedPrograms(head: string, args: readonly string[], reading: InterpreterReading | null): ExecutedPrograms {
   const none = { programs: [], words: new Set<string>() };
-  if (SH_FAMILY_HEADS.has(head)) {
-    const programs = inlinePrograms(head, args).map(({ text }) => text);
+  if (reading?.family === "shell") {
+    const programs = reading.programs.map(({ text }) => text);
     return { programs, words: new Set(programs) };
   }
   if (head === "eval") return { programs: [args.join(" ")], words: new Set(args) };
@@ -1415,19 +1414,13 @@ function quotedCommands(segment: string): readonly string[] {
   const analyzed = analyzeCommandHead(segment, "as-bash-splits");
   if (analyzed === null) return [];
   const { head, args } = resolvedCommand(analyzed) ?? analyzed;
-  return head === "xargs" || head === "find" ? executedPrograms(head, args).programs : [];
+  return head === "xargs" || head === "find" ? executedPrograms(head, args, null).programs : [];
 }
 
 // ── Programs a segment is FED (scripts, pipes, here-strings, interpreters) ───
 
-/** Interpreters whose program fed through stdin is scanned for authority code. */
-const CODE_INTERPRETERS: ReadonlySet<string> = new Set([
-  "python", "python2", "python3", "node", "nodejs", "bun", "deno", "perl", "ruby", "php", "lua", "luajit", "Rscript", "R",
-]);
 /** Pipe producers whose OUTPUT is their file arguments' content. */
 const FILE_READERS: ReadonlySet<string> = new Set(["cat", "tac", "head", "tail", "less", "more"]);
-/** Shell-family flags that take a value before the script word. */
-const SH_VALUE_FLAGS: ReadonlySet<string> = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 const MAX_PIPE_PRODUCER_FILES = 8;
 
 /** What one segment is fed as a program: shell text (judged as lines), code
@@ -1442,7 +1435,7 @@ type InterpreterCode = Extract<FedProgram, { kind: "code" }>;
 
 /**
  * A program a segment's own words hand an interpreter other than a shell
- * (`perl -lne '…'`, `python3 -Sc '…'`, an awk program: `inlinePrograms`),
+ * (`perl -lne '…'`, `python3 -Sc '…'`, an awk program: `readInterpreter`),
  * and the argument word that holds it, as the head judgment cuts it. The
  * program is judged as code (`judgeCode`); its word is no path argument of
  * the segment (`judgeSegment`), as a shell's `-c` program is not.
@@ -1450,10 +1443,10 @@ type InterpreterCode = Extract<FedProgram, { kind: "code" }>;
 type InlineCode = Readonly<{ code: InterpreterCode; word: string }>;
 
 /** The inline programs a segment's command hands a non-shell interpreter. */
-function inlineCodeOf(command: SegmentCommand): readonly InlineCode[] {
-  if (SH_FAMILY_HEADS.has(command.head)) return [];
-  return inlinePrograms(command.head, command.args).map(({ text, word }) => ({
-    code: { kind: "code", text, source: `${command.head}'s inline program`, from: "literal" },
+function inlineCodeOf({ head, reading }: SegmentCommand): readonly InlineCode[] {
+  if (reading === null || reading.family === "shell") return [];
+  return reading.programs.map(({ text, word }) => ({
+    code: { kind: "code", text, source: `${head}'s inline program`, from: "literal" },
     word,
   }));
 }
@@ -1501,20 +1494,6 @@ function executedFilePrograms(literalHead: string, scope: PathScope, filesystem:
   });
 }
 
-/** The script word a shell-family invocation runs, or null (`-c`, `-s`,
- *  stdin, or no word). */
-function shellScriptWord(args: readonly string[]): string | null {
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index];
-    if (arg === "-c" || arg === "-s" || arg === "-") return null;
-    if (arg === "--") return args[index + 1] ?? null;
-    if (SH_VALUE_FLAGS.has(arg)) { index++; continue; }
-    if (arg.startsWith("-") || arg.startsWith("+")) continue;
-    return arg;
-  }
-  return null;
-}
-
 /** The text of every here-string (`<<< word`) of a segment. */
 const hereStrings = (segment: string): readonly string[] =>
   redirectOperands(segment).flatMap(({ operator, operand }) =>
@@ -1550,21 +1529,18 @@ function pipedText(producers: readonly string[], scope: PathScope, filesystem: L
  */
 function fedPrograms(site: SegmentSite, scope: PathScope, filesystem: LiteralFilesystem): readonly FedProgram[] {
   const { segment, chain, index, command, inlineCode } = site;
-  const { literalHead, head, args } = command;
+  const { literalHead, head, args, reading } = command;
   const fed: FedProgram[] = [...executedFilePrograms(literalHead, scope, filesystem)];
-  const shell = SH_FAMILY_HEADS.has(head);
   if (head === "source" || head === ".") {
     const word = args[0];
     if (word !== undefined) fed.push(...readScriptWord(word, scope, filesystem, "shell"));
   }
-  if (shell && !readInlinePrograms(head, args).programOption) {
-    const script = shellScriptWord(args);
-    if (script !== null && !script.startsWith("/dev/")) fed.push(...readScriptWord(script, scope, filesystem, "shell"));
+  if (reading?.family === "shell" && reading.source.kind === "file" && !reading.source.word.startsWith("/dev/")) {
+    fed.push(...readScriptWord(reading.source.word, scope, filesystem, "shell"));
   }
   fed.push(...inlineCode.map(({ code }) => code));
-  const interpreter = CODE_INTERPRETERS.has(head);
-  if ((shell || interpreter) && readsProgramFromStdin(head, args)) {
-    const kind = shell ? "shell" as const : "code" as const;
+  if (reading?.stdin === "program") {
+    const kind = reading.family === "shell" ? "shell" : "code";
     for (const text of hereStrings(segment)) fed.push({ kind, text, source: "a here-string", from: "literal" });
     for (const file of inputRedirectFiles(segment)) fed.push(...readScriptWord(file, scope, filesystem, kind));
     if (index > 0) fed.push(...pipedText(chain.slice(0, index), scope, filesystem, kind));
@@ -1795,9 +1771,9 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
       const chain = viewed.map(({ text: segment }) => segment);
       return viewed.map(({ text: segment, known, opBefore, opAfter }, index): SegmentSite => {
         const command = segmentCommand(segment);
-        const executed = executedPrograms(command.head, command.args);
+        const executed = executedPrograms(command.head, command.args, command.reading);
         const programs = new Set([...executed.programs, ...receivedPrograms(segment), ...quotedCommands(segment)]);
-        const given = SH_FAMILY_HEADS.has(command.head) ? hereStrings(segment) : [];
+        const given = command.reading?.family === "shell" ? hereStrings(segment) : [];
         if ([...programs, ...given].some(holdsAnyTag)) for (const text of printed) programs.add(text);
         return {
           segment, known, opBefore, opAfter, chain, index, command, inlineCode: inlineCodeOf(command),
@@ -1930,17 +1906,15 @@ function judgeCode({ text, source, from }: InterpreterCode, segment: string, con
 }
 
 /** A segment's command as the shell runs it: its literal head (for `cd` and
- *  executed paths), and the head and arguments behind any wrapper. */
-type SegmentCommand = Readonly<{ literalHead: string; head: string; args: readonly string[] }>;
+ *  executed paths), the head and arguments behind any wrapper, and how that
+ *  head reads them when it is an interpreter (null: it is none). */
+type SegmentCommand = Readonly<{ literalHead: string; head: string; args: readonly string[]; reading: InterpreterReading | null }>;
 
 function segmentCommand(segment: string): SegmentCommand {
   const analyzed = analyzeCommandHead(segment, "head-judgment");
   const resolved = analyzed === null ? null : resolvedCommand(analyzed);
-  return {
-    literalHead: analyzed?.head ?? "",
-    head: resolved?.head ?? analyzed?.head ?? "",
-    args: resolved?.args ?? analyzed?.args ?? [],
-  };
+  const { head, args } = resolved ?? analyzed ?? { head: "", args: [] };
+  return { literalHead: analyzed?.head ?? "", head, args, reading: readInterpreter(head, args) };
 }
 
 function judgeSegment(

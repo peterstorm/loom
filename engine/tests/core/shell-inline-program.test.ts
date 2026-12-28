@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { inlinePrograms, readInlinePrograms } from "../../src/core/shell-inline-program";
+import { inlinePrograms, readInterpreter } from "../../src/core/shell-inline-program";
 import { shellWords } from "../../src/core/shell-command-head";
 
 /** The program texts `command` hands its head inline. */
@@ -48,6 +48,8 @@ describe("the programs each interpreter takes inline", () => {
     [`bash +o pipefail -c 'a'`, ["a"]],
     [`bash -c -e 'a' name`, ["a"]],
     [`bash -c -- 'a'`, ["a"]],
+    [`bash +c 'a'`, ["a"]],
+    [`bash -c - 'a'`, ["a"]],
     // node, bun
     [`node -e 'a'`, ["a"]],
     [`node -pe 'a'`, ["a"]],
@@ -82,6 +84,7 @@ describe("the programs each interpreter takes inline", () => {
     [`awk -F : -v x=1 '{print}' f`, ["{print}"]],
     [`gawk -e 'a' -e 'b' f`, ["a", "b"]],
     [`gawk --source='a' f`, ["a"]],
+    [`gawk --file=p.awk '{a}'`, ["{a}"]],
     [`gawk -f p.awk -e 'a' f`, ["a"]],
     [`awk -- '{a}' f`, ["{a}"]],
   ])("%s", (command, programs) => {
@@ -103,8 +106,7 @@ describe("the programs each interpreter takes inline", () => {
     `awk -f p.awk f`,
     `gawk --file p.awk f`,
     `ruby -I -e`,
-    // `+c` is no program, and an interpreter outside the grammars takes none.
-    `bash +c a`,
+    // An interpreter outside the grammars takes none.
     `jq -e '.a' f`,
     `bash`,
   ])("%s takes no inline program", (command) => {
@@ -131,16 +133,15 @@ describe("the programs each interpreter takes inline", () => {
     ["perl -n", false],
     ["bash -e", false],
     ["python3 -", false],
-    ["awk", false],
     ["jq -e", false],
   ])("%s names an inline-program option: %s", (command, named) => {
     const [head = "", ...args] = shellWords(command);
-    expect(readInlinePrograms(head, args).programOption).toBe(named);
+    expect(readInterpreter(head, args)?.source.kind === "inline").toBe(named);
   });
 
   // A head that names an Object.prototype member has no grammar, like every unknown head.
   it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])("%s -e x takes no inline program", (head) => {
-    expect(readInlinePrograms(head, ["-e", "x"])).toEqual({ programs: [], programOption: false });
+    expect(readInterpreter(head, ["-e", "x"])).toBeNull();
   });
 });
 
