@@ -38,6 +38,7 @@ import { specText } from "../../../fixtures/wave-gate-project";
 import { issuedWaveReviewerPayload } from "../../../fixtures/wave-reviewer-payload";
 
 const MACHINE = "src/order.machine.ts";
+const PLAN = `# Plan\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** ${MACHINE}\n`;
 const startingDirectory = process.cwd();
 const runsRoot = join(root, "runs");
 const elsewhere = repositoryElsewhere("plan.md");
@@ -61,7 +62,7 @@ beforeAll(async () => {
   committedRepository(root, {
     [MACHINE]: "export const machine = 1;\n",
     "spec.md": specText,
-    "plan.md": `# Plan\n\n## Lifecycles\n\n### LC-1: Order\n\n**Machine file:** ${MACHINE}\n`,
+    "plan.md": PLAN,
   });
   process.chdir(root);
   writeFileSync(statePath, JSON.stringify({
@@ -86,9 +87,11 @@ afterAll(() => {
 });
 
 it("status reads them there from another repository with a plan of the same name, and names the cause when it cannot know the project", async () => {
+  // Its plan binds the same machine file, which it does not have.
+  writeFileSync(join(elsewhere, "plan.md"), PLAN);
   process.chdir(elsewhere);
   const known = await currentOrchestrationStatus(["--json"], statePath);
-  // Only what the Wave still owes: a plan, machine file or reviewed byte read elsewhere would be another failure.
+  // Only what the Wave still owes: a machine file or reviewed byte looked for elsewhere would be another failure.
   expect(JSON.parse(known)).toMatchObject({ facts: { waveGateCompletionEligibility: { value: { failedPrerequisites: [
     expect.stringContaining("Spec alignment evidence is missing"),
   ] } } } });
@@ -98,7 +101,7 @@ it("status reads them there from another repository with a plan of the same name
     const cause = unknownProjectOf(unknown.statePath);
     const status = await currentOrchestrationStatus(["--json"], unknown.statePath);
     expect(status).toContain(`workspace integrity could not be proven (fail-closed): ${cause}`);
-    expect(status.split(cause).length, "the Lifecycle check names it too").toBeGreaterThan(2);
+    expect(status).toContain(`plan file 'plan.md' is unreadable — cannot verify lifecycle machine artifacts (fail-closed): ${cause}`);
   } finally {
     rmSync(unknown.dir, { recursive: true, force: true });
   }
