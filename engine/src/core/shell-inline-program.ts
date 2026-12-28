@@ -1,8 +1,8 @@
 /**
- * How an interpreter reads its own argument words: the programs it takes
+ * How an interpreter reads its own argument words: every program it may run,
  * inline (`bash -c '…'`, `perl -e '…' -e '…'`, `node --eval=…`, an awk
- * program; #315, ADR-0150), where its program comes from (`ProgramSource`),
- * and so whether its stdin is a program or data (loom#388, ADR-0209).
+ * program; #315, ADR-0150), from a file, from a module or from its stdin
+ * (`ProgramSource`; loom#388, ADR-0209).
  *
  * One table (`INTERPRETERS`) has one row per interpreter, its option grammar
  * (`InlineGrammar`): a short-option cluster holds several letters (`perl
@@ -13,20 +13,23 @@
  * `readInterpreter` is the one reading of an invocation. The heredoc layer
  * (core/shell-heredoc, and the state-file guard behind it), the subagent guard
  * (core/subagent-authority) and the sandbox-receipt reader
- * (machine/extract-evidence) all take their answer from it, and none keeps a
- * list of interpreters of its own (tests/core/interpreter-reading.test.ts).
+ * (machine/extract-evidence) all take their answer from it. The guards keep no
+ * list of interpreters of their own (tests/core/interpreter-reading.test.ts).
  *
- * What the reading cannot show to be data is a program: a false refusal costs
- * a retry, a program read as data is never judged.
+ * A name stands for several programs: shells differ, awks differ, and versions
+ * do. Where they read a word differently, the reading follows each way
+ * (`Way`) and keeps every program one of them may run: a false refusal costs a
+ * retry, a program nobody names is never judged.
  *
  * Pure.
  */
 
 import { match } from "ts-pattern";
 import { analyzeCommandHead, evaluatedText, headBase, resolvedCommand, unquote, withoutQuotes } from "./shell-command-head";
+import { lexicalPath } from "./shell-path-pieces";
 
 /** Shell-family interpreters: `-c` takes the program from the first operand. */
-export const SH_FAMILY_HEADS: ReadonlySet<string> = new Set(["bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh"]);
+const SH_FAMILY_HEADS: readonly string[] = ["bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh"];
 
 /** awk implementations: the program is the first operand, unless `-e`/`--source` or a program file names it. */
 const AWK_HEADS: readonly string[] = ["awk", "gawk", "mawk", "nawk", "busybox-awk"];
@@ -40,15 +43,15 @@ const AWK_HEADS: readonly string[] = ["awk", "gawk", "mawk", "nawk", "busybox-aw
 export type InlineProgram = Readonly<{ text: string; word: string }>;
 
 /**
- * Where an interpreter's program comes from:
- * - `inline` — its own words (`InterpreterReading.programs`; none when the
- *   option has no word after it, `node -e`);
+ * Where one program an interpreter may run comes from:
+ * - `inline` — its own words;
  * - `file` — the script `word` names, as written;
  * - `module` — an installed module it runs (`python3 -m json.tool`);
- * - `stdin` — nothing else names one, or `-` does.
+ * - `stdin` — nothing else names one, `-` or a descriptor does, or it reads
+ *   stdin beside its program (`python3 -i x.py`).
  */
 export type ProgramSource =
-  | Readonly<{ kind: "inline" }>
+  | (Readonly<{ kind: "inline" }> & InlineProgram)
   | Readonly<{ kind: "file"; word: string }>
   | Readonly<{ kind: "module"; name: string }>
   | Readonly<{ kind: "stdin" }>;
@@ -57,41 +60,60 @@ export type ProgramSource =
 export type InterpreterFamily = "shell" | "awk" | "code";
 
 /**
- * One invocation as its interpreter reads it. `stdin` is a program when the
- * source is stdin, and also when the interpreter may run stdin beside its
- * source: `python3 -i x.py`, `bash --rcfile /dev/stdin x.sh`, a file word that
- * may name a descriptor, a module that runs what it reads.
+ * One invocation as its interpreter reads it: every program it may run, in the
+ * order of the words that name them, stdin last. Its stdin is data when no
+ * source is stdin (`runsStdin`), and an invocation with no source is a usage
+ * error, which runs nothing (`node -e`).
  */
-export type InterpreterReading = Readonly<{
-  family: InterpreterFamily;
-  programs: readonly InlineProgram[];
-  source: ProgramSource;
-  stdin: "program" | "data";
-}>;
+export type InterpreterReading = Readonly<{ family: InterpreterFamily; sources: readonly ProgramSource[] }>;
+
+/** The programs a reading takes from the invocation's own words, in order. */
+export const inlinePrograms = ({ sources }: InterpreterReading): readonly InlineProgram[] =>
+  sources.flatMap((source) => (source.kind === "inline" ? [{ text: source.text, word: source.word }] : []));
+
+/** The words that name a script file a reading may run. */
+export const scriptWords = ({ sources }: InterpreterReading): readonly string[] =>
+  sources.flatMap((source) => (source.kind === "file" ? [source.word] : []));
+
+/** May the interpreter run its stdin as a program? Otherwise stdin is data. */
+export const runsStdin = ({ sources }: InterpreterReading): boolean => sources.some(({ kind }) => kind === "stdin");
 
 /**
  * What an option does, when it is not a plain flag:
  * - `program` — takes an inline program (`InlineGrammar.program` says where);
+ * - `chunk` — the same, and the script after it still runs (`lua -e a x.lua`);
+ * - `print` — the same, but with no word of its own it prints what the script or
+ *   stdin evaluates to (`node -p`);
+ * - `commands` — the first operand is the program (a shell's `-c`);
  * - `value` — takes the rest of its cluster as its value, or, when it ends the
- *   cluster and `next` holds, the next word (`perl -I dir`, `python3 -W ignore`);
+ *   cluster and `next` holds, the next word (`perl -I dir`, `python3 -W
+ *   ignore`); `opens` when it may name a file, and so the here-document;
+ * - `option-name` — takes the next word (a shell's `-o pipefail`), `everywhere`
+ *   or in bash alone;
  * - `digits` — takes the characters `length` counts from the rest of the
  *   cluster, then the cluster goes on (`perl -0777ne`, `perl -lne`);
  * - `file`, `module` — takes the program's file or module as a value; what
- *   follows is the program's own (awk alone reads on);
- * - `interactive` — the interpreter reads stdin as a program once its own is done;
- * - `stdin` — the program is stdin, whatever operand follows (a shell's `-s`).
+ *   follows is the program's own (awk alone reads on). A `file` option not
+ *   `everywhere` is a plain flag to some awks;
+ * - `interactive` — the interpreter also reads stdin as a program;
+ * - `from-stdin` — the program is stdin, whatever operand follows (a shell's `-s`).
  */
 type Program = Readonly<{ kind: "program" }>;
-type Value = Readonly<{ kind: "value"; next: boolean }>;
+type Chunk = Readonly<{ kind: "chunk" }>;
+type Print = Readonly<{ kind: "print" }>;
+type Commands = Readonly<{ kind: "commands" }>;
+type Value = Readonly<{ kind: "value"; next: boolean; opens: boolean }>;
+type OptionName = Readonly<{ kind: "option-name"; everywhere: boolean }>;
 type Digits = Readonly<{ kind: "digits"; length: (rest: string) => number }>;
-type File = Readonly<{ kind: "file" }>;
+type File = Readonly<{ kind: "file"; everywhere: boolean }>;
 type Module = Readonly<{ kind: "module" }>;
 type Interactive = Readonly<{ kind: "interactive" }>;
-type Stdin = Readonly<{ kind: "stdin" }>;
+type FromStdin = Readonly<{ kind: "from-stdin" }>;
 
-/** An option that takes something, or says something of the program. */
-type Option = Program | Value | File | Module | Interactive | Stdin;
-type ClusterLetter = Option | Digits;
+/** An option that takes a word, or part of its own. */
+type Taking = Program | Chunk | Print | Value | File | Module;
+/** What a whole option word may be. */
+type WordOption = Program | Print | Value | File | Interactive;
 type Options<Kind> = Readonly<Record<string, Kind>>;
 
 /**
@@ -101,7 +123,7 @@ type Options<Kind> = Readonly<Record<string, Kind>>;
  * - `next` — the next word, the letters after it still flags (`node -pe '…'`);
  * - `operand` — the first operand after the options (a shell's `-c`);
  * - `first-operand` — the first operand, unless an option named the program or
- *   its file (awk, which reads no clusters: `-F:` and `-vX=1` are one word each);
+ *   its file (awk);
  * - `words` — the word after a whole option word; no clusters. `caseless` when
  *   option words match in any case (PowerShell);
  * - `applet` — no program of its own: the first operand names the applet that
@@ -111,10 +133,10 @@ type Options<Kind> = Readonly<Record<string, Kind>>;
  * neither option nor operand (`bun run x.ts`).
  */
 type InlineGrammar =
-  | Readonly<{ program: "attached"; letters: Options<Program | Value | Digits | File | Module | Interactive>; words: Options<Program | Value | Interactive> }>
-  | Readonly<{ program: "next"; letters: Options<Program | Value | Interactive>; words: Options<Program | Value | Interactive>; subcommands: readonly string[] }>
-  | Readonly<{ program: "operand"; letters: Options<Program | Value | Stdin>; words: Options<Value> }>
-  | Readonly<{ program: "first-operand"; words: Options<Program | Value | File> }>
+  | Readonly<{ program: "attached"; letters: Options<Program | Chunk | Value | Digits | File | Module | Interactive>; words: Options<Program | Value | Interactive> }>
+  | Readonly<{ program: "next"; letters: Options<Program | Print | Value | Interactive>; words: Options<Program | Print | Value | Interactive>; subcommands: readonly string[] }>
+  | Readonly<{ program: "operand"; letters: Options<Commands | FromStdin | OptionName>; words: Options<Value> }>
+  | Readonly<{ program: "first-operand"; letters: Options<Program | Value | File>; words: Options<Program | Value | File> }>
   | Readonly<{ program: "words"; words: Options<Program | Value | File>; caseless: boolean; subcommands: readonly string[] }>
   | Readonly<{ program: "applet" }>;
 
@@ -122,12 +144,14 @@ type InlineGrammar =
 type OptionGrammar = Exclude<InlineGrammar, { program: "applet" }>;
 
 const PROGRAM: Program = { kind: "program" };
-const VALUE: Value = { kind: "value", next: true };
-const ATTACHED_VALUE: Value = { kind: "value", next: false };
-const FILE: File = { kind: "file" };
-const MODULE: Module = { kind: "module" };
+const VALUE: Value = { kind: "value", next: true, opens: true };
+/** A value that names no file, whatever it holds: an awk separator or assignment. */
+const TEXT_VALUE: Value = { kind: "value", next: true, opens: false };
+const ATTACHED_VALUE: Value = { kind: "value", next: false, opens: true };
+const FILE: File = { kind: "file", everywhere: true };
+const GAWK_FILE: File = { kind: "file", everywhere: false };
 const INTERACTIVE: Interactive = { kind: "interactive" };
-const STDIN: Stdin = { kind: "stdin" };
+const STDIN: ProgramSource = { kind: "stdin" };
 const digits = (pattern: RegExp): Digits => ({ kind: "digits", length: (rest) => pattern.exec(rest)?.[0].length ?? 0 });
 
 const each = <Kind>(option: Kind, words: readonly string[]): Options<Kind> =>
@@ -135,7 +159,7 @@ const each = <Kind>(option: Kind, words: readonly string[]): Options<Kind> =>
 
 const SHELL: InlineGrammar = {
   program: "operand",
-  letters: { c: PROGRAM, s: STDIN, o: VALUE, O: VALUE },
+  letters: { c: { kind: "commands" }, s: { kind: "from-stdin" }, o: { kind: "option-name", everywhere: true }, O: { kind: "option-name", everywhere: false } },
   words: each(VALUE, ["--rcfile", "--init-file"]),
 };
 
@@ -155,7 +179,7 @@ const PERL: InlineGrammar = {
 
 const PYTHON: InlineGrammar = {
   program: "attached",
-  letters: { c: PROGRAM, W: VALUE, X: VALUE, m: MODULE, i: INTERACTIVE },
+  letters: { c: PROGRAM, W: VALUE, X: VALUE, m: { kind: "module" }, i: INTERACTIVE },
   words: { "--check-hash-based-pycs": VALUE },
 };
 
@@ -171,9 +195,9 @@ const RUBY: InlineGrammar = {
 
 const JAVASCRIPT: InlineGrammar = {
   program: "next",
-  letters: { e: PROGRAM, p: PROGRAM, r: VALUE, C: VALUE, i: INTERACTIVE },
+  letters: { e: PROGRAM, p: { kind: "print" }, r: VALUE, C: VALUE, i: INTERACTIVE },
   words: {
-    ...each(PROGRAM, ["--eval", "--print"]),
+    "--eval": PROGRAM, "--print": { kind: "print" },
     ...each(VALUE, ["--require", "--import", "--preload", "--conditions", "--loader", "--experimental-loader", "--env-file", "--cwd"]),
     "--interactive": INTERACTIVE,
   },
@@ -191,7 +215,7 @@ const PHP: InlineGrammar = {
   },
 };
 
-const LUA: InlineGrammar = { program: "attached", letters: { e: PROGRAM, l: VALUE, j: VALUE, i: INTERACTIVE }, words: {} };
+const LUA: InlineGrammar = { program: "attached", letters: { e: { kind: "chunk" }, l: VALUE, j: VALUE, i: INTERACTIVE }, words: {} };
 
 const wholeWords = (words: Options<Program | Value | File>): InlineGrammar => ({ program: "words", words, caseless: false, subcommands: [] });
 
@@ -212,16 +236,17 @@ const POWERSHELL: InlineGrammar = {
 
 const AWK: InlineGrammar = {
   program: "first-operand",
+  letters: { e: PROGRAM, f: FILE, E: GAWK_FILE, F: TEXT_VALUE, v: TEXT_VALUE, i: VALUE, l: VALUE },
   words: {
-    ...each(PROGRAM, ["-e", "--source"]),
-    ...each(VALUE, ["-F", "-v", "-i", "-l", "--field-separator", "--assign", "--include", "--load"]),
-    ...each(FILE, ["-f", "--file"]),
+    "--source": PROGRAM, "--file": GAWK_FILE,
+    ...each(TEXT_VALUE, ["--field-separator", "--assign"]),
+    ...each(VALUE, ["--include", "--load"]),
   },
 };
 
 /** The one table: every interpreter any Bash guard knows, and how it reads its options. */
 const INTERPRETERS: Options<InlineGrammar> = {
-  ...each(SHELL, [...SH_FAMILY_HEADS]),
+  ...each(SHELL, SH_FAMILY_HEADS),
   busybox: { program: "applet" },
   ...each(AWK, AWK_HEADS),
   perl: PERL,
@@ -248,29 +273,32 @@ const own = <Kind>(options: Options<Kind>, key: string): Kind | undefined => (Ob
 /** `head`'s grammar, or undefined; a versioned name (`python3.12`) is its interpreter's. */
 const grammarOf = (head: string): InlineGrammar | undefined => own(INTERPRETERS, head) ?? own(INTERPRETERS, head.replace(/\d[\d.]*$/, ""));
 
+/** Is `head` a shell, by the table (a versioned name too)? busybox is one only by its applet: `readInterpreter` says. */
+export const isShell = (head: string): boolean => grammarOf(head)?.program === "operand";
+
 /** Python modules whose stdin is data: each parses, encodes or lists what it reads and runs none of it. Any other
  *  module may run it, as Python's own consoles do. */
 const DATA_MODULES: ReadonlySet<string> = new Set(["json.tool", "ast", "dis", "tokenize", "base64"]);
 
-/** An option's value that is stdin, or another descriptor a here-document may be bound to. */
-const NAMES_DESCRIPTOR = /(?:^|\/)(?:stdin|fd\/\d+)$/;
-
-/** An option's value that leaves stdin in doubt: a descriptor, `-`, or a word that looks like an option, so that it may
- *  be one and no value. */
-const DOUBTFUL_VALUE = new RegExp(`^-|${NAMES_DESCRIPTOR.source}`);
+/** A path that is an inherited descriptor: `/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`. */
+const DESCRIPTOR_PATH = /^\/(?:dev\/(?:stdin|fd\/\d+)|proc\/(?:self|thread-self|\d+)\/fd\/\d+)$/;
 
 /**
- * Does a file word name a file that is no descriptor? Its last segment then
- * says so in plain characters, whatever directory the shell completes before
- * it (`"$D/x.py"`). A word the shell may complete to `/dev/stdin`, `-` or
- * nothing (`$X`, `/dev/std'in'`, `*.py`), one named `stdin` or a number
- * (`/dev/fd/3`, or `3` inside it), and one that looks like an option may leave
- * the here-document as the program.
+ * Is `word` a descriptor, which a here-document may be bound to? `no` only when
+ * its last segment says so in plain characters, whatever directory the shell
+ * completes before it (`"$D/x.py"`). A word the shell may complete to
+ * `/dev/stdin`, `-` or nothing (`$X`, `*.py`), `-` itself (`--`), and one named
+ * `stdin` or a number (`3` inside `/dev/fd`) `may-be` one.
  */
-function namesFile(word: string): boolean {
-  const last = word.slice(word.lastIndexOf("/") + 1);
-  return /^[\p{L}\p{N}_.@%+=:,~ -]+$/u.test(last) && !/^(?:stdin|\d+)$/.test(last) && !word.startsWith("-");
+function descriptorNamed(word: string): "is" | "may-be" | "no" {
+  const path = lexicalPath(withoutQuotes(word));
+  if (DESCRIPTOR_PATH.test(path)) return "is";
+  const last = path.slice(path.lastIndexOf("/") + 1);
+  return /^[\p{L}\p{N}_.@%+=:,~ -]+$/u.test(last) && !/^(?:-+|stdin|\d+)$/.test(last) ? "no" : "may-be";
 }
+
+/** May `word` name a descriptor a here-document is bound to? The one rule, for a script, an option's value and `source`. */
+export const mayNameDescriptor = (word: string): boolean => descriptorNamed(word) !== "no";
 
 /**
  * The invocation `head args` (its words after the head, as written) as its
@@ -288,13 +316,9 @@ export function readInterpreter(head: string, args: readonly string[]): Interpre
 function readApplet(args: readonly string[]): InterpreterReading | null {
   const at = args.findIndex((arg) => unquote(arg) === "--" || !unquote(arg).startsWith("-"));
   const applet = headBase(unquote(args[at] ?? "--"));
-  if (applet === "--") return { family: "shell", programs: [], source: STDIN, stdin: "program" };
-  return applet === "awk" || SH_FAMILY_HEADS.has(applet) ? readInterpreter(applet, args.slice(at + 1)) : null;
+  if (applet === "--") return { family: "shell", sources: [STDIN] };
+  return applet === "awk" || isShell(applet) ? readInterpreter(applet, args.slice(at + 1)) : null;
 }
-
-/** Every program `head` takes inline from `args`, in order; empty when it takes none. */
-export const inlinePrograms = (head: string, args: readonly string[]): readonly InlineProgram[] =>
-  readInterpreter(head, args)?.programs ?? [];
 
 /**
  * The shell programs a segment's command runs from its own words, each as the
@@ -308,35 +332,65 @@ export function receivedPrograms(segment: string): readonly string[] {
   const { head, args } = resolvedCommand(analyzed) ?? analyzed;
   if (head === "eval") return [evaluatedText(args)];
   const reading = readInterpreter(head, args);
-  return reading?.family === "shell" ? reading.programs.map(({ word }) => withoutQuotes(word)) : [];
+  return reading?.family === "shell" ? inlinePrograms(reading).map(({ word }) => withoutQuotes(word)) : [];
 }
 
-/** One reading in progress, local to one `readOptions` call: the programs taken
- *  so far, what named the program (null: nothing yet), whether stdin may run
- *  beside it, whether the first operand is an inline program, and whether an
- *  option ended option reading. */
-type Reader = { readonly programs: InlineProgram[]; source: ProgramSource | null; alsoStdin: boolean; operandIsProgram: boolean; ended: boolean };
+/**
+ * One way to read the words before `at`: what the first operand is then (a
+ * program, a script's file, or an argument of a program already named), and
+ * what runs when no operand does. `any`: the reading lost count, so each word
+ * from \`at\` on, and stdin, may be the program.
+ */
+type Way = Readonly<{ at: number; operand: "program" | "file" | "argument" | "any"; otherwise: "stdin" | "nothing" }>;
+
+/** Each way once, in the order first met. */
+const distinct = (ways: readonly Way[]): readonly Way[] =>
+  [...new Map(ways.map((way) => [`${way.at} ${way.operand} ${way.otherwise}`, way])).values()];
+
+/** One invocation being read, and where the programs found so far are kept, local to one `readOptions` call. */
+type Reading<Rules extends OptionGrammar = OptionGrammar> = Readonly<{ rules: Rules; args: readonly string[]; found: Found }>;
+type Found = Map<string, Readonly<{ at: number; source: ProgramSource }>>;
 
 const FAMILY: Readonly<Record<OptionGrammar["program"], InterpreterFamily>> = {
   attached: "code", next: "code", words: "code", operand: "shell", "first-operand": "awk",
 };
 
+/** Follow every way through the words, each once. */
 function readOptions(rules: OptionGrammar, args: readonly string[]): InterpreterReading {
-  const reader: Reader = { programs: [], source: null, alsoStdin: false, operandIsProgram: rules.program === "first-operand", ended: false };
-  for (let index = 0; index < args.length && !reader.ended; index++) {
-    const word = optionText(rules, args[index]);
-    if ("subcommands" in rules && rules.subcommands.includes(word)) continue;
-    if (!isOption(word, rules)) {
-      readOperand(rules, args, index, reader);
-      break;
-    }
-    index = readOption(rules, word, args, index, reader);
-  }
+  const found: Found = new Map();
+  const reading = { rules, args, found };
   // awk with no program is a usage error: its stdin is never one.
-  const source = reader.source ?? (rules.program === "first-operand" ? { kind: "inline" } : STDIN);
-  const runsStdin = reader.alsoStdin || source.kind === "stdin" || (source.kind === "module" && !DATA_MODULES.has(source.name));
-  return { family: FAMILY[rules.program], programs: reader.programs, source, stdin: runsStdin ? "program" : "data" };
+  const start: Way = rules.program === "first-operand"
+    ? { at: 0, operand: "program", otherwise: "nothing" }
+    : { at: 0, operand: "file", otherwise: "stdin" };
+  const ways = new Set<string>();
+  const waiting: Way[] = [start];
+  for (const way of waiting) {
+    const key = JSON.stringify(way);
+    if (ways.has(key)) continue;
+    ways.add(key);
+    waiting.push(...readWord(reading, way));
+  }
+  const sources = [...found.values()].sort((a, b) => a.at - b.at).map(({ source }) => source);
+  return { family: FAMILY[rules.program], sources };
 }
+
+const note = ({ found }: Reading, at: number, source: ProgramSource): void => {
+  found.set(`${at} ${JSON.stringify(source)}`, { at, source });
+};
+
+const noteStdin = (reading: Reading): void => note(reading, Infinity, STDIN);
+
+/** Note the script the word at `at` names (its text `word`): stdin when it is a descriptor, and both when it may be. */
+function noteFile(reading: Reading, at: number, word: string): void {
+  const named = descriptorNamed(word);
+  if (named !== "is") note(reading, at, { kind: "file", word });
+  if (named !== "no") noteStdin(reading);
+}
+
+/** Note a program: `text`, held by the argument word at `at`. */
+const noteProgram = (reading: Reading, at: number, text: string): void =>
+  note(reading, at, { kind: "inline", text: unquote(text), word: reading.args[at] });
 
 /** A word as the grammar compares it: one layer of quotes off, in lower case when the interpreter ignores case. */
 const optionText = (rules: OptionGrammar, raw: string): string =>
@@ -346,146 +400,190 @@ const optionText = (rules: OptionGrammar, raw: string): string =>
 const isOption = (word: string, rules: OptionGrammar): boolean =>
   word !== "--" && word.length > 1 && (word.startsWith("-") || (rules.program === "operand" && word.startsWith("+")));
 
-/** The program is `source`, unless an option already named one: only a shell's `-s` gives way (`bash -sc '…'`). */
-const nameSource = (reader: Reader, source: ProgramSource): void => {
-  if (reader.source === null || reader.source.kind === "stdin") reader.source = source;
-};
+/** Is the word at `at` an option to the grammar? A value there may then be none. */
+const optionAt = ({ rules, args }: Reading, at: number): boolean => at < args.length && isOption(optionText(rules, args[at]), rules);
 
-const nameFile = (reader: Reader, word: string): void => {
-  nameSource(reader, { kind: "file", word });
-  reader.alsoStdin ||= !namesFile(unquote(word));
-};
-
-/** Take the program held by `word` (its text `text`, the whole word unless
- *  the program is only part of it); an option with no word left names a
- *  program all the same. */
-const takeProgram = (reader: Reader, word: string | undefined, text: string | undefined = word): void => {
-  nameSource(reader, { kind: "inline" });
-  if (word !== undefined && text !== undefined) reader.programs.push({ text: unquote(text), word });
-};
+/** Read the word `way` stands at: the ways to go on after it. */
+function readWord(reading: Reading, way: Way): readonly Way[] {
+  const { rules, args } = reading;
+  const word = way.at < args.length ? optionText(rules, args[way.at]) : null;
+  if (word === null) {
+    if (way.otherwise === "stdin") noteStdin(reading);
+    return [];
+  }
+  const after = { ...way, at: way.at + 1 };
+  if (way.operand === "any") {
+    noteFile(reading, way.at, args[way.at]);
+    noteProgram(reading, way.at, args[way.at]);
+    return [after];
+  }
+  if ("subcommands" in rules && rules.subcommands.includes(word)) return [after];
+  if (isOption(word, rules)) return readOption(reading, word, after);
+  readOperand(reading, way);
+  return [];
+}
 
 /**
- * Read the first word that is no option, at `args[index]`: the operand, or the
- * `--` before it (a shell's lone `-` too). It is the program of a shell's `-c`
- * and of awk, and otherwise the script's file, unless an option named the
- * program. After `--` only a shell is shown to read it: php ignores that word
- * and reads stdin.
+ * Read the first word that is no option: the operand, or the `--` before it (a
+ * shell's lone `-` too). bash reads the script after `--` and after `-`; php
+ * ignores the word after `--`, and `-` is no such word to every shell, so
+ * stdin may still be the program.
  */
-function readOperand(rules: OptionGrammar, args: readonly string[], index: number, reader: Reader): void {
-  const word = unquote(args[index]);
-  if (reader.operandIsProgram) {
-    const past = word === "--" || (word === "-" && rules.program === "operand");
-    takeProgram(reader, args[past ? index + 1 : index]);
-    return;
+function readOperand(reading: Reading, way: Way): void {
+  const { rules, args } = reading;
+  const shell = rules.program === "operand";
+  const word = unquote(args[way.at]);
+  const at = word === "--" || (shell && word === "-") ? way.at + 1 : way.at;
+  if (way.operand === "argument" || at === args.length) {
+    if (way.otherwise === "stdin") noteStdin(reading);
+  } else if (way.operand === "program") noteProgram(reading, at, args[at]);
+  else {
+    if (word !== "-" || shell) noteFile(reading, at, args[at]);
+    if (word === "-" || (word === "--" && !shell)) noteStdin(reading);
   }
-  if (reader.source !== null || word === "-") return;
-  if (word !== "--") nameFile(reader, args[index]);
-  else if (rules.program === "operand" && index + 1 < args.length) nameFile(reader, args[index + 1]);
 }
 
-/** Read the option word at `args[index]` (`word`, as `optionText` spells it): the index of the last word it consumed. */
-function readOption(rules: OptionGrammar, word: string, args: readonly string[], index: number, reader: Reader): number {
-  const raw = args[index];
+/** Read the option `word`, just before `after`: the ways to go on. */
+function readOption(reading: Reading, word: string, after: Way): readonly Way[] {
+  const { rules } = reading;
   const equals = word.startsWith("--") ? word.indexOf("=") : -1;
-  const option = own<Option>(rules.words, equals === -1 ? word : word.slice(0, equals));
-  if (option === undefined) return word.startsWith("--") || !("letters" in rules) ? index : readClusterWord(rules, word, args, index, reader);
-  if (option.kind === "interactive" || option.kind === "stdin") {
-    noteFlag(reader, option);
-    return index;
+  const option = own<WordOption>(rules.words, equals === -1 ? word : word.slice(0, equals));
+  if (option === undefined) return word.startsWith("--") ? [after] : readCluster(reading, word, after);
+  if (option.kind === "interactive") {
+    noteStdin(reading);
+    return [after];
   }
-  const taken = equals === -1 ? { word: args[index + 1], at: index + 1 } : { word: raw, text: raw.slice(raw.indexOf("=") + 1), at: index };
-  takeValue(rules, option, taken, index, reader);
-  // A value that looks like an option may be one, so it is read as both (`pwsh -File -Command '…'`). Not in a
-  // shell (bash takes it as the value), in Node (a usage error), nor in awk, whose separator may be a dash.
-  const readsBoth = option.kind !== "program" && (rules.program === "words" || rules.program === "attached");
-  if (!readsBoth || !isOption(unquote(taken.word ?? ""), rules)) return taken.at;
-  reader.ended = false;
-  return index;
+  const raw = reading.args[after.at - 1];
+  return take(reading, option, equals === -1 ? null : raw.slice(raw.indexOf("=") + 1), after);
 }
 
-/** Note an option that takes no value and says stdin is a program. */
-function noteFlag(reader: Reader, option: Interactive | Stdin): void {
-  if (option.kind === "interactive") reader.alsoStdin = true;
-  else nameSource(reader, STDIN);
-}
-
-/** What an option takes: the word that holds it, its text when that is only
- *  part of the word, and the index of the word. */
-type Taken = Readonly<{ word: string | undefined; text?: string; at: number }>;
-
-/** Apply `option`, found at `args[index]`, to what it takes. */
-function takeValue(rules: OptionGrammar, option: Program | Value | File | Module, taken: Taken, index: number, reader: Reader): void {
-  const text = taken.text ?? taken.word;
-  match(option)
-    .with({ kind: "program" }, () => {
-      // An option that names the program: awk's first operand is then an input file.
-      reader.operandIsProgram = false;
-      takeProgram(reader, taken.word, taken.text);
-      // PowerShell reads its commands from stdin when told to run `-`.
-      reader.alsoStdin ||= rules.program === "words" && text === "-";
+/** Read a short-option word letter by letter, as its grammar reads clusters; a grammar of whole words has none. */
+function readCluster(reading: Reading, word: string, after: Way): readonly Way[] {
+  return match(reading.rules)
+    .returnType<readonly Way[]>()
+    .with({ program: "operand" }, (rules) => readShellCluster({ ...reading, rules }, word, after))
+    .with({ program: "next" }, (rules) => readNextCluster({ ...reading, rules }, word, after))
+    .with({ program: "attached" }, (rules) => readLetters({ ...reading, rules }, word, after))
+    .with({ program: "first-operand" }, (rules) => {
+      // Not every awk reads clusters or knows `-e`: to another, `-nf` and `-e…` are one unknown flag.
+      const settled = own(rules.letters, word[1]) !== undefined && (word[1] !== "e" || word === "-e");
+      return [...readLetters({ ...reading, rules }, word, after), ...(settled ? [] : [after])];
     })
-    .with({ kind: "value" }, () => {
-      // awk takes any next word as the value, and a dash is an everyday field separator (`awk -F - '…'`).
-      reader.alsoStdin ||= text !== undefined && (rules.program === "first-operand" ? NAMES_DESCRIPTOR : DOUBTFUL_VALUE).test(unquote(text));
-    })
-    .with({ kind: "file" }, () => {
-      // The operand after `--file=…` is still judged as a program: awk reads it as an input file, so that errs to more.
-      if (taken.at !== index) reader.operandIsProgram = false;
-      if (text !== undefined) nameFile(reader, text);
-      reader.ended = rules.program !== "first-operand";
-    })
-    .with({ kind: "module" }, () => {
-      if (text !== undefined) nameSource(reader, { kind: "module", name: unquote(text) });
-      reader.ended = true;
-    })
+    .with({ program: "words" }, () => [after])
     .exhaustive();
 }
 
-/** Read the short-option cluster at `args[index]`, as `readOption` does. */
-function readClusterWord(
-  rules: Extract<OptionGrammar, { letters: unknown }>, word: string, args: readonly string[], index: number, reader: Reader,
-): number {
-  const { met, last } = readCluster(word, rules.letters, rules.program === "attached");
-  let at = index;
-  for (const option of met) {
-    if (option.kind !== "program") noteFlag(reader, option);
-    else if (rules.program === "next") takeProgram(reader, args[++at]);
-    else {
-      reader.operandIsProgram = true;
-      nameSource(reader, { kind: "inline" });
-      // Seen to name a program in bash and busybox's shell, not in every shell: elsewhere stdin may still be one.
-      reader.alsoStdin ||= word.startsWith("+");
-    }
-  }
-  if (last === null) return at;
-  const taken = last.rest === "" ? { word: args[at + 1], at: at + 1 } : { word: args[index], text: last.rest, at };
-  takeValue(rules, last.option, taken, index, reader);
-  return taken.at;
-}
-
-/** One cluster as read: the options it met that take nothing from it, each
- *  once, and the option that ended it with the rest of the cluster (empty:
- *  what it takes is the next word), or null when it ran out. */
-type ClusterReading = Readonly<{
-  met: ReadonlySet<Program | Interactive | Stdin>;
-  last: Readonly<{ option: Program | Value | File | Module; rest: string }> | null;
-}>;
-
-/** Read one cluster (`-lne`, `-0777ne`, `-pi.bak`, `-co pipefail`) letter by
- *  letter. Outside an `attached` grammar a program letter takes no rest — its
- *  program is a later word — so the letters after it are read on (`bash -ce`,
- *  `bash -co pipefail`, `node -pe`). */
-function readCluster(word: string, letters: Options<ClusterLetter>, attached: boolean): ClusterReading {
-  const met = new Set<Program | Interactive | Stdin>();
+/** Read a cluster whose letters take the rest of it, or the next word (`-lne`, `-0777ne`, `-pi.bak`, `-qf x.php`). */
+function readLetters(
+  reading: Reading<Extract<OptionGrammar, { program: "attached" | "first-operand" }>>, word: string, after: Way,
+): readonly Way[] {
+  const letters: Options<Program | Chunk | Value | Digits | File | Module | Interactive> = reading.rules.letters;
   for (let at = 1; at < word.length; at++) {
     const option = own(letters, word[at]);
     if (option === undefined) continue;
     const rest = word.slice(at + 1);
     if (option.kind === "digits") at += option.length(rest);
-    else if (option.kind === "value" && rest === "" && !option.next) break;
-    else if (option.kind === "value" || option.kind === "file" || option.kind === "module" || (option.kind === "program" && attached)) {
-      return { met, last: { option, rest } };
-    } else met.add(option);
+    else if (option.kind === "interactive") noteStdin(reading);
+    else if (option.kind !== "value" || option.next || rest !== "") return take(reading, option, rest === "" ? null : rest, after);
   }
-  return { met, last: null };
+  return [after];
+}
+
+/** Read a cluster whose program is the next word, the letters after it still flags (`node -pe`). */
+function readNextCluster(reading: Reading<Extract<OptionGrammar, { program: "next" }>>, word: string, after: Way): readonly Way[] {
+  const { letters } = reading.rules;
+  let program: Program | Print | null = null;
+  let value: Readonly<{ option: Value; rest: string }> | null = null;
+  for (let at = 1; at < word.length && value === null; at++) {
+    const option = own(letters, word[at]);
+    if (option?.kind === "interactive") noteStdin(reading);
+    else if (option?.kind === "value") value = { option, rest: word.slice(at + 1) };
+    else if (option !== undefined && program?.kind !== "program") program = option;
+  }
+  const ways = program === null ? [after] : take(reading, program, null, after);
+  if (value === null) return ways;
+  const { option, rest } = value;
+  return ways.flatMap((way) => take(reading, option, rest === "" ? null : rest, way));
+}
+
+/**
+ * Read a shell's cluster (`-ec`, `-eo pipefail`, `+x`), each letter from every
+ * way so far. A `+` turns `-s` off in some shells, and `+c` is a flag to some,
+ * so both ways are kept. The letters after `-o` are its value in zsh and flags
+ * in bash, which takes the next word; `-O` takes one in bash alone, and is a
+ * flag to zsh. No option's name starts with `-` or `+`, so such a word may be
+ * none. Each name doubles the ways, so past two of them the reading
+ * stops counting: a guard that runs out of time protects nothing.
+ */
+function readShellCluster(reading: Reading<Extract<OptionGrammar, { program: "operand" }>>, word: string, after: Way): readonly Way[] {
+  if (/[oO].*[oO].*[oO]/.test(word)) return [{ ...after, operand: "any", otherwise: "stdin" }];
+  const plus = word.startsWith("+");
+  let ended: readonly Way[] = [];
+  let ways: readonly Way[] = [after];
+  for (let at = 1; at < word.length; at++) {
+    const option = own(reading.rules.letters, word[at]);
+    if (option === undefined) continue;
+    if (option.kind === "option-name") {
+      if (option.everywhere && at < word.length - 1) ended = distinct([...ended, ...ways]);
+      const untaken = ways.filter((way) => !option.everywhere || /^[-+]/.test(unquote(reading.args[way.at] ?? "")));
+      ways = distinct([...untaken, ...ways.map((way) => ({ ...way, at: Math.min(way.at + 1, reading.args.length) }))]);
+    } else {
+      const named = ways.map((way) => (option.kind === "commands" ? afterCommands(way) : afterFromStdin(way)));
+      ways = distinct(plus ? [...ways, ...named] : named);
+    }
+  }
+  return distinct([...ended, ...ways]);
+}
+
+/** After `-c`: the first operand is the program, with `-s` too (`bash -sc '…'`). */
+const afterCommands = (way: Way): Way => ({ ...way, operand: "program", otherwise: "nothing" });
+/** After `-s`: the program is stdin and the operands its arguments, unless `-c` named one. */
+const afterFromStdin = (way: Way): Way => (way.operand === "program" ? way : { ...way, operand: "argument", otherwise: "stdin" });
+
+/**
+ * Apply `option` to what it takes: `attached`, the text after it in its own
+ * word, or the next word (`after` stands there). A next word that looks like an
+ * option may be one, and an option not every version knows takes nothing in the
+ * others: both ways are then kept.
+ */
+function take(reading: Reading, option: Taking, attached: string | null, after: Way): readonly Way[] {
+  const { rules, args } = reading;
+  const at = attached === null ? after.at : after.at - 1;
+  if (at === args.length) return option.kind === "program" || option.kind === "chunk" ? [{ ...after, otherwise: "nothing" }] : [after];
+  const text = attached ?? args[at];
+  const past = { ...after, at: at + 1 };
+  const named: Way = { ...past, operand: "argument", otherwise: "nothing" };
+  const doubt = attached === null && optionAt(reading, at) ? [after] : [];
+  return match(option)
+    .returnType<readonly Way[]>()
+    .with({ kind: "program" }, () => {
+      noteProgram(reading, at, text);
+      // PowerShell reads its commands from stdin when told to run `-`.
+      if (rules.program === "words" && text === "-") noteStdin(reading);
+      return [named, ...doubt];
+    })
+    .with({ kind: "chunk" }, () => {
+      noteProgram(reading, at, text);
+      return [{ ...past, otherwise: "nothing" }, ...doubt];
+    })
+    .with({ kind: "print" }, () => {
+      noteProgram(reading, at, text);
+      return attached === null && text.startsWith("-") ? [named, after] : [named];
+    })
+    .with({ kind: "value" }, ({ opens }) => {
+      if (opens && mayNameDescriptor(text)) noteStdin(reading);
+      return [past, ...doubt];
+    })
+    .with({ kind: "file" }, ({ everywhere }) => {
+      noteFile(reading, at, text);
+      const others = everywhere ? doubt : [after];
+      return rules.program === "first-operand" ? [named, ...others] : doubt;
+    })
+    .with({ kind: "module" }, () => {
+      const name = unquote(text);
+      note(reading, at, { kind: "module", name });
+      if (!DATA_MODULES.has(name)) noteStdin(reading);
+      return doubt;
+    })
+    .exhaustive();
 }

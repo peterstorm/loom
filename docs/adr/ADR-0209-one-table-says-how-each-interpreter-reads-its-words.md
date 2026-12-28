@@ -3,7 +3,7 @@
 ## Status
 Accepted (2026-12-28). Closes loom#388. Amends
 [ADR-0150](ADR-0150-an-interpreter-s-inline-programs-are-read-by-its-own-option-grammar.md) (the grammar now also says
-where the program comes from, and what a shell's `+c` does) and
+where the program comes from) and
 [ADR-0147](ADR-0147-the-subagent-guard-reads-text-and-code-as-bash-does.md) (which here-documents are a program).
 
 ## Context
@@ -33,30 +33,40 @@ For a module (`python3 -m NAME`), whose stdin may be anything:
 - **One table** (`core/shell-inline-program.ts`): a row per interpreter, holding its grammar. `InlineGrammar` is a
   union on where an inline program is, so an option its mode has no meaning for does not compile. The mode also gives
   the family: shell, awk or code.
-- **One reading** (`readInterpreter`): the family, the inline programs, the source of the program (`ProgramSource`:
-  inline, file, module or stdin), and whether stdin is a program or data. The here-document layer, the state-file guard
-  behind it and the subagent guard take their answers from it and keep no list of interpreters.
+- **One reading** (`readInterpreter`): the family, and the list of every program the invocation may run
+  (`ProgramSource`: inline, file, module or stdin). Stdin is data when the list does not hold it, so no reading can
+  name stdin as the program and call it data. The here-document layer, the state-file guard behind it, the subagent
+  guard and the sandbox-receipt reader take their answers from it.
+- **Where readers differ, every way is kept.** A name stands for several programs: `sh` is dash on one machine and bash
+  on another, and awks and versions differ. The reading does not pick one. It follows each way through the words
+  (`Way`) and keeps all they may run: the script file is read *and* stdin counts as a program. This holds for
+  - a shell's option with a `+`, its `-O`, and letters after `-o` in one cluster;
+  - a lone `-` before a script, which ends the options in bash but is no such word to every shell;
+  - a word after `--` outside the shells;
+  - a value, or a program, that itself looks like an option, in every interpreter;
+  - an awk option that not every awk knows.
+
+  The ways are bounded: past two option names in one shell cluster, every later word, and stdin, may be the program.
 - **What the reading cannot show to be data is a program.**
   - A module's stdin is data only for `json.tool`, `ast`, `dis`, `tokenize` and `base64`. Each was run and only parses,
     encodes or lists what it reads.
-  - A file word names a file only when its last segment is plain text that names no descriptor. `"$D/x.py"` does; a
-    word that is one expansion does not.
-  - An interpreter may read stdin beside its program: `python3 -i x.py`, or an option whose value is `/dev/stdin`.
-  - An option's value or a file word that itself looks like an option may be one, so stdin stays a program. awk is the
-    exception: a dash is an everyday field separator. Where an interpreter was not seen to settle it (php, R,
-    PowerShell), the word is read as an option too, so a program after it is judged.
-  - After `--`, only a shell is shown to read the next word as its script. php ignores it and reads stdin.
-- **busybox** is read as the applet it runs, a shell or awk, in every guard.
-- **`+c` names a shell's program**, as `-c` does, and a lone `-` ends a shell's options. ADR-0150 said the first took
-  none.
+  - One rule (`mayNameDescriptor`) says whether a word may name a descriptor, for a script, for an option's value and
+    for `source`. Its last segment must be plain text that names none: `"$D/x.py"` is a file, a word that is one
+    expansion may be stdin.
+  - An interpreter may read stdin beside its program, as `python3 -i x.py` does.
+- **busybox** is read as the applet it runs, a shell or awk, in every guard and in a script's first line.
+- **The receipt reader is the reverse.** A sandbox receipt counts only when the script is the *one* program the shell
+  may run.
 - **A drift test** (`tests/core/interpreter-reading.test.ts`) asks each guard about every head of the table and expects
   one answer, and refuses a list of interpreters in a guard's source.
 
 ## Consequences
 - Toward allow, each pinned beside the spelling it now equals: a module known to read data and a php script named in a
   cluster, `php --run` with no code after it (a usage error, as `php -r` is), and a word after `bash -es` or
-  `bash -eo NAME` that the subagent guard took for a script.
-- The guard differential golden did not move.
+  `bash -eo NAME` that the subagent guard took for a script. bash and busybox's shell were seen to read those two so,
+  and POSIX gives `sh` both; zsh and dash were not run.
+- One row of the guard differential golden moved, and it stays refused: a `source` of a word that may name stdin now
+  runs its here-document, so two of the three contexts give another reason first.
 - Toward refusal: a here-document, a pipe or a here-string to an interpreter that one of the lists did not have, or
   whose options the flag scan misread; a module not on the list; a script word the shell completes entirely. The body
   is then judged, and it is refused only when it names something protected.

@@ -50,9 +50,12 @@ Two smaller gaps sat beside it.
 - **One grammar module** (`core/shell-inline-program.ts`, pure). `inlinePrograms(head, args)` returns every inline
   program, in order, each with the word that holds it. The reading also says whether the invocation names
   an inline-program option at all: `node -e` with no word after it reads no program from stdin. *(Amended 2026-12-28,
-  loom#388: `readInterpreter` gives that as the program's source.)*
+  loom#388: `readInterpreter` gives every program an invocation may run, and `inlinePrograms` takes the inline ones
+  from that reading; `node -p` alone does read stdin.)*
   - A grammar (`InlineGrammar`) lists whole program, value and program-file option words, and the cluster letters
-    that are not plain flags (`ClusterLetter`: `program`, `value`, `digits`, `stops`).
+    that are not plain flags (a program, a value, digits, or an option that ends option reading). *(Amended
+    2026-12-28, loom#388: the word lists are one map, `words`, and an option also says when it names a file, a module
+    or stdin, ADR-0209.)*
   - Where a program letter's program is (`program`): `attached` (the rest of the cluster, or the next word: perl,
     python, ruby, php, lua), `next` (the next word, the letters after it still flags: node, bun), `operand` (the
     first operand: the shells' `-c`), `first-operand` (unless an option named the program or its file: awk).

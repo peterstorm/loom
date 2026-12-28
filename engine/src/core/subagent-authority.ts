@@ -186,7 +186,7 @@ import {
   type HeredocBody,
   type HeredocCode,
 } from "./shell-heredoc";
-import { readInterpreter, receivedPrograms, SH_FAMILY_HEADS, type InterpreterReading } from "./shell-inline-program";
+import { inlinePrograms, readInterpreter, receivedPrograms, runsStdin, scriptWords, type InterpreterReading } from "./shell-inline-program";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
   collapseVariants,
@@ -1383,7 +1383,7 @@ type ExecutedPrograms = Readonly<{ programs: readonly string[]; words: ReadonlyS
 function executedPrograms(head: string, args: readonly string[], reading: InterpreterReading | null): ExecutedPrograms {
   const none = { programs: [], words: new Set<string>() };
   if (reading?.family === "shell") {
-    const programs = reading.programs.map(({ text }) => text);
+    const programs = inlinePrograms(reading).map(({ text }) => text);
     return { programs, words: new Set(programs) };
   }
   if (head === "eval") return { programs: [args.join(" ")], words: new Set(args) };
@@ -1445,7 +1445,7 @@ type InlineCode = Readonly<{ code: InterpreterCode; word: string }>;
 /** The inline programs a segment's command hands a non-shell interpreter. */
 function inlineCodeOf({ head, reading }: SegmentCommand): readonly InlineCode[] {
   if (reading === null || reading.family === "shell") return [];
-  return reading.programs.map(({ text, word }) => ({
+  return inlinePrograms(reading).map(({ text, word }) => ({
     code: { kind: "code", text, source: `${head}'s inline program`, from: "literal" },
     word,
   }));
@@ -1471,26 +1471,18 @@ function readScriptWord(word: string, scope: PathScope, filesystem: LiteralFiles
   });
 }
 
-/** The interpreter a script's shebang names, or null. */
-function shebangInterpreter(text: string): string | null {
-  const line = /^#!\s*(\S+)(?:\s+(\S+))?/.exec(text);
-  if (line === null) return null;
-  const interpreter = headBase(line[1]);
-  return interpreter === "env" ? (line[2] === undefined ? null : headBase(line[2])) : interpreter;
-}
-
 /** A path executed as a command (`./x.sh`, `/opt/hook.sh`): its content is a
- *  shell program when its shebang (or, without one, its `.sh`/`.bash`
- *  extension) names a shell. A binary, another interpreter's script (only
+ *  shell program when its shebang, read as the command it is (or, without one,
+ *  its `.sh`/`.bash` extension), names a shell. A binary, another interpreter's script (only
  *  literal code is scanned), the Loom CLI itself (judged by its arguments) or
  *  a file the guard cannot read is not judged here — the head's name is. */
 function executedFilePrograms(literalHead: string, scope: PathScope, filesystem: LiteralFilesystem): readonly FedProgram[] {
   if (!literalHead.includes("/") || CLI_ENTRY.test(headBase(literalHead)) || headBase(literalHead) === "loom") return [];
   return readScriptWord(literalHead, scope, filesystem, "shell").flatMap((read): readonly FedProgram[] => {
     if (read.kind !== "shell") return [];
-    const interpreter = shebangInterpreter(read.text);
-    if (interpreter !== null) return SH_FAMILY_HEADS.has(interpreter) ? [read] : [];
-    return /\.(?:sh|bash)$/.test(literalHead) ? [read] : [];
+    const shebang = /^#![ \t]*(\S.*)/.exec(read.text);
+    const shell = shebang === null ? /\.(?:sh|bash)$/.test(literalHead) : segmentCommand(shebang[1]).reading?.family === "shell";
+    return shell ? [read] : [];
   });
 }
 
@@ -1535,11 +1527,9 @@ function fedPrograms(site: SegmentSite, scope: PathScope, filesystem: LiteralFil
     const word = args[0];
     if (word !== undefined) fed.push(...readScriptWord(word, scope, filesystem, "shell"));
   }
-  if (reading?.family === "shell" && reading.source.kind === "file" && !reading.source.word.startsWith("/dev/")) {
-    fed.push(...readScriptWord(reading.source.word, scope, filesystem, "shell"));
-  }
+  if (reading?.family === "shell") fed.push(...scriptWords(reading).flatMap((word) => readScriptWord(word, scope, filesystem, "shell")));
   fed.push(...inlineCode.map(({ code }) => code));
-  if (reading?.stdin === "program") {
+  if (reading !== null && runsStdin(reading)) {
     const kind = reading.family === "shell" ? "shell" : "code";
     for (const text of hereStrings(segment)) fed.push({ kind, text, source: "a here-string", from: "literal" });
     for (const file of inputRedirectFiles(segment)) fed.push(...readScriptWord(file, scope, filesystem, kind));

@@ -1,6 +1,6 @@
 /**
  * One table of interpreters, one reading of an invocation (loom#388, ADR-0209):
- * where the program comes from, and whether stdin is a program or data. The
+ * every program it may run, and so whether stdin is a program or data. The
  * here-document layer, the state-file guard behind it and the subagent guard
  * all take their answer from it, so the drift test at the end asks each of them
  * about every head of the table and expects one answer.
@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { shellWords } from "../../src/core/shell-command-head";
 import { splitHeredocs } from "../../src/core/shell-heredoc";
-import { INTERPRETER_HEADS, readInterpreter, SH_FAMILY_HEADS, type ProgramSource } from "../../src/core/shell-inline-program";
+import { inlinePrograms, INTERPRETER_HEADS, isShell, readInterpreter, runsStdin, type ProgramSource } from "../../src/core/shell-inline-program";
 import { decideSubagentAuthority } from "../../src/core/subagent-authority";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 import { BASE_CONTEXT } from "../fixtures/guard-differential/verdicts";
@@ -29,15 +29,22 @@ const authority = (command: string): string => {
   return decision.kind === "allow" ? "allow" : decision.refusal.rule;
 };
 
+/** Is `command`'s stdin a program to its interpreter? */
+const stdinOf = (command: string): "program" | "data" | null => {
+  const reading = readingOf(command);
+  if (reading === null) return null;
+  return runsStdin(reading) ? "program" : "data";
+};
+
+const INLINE_A: ProgramSource = { kind: "inline", text: "a", word: "'a'" };
+
 describe("where an interpreter's program comes from", () => {
   it.each<[string, ProgramSource]>([
-    ["python3 -c 'a'", { kind: "inline" }],
-    ["node -e", { kind: "inline" }],
-    ["bash -ec 'a'", { kind: "inline" }],
-    ["bash -sc 'a'", { kind: "inline" }],
-    ["awk '{a}' f", { kind: "inline" }],
-    ["awk", { kind: "inline" }],
-    ["php --run 'a'", { kind: "inline" }],
+    ["python3 -c 'a'", INLINE_A],
+    ["bash -ec 'a'", INLINE_A],
+    ["bash -sc 'a'", INLINE_A],
+    ["awk 'a' f", INLINE_A],
+    ["php --run 'a'", INLINE_A],
     ["python3 x.py", { kind: "file", word: "x.py" }],
     ["bash -eo pipefail x.sh", { kind: "file", word: "x.sh" }],
     ["bash --rcfile rc x.sh", { kind: "file", word: "x.sh" }],
@@ -46,6 +53,7 @@ describe("where an interpreter's program comes from", () => {
     ["php -fx.php", { kind: "file", word: "x.php" }],
     ["awk -f p.awk f", { kind: "file", word: "p.awk" }],
     ["gawk --file=p.awk", { kind: "file", word: "p.awk" }],
+    ["awk -fp.awk f", { kind: "file", word: "p.awk" }],
     ["pwsh -File x.ps1 -e a", { kind: "file", word: "x.ps1" }],
     ["R -f x.R", { kind: "file", word: "x.R" }],
     ["bun run x.ts", { kind: "file", word: "x.ts" }],
@@ -62,7 +70,7 @@ describe("where an interpreter's program comes from", () => {
     ["python3", { kind: "stdin" }],
     ["python3 -", { kind: "stdin" }],
     ["bash -es x.sh", { kind: "stdin" }],
-    ["bash - x.sh", { kind: "stdin" }],
+    ["bash -", { kind: "stdin" }],
     ["bash --", { kind: "stdin" }],
     ["busybox", { kind: "stdin" }],
     ["busybox -- sh", { kind: "stdin" }],
@@ -70,7 +78,44 @@ describe("where an interpreter's program comes from", () => {
     ["python3 -m", { kind: "stdin" }],
     ["php -f", { kind: "stdin" }],
   ])("%s", (command, source) => {
-    expect(readingOf(command)?.source).toEqual(source);
+    expect(readingOf(command)?.sources).toEqual([source]);
+  });
+
+  it.each(["node -e", "awk", "bash -c", "bash -Oc", "gawk -f"])("%s is a usage error: it runs nothing", (command) => {
+    expect(readingOf(command)?.sources).toEqual([]);
+  });
+
+  // Each way some shell or version reads the words is kept, in the order of the words and stdin last.
+  it.each<[string, readonly ProgramSource[]]>([
+    ["bash +s x.sh", [{ kind: "file", word: "x.sh" }, { kind: "stdin" }]],
+    ["bash - x.sh", [{ kind: "file", word: "x.sh" }, { kind: "stdin" }]],
+    ["bash -- -", [{ kind: "file", word: "-" }, { kind: "stdin" }]],
+    ["bash +c 'a'", [{ kind: "file", word: "'a'" }, INLINE_A]],
+    ["bash +c", [{ kind: "stdin" }]],
+    ["bash -oc pipefail 'a'", [{ kind: "file", word: "pipefail" }, INLINE_A]],
+    ["bash -oo errexit pipefail x.sh", [{ kind: "file", word: "errexit" }, { kind: "file", word: "x.sh" }]],
+    ["bash -eO extglob x.sh", [{ kind: "file", word: "extglob" }, { kind: "file", word: "x.sh" }]],
+    ["bash -O extglob x.sh", [{ kind: "file", word: "extglob" }, { kind: "file", word: "x.sh" }]],
+    // With \`c\` in the cluster the word is a program or a name, never a script.
+    ["bash -Oc x 'a'", [{ kind: "inline", text: "x", word: "x" }, INLINE_A]],
+    ["bash -o - x.sh", [{ kind: "file", word: "x.sh" }, { kind: "stdin" }]],
+    // Past two option names in one cluster every later word may be the program.
+    ["bash -ooO a -b", [
+      { kind: "file", word: "a" }, { kind: "inline", text: "a", word: "a" },
+      { kind: "file", word: "-b" }, { kind: "inline", text: "-b", word: "-b" }, { kind: "stdin" },
+    ]],
+    ["bash /dev/fd/3 x", [{ kind: "stdin" }]],
+    ["bash $X", [{ kind: "file", word: "$X" }, { kind: "stdin" }]],
+    ["php -- x.php", [{ kind: "file", word: "x.php" }, { kind: "stdin" }]],
+    ["lua -e 'a' x.lua", [INLINE_A, { kind: "file", word: "x.lua" }]],
+    ["gawk -nf p.awk", [{ kind: "file", word: "p.awk" }, { kind: "inline", text: "p.awk", word: "p.awk" }]],
+    ["awk -safe 'a'", [{ kind: "file", word: "e" }, INLINE_A]],
+    ["gawk -E p.awk", [{ kind: "file", word: "p.awk" }, { kind: "inline", text: "p.awk", word: "p.awk" }]],
+    ["python3 -m code", [{ kind: "module", name: "code" }, { kind: "stdin" }]],
+    ["node -p -r x.js", [{ kind: "inline", text: "-r", word: "-r" }, { kind: "stdin" }]],
+    ["node -pr ./x.js 'a'", [{ kind: "inline", text: "./x.js", word: "./x.js" }]],
+  ])("%s may run more than one program", (command, sources) => {
+    expect(readingOf(command)?.sources).toEqual(sources);
   });
 
   it.each(["jq -e '.a' f", "constructor -e x", "toString", "busybox cat", "busybox toString", "busybox busybox"])("%s runs no interpreter", (command) => {
@@ -80,26 +125,38 @@ describe("where an interpreter's program comes from", () => {
   it.each<[string, string, readonly string[]]>([
     ["busybox sh -c 'a'", "shell", ["a"]],
     ["busybox awk '{a}' f", "awk", ["{a}"]],
+    ["busybox /bin/sh -c 'a'", "shell", ["a"]],
+    ["php --process-begin 'a'", "code", ["a"]],
+    ["php --process-code 'a'", "code", ["a"]],
+    ["php --process-end 'a'", "code", ["a"]],
+    ["gawk -e'a'", "awk", ["a"]],
+    ["node --print='a'", "code", ["a"]],
     ["bash -c 'a'", "shell", ["a"]],
     ["python3.12 -c 'a'", "code", ["a"]],
     ["php8.3 -r 'a'", "code", ["a"]],
     ["pwsh -ExecutionPolicy Bypass -Command 'a'", "code", ["a"]],
     ["php --run 'a'", "code", ["a"]],
     ["node --interactive -e 'a'", "code", ["a"]],
-    // A value that looks like an option is read as one too; a program that looks like one is only a program.
+    // A value or a program that looks like an option is read as one too.
     ["R -f -e 'a'", "code", ["a"]],
     ["pwsh -WindowStyle -c 'a'", "code", ["a"]],
     ["php --define -R 'a'", "code", ["a"]],
-    ["php --run -r 'a'", "code", ["-r"]],
-    ["bash --rcfile -c 'a'", "shell", []],
-    ["node --require -e -p 'a'", "code", ["a"]],
+    ["php --run -r 'a'", "code", ["-r", "a"]],
+    ["lua -e -e 'a'", "code", ["-e", "a"]],
+    // An awk that does not know `-e` takes its first operand for the program.
+    ["awk -e'a' 'b'", "awk", ["a", "b"]],
+    ["awk -e 'a' f", "awk", ["a"]],
+    ["bash --rcfile -c 'a'", "shell", ["a"]],
+    ["node --require -e -p 'a'", "code", ["-p", "a"]],
+    ["php -d -R 'a'", "code", ["a"]],
+    ["perl -I -e -e 'a'", "code", ["-e", "a"]],
     // Observed: a leading `+` names the program as `-` does, and a lone `-` ends the options.
     ["bash +c 'a'", "shell", ["a"]],
     ["bash -c - 'a'", "shell", ["a"]],
   ])("%s is read as %s", (command, family, programs) => {
     const reading = readingOf(command);
     expect(reading?.family).toBe(family);
-    expect(reading?.programs.map(({ text }) => text)).toEqual(programs);
+    expect(reading === null ? null : inlinePrograms(reading).map(({ text }) => text)).toEqual(programs);
   });
 });
 
@@ -109,6 +166,11 @@ describe("whether stdin is a program or data", () => {
     // Data: the program is a literal inline text, a named file, or a module known to read data (observed).
     ["python3 -c 'a'", false],
     ["bash -sc 'a'", false],
+    ["bash -c - 'a'", false],
+    ["bash -co errexit 'a'", false],
+    // The word after `-o` is an option's name: no shell opens it.
+    ["bash -o /dev/stdin x.sh", false],
+    ["bash -fo /dev/stdin x.sh", false],
     ["bash x.sh", false],
     ["bash -- x.sh", false],
     ["python3 \"$D/x.py\"", false],
@@ -167,11 +229,14 @@ describe("whether stdin is a program or data", () => {
     ["bash -O -s x.sh", true],
     ["php -f -x", true],
     ["bash -s +c 'a'", true],
+    ["gawk -i /dev/stdin '{a}'", true],
+    ["awk --include=/dev/stdin '{a}'", true],
     ["node -r /dev/stdin x.js", true],
     ["node --require=/dev/stdin x.js", true],
     ["node -r/dev/stdin x.js", true],
     ["bash --rcfile /dev/fd/3 x.sh", true],
     ["python3 -W - x.py", true],
+    ["perl -x/dev/stdin x.pl", true],
     ["pwsh -Command -", true],
     // A file that is stdin, or that the guard cannot say is another.
     ["awk -f -", true],
@@ -179,8 +244,10 @@ describe("whether stdin is a program or data", () => {
     ["php -f /dev/stdin", true],
     ["php -qf /dev/stdin", true],
     ["pwsh -File -", true],
+    ["pwsh -File --", true],
     ["bash /dev/fd/3", true],
     ["bash /dev/fd/./3", true],
+    ["bash /dev/x/../fd/3", true],
     ["bash /proc/self/fd/0", true],
     ["python3 /dev/std'in'", true],
     ["python3 $X", true],
@@ -189,7 +256,29 @@ describe("whether stdin is a program or data", () => {
     // php reads its program from stdin although a word follows `--`.
     ["php -- x.php", true],
   ])("%s: %s", (command, program) => {
-    expect(readingOf(command)?.stdin).toBe(program ? "program" : "data");
+    expect(stdinOf(command)).toBe(program ? "program" : "data");
+  });
+
+  // An option that takes a value leaves the program to come: with only a value after it, stdin is the program.
+  it.each([
+    ["node", ["-r", "-C", "--require", "--import", "--conditions", "--loader", "--experimental-loader", "--env-file"]],
+    ["bun", ["-r", "--preload", "--cwd"]],
+    ["php", ["-c", "-d", "-z", "--define", "--php-ini", "--zend-extension"]],
+    ["pwsh", [
+      "-ExecutionPolicy", "-ex", "-ep", "-WorkingDirectory", "-wd", "-InputFormat", "-OutputFormat", "-WindowStyle", "-w", "-ConfigurationName",
+    ]],
+    ["bash", ["-o", "+o", "-O", "--rcfile", "--init-file"]],
+    ["perl", ["-I", "-M", "-m"]],
+    ["python3", ["-W", "-X", "--check-hash-based-pycs"]],
+    ["ruby", ["-C", "-E", "-F", "-I", "-r"]],
+    ["lua", ["-l", "-j"]],
+    ["tclsh", ["-encoding"]],
+  ] as const)("%s: a value is no script", (head, options) => {
+    for (const option of options) expect([option, stdinOf(`${head} ${option} value`)]).toEqual([option, "program"]);
+  });
+
+  it.each(["-F", "-v", "-i", "-l", "--field-separator", "--assign", "--include", "--load"])("awk %s: a value is no program", (option) => {
+    expect(readingOf(`gawk ${option} value 'a'`)?.sources).toEqual([INLINE_A]);
   });
 
   const word = fc.constantFrom("-S", "-Sm", "-m", "json.tool", "code", "-i", "-c", "'a'", "x.py", "-", "--", "/dev/stdin", "-W", "$X", "-qf", "-f", "+x", "-s", "-r");
@@ -198,17 +287,30 @@ describe("whether stdin is a program or data", () => {
   it("words after a named program never change the reading", () => {
     fc.assert(fc.property(interpreter, fc.array(word, { maxLength: 4 }), fc.array(word, { maxLength: 4 }), (head, before, after) => {
       const named = readInterpreter(head, [...before, "plain.src"]);
-      fc.pre(named?.source.kind === "file" && named.source.word === "plain.src" && head !== "gawk");
+      const [source, ...others] = named?.sources ?? [];
+      fc.pre(source?.kind === "file" && source.word === "plain.src" && others.length === 0 && head !== "gawk");
       expect(readInterpreter(head, [...before, "plain.src", ...after])).toEqual(named);
     }), { numRuns: 500 });
   });
 
-  it("stdin is data only where something other than stdin names the program", () => {
-    fc.assert(fc.property(interpreter, fc.array(word, { maxLength: 6 }), (head, args) => {
-      const reading = readInterpreter(head, args);
-      if (reading?.stdin === "data") expect(reading.source.kind).not.toBe("stdin");
+  it("a plus before `-s` or `-c` only ever adds to what may run", () => {
+    const options = fc.array(fc.constantFrom(["-e"], ["-x"], ["-o", "pipefail"], ["-s"], ["-c"]), { maxLength: 3 }).map((units) => units.flat());
+    const rest = fc.array(fc.constantFrom("-e", "-o", "pipefail", "-O", "x.sh", "-", "--"), { maxLength: 3 });
+    fc.assert(fc.property(options, fc.constantFrom("s", "c", "es", "cs"), rest, (before, letters, after) => {
+      const sources = (args: readonly string[]) => readInterpreter("sh", args)?.sources ?? [];
+      const plus = sources([...before, `+${letters}`, ...after]);
+      expect(plus).toEqual(expect.arrayContaining([...sources([...before, `-${letters}`, ...after])]));
+      expect(plus).toEqual(expect.arrayContaining([...sources([...before, "+x", ...after])]));
     }), { numRuns: 500 });
   });
+
+  it("a long run of doubtful options is read in linear time", () => {
+    const doubtful = Array.from({ length: 3000 }, () => "-I");
+    expect(stdinOf(`perl ${doubtful.join(" ")} -e 'a'`)).not.toBeNull();
+    expect(stdinOf(`bash +${"cs".repeat(3000)} x.sh`)).toBe("program");
+    const clusters = Array.from({ length: 400 }, () => `+${"ocsO".repeat(100)}`);
+    expect(readInterpreter("bash", clusters)?.sources).toHaveLength(2 * 399 + 1);
+  }, 2_000);
 });
 
 /** The verdicts #388 moves toward allow, each beside the spelling it now equals. */
@@ -223,8 +325,11 @@ describe("the two option clusters that name their program (toward allow)", () =>
     // php takes the word after a cluster that ends in `f` as the script and opens stdin only when it has none.
     ["php -qf x.php", "php -f x.php", "php -qf /dev/stdin"],
     ["php -fx.php", "php -f x.php", "php -f/dev/stdin"],
+    ["php -Fx.php", "php -F x.php", "php -F/dev/stdin"],
     // php's option table gives `--run` a value, as `-r` has; with none it is a usage error that runs nothing.
     ["php --run", "php -r", "php"],
+    ["php --run -", "php -r -", "php -"],
+    ["php --run --", "php -r --", "php --"],
   ])("%s reads stdin as `%s` does, and `%s` still runs it", (command, respelling, running) => {
     const verdicts = (invocation: string) => [
       guardDecision(`${invocation} <<'EOF'\n${WRITES}\nEOF`),
@@ -257,7 +362,7 @@ describe("no guard keeps an interpreter of its own (drift)", () => {
   it.each([...INTERPRETER_HEADS])("every guard answers alike about %s", (head) => {
     for (const args of INVOCATIONS) {
       const invocation = [head, ...args].join(" ");
-      const program = readInterpreter(head, args)?.stdin === "program";
+      const program = stdinOf(invocation) === "program";
       const kinds = splitHeredocs(`${invocation} <<'EOF'\nx\nEOF`).bodies.map(({ kind }) => kind);
       const shell = readInterpreter(head, args)?.family === "shell";
       const refusal = shell ? "authority-helper-operation" : "interpreter-authority-code";
@@ -275,15 +380,16 @@ describe("no guard keeps an interpreter of its own (drift)", () => {
   });
 
   it("every shell head is a head of the table", () => {
-    for (const head of SH_FAMILY_HEADS) expect(readInterpreter(head, [])?.family).toBe("shell");
-    expect(INTERPRETER_HEADS.filter((head) => readInterpreter(head, [])?.family === "shell")).toEqual([...SH_FAMILY_HEADS, "busybox"]);
+    const shells = INTERPRETER_HEADS.filter((head) => readInterpreter(head, [])?.family === "shell");
+    expect(shells).toEqual(["bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh", "busybox"]);
+    expect(INTERPRETER_HEADS.filter(isShell)).toEqual(shells.filter((head) => head !== "busybox"));
   });
 
   it.each(["shell-heredoc.ts", "subagent-authority.ts", "guard-state-file.ts"])("%s lists no interpreter", (module) => {
     const source = readFileSync(new URL(`../../src/core/${module}`, import.meta.url), "utf8");
-    // A list of heads holds two in a row; one alone names a package runner or the shell `eval` runs.
+    // Two heads in one run of names are a list; one alone names a package runner or the shell `eval` runs.
     const listed = source.match(/"[\w.-]+"(?:,\s*"[\w.-]+")+/g) ?? [];
-    const interpreters = listed.filter((list) => list.split(/,\s*/).filter((name) => INTERPRETER_HEADS.includes(name.slice(1, -1))).length > 2);
+    const interpreters = listed.filter((list) => list.split(/,\s*/).filter((name) => INTERPRETER_HEADS.includes(name.slice(1, -1))).length >= 2);
     // What a Loom CLI entry point may be run with is no list of who reads a program.
     expect(interpreters.filter((list) => !list.includes('"npx"'))).toEqual([]);
   });
@@ -295,7 +401,6 @@ describe("programs and stdin that no guard judged before one table", () => {
     ["a busybox shell's inline program", `busybox sh -c '${SUBMIT}'`, "authority-helper-operation"],
     ["a pipe into a busybox shell", `echo '${SUBMIT}' | busybox sh`, "authority-helper-operation"],
     ["a here-string to a busybox shell", `busybox sh <<< '${SUBMIT}'`, "authority-helper-operation"],
-    ["a program behind `+c`", `bash +c '${SUBMIT}'`, "authority-helper-operation"],
     ["a pipe into Tcl", `echo '${SUBMIT}' | tclsh`, "interpreter-authority-code"],
     ["an awk program on stdin", `awk -f - <<'EOF'\nBEGIN{system("${SUBMIT}")}\nEOF`, "interpreter-authority-code"],
   ])("%s", (_label, command, rule) => {

@@ -8,13 +8,19 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { inlinePrograms, readInterpreter } from "../../src/core/shell-inline-program";
+import { inlinePrograms, readInterpreter, runsStdin, type InlineProgram } from "../../src/core/shell-inline-program";
 import { shellWords } from "../../src/core/shell-command-head";
+
+/** The programs `head` takes inline from `args`. */
+const programsIn = (head: string, args: readonly string[]): readonly InlineProgram[] => {
+  const reading = readInterpreter(head, args);
+  return reading === null ? [] : inlinePrograms(reading);
+};
 
 /** The program texts `command` hands its head inline. */
 const programsOf = (command: string): readonly string[] => {
   const [head = "", ...args] = shellWords(command);
-  return inlinePrograms(head, args).map(({ text }) => text);
+  return programsIn(head, args).map(({ text }) => text);
 };
 
 describe("the programs each interpreter takes inline", () => {
@@ -84,7 +90,9 @@ describe("the programs each interpreter takes inline", () => {
     [`awk -F : -v x=1 '{print}' f`, ["{print}"]],
     [`gawk -e 'a' -e 'b' f`, ["a", "b"]],
     [`gawk --source='a' f`, ["a"]],
+    // An awk without long options takes `--file` for a flag, and the word after it for its program.
     [`gawk --file=p.awk '{a}'`, ["{a}"]],
+    [`gawk --file p.awk f`, ["p.awk"]],
     [`gawk -f p.awk -e 'a' f`, ["a"]],
     [`awk -- '{a}' f`, ["{a}"]],
   ])("%s", (command, programs) => {
@@ -104,7 +112,6 @@ describe("the programs each interpreter takes inline", () => {
     `python3 -m json.tool -c a`,
     `php -f a.php -r a`,
     `awk -f p.awk f`,
-    `gawk --file p.awk f`,
     `ruby -I -e`,
     // An interpreter outside the grammars takes none.
     `jq -e '.a' f`,
@@ -115,14 +122,15 @@ describe("the programs each interpreter takes inline", () => {
 
   it("returns each program with the word that holds it", () => {
     const [head = "", ...args] = shellWords(`perl -e'a' -e 'b'`);
-    expect(inlinePrograms(head, args)).toEqual([
+    expect(programsIn(head, args)).toEqual([
       { text: "a", word: "-e'a'" },
       { text: "b", word: "'b'" },
     ]);
   });
 
   // An invocation that names an inline-program option reads no program from
-  // stdin, even when no program word follows it.
+  // stdin, even when no program word follows it. `node -p` alone does
+  // (tests/core/interpreter-ways.test.ts).
   it.each<[string, boolean]>([
     ["node -e", true],
     ["bash -c", true],
@@ -133,10 +141,10 @@ describe("the programs each interpreter takes inline", () => {
     ["perl -n", false],
     ["bash -e", false],
     ["python3 -", false],
-    ["jq -e", false],
   ])("%s names an inline-program option: %s", (command, named) => {
     const [head = "", ...args] = shellWords(command);
-    expect(readInterpreter(head, args)?.source.kind === "inline").toBe(named);
+    const reading = readInterpreter(head, args);
+    expect(reading === null ? null : runsStdin(reading)).toBe(!named);
   });
 
   // A head that names an Object.prototype member has no grammar, like every unknown head.
@@ -160,7 +168,7 @@ describe("properties of the inline-program grammar", () => {
         const letter = PROGRAM_LETTER[interpreter];
         const bundled = [`-${flags.join("")}${letter}`, `'${text}'`];
         const separate = [...flags.map((flag) => `-${flag}`), `-${letter}`, `'${text}'`];
-        const read = (args: readonly string[]) => inlinePrograms(interpreter, args).map((found) => found.text);
+        const read = (args: readonly string[]) => programsIn(interpreter, args).map((found) => found.text);
         expect(read(bundled)).toEqual([text]);
         expect(read(separate)).toEqual([text]);
       }),
@@ -172,7 +180,7 @@ describe("properties of the inline-program grammar", () => {
     const word = fc.constantFrom("-e", "-c", "-ne", "-pi", "-0777", "-I", "lib", "--eval=x", "-r", "'a'", "x.pl", "--", "-", "+o", "-o", "pipefail");
     fc.assert(
       fc.property(fc.constantFrom("perl", "python3", "bash", "node", "php", "awk"), fc.array(word, { maxLength: 8 }), (interpreter, args) => {
-        for (const found of inlinePrograms(interpreter, args)) expect(args).toContain(found.word);
+        for (const found of programsIn(interpreter, args)) expect(args).toContain(found.word);
       }),
       { numRuns: 300 },
     );
@@ -192,7 +200,7 @@ describe("properties of the inline-program grammar", () => {
     fc.assert(
       fc.property(fc.array(fc.constantFrom(...options), { maxLength: 5 }), tail, (units, rest) => {
         const through = [...units.flat(), operand];
-        expect(inlinePrograms(interpreter, [...through, ...rest])).toEqual(inlinePrograms(interpreter, through));
+        expect(programsIn(interpreter, [...through, ...rest])).toEqual(programsIn(interpreter, through));
       }),
       { numRuns: 300 },
     );

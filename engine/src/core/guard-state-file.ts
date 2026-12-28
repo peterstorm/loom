@@ -177,6 +177,7 @@ import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import { plainReading } from "./shell-line-lexer";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
 import { leadingDotPolicyOf, readingBudget, referencesPattern, staticSpelling, type LeadingDotPolicy, type ReadingBudget } from "./shell-match-views";
+import { lexicalPath } from "./shell-path-pieces";
 import { CONTINUE, lexShellQuotes, type ShellQuoteToken } from "./shell-quoting";
 
 /** The helpers whose own segment may write guarded state (never a protected
@@ -708,20 +709,4 @@ function redirectsKnownAndUnguarded(
     if (!facts.relativeTargetsKnown && !spelled.startsWith("/")) return false;
     return !guarded(spelled) && !guarded(lexicalPath(spelled));
   });
-}
-
-/**
- * A path with its empty and `.` segments dropped and each `..` folded into the
- * segment before it, as text: a/b, a//b, a/./b and a/x/../b all read a/b, so
- * a guarded directory cannot hide behind a spelling. A `..` with nothing before it
- * stays, so a target climbing out of the working directory keeps its climb.
- */
-function lexicalPath(path: string): string {
-  const kept: string[] = [];
-  for (const part of path.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === ".." && kept.length > 0 && kept[kept.length - 1] !== "..") kept.pop();
-    else kept.push(part);
-  }
-  return `${path.startsWith("/") ? "/" : ""}${kept.join("/")}`;
 }

@@ -23,7 +23,7 @@ import { match } from "ts-pattern";
 import { findClosingBacktick, findClosingParen, scanSubstitutions } from "./shell-substitution";
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
 import { analyzeCommandHead, headBase, resolvedCommand, unquote, withoutDefinition, withoutQuotes } from "./shell-command-head";
-import { readInterpreter, receivedPrograms, SH_FAMILY_HEADS, type InlineProgram, type InterpreterFamily } from "./shell-inline-program";
+import { inlinePrograms, isShell, mayNameDescriptor, readInterpreter, receivedPrograms, runsStdin, type InlineProgram, type InterpreterFamily } from "./shell-inline-program";
 import { plainReading } from "./shell-line-lexer";
 import { OPAQUE_PART, renderWordParts } from "./shell-word-parts";
 
@@ -111,19 +111,6 @@ export type HeredocCode = Readonly<{
  */
 export type HeredocBody = Readonly<{ kind: "shell"; text: string }> | HeredocCode;
 
-/** Paths that resolve to an inherited file descriptor. A heredoc (like any
- *  redirect) binds a descriptor, so `source`/`.` reading commands from one
- *  executes the redirected body even though the argument LOOKS like a named file.
- *  `/dev/stdin` and fd 0 are the default heredoc channel; `/dev/fd/N` and
- *  `/proc/{self,thread-self,<pid>}/fd/N` cover an explicitly numbered heredoc
- *  (`bash 3<<'EOF' … ` then `source /dev/fd/3`). Matching any descriptor path
- *  (not only fd 0) only ever errs fail-closed. An interpreter's file word is
- *  judged by core/shell-inline-program. */
-const FD_DEVICE_PATH =
-  /^\/dev\/stdin$|^\/dev\/fd\/\d+$|^\/proc\/(?:self|thread-self|\d+)\/fd\/\d+$/;
-
-const isFdDevicePath = (word: string): boolean => FD_DEVICE_PATH.test(unquote(word));
-
 /**
  * What a command, resolved through its wrapper chain, does with its stdin
  * (`segment`, as written, is where it stands). `xargs` turns stdin lines into
@@ -136,10 +123,11 @@ function stdinRun({ head, args }: Readonly<{ head: string; args: readonly string
   if (head === "xargs") return SHELL_RUN;
   const reading = readInterpreter(head, args);
   if (reading === null) return DATA_RUN;
-  const { family, programs, stdin } = reading;
-  if (stdin === "program" && family === "shell") return SHELL_RUN;
-  const inherited = family === "awk" ? DATA_RUN : inlineProgramRun(family, programs, segment, depth);
-  if (stdin === "data") return inherited;
+  const { family } = reading;
+  const program = runsStdin(reading);
+  if (program && family === "shell") return SHELL_RUN;
+  const inherited = family === "awk" ? DATA_RUN : inlineProgramRun(family, inlinePrograms(reading), segment, depth);
+  if (!program) return inherited;
   // It runs stdin beside its inline program (`python3 -ic '…'`): the stronger run is the body's.
   return inherited === "executes-variable" ? SHELL_RUN : strongest({ kind: "code", interpreter: head }, inherited);
 }
@@ -398,10 +386,11 @@ function ownCommandsRun(text: string, depth: number): StdinRun {
     if (READER_HEADS.has(head)) { readsStdin = true; continue; }
     if (EXECUTOR_HEADS.has(head)) {
       // `source`/`.` reading commands from a bound descriptor (`source
-      // /dev/stdin` under a heredoc) read AND execute the body in one command,
+      // /dev/stdin` under a heredoc, or `/dev/fd/3` under `3<<`; a word that may
+      // name one errs to it) read AND execute the body in one command,
       // so the pair's readsStdin/executesVar handshake never applies — it is a
       // script feed on its own.
-      if ((head === "source" || head === ".") && args.some((a) => isFdDevicePath(a))) {
+      if ((head === "source" || head === ".") && args.some(mayNameDescriptor)) {
         return SHELL_RUN;
       }
       // The text `eval` is given is a program with that stdin (`eval 'sh' <<E`).
@@ -422,9 +411,9 @@ function ownCommandsRun(text: string, depth: number): StdinRun {
   return readsStdin && executesVar ? SHELL_RUN : run;
 }
 
-/** What an interpreter whose own stdin is data runs of that stdin through its
- *  inline programs: each program is judged, and the strongest run wins
- *  (`strongest`). A variable-fed program joins the reader+executor compound
+/** What an interpreter's inline programs run of the stdin they inherit, whether
+ *  or not the interpreter also reads it itself: each program is judged, and the
+ *  strongest run wins (`strongest`). A variable-fed program joins the reader+executor compound
  *  (`while read l; do sh -c "$l"; done`). A LITERAL program inherits the
  *  command's stdin and is recursed into: if it is itself a stdin-reading
  *  interpreter (`bash -c 'sh'`, `bash -c 'python3'`) or a reader+executor pair
@@ -470,7 +459,7 @@ function functionsRun(reader: string, functions: Functions): StdinRun {
   const commands = withoutDefinition(reader);
   const words = [...commands.split(/[\s;&|(){}<>]+/).map(withoutQuotes), ...commands.split(/[\s;&|(){}<>'"\\]+/)];
   if (!words.some((word) => functions.names.has(word))) return DATA_RUN;
-  return words.some((word) => SH_FAMILY_HEADS.has(headBase(word))) ? SHELL_RUN : functions.run();
+  return words.some((word) => isShell(headBase(word))) ? SHELL_RUN : functions.run();
 }
 
 /** Who runs the body of the here-document that opens at an index of its line. */
