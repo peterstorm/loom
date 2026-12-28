@@ -24,14 +24,20 @@ nothing asked it, and the way out was to touch it.
 
 ## Decision
 **After the changed tests and before the whole affected run, each test that imports the mutated file is asked alone
-about the mutants still open. A kill settles a mutant. Anything else leaves it to the whole affected run.**
+about the mutants still open. A failing test settles a mutant. Anything else leaves it to the whole affected run.**
 
 - **Which tests.** Those the affected-tests step's run found by itself, that import the mutated file, straight or through
-  re-exports. A test the runner was handed by name is not among them: an exact-files runner would not find it again. So
-  each test asked here is one the whole affected run of that file holds, and its kill is one that run would give.
-  Nothing passes that was refused before.
-- **Only a kill counts.** A mutant that keeps such a test from loading stays open, unlike under a changed test: the
-  stage exists to find kills, and the whole affected run can still say what that mutant is.
+  re-exports. An unchanged test the runner was handed by name is not among them: an exact-files runner would not find it
+  again. A changed test that only a lack of time kept from being asked first is: every affected run is handed it.
+- **What a kill rests on.** Each test asked here is one the whole affected run of that file holds, so where the test
+  fails, that run fails. For a found test this assumes that the runner follows at least the imports the engine follows
+  here: the step's run may have found the test through another changed file. `vitest related` follows them. A runner that
+  follows fewer can have a mutant counted as killed that its own run would let live.
+- **Only a failing test counts.** A mutant that keeps such a test from loading stays open, unlike under a changed test:
+  the stage exists to find kills, and the whole affected run can still say what that mutant is. A run stopped at its
+  limit, or because memory ran out, settles nothing either. The limit is three times what this one test took, and the
+  whole run's is three times what all of them took, so a mutant that is only slow could be killed here and live there.
+  The price is that a mutant that never ends still needs the whole affected run.
 - **A test must pass alone first.** Each gets one unmutated run of a minute at most. One that fails, hangs or runs
   nothing by itself would seem to kill everything, so it is never asked, and the next one is.
 - **The order.** The tests named after the file, then those that import it, then those that reach it through
@@ -39,11 +45,19 @@ about the mutants still open. A kill settles a mutant. Anything else leaves it t
   one costs time and changes no answer that is given.
 - **A cap.** One file gets 24 tests. A file that most tests import has hundreds, and the budget would be spent on
   trials.
-- **Its own time.** The stage has 10 minutes for the change, shared between its files, and starts a run only when that
-  holds the run's whole limit. The step's own 30 minutes stand still meanwhile, so the whole affected run has as long
-  as before.
+- **Its own time.** The stage has 10 minutes for the change, and starts a run only when what is left holds the run's
+  whole limit. The step's own 30 minutes stand still meanwhile, so the whole affected run has as long as before.
+- **Turns.** Each file gets an even share of what is left, and hands on what it does not use. The share says when a file
+  stops starting runs. It never has to hold a run's limit: with 11 files it is 54 seconds and a trial's limit is 60, and
+  the first files would never be asked while the 10 minutes stay unused. A test that passed its trial is always asked
+  about one mutant. So while the stage has time for one trial and one mutant's run, no file is refused for its share.
+- **One file's missing answer does not end the step.** Once the whole affected run of a file gives none, the result is
+  undecided, and no other file gets that run. The files after it still meet the changed tests and the direct ones, so
+  the receipt says which of their mutants are killed.
 - **The receipt.** When the step passes or cannot decide, it names each mutant that one test file killed alone, with that
-  file, and each direct test that could not be asked, with why. A failed step still lists its survivors only: the whole
+  file, and every reason a direct test was not asked or its answer not counted: no test imports the file, a file or
+  tsconfig could not be read while looking, the test does not pass alone, its run was stopped or failed to run, no time
+  was left. A run that throws takes back no kill before it. A failed step still lists its survivors only: the whole
   affected run judged those.
 
 ## Consequences
@@ -53,8 +67,8 @@ about the mutants still open. A kill settles a mutant. Anything else leaves it t
 
 **Negative:**
 - A change whose mutants no direct test kills takes up to 10 minutes longer to reach the same answer.
-- A mutant that only a distant test kills still needs the whole affected run, and is still undecided when that run is too
-  slow.
+- A mutant that only a distant test kills, or that never ends, still needs the whole affected run, and is still undecided
+  when that run is too slow.
 - Java tests are not asked: a Java test names a class of its own package without an import.
 - The Task mutation check has the same need and is left as it is. It has 480 s in all, no affected-tests report to read
   the tests from, and its undecided result blocks nothing.

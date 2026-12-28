@@ -64,4 +64,18 @@ describe("the Change Gate's mutation step", () => {
     const { asked, mutation } = await gate({ kind: "timed-out", elapsedMs: 1 });
     expect([asked, mutation.kind]).toEqual([[], "undecided"]);
   });
+
+  it("goes on after a step that throws, which is undecided and names the cause, and times each step", async () => {
+    let ms = 0;
+    const steps = await runChangeGateSteps({ root: RUN_ROOT, base: "0".repeat(40), mode: "change", scope: SCOPE }, {
+      lint: () => { ms += 5; throw new Error("no rules"); }, typecheck: async () => PASSED, now: () => ms,
+      runTests: async () => { ms += 7; throw new Error("no worktree"); }, mutate: async () => { throw new Error("not reached"); },
+    });
+    expect(steps.slice(0, 3)).toEqual([
+      { step: "lint", verdict: { kind: "undecided", reason: "the step failed while it ran: no rules" }, durationMs: 5 },
+      { step: "typecheck", verdict: PASSED, durationMs: 0 },
+      { step: "affected-tests", verdict: { kind: "undecided", reason: "the step failed while it ran: no worktree" }, durationMs: 7 },
+    ]);
+    expect(steps[3].verdict.kind).toBe("undecided");
+  });
 });

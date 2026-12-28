@@ -1,0 +1,166 @@
+/**
+ * The direct tests inside one mutation step over several files (ADR-0208),
+ * through `runChangedLineMutation`: real worktrees, scripted runs and one clock
+ * that only runs move. Which file gets a turn, what settles a mutant, and that
+ * every test left out is named with its reason.
+ */
+
+import { afterEach, describe, expect, it } from "vitest";
+import { NO_EXPECTED_RED } from "../../src/core/change-gate";
+import { MUTANT_CAP_PER_CHANGE } from "../../src/core/owner-verification/mutation-plan";
+import type { MatrixTestRun } from "../../src/core/owner-verification/types";
+import { taskMutationDuty } from "../../src/core/task-mutation-check";
+import { runChangedLineMutation, type ChangedLineMutation } from "../../src/orchestration/task-mutation-runner";
+import { RUN_ROOT } from "../fixtures/mocha-report";
+import { junitReport } from "../fixtures/task-mutation";
+import { cleanupTaskMutationRepos, GUARDED_IMPL, LEDGER, ledgerRunner, taskMutationRepo } from "../fixtures/task-mutation-repo";
+
+afterEach(cleanupTaskMutationRepos);
+
+const reported = (outcome: "passed" | "failed"): MatrixTestRun =>
+  ({ kind: "exited", exitCode: 0, signal: null, report: { kind: "produced", bytes: junitReport([{ file: "t", name: "works", outcome }]), runRoot: RUN_ROOT } });
+const GREEN = reported("passed");
+const RED = reported("failed");
+const TIMED_OUT: MatrixTestRun = { kind: "timed-out", elapsedMs: 1 };
+
+/** What one run of a test file, or of the whole affected run (`wide`), says: of the unmutated file, or of a mutant of it, by how many this test was asked about before. */
+type Says = (what: "alone" | "mutant", asked: number) => MatrixTestRun;
+const kills: Says = (what) => what === "alone" ? GREEN : RED;
+const lives: Says = () => GREEN;
+
+type Step = Readonly<{
+  /** The changed files, each holding the fixture's guarded source. */
+  mutated: readonly string[];
+  /** Each unchanged test: what it holds, what it says and how long one run of it takes. */
+  tests: Readonly<Record<string, Readonly<{ text: string; says?: Says; ms?: number }>>>;
+  wide?: Says;
+  /** Other files of the repository, by path. */
+  others?: Readonly<Record<string, string>>;
+  overrides?: Partial<ChangedLineMutation>;
+}>;
+
+const importing = (...files: readonly string[]): string => files.map((file) => `import "./${file.slice("src/".length)}";`).join("\n");
+
+/** Run the step; its answer, and every launch in order: a test's path, or `wide` with the mutated file. */
+async function step({ mutated, tests, others = {}, wide = () => TIMED_OUT, overrides = {} }: Step) {
+  const at = taskMutationRepo({ tests: "none" });
+  const duty = taskMutationDuty(at.graph, LEDGER.taskId);
+  if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
+  for (const path of mutated) at.write(path, GUARDED_IMPL);
+  for (const [path, { text }] of Object.entries(tests)) at.write(path, text);
+  for (const [path, text] of Object.entries(others)) at.write(path, text);
+  let ms = 0;
+  const launches: string[] = [];
+  const asked = new Map<string, number>();
+  const answer = await runChangedLineMutation({
+    root: at.root, subject: "the change", base: duty.startSha, runner: ledgerRunner(), mutable: mutated, tests: [], expectation: NO_EXPECTED_RED,
+    order: {
+      kind: "quick-tests-first", fileRunner: ledgerRunner(), quickLimitMs: 60_000, togetherMs: 300_000,
+      direct: { found: Object.keys(tests).map((path) => ({ path, tookMs: null })), trialLimitMs: 60_000, budgetMs: 600_000, perFile: 24 },
+    },
+    mutantCap: MUTANT_CAP_PER_CHANGE, longestRunMs: 300_000, budgetMs: 1_800_000, now: () => ms, ...overrides,
+  }, async (_workspace, command, variant) => {
+    const target = command.args[1] ?? "";
+    const test = tests[target];
+    launches.push(test === undefined ? `wide ${target}` : target);
+    ms += Math.min(test?.ms ?? 1_000, command.timeoutMs);
+    if (test?.ms !== undefined && test.ms > command.timeoutMs) return { kind: "timed-out", elapsedMs: command.timeoutMs };
+    if (variant.kind === "baseline") return (test?.says ?? wide)("alone", 0);
+    const before = asked.get(target) ?? 0;
+    asked.set(target, before + 1);
+    return (test?.says ?? wide)("mutant", before);
+  });
+  return { ...answer, launches };
+}
+
+const FILES = Array.from({ length: 11 }, (_none, index) => `src/file${String.fromCharCode(97 + index)}.mjs`);
+const testOf = (file: string): string => file.replace(".mjs", ".test.mjs");
+
+describe("the direct tests of a change to several files", () => {
+  it("asks the first of eleven files too, whose even share is shorter than one trial, while the stage has its time", async () => {
+    const { result, evidence, launches } = await step({ mutated: FILES, tests: Object.fromEntries(FILES.map((file) => [testOf(file), { text: importing(file), says: kills }])) });
+    expect(evidence.notAsked).toEqual([]);
+    expect(new Set(evidence.kills.map(({ by }) => by))).toEqual(new Set(FILES.map(testOf)));
+    expect(launches.filter((launch) => launch.startsWith("wide"))).toEqual([]);
+    expect(result.kind).toBe("clean");
+  });
+
+  it("still asks the later files' own tests once one file's whole affected run gives no answer, and that run no more", async () => {
+    const [first = "", second = "", third = ""] = FILES;
+    const { result, evidence, launches } = await step({
+      mutated: [first, second, third],
+      tests: { [testOf(first)]: { text: importing(first), says: lives }, [testOf(second)]: { text: importing(second), says: kills }, [testOf(third)]: { text: importing(third), says: lives } },
+    });
+    expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringContaining(`the unmutated run of ${first} could not be observed`) });
+    expect(new Set(evidence.kills.map(({ by }) => by))).toEqual(new Set([testOf(second)]));
+    expect(result).toMatchObject({ reason: expect.stringMatching(/; killed: src\/fileb\.mjs/) });
+    expect(launches.filter((launch) => launch.startsWith("wide"))).toEqual([`wide ${first}`]);
+    expect(launches).toContain(testOf(third));
+  });
+
+  it("gives a slow first file no more than its turn, so the last one is asked too", async () => {
+    const [first = "", second = "", third = ""] = FILES;
+    const slow = Object.fromEntries(Array.from({ length: 20 }, (_none, index) => [`src/slow${index}.test.mjs`, { text: importing(first), says: lives, ms: 20_000 }]));
+    const { evidence, launches } = await step({
+      mutated: [first, second, third], tests: { ...slow, [testOf(second)]: { text: importing(second), says: kills }, [testOf(third)]: { text: importing(third), says: kills } }, wide: lives,
+    });
+    expect(launches.filter((launch) => launch.startsWith("src/slow")).length).toBeGreaterThan(1);
+    expect(new Set(evidence.kills.map(({ by }) => by))).toEqual(new Set([testOf(second), testOf(third)]));
+  });
+});
+
+describe("what a direct test settles, and what it does not", () => {
+  const [file = ""] = FILES;
+
+  it("leaves a mutant that only outlasts the test's own limit to the whole affected run, whose limit is longer", async () => {
+    const { result, evidence } = await step({ mutated: [file], tests: { [testOf(file)]: { text: importing(file), says: (what) => what === "alone" ? GREEN : TIMED_OUT } }, wide: lives });
+    expect(result.kind).toBe("survivors");
+    expect(evidence.kills).toEqual([]);
+    expect(evidence.notAsked).toEqual([expect.stringMatching(/^src\/filea\.test\.mjs \(still running after 30000 ms over src\/filea\.mjs:\d+:\d+/)]);
+  });
+
+  it("keeps the kills it has when a later run throws, names that test and why, and goes on", async () => {
+    const { result, evidence } = await step({
+      mutated: [file],
+      tests: {
+        "src/a.test.mjs": { text: importing(file), says: (what, asked) => {
+          if (what === "mutant" && asked === 1) throw new Error("the disk is full");
+          return kills(what, asked);
+        } },
+        "src/b.test.mjs": { text: importing(file), says: kills },
+      },
+    });
+    expect(result.kind).toBe("clean");
+    expect(evidence.kills.filter(({ by }) => by === "src/a.test.mjs")).toHaveLength(1);
+    expect(evidence.kills.filter(({ by }) => by === "src/b.test.mjs").length).toBeGreaterThan(0);
+    expect(evidence.notAsked).toEqual(["src/a.test.mjs (its run failed: the disk is full)"]);
+  });
+});
+
+describe("the reasons no direct test was asked", () => {
+  const [file = ""] = FILES;
+
+  it("says so when none of the tests the affected run found imports the file", async () => {
+    const { evidence } = await step({ mutated: [file], tests: { "src/a.test.mjs": { text: 'import "./elsewhere.mjs";' } } });
+    expect(evidence.notAsked).toEqual([`none of the 1 test file(s) that may be asked imports ${file}`]);
+    expect((await step({ mutated: [file], tests: {} })).evidence.notAsked).toEqual([`none of the 0 test file(s) that may be asked imports ${file}`]);
+  });
+
+  it("names a tsconfig whose aliases it cannot follow", async () => {
+    const { evidence } = await step({ mutated: [file], tests: { "src/b.test.mjs": { text: 'import "@/filea.mjs";' } }, others: { "src/tsconfig.json": "{" } });
+    expect(evidence.notAsked).toContainEqual(expect.stringMatching(/tsconfig src\/tsconfig\.json does not parse/));
+  });
+
+  it("asks a changed test here that had no time for a trial among the changed ones", async () => {
+    const { result, evidence } = await step({
+      mutated: [file], tests: { "src/a.test.mjs": { text: "export const changed = 1;", says: lives, ms: 50_000 }, "src/b.test.mjs": { text: importing(file), says: kills } },
+      // A sixth of this holds one short trial, which the first test uses up.
+      overrides: {
+        tests: ["src/a.test.mjs", "src/b.test.mjs"], budgetMs: 120_000,
+        order: { kind: "quick-tests-first", fileRunner: ledgerRunner(), quickLimitMs: 60_000, togetherMs: 60_000, direct: { found: [], trialLimitMs: 60_000, budgetMs: 600_000, perFile: 24 } },
+      },
+    });
+    expect(new Set(evidence.kills.map(({ by }) => by))).toEqual(new Set(["src/b.test.mjs"]));
+    expect(result.kind).toBe("clean");
+  });
+});

@@ -62,17 +62,17 @@ function staged(scripts: Readonly<Record<string, Script>>, limits: Partial<Direc
   };
   const stage = directTestStage({
     direct: { found: Object.keys(scripts).map((path) => ({ path, tookMs: null })), trialLimitMs: 1_000, budgetMs: 1_000_000, perFile: 10, ...limits },
-    files: changed.map(({ path }) => path), expectation: emptyAcceptanceExpectation(1), longestRunMs: 300_000, now: () => clock.ms, read,
+    expectation: emptyAcceptanceExpectation(1), longestRunMs: 300_000, now: () => clock.ms, read,
   });
   const ask = async (file: FileMutants = LEDGER) => {
-    const killed = await stage.ask(file, SOURCE, (test) => success(async (variant: OwnerVariant, limitMs: number) => {
+    const killed = await stage.ask({ file, text: SOURCE, filesToCome: changed.length - 1 - changed.indexOf(file), launch: (test) => success(async (variant: OwnerVariant, limitMs: number) => {
       const { ms = 10, alone = GREEN, says = killsAll } = scripts[test] ?? {};
       const mutant = file.mutants.findIndex((each) => variant.kind === "mutant" && variant.text === applyMutant(SOURCE, each));
       launches.push([test, variant.kind === "baseline" ? "alone" : `mutant ${mutant}`, limitMs]);
       clock.ms += Math.min(ms, limitMs);
       if (ms > limitMs) return { kind: "timed-out", elapsedMs: limitMs };
       return variant.kind === "baseline" ? alone : says(mutant);
-    }));
+    }) });
     return file.mutants.map((mutant) => killed.get(mutant) ?? null);
   };
   return { stage, ask, launches };
@@ -117,12 +117,16 @@ describe("directTestStage", () => {
     expect(stage.notAsked()).toEqual([expect.stringContaining(why)]);
   });
 
-  it("counts a mutant that outlasts three times what the test took alone as killed, and never one within it", async () => {
-    const slow = (ms: number) => staged({ "a.test.ts": { ms: 20_000, says: () => ms > 60_000 ? { kind: "timed-out", elapsedMs: 60_000 } : GREEN } }, { trialLimitMs: 60_000 });
-    const over = slow(60_001);
-    expect(await over.ask()).toEqual(everyMutant("a.test.ts"));
-    expect(over.launches.map(([, , limitMs]) => limitMs)).toEqual([60_000, ...everyMutant(60_000)]);
-    expect(await slow(60_000).ask()).toEqual(everyMutant(null));
+  it.each<[string, MatrixTestRun, string]>([
+    ["at three times what the test took alone", { kind: "timed-out", elapsedMs: 60_000 }, "still running after 60000 ms"],
+    ["when the machine ran out of memory", { kind: "out-of-memory", heldBytes: 2e9 }, "ran out of memory"],
+  ])("leaves open a mutant whose run was stopped %s, says where, and asks the next test", async (_when, stop, why) => {
+    const { stage, ask, launches } = staged({ "a.test.ts": { ms: 20_000, says: (mutant) => mutant === 0 ? stop : RED }, "b.test.ts": {} }, { trialLimitMs: 60_000 });
+    expect(await ask()).toEqual(["b.test.ts", ...LEDGER.mutants.slice(1).map(() => "a.test.ts")]);
+    expect(launches.slice(0, 1 + COUNT).map(([, , limitMs]) => limitMs)).toEqual([60_000, ...everyMutant(60_000)]);
+    const [first] = LEDGER.mutants;
+    expect(stage.notAsked()).toEqual([expect.stringContaining(why)]);
+    expect(stage.notAsked()).toEqual([expect.stringMatching(new RegExp(`^a\\.test\\.ts \\(.* over src/ledger\\.ts:${first.line}:${first.column}\\)$`))]);
   });
 
   it("asks at most so many tests for one file, and says how many more there are", async () => {
@@ -171,19 +175,27 @@ describe("directTestStage", () => {
 
   it("names a test it cannot form a command for, and asks the others", async () => {
     const { stage } = staged({ "a.test.ts": {}, "b.test.ts": {} });
-    const killed = await stage.ask(LEDGER, SOURCE, (test) => test === "a.test.ts" ? failure("not a path the runner may be given")
-      : success(async (variant: OwnerVariant) => variant.kind === "baseline" ? GREEN : RED));
+    const killed = await stage.ask({ file: LEDGER, text: SOURCE, filesToCome: 0, launch: (test) => test === "a.test.ts" ? failure("not a path the runner may be given")
+      : success(async (variant: OwnerVariant) => variant.kind === "baseline" ? GREEN : RED) });
     expect([...killed.values()]).toEqual(everyMutant("b.test.ts"));
     expect(stage.notAsked()).toEqual(["a.test.ts (not a path the runner may be given)"]);
   });
 
-  it("does nothing and takes no time when no direct tests are given", async () => {
-    const stage = directTestStage({
-      direct: null, files: [LEDGER.path], expectation: emptyAcceptanceExpectation(1), longestRunMs: 1,
-      now: () => { throw new Error("no clock is read"); }, read: () => { throw new Error("nothing is read"); },
-    });
-    expect((await stage.ask(LEDGER, SOURCE, () => failure("unused"))).size).toBe(0);
-    expect([stage.spentMs(), stage.notAsked()]).toEqual([0, []]);
+  it("property: whatever the number of files, one that is refused was refused by the stage's time, never by its share", async () => {
+    const times = fc.array(fc.integer({ min: 1, max: 60_000 }), { minLength: 1, maxLength: 16 });
+    await fc.assert(fc.asyncProperty(times, async (all) => {
+      const changed = all.map((_ms, index) => mutantsOf(`src/f${index}.ts`));
+      const scripts = Object.fromEntries(all.map((ms, index) => [`t${index}.test.ts`, { ms, says: () => GREEN, importing: [`src/f${index}.ts`] }]));
+      const { stage, ask, launches } = staged(scripts, { budgetMs: 600_000, trialLimitMs: 60_000 }, changed);
+      for (const [index, file] of changed.entries()) {
+        const leftMs = 600_000 - stage.spentMs();
+        const oneOfEachMs = 60_000 + 3 * 60_000;
+        await ask(file);
+        const askedAboutOne = launches.some(([test, what]) => test === `t${index}.test.ts` && what === "mutant 0");
+        expect(askedAboutOne || leftMs < oneOfEachMs).toBe(true);
+      }
+      expect(stage.spentMs()).toBeLessThanOrEqual(600_000);
+    }));
   });
 
   it("property: it never outlasts its budget, and settles only what a test green alone kills", async () => {

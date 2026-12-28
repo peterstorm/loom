@@ -1221,9 +1221,9 @@ export function reportedFileTimes(bytes: Uint8Array): readonly ReportedFileTime[
   for (const element of testcaseElements(document.root)) {
     const file = projectTestcase(element)?.file;
     if (file === undefined) continue;
-    const before = times.get(file) ?? (times.has(file) ? null : 0);
+    const before = times.get(file);
     const tookMs = testcaseMs(element);
-    times.set(file, before === null || tookMs === null ? null : before + tookMs);
+    times.set(file, before === null || tookMs === null ? null : (before ?? 0) + tookMs);
   }
   return [...times].map(([file, tookMs]) => ({ file, tookMs }));
 }

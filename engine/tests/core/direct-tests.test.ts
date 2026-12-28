@@ -7,7 +7,7 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { directTestFinder, foundTestsOf, NO_MUTATION_EVIDENCE, mutationEvidenceText, type FoundTest } from "../../src/core/direct-tests";
+import { directTestFinder, fileTurn, foundTestsOf, mayStart, NO_MUTATION_EVIDENCE, mutationEvidenceText, type FoundTest } from "../../src/core/direct-tests";
 import type { MatrixTestRun, ModuleRead } from "../../src/core/owner-verification/types";
 import { RUN_ROOT } from "../fixtures/mocha-report";
 
@@ -43,6 +43,7 @@ describe("foundTestsOf", () => {
 
   it.each([undefined, "", "soon", "-1", "1e9"])("does not know how long a test took whose time reads %s", (time) => {
     expect(foundTestsOf(produced(suite(["a.test.ts", "1"], ["a.test.ts", time])), [], ".")).toEqual([{ path: "a.test.ts", tookMs: null }]);
+    expect(foundTestsOf(produced(suite(["a.test.ts", time], ["a.test.ts", "1"])), [], ".")).toEqual([{ path: "a.test.ts", tookMs: null }]);
   });
 
   it.each<[string, MatrixTestRun]>([
@@ -70,7 +71,7 @@ const found = (...paths: readonly string[]): readonly FoundTest[] => paths.map((
 const LEDGER = "src/ledger.ts";
 /** The tests among `texts` that lead to the ledger, in the order they are asked. */
 const leadingTo = (texts: Readonly<Record<string, string>>, tests = found(...Object.keys(texts).filter((path) => path.includes(".test.")))) =>
-  directTestFinder(tests, files({ [LEDGER]: "export const debit = 1;\n", ...texts }).read)(LEDGER);
+  directTestFinder(tests, files({ [LEDGER]: "export const debit = 1;\n", ...texts }).read)(LEDGER).tests;
 
 describe("directTestFinder", () => {
   it.each([
@@ -145,16 +146,50 @@ describe("directTestFinder", () => {
     });
     const leading = directTestFinder(found("tests/a.test.ts", "tests/b.test.ts"), read);
     expect(reads).toEqual([]);
-    expect([leading(LEDGER), leading("src/fee.ts")]).toEqual([["tests/a.test.ts", "tests/b.test.ts"], ["tests/b.test.ts"]]);
+    expect([leading(LEDGER), leading("src/fee.ts")]).toEqual([{ tests: ["tests/a.test.ts", "tests/b.test.ts"], unread: [] }, { tests: ["tests/b.test.ts"], unread: [] }]);
     const sources = reads.filter((path) => path.endsWith(".ts"));
     expect(new Set(sources).size).toBe(sources.length);
   });
 
-  it("passes over a test that is gone or cannot be read", () => {
-    const refused = (path: string): ModuleRead => path === "a.test.ts"
-      ? { kind: "unreadable", failure: { kind: "repository-file-unreadable", detail: "refused" } }
-      : { kind: "absent" };
-    expect(directTestFinder(found("a.test.ts", "b.test.ts"), refused)(LEDGER)).toEqual([]);
+  it("passes over a test that is gone, and names each test, module and config that cannot be read", () => {
+    const texts: Readonly<Record<string, string>> = { "app/c.test.ts": 'import "@/ledger";', "app/tsconfig.json": "{", "d.test.ts": 'import "./src/index";' };
+    const refusing = (...refused: readonly string[]) => (path: string): ModuleRead => {
+      if (refused.includes(path)) return { kind: "unreadable", failure: { kind: "repository-file-unreadable", detail: "no permission" } };
+      const text = texts[path];
+      return text === undefined ? { kind: "absent" } : { kind: "text", text };
+    };
+    const tests = found("a.test.ts", "b.test.ts", "app/c.test.ts", "d.test.ts");
+    const { tests: leading, unread } = directTestFinder(tests, refusing("a.test.ts", "src/index.ts"))(LEDGER);
+    expect(leading).toEqual([]);
+    expect(unread).toEqual([
+      "a.test.ts cannot be read: no permission",
+      expect.stringMatching(/^import aliases in app are unknown: tsconfig app\/tsconfig\.json does not parse/),
+      "src/index.ts cannot be read: no permission",
+    ]);
+    expect(directTestFinder(found("b.test.ts"), refusing("tsconfig.json"))(LEDGER)).toEqual({ tests: [], unread: ["import aliases in . are unknown: no permission"] });
+  });
+});
+
+describe("a file's turn", () => {
+  const time = fc.integer({ min: 0, max: 1_000_000 });
+
+  it("is an even share of what is left, and the last file's is all of it", () => {
+    expect(fileTurn(100, 1_100, 3)).toEqual({ endsMs: 350, stageEndsMs: 1_100 });
+    expect(fileTurn(100, 1_100, 0)).toEqual({ endsMs: 1_100, stageEndsMs: 1_100 });
+  });
+
+  it("starts no run after it ended, unless that run is owed", () => {
+    const turn = fileTurn(0, 1_000, 1);
+    expect(mayStart(turn, { nowMs: 499, limitMs: 501, owed: false })).toBe(true);
+    expect(mayStart(turn, { nowMs: 500, limitMs: 1, owed: false })).toBe(false);
+    expect(mayStart(turn, { nowMs: 500, limitMs: 500, owed: true })).toBe(true);
+    expect(mayStart(turn, { nowMs: 501, limitMs: 500, owed: true })).toBe(false);
+  });
+
+  it("property: its first run starts exactly when the stage holds that run's limit, however many files come after", () => {
+    fc.assert(fc.property(time, time, fc.integer({ min: 0, max: 15 }), fc.integer({ min: 1, max: 1_000_000 }), (nowMs, leftMs, filesToCome, limitMs) => {
+      expect(mayStart(fileTurn(nowMs, nowMs + leftMs, filesToCome), { nowMs, limitMs, owed: false })).toBe(leftMs >= limitMs);
+    }));
   });
 });
 
@@ -171,7 +206,7 @@ describe("mutationEvidenceText", () => {
       notAsked: ["c.test.ts (fails alone)", "d.test.ts (runs no test alone)"],
     })).toEqual([
       "killed by one test file run alone: a.test.ts (src/ledger.ts:2:3, src/ledger.ts:9:3), b.test.ts (src/ledger.ts:4:3)",
-      "unchanged tests of a mutated file not asked alone: c.test.ts (fails alone), d.test.ts (runs no test alone)",
+      "what the tests that import a mutated file could not say alone: c.test.ts (fails alone), d.test.ts (runs no test alone)",
     ]);
   });
 });

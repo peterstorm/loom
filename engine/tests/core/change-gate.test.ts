@@ -243,7 +243,7 @@ describe("the verdicts", () => {
 
   it("mutation: a pass and an open step end with what the test files run alone said, and no answer changes for it", () => {
     const evidence = { kills: [{ by: "a.test.ts", mutant: { path: "a.ts", line: 2, column: 3 } }], notAsked: ["b.test.ts (fails alone)"] };
-    const said = "; killed by one test file run alone: a.test.ts (a.ts:2:3); unchanged tests of a mutated file not asked alone: b.test.ts (fails alone)";
+    const said = "; killed by one test file run alone: a.test.ts (a.ts:2:3); what the tests that import a mutated file could not say alone: b.test.ts (fails alone)";
     expect(mutationVerdict(talliedResult({ killed: 3, candidates: 9 }), evidence)).toEqual({ kind: "passed", detail: `3 mutant(s) killed, of 9 site(s) on changed lines${said}` });
     expect(mutationVerdict(taskMutationUnavailable("no worktree"), evidence)).toEqual({ kind: "undecided", reason: `no worktree${said}` });
     expect(mutationVerdict(talliedResult({ invalid: 2, candidates: 2 }), evidence)).toMatchObject({ kind: "undecided", reason: expect.stringContaining(said) });
