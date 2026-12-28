@@ -13,7 +13,8 @@
  * recorded history.
  *
  * The retired bindings are read from the catalog's own history, so each
- * is always a binding its profile really issued. `retiredPiCatalog` replays such history: it is the catalog as it
+ * is always a binding its profile really issued. `retiredPiCatalog` replays
+ * such history: it is the catalog as it
  * stood when the named profiles still lowered to their retired binding, which
  * a drive passes to the engine (`resumeStandaloneFacade`,
  * `resumeWaveGateFacade`) as the catalog it mints under.
