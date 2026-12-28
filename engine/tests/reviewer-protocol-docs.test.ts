@@ -34,6 +34,11 @@ describe("current reviewer runbooks preserve protocol and decision boundaries", 
     expect(text).toContain("docs/standalone-review.md#explicit-successor-review");
   });
 
+  it.each(["commands/review-pr.md", "skills/review-and-fix/SKILL.md"])("%s has the engine cut a change too large for one review (ADR-0217)", (path) => {
+    const refusal = /When `start` refuses the branch's change for size,(.*?)\. /.exec(prose(path));
+    expect(refusal?.[1]).toContain("helper branch-review");
+  });
+
   it.each(PARENT_RUNBOOKS)("%s carries no rollout bootstrap that gates a shipped program", (path) => {
     // The P5 publisher (`standalone-disposition`) shipped with PR #51. Text
     // telling the parent to wait for a "matching runtime" told it not to use

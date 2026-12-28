@@ -29,6 +29,7 @@ import { ownerLanguageOf } from "./owner-verification/language";
 import { directoryOf, within } from "./owner-verification/repo-path";
 import { pathAliasesOf } from "./owner-verification/tsconfig-paths";
 import type { MatrixTestRun, PathAliases, ReadModule } from "./owner-verification/types";
+import { remembered } from "./remembered";
 import { repositoryRelative } from "./report-file-attribution";
 import { reportedFileTimes } from "./structured-test-report";
 import { namesakesFirst } from "./task-mutation-check";
@@ -54,16 +55,6 @@ export function foundTestsOf(run: MatrixTestRun, named: readonly string[], cwd: 
     const path = file.startsWith("/") ? repositoryRelative(file, runRoot) : within(cwd, file);
     return path === null || handed.has(path) || !isTypescript(path) ? [] : [{ path, tookMs }];
   });
-}
-
-/** `derive`, asked once per key. */
-function remembered<T>(derive: (key: string) => T): (key: string) => T {
-  const known = new Map<string, Readonly<{ value: T }>>();
-  return (key) => {
-    const seen = known.get(key) ?? { value: derive(key) };
-    known.set(key, seen);
-    return seen.value;
-  };
 }
 
 /** What a test loads: the modules it imports itself, and those it reaches through their re-exports as well. */

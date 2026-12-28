@@ -65,10 +65,10 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-review \
 JSON
 ```
 
-For `--files`, `files` is a non-empty JSON string array. If `start` refuses the
-scope for size, split it into `files` slices and review each in its own run, as
+For `--files`, `files` is a non-empty JSON string array. When `start` refuses the
+branch's change for size, ask `helper branch-review` for its parts and review each in its own run, as
 [`/review-pr` step 3](../../commands/review-pr.md#3-start-one-fresh-run)
-describes. Never treat a slice you did not review as covered.
+describes. Never treat a part you did not review as covered.
 
 Spawn the exact returned batch as
 [`/review-pr` step 4](../../commands/review-pr.md#4-execute-returned-actions)

@@ -226,3 +226,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md) | An outage may be of one model, and the launcher keeps them all | Accepted (2026-12-28) | amends ADR-0180, ADR-0184, ADR-0198 |
 | [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) | Refutation verifiers answer through the emission tool, and capture alone selects | Accepted (2026-12-28) | amends ADR-0018; completes ADR-0016 |
 | [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md) | The architecture panel's judges are an issued program | Accepted (2026-12-28) | amends ADR-0096; completes ADR-0016; follows ADR-0067, ADR-0212 |
+| [ADR-0217](ADR-0217-parts-of-a-split-review-are-cut-along-imports.md) | Parts of a split review are cut along imports | Accepted (2026-12-28) | part of loom#295; extends ADR-0166 |
