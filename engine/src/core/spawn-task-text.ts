@@ -102,10 +102,10 @@ export type IssuedTaskDispatch =
  *    licenses no retry machinery);
  *  - `words`: the appendix's whole bytes, composed from the rejection record the
  *    run directory holds — the check is then byte equality with the issued task;
- *  - `frame-only`: the fixed block only, for the two programs whose rejection is
+ *  - `frame-only`: the fixed block only, for the three programs whose rejection is
  *    not a run-directory fact a reader may re-derive (a spec-check rejection is
  *    a decision under the Wave's epoch floor; a security verifier's is a parse of
- *    its parent-supplied brief). The check proves the exact frame around ONE
+ *    its parent-supplied brief, an architecture judge's of the panel run's files). The check proves the exact frame around ONE
  *    non-empty line of facts; it cannot prove which facts.
  */
 export type LicensedAppendixTail =

@@ -31,7 +31,6 @@ import {
   deriveVerificationBriefs,
   eligibleFingerprints,
   answerJsonSchemaOf,
-  foldVerificationProgress,
   importVerificationResult,
   parseAuditReference,
   parseRegisteredSecurityVerificationProgram,
@@ -40,7 +39,6 @@ import {
   parseBriefAudit,
   parseVerificationResultWire,
   planVerificationStart,
-  recordedVerifierSlot,
   registerSecurityVerification,
   serializeVerificationResult,
   verificationRunName,
@@ -56,6 +54,7 @@ import {
   verificationStartOf,
   type VerificationBrief,
 } from "../../src/core/security-verification";
+import { foldSlotsProgress, recordedSlot } from "../../src/core/two-attempt-slots";
 import { aConfirmedFinding, aNeedsValidationFinding, aVerdict, ok } from "./fixtures";
 import {
   ballotsAttested,
@@ -258,8 +257,8 @@ describe("ballot binding (INV-V2)", () => {
     const brief = briefOf(["a/b:one"]);
     const identities = verifierSlotIdentities("run.verify-w1-000000000000", brief, ["c".repeat(64), "d".repeat(64)]);
     const slot = mintedSlot(brief);
-    expect(ok(recordedVerifierSlot(identities, slot.attempts[0])).attempts).toEqual(slot.attempts);
-    expect(recordedVerifierSlot(identities, { ...slot.attempts[0], contextDigest: ok(parseContextDigest("f".repeat(64))) }).ok).toBe(false);
+    expect(ok(recordedSlot(identities, slot.attempts[0])).attempts).toEqual(slot.attempts);
+    expect(recordedSlot(identities, { ...slot.attempts[0], contextDigest: ok(parseContextDigest("f".repeat(64))) }).ok).toBe(false);
   });
 });
 
@@ -284,9 +283,9 @@ describe("slot decisions", () => {
     const admitted = decideVerificationSlot(brief, good, absent);
     const awaiting = decideVerificationSlot(brief, absent, absent);
     const blocked = decideVerificationSlot(brief, bad, bad);
-    expect(foldVerificationProgress([{ slot: 1, decision: admitted }, { slot: 2, decision: awaiting }]).kind).toBe("awaiting");
-    expect(foldVerificationProgress([{ slot: 1, decision: blocked }, { slot: 2, decision: awaiting }]).kind).toBe("blocked");
-    expect(foldVerificationProgress([{ slot: 1, decision: admitted }]).kind).toBe("complete");
+    expect(foldSlotsProgress([{ slot: 1, decision: admitted }, { slot: 2, decision: awaiting }]).kind).toBe("awaiting");
+    expect(foldSlotsProgress([{ slot: 1, decision: blocked }, { slot: 2, decision: awaiting }]).kind).toBe("blocked");
+    expect(foldSlotsProgress([{ slot: 1, decision: admitted }]).kind).toBe("complete");
   });
 });
 

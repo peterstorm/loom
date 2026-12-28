@@ -30,6 +30,7 @@ import { CONTEXT_PACKET_MAX_BYTES } from '../../../orchestration/stored-context-
 import type { ReviewerProtocolDescriptor } from '../../../core/reviewer-contract';
 import { priorFindingIds } from '../../../core/review-output';
 import {
+  issuedJudgeVerdictClaim,
   issuedRefutationVerdictClaim,
   issuedReviewerPayloadClaim,
   projectEmissionTaskText,
@@ -119,7 +120,7 @@ const REVIEW_PROGRAM_REQUIRED = "reviewer bootstrap requires parsed program regi
  * needs: a review program (standalone-review, wave-gate), the only programs an
  * emission-eligible reviewer request can be issued under, or another facade
  * program. The eligible path narrows on this union, so it cannot be handed a
- * remediation, security-verification or disposition program.
+ * remediation, security-verification, architecture-panel or disposition program.
  */
 type RunProgram =
   | Readonly<{ kind: "review-program"; program: RegisteredReviewProgram }>
@@ -132,6 +133,7 @@ function classifyRunProgram(program: RegisteredFacadeProgram): RunProgram {
       return Object.freeze({ kind: "review-program", program });
     case "remediation":
     case "security-verification":
+    case "architecture-panel":
     case "standalone-disposition":
       return Object.freeze({ kind: "other-program", program });
     default: {
@@ -348,7 +350,6 @@ type IssuedTaskRenderInput = Readonly<{ handle: RunDirHandle }> & IssuedRequestR
  *  unrepresentable, so a parent caller cannot select or supply the route (the descriptor decision stays inside the programs volume —
  *  FR-001/FR-020). */
 type ExtractionOnlyRenderInput = Omit<IssuedTaskRenderInput, "emissionAuthority">;
-type ExtractionOnlyRequestRender = Omit<IssuedRequestRender, "emissionAuthority">;
 
 /** A request as the composition takes it: every default already resolved. */
 type ComposedRequest = Readonly<{
@@ -393,6 +394,10 @@ function observeChild(
     case "refutation-verdict": {
       eligibleReviewProgram(program);
       return Object.freeze({ projection: observeEmissionProjection(authority, issuedRefutationVerdictClaim(authority), instruction), delivery: null });
+    }
+    case "judge-verdict": {
+      if (program.program.kind !== "architecture-panel") throw new Error("a judge is issued only by a registered architecture-panel run");
+      return Object.freeze({ projection: observeEmissionProjection(authority, issuedJudgeVerdictClaim(authority), instruction), delivery: null });
     }
     default: {
       const unreachable: never = producer;
@@ -549,18 +554,8 @@ export function renderIssuedRequestHeads(
  * the tool where the route offers one; an ineligible one carries no
  * descriptor at all. Production callers: Pi's dispatch check
  * (pi/review-run-authority.ts, through `renderIssuedRequestHead`) and the
- * engine's ineligible spec-check-retry and security-verifier paths
- * (wave-review-retries.ts, security-verification.ts) —
- * through this wrapper or its batch form.
+ * engine's ineligible spec-check-retry path (wave-review-retries.ts).
  */
 export function renderExtractionOnlyTask({ handle, ...request }: ExtractionOnlyRenderInput): ReviewProgramSpawn {
-  return renderExtractionOnlyBatch(handle, [request])[0];
-}
-
-/** That render of one batch of a run's requests, under one read of its program. */
-export function renderExtractionOnlyBatch(
-  handle: RunDirHandle,
-  requests: readonly ExtractionOnlyRequestRender[],
-): readonly ReviewProgramSpawn[] {
-  return renderIssuedRequestBatch(handle, requests.map((request) => Object.freeze({ ...request, emissionAuthority: null })));
+  return renderIssuedRequestTask({ handle, ...request, emissionAuthority: null });
 }

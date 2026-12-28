@@ -5,6 +5,7 @@ Accepted
 
 Amended by [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) (2026-12-28): refutation verifiers are issued their
 tool, and one selection serves every kind. The separate verdict selection named below is gone.
+Completed by [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md) (2026-12-28): judges are issued theirs.
 
 ## Context
 Grammar-constrained decoding gives Loom's structured Agent payloads a tool-call emission path that runs alongside the existing final-message extraction. Three payload families are produced today: reviewer payloads (`reviewer-payload`, which has the current v2 protocol and the standalone-successor v3 protocol), architecture-panel judge verdicts (`judge-verdict` v1), and `/review-pr` refutation-panel verdicts (`refutation-verdict` v1). Each has its own frozen schema, engine parser, and authoritative ingestion joins: reviewer protocol admission, and panel criterion/lens/roster coverage.

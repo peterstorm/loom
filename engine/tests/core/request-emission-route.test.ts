@@ -11,10 +11,10 @@ import {
   emissionProducerOf,
   issuedProducerClaim,
   projectRegisteredReviewerProtocol,
-  type EmissionProducer,
   type IssuedReviewerProtocol,
 } from "../../src/core/request-emission-route";
 import { qualifyIssuedSpawnEmissionRoute, type ChildLaunchRoute } from "../../src/core/issued-emission-capability";
+import type { PayloadProducerKindName } from "../../src/core/agent-catalog-projections";
 import { issueEmissionBinding } from "../../src/core/emission-tool";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { STANDALONE_REVIEWER_PROTOCOL_V3 } from "../../src/core/standalone-lineage-contract";
@@ -45,12 +45,16 @@ const V3: IssuedReviewerProtocol = { schemaVersion: 3, reviewerProtocol: STANDAL
 
 /** The route both shells qualify for a request that owes `producer`. */
 const routeOf = (
-  producer: EmissionProducer,
-  protocol: IssuedReviewerProtocol,
+  producer: PayloadProducerKindName,
+  protocol: IssuedReviewerProtocol | null,
   authority: AgentRequestAuthority,
   piParent: boolean,
   child: ChildLaunchRoute | null = null,
-) => qualifyIssuedSpawnEmissionRoute(issuedProducerClaim(producer, protocol, authority), authority, piParent, child);
+) => {
+  const claim = issuedProducerClaim(producer, protocol, authority);
+  if (claim === null) throw new Error(`a ${producer} request must have a claim here`);
+  return qualifyIssuedSpawnEmissionRoute(claim, authority, piParent, child);
+};
 
 describe("emissionProducerOf", () => {
   it("names a reviewer payload for exactly the reviewer roles on standalone-review and wave-gate requests", () => {
@@ -69,7 +73,15 @@ describe("emissionProducerOf", () => {
     }
   });
 
-  it("names nothing for a request outside both contracts", () => {
+  it("names a judge verdict for the architecture panel's judge alone, and only on that panel's request", () => {
+    const role = "arch-judge-agent";
+    expect(emissionProducerOf({ role, program: "architecture-panel" })).toBe("judge-verdict");
+    for (const program of ["standalone-review", "wave-gate", "security-verification", "refutation-panel"] as const) {
+      expect(emissionProducerOf({ role, program }), program).toBeNull();
+    }
+  });
+
+  it("names nothing for a request outside those contracts", () => {
     expect(emissionProducerOf({ role: "spec-check-invoker", program: "wave-gate" })).toBeNull();
     expect(emissionProducerOf({ role: "security-verifier-agent", program: "security-verification" })).toBeNull();
   });

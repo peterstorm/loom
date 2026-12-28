@@ -231,14 +231,14 @@ export function captureEmissionAuthority(
   if (!projected.ok) {
     return Object.freeze({ kind: "unavailable" as const, message: projected.error });
   }
-  if (projected.value === null) return Object.freeze({ kind: "ineligible" as const });
+  const claim = issuedProducerClaim(producer, projected.value, request);
+  if (claim === null) return Object.freeze({ kind: "ineligible" as const });
   if (harness === "pi" && admitted.kind === "not-enabled") {
     return Object.freeze({
       kind: "extraction-only" as const,
       reason: `spawn admission dispatched request ${request.requestId} without the emission tool`,
     });
   }
-  const claim = issuedProducerClaim(producer, projected.value, request);
   const route = harness === "pi" && admitted.kind === "enabled"
     ? admittedSpawnEmissionRoute(claim, request, admitted.route)
     : qualifyIssuedSpawnEmissionRoute(claim, request, harness === "pi", null);

@@ -95,6 +95,8 @@ export {
   startRemediationFacade,
   type PreparedRemediationFacadeStart,
 } from './remediation';
+// ADR-0213: the architecture panel's judges.
+export { preparePanelJudgingFacadeStart, resumePanelJudgingFacade, startPanelJudgingFacade } from './panel-judging';
 // ADR-0067: the security audit's verification program — its façade driver,
 // and the evidence replay `verify --from` and the Pi witness prove result.json by.
 export {

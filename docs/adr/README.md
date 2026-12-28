@@ -110,7 +110,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0093](ADR-0093-a-reopen-names-what-the-finding-needs.md) | A reopen names what the Finding needs | Accepted (2026-11-18) | amended by ADR-0106, ADR-0149, ADR-0151, ADR-0159 |
 | [ADR-0094](ADR-0094-a-re-reviewed-tasks-roster-follows-what-changed.md) | A re-reviewed Task's roster follows what changed | Accepted (2026-11-18) | extends ADR-0091; extended by ADR-0114 |
 | [ADR-0095](ADR-0095-the-linter-measures-functions-through-a-lazy-compiler-seam.md) | The linter measures functions through a lazy compiler seam | Accepted (2026-11-18) | amends ADR-0042 |
-| [ADR-0096](ADR-0096-each-panel-has-one-driver-and-the-manual-review-helpers-retire.md) | Each panel has one driver, and the manual review helpers retire | Accepted (2026-11-20) | partly supersedes ADR-0030; amends ADR-0004, ADR-0018, ADR-0029; amended by ADR-0098 |
+| [ADR-0096](ADR-0096-each-panel-has-one-driver-and-the-manual-review-helpers-retire.md) | Each panel has one driver, and the manual review helpers retire | Accepted (2026-11-20) | partly supersedes ADR-0030; amends ADR-0004, ADR-0018, ADR-0029; amended by ADR-0098, ADR-0213 |
 | [ADR-0098](ADR-0098-legacy-state-file-shapes-are-refused-at-load.md) | Legacy State File shapes are refused at load | Accepted (2026-11-20) | amends ADR-0004, ADR-0052, ADR-0096 |
 | [ADR-0099](ADR-0099-one-reader-for-request-markers-and-one-issuing-run-rule.md) | One reader for request markers and one issuing-run rule | Accepted (2026-11-20) | amends ADR-0017; extended by ADR-0119 |
 | [ADR-0100](ADR-0100-a-testrun-passes-only-when-a-test-executed.md) | A TestRun passes only when a test executed | Accepted (2026-11-22) | amended by ADR-0103 |
@@ -222,3 +222,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0208](ADR-0208-a-mutant-meets-the-tests-that-import-its-file-before-the-whole-affected-run.md) | A mutant meets the tests that import its file before the whole affected run | Accepted (2026-12-28) | closes loom#559; amends ADR-0162 |
 | [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md) | An outage may be of one model, and the launcher keeps them all | Accepted (2026-12-28) | amends ADR-0180, ADR-0184, ADR-0198 |
 | [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) | Refutation verifiers answer through the emission tool, and capture alone selects | Accepted (2026-12-28) | amends ADR-0018; completes ADR-0016 |
+| [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md) | The architecture panel's judges are an issued program | Accepted (2026-12-28) | amends ADR-0096; completes ADR-0016; follows ADR-0067, ADR-0212 |

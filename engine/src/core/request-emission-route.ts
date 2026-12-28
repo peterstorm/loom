@@ -23,6 +23,7 @@ import {
   type DomainResult,
 } from "./orchestration-contract";
 import {
+  issuedJudgeVerdictClaim,
   issuedRefutationVerdictClaim,
   issuedReviewerPayloadClaim,
   type IssuedProducerClaim,
@@ -33,35 +34,36 @@ import {
  *  carrying its issued reviewer-payload schema digest. */
 export type IssuedReviewerProtocol = Parameters<typeof issuedReviewerPayloadClaim>[0];
 
-/** The producer kinds an issued request can owe. */
-export type EmissionProducer = Exclude<PayloadProducerKindName, "judge-verdict">;
-
 /**
  * Which payload an issued request's child owes through an emission tool, or
  * null when it owes none: a reviewer role on a standalone-review or wave-gate
- * request its reviewer payload, a Refutation Panel verifier its verdict. Every
- * other request — spec-check slots, security verifiers, implementation spawns —
+ * request its reviewer payload, a Refutation Panel verifier and an architecture
+ * judge their verdict. Every other request — spec-check slots, security verifiers, implementation spawns —
  * is extraction-only by construction and advertises no emission tool (FR-001).
  */
-export function emissionProducerOf(request: Pick<AgentRequestAuthority, "role" | "program">): EmissionProducer | null {
-  return match<AgentRequestAuthority["program"], EmissionProducer | null>(request.program)
+export function emissionProducerOf(request: Pick<AgentRequestAuthority, "role" | "program">): PayloadProducerKindName | null {
+  return match<AgentRequestAuthority["program"], PayloadProducerKindName | null>(request.program)
     .with("standalone-review", "wave-gate", () =>
       (STANDALONE_REVIEWER_ROLES as readonly string[]).includes(request.role) ? "reviewer-payload" : null)
     .with("refutation-panel", () => request.role === "review-verifier-agent" ? "refutation-verdict" : null)
-    .with("architecture-panel", "security-verification", () => null)
+    .with("architecture-panel", () => request.role === "arch-judge-agent" ? "judge-verdict" : null)
+    .with("security-verification", () => null)
     .exhaustive();
 }
 
-/** The claim of a request that owes `producer`, issued in the review program
- *  whose `protocol` this is: minted from issued authority alone, never from
- *  prompt markers, harness claims or model arguments (FR-001). */
+/** The claim of a request that owes `producer`, minted from issued authority
+ *  alone, never from prompt markers, harness claims or model arguments (FR-001).
+ *  A reviewer payload's contract is the `protocol` of the review program it was
+ *  issued in, so without one there is no claim; a verdict's is its panel's own. */
 export const issuedProducerClaim = (
-  producer: EmissionProducer,
-  protocol: IssuedReviewerProtocol,
+  producer: PayloadProducerKindName,
+  protocol: IssuedReviewerProtocol | null,
   request: AgentRequestAuthority,
-): IssuedProducerClaim => match(producer)
-  .with("reviewer-payload", () => issuedReviewerPayloadClaim(protocol, request))
+): IssuedProducerClaim | null => match(producer)
+  .returnType<IssuedProducerClaim | null>()
+  .with("reviewer-payload", () => protocol === null ? null : issuedReviewerPayloadClaim(protocol, request))
   .with("refutation-verdict", () => issuedRefutationVerdictClaim(request))
+  .with("judge-verdict", () => issuedJudgeVerdictClaim(request))
   .exhaustive();
 
 /**

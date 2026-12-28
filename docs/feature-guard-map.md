@@ -53,7 +53,7 @@ Two persistence domains carry all authority:
 |---|---|---|
 | `agents/` | 31 Agent definitions (persona + model profile + preloaded Skill) | 31 files |
 | `skills/` | 14 Skills (architecture-tech-lead, code-implementer, deepen, distill, grill, java/ts-test-engineer, lint-project, nextjs-frontend-design, review-and-fix, retro, security-audit, security-expert, ts-test-engineer, vercel-react-best-practices) | 104 files |
-| `commands/` | 10 slash-command runbooks + 11 phase prompt templates | 21 files |
+| `commands/` | 10 slash-command runbooks + 10 phase prompt templates | 20 files |
 | `rules/` | architecture.md (language-neutral) + java/rust/typescript-patterns.md + property-testing.md | 947 lines |
 | `references/` | spec/plan/ADR templates, design-lens & refutation-lens catalogs, reviewer-wire docs, 13 vendored security lenses, per-command runbooks | 39 files |
 | `lint-rules/` | 13 shipped regex rules + schema README | 14 files |
@@ -65,7 +65,7 @@ Two persistence domains carry all authority:
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 236 docs incl. **207 ADRs** (index test-enforced) | — |
+| `docs/` | 237 docs incl. **208 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -916,8 +916,8 @@ frontend, java-test, security, security-hunter, ts-test). Key mechanics:
   Refuted findings are recorded with lenses and reasoning, never deleted.
 - **Architecture panel** (`/loom --panel`): N designers × 5 **design lenses**
   (`simplicity-first`, `type-driven-fp`, `risk-security-first`, `performance-first`,
-  `codebase-conventionist`), judges score every candidate per criterion, engine
-  aggregates, **the user chooses** — ranking is advice. One normal architecture plan
+  `codebase-conventionist`), judges the `architecture-panel` program issues
+  (ADR-0213) score every candidate per criterion, engine aggregates, **the user chooses** — ranking is advice. One normal architecture plan
   comes out.
 - **Durability**: the architecture panel's parent replays its `spawn-outcome`/
   `engine-outcome` journal through `helper panel-program architecture` (ADR-0096);
@@ -1385,7 +1385,7 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **About 1160 executed test files** (326k lines of TS under `engine/tests/`,
+- **About 1160 executed test files** (362k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
   (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 75,
   utils 40, machine 35, acceptance 20, security 23, …)
@@ -1396,7 +1396,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (207 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (208 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
