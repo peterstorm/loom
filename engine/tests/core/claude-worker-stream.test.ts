@@ -71,7 +71,9 @@ describe("the name of an error", () => {
 describe("one line", () => {
   it("counts thinking as an answer begun, and says nothing for lines it does not read", () => {
     expect(parseClaudeLine('{"type":"system","subtype":"thinking_tokens"}')).toEqual({ kind: "assistant", steps: [], contextTokens: null });
-    for (const line of ["", "[claude-code:unrecognized_model] x", "[]", "null", '{"type":"system","subtype":"init"}', '{"type":"rate_limit_event"}']) {
+    // What a tool gave comes in the name of the user. Several calls of one message have only these lines between them.
+    expect(parseClaudeLine('{"type":"user","message":{"content":[]}}')).toEqual({ kind: "assistant", steps: [], contextTokens: null });
+    for (const line of ['{"type":"system","subtype":"api_retry"}', "", "[claude-code:unrecognized_model] x", "[]", "null", '{"type":"system","subtype":"init"}', '{"type":"rate_limit_event"}']) {
       expect(parseClaudeLine(line)).toBeNull();
     }
   });
@@ -105,6 +107,7 @@ describe("which failures are the backend's", () => {
     ["no credit", { api_error_status: 402 }, "usage limit reached"],
     ["an overloaded server", { api_error_status: 529 }, "server unavailable"],
     ["no connection", { api_error_status: null, result: "Unable to connect to API" }, "not answering"],
+    ["an account without credit, which the API answers with a status of its own", { api_error_status: 400, api_error_type: "billing_error" }, "usage limit reached"],
     ["a request the API refuses", { api_error_status: 400, result: "connection string is invalid" }, null],
     ["too many turns", { subtype: "error_max_turns" }, null],
   ])("%s", (_name, fields, reason) => {
@@ -113,7 +116,7 @@ describe("which failures are the backend's", () => {
 
   it("holds a rejected plan until it resets", () => {
     const rejected = limits({ status: "rejected", resetsAt: NOW / 1000 + 60 });
-    const outage = { reason: "usage limit reached", until: NOW + 60_000 };
+    const outage = { reason: "usage limit reached", until: NOW + 60_000, scope: "backend" };
     expect(claudeFailure(runOf(rejected, failed({ api_error_status: 429 })), NOW)).toEqual(outage);
     expect(claudeSpent(runOf(rejected, DONE), 1, NOW)).toEqual(outage);
   });
@@ -142,7 +145,7 @@ describe("which failures are the backend's", () => {
 describe("the operator's own share of the week", () => {
   it("is kept once subagents used theirs, also after a run that succeeded", () => {
     expect(claudeSpent(runOf(week(0.79), DONE), 0.8, NOW)).toBeNull();
-    expect(claudeSpent(runOf(week(0.8), DONE), 0.8, NOW)).toEqual({ reason: "80% of the week used, the rest is kept for you", until: NOW + 3_600_000 });
+    expect(claudeSpent(runOf(week(0.8), DONE), 0.8, NOW)).toEqual({ reason: "80% of the week used, the rest is kept for you", until: NOW + 3_600_000, scope: "backend" });
   });
 
   it("is 20 percent unless the variable says otherwise", () => {

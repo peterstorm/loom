@@ -25,7 +25,7 @@
 import { changeableSupportFilesOf, reopenScopeKind } from "./reopen-scope";
 import type { LoomCommands } from "./loom-cli-command";
 import { AGENT_CATALOG, type LoomAgentName } from "./model-profiles";
-import { canonicalRecord, type DomainResult, type NonEmpty } from "./orchestration-contract";
+import { canonicalRecord, nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import type { TaskAdvisoryObligations } from "./advisory-disposition";
 import { advisoryPlace, routedDeferralLine } from "./advisory-lines";
 import { handedReportLine } from "./problem-report-holds";
@@ -55,7 +55,17 @@ import { isRedThenGreenFailureKind } from "./red-then-green";
 import { createdFilesRed, TESTCASE_RED } from "./red-then-green-wording";
 import type { RedThenGreenFailureKind, TestFileClassification } from "./red-then-green-types";
 import { proofBaselineOf } from "./attempt-bytes";
-import { RESTORE_SOURCE_NOT_NEEDED, restoreInstructions, type RestoreSource, type RestoreSourceRead } from "./i6-restore-scope";
+import type { ArtifactBaseline } from "./artifact-baseline";
+import {
+  changedSinceProofBaseline,
+  NO_I6_REPAIR,
+  restoreInstructions,
+  restorePlan,
+  whyNoneReturns,
+  type I6Repair,
+  type RestorePlan,
+  type RestoreSourceRead,
+} from "./i6-restore-scope";
 import { classifyDeclaredTaskFiles } from "./test-file-classification";
 import { declaredDeletions } from "./declared-deletions";
 import { mayStayUnchanged } from "./may-change-files";
@@ -171,11 +181,9 @@ export type ImplementationBriefInput = Readonly<{
   /** The TaskGraph's project root, absolute: where the I6 restore command
    *  runs, spelled literally so no command substitution reaches the guard. */
   repositoryRoot: string;
-  /** The commit the I6 repair restores the Task's own files from, as the
-   *  shell read it (`RestoreSource`): what decides which of them a retry
-   *  after an I6 failure restores, deletes or leaves alone. `not-needed`
-   *  for every other brief (`restoreSourceFor`). */
-  restoreSource: RestoreSource;
+  /** The I6 repair this brief renders, if any, with the shell's read of the
+   *  commit it restores the Task's own files from (`restoreSourceFor`). */
+  i6Repair: I6Repair;
   /** The active Loom package's printed commands: the engine commands a brief
    *  names are the Task mutation check (`commands.mutationCheck`), the Task
    *  owner check (`commands.ownerCheck`), the engine test run
@@ -991,24 +999,93 @@ function stampedFrozenSignatures(task: Task, { graph, observations, surfaces, un
   ].join("\n\n");
 }
 
-/** The I6 failure kinds the retry this dispatch admits inherits, in receipt order. */
-function inheritedRedThenGreenFailures(task: Task, dispatch: WaveImplementationDispatch): readonly RedThenGreenFailureKind[] {
-  if (dispatch.kind !== "retry-implementation") return [];
+/** The I6 failure kinds the Task's next attempt inherits, in receipt order; null when it is no retry or inherits none. */
+function inheritedRedThenGreenFailures(task: Task): NonEmpty<RedThenGreenFailureKind> | null {
   // Reads the receipt's failure kinds, never the appendix, so no stamp is measured against.
   const disposition = deriveImplementationRetryDisposition(task, undefined);
-  return disposition.kind === "retry" ? disposition.context.failureKinds.filter(isRedThenGreenFailureKind) : [];
+  return disposition.kind === "retry" ? nonEmpty(disposition.context.failureKinds.filter(isRedThenGreenFailureKind)) : null;
 }
 
 /**
- * The commit the I6 repair restores from, as a brief carries it, and the one
- * home of the read-or-not choice (ADR-0158): `read` runs only for a retry
- * that inherits I6 failures, the only brief that renders the repair
- * (`redThenGreenRemedy`); every other brief carries `not-needed`. The
- * shell passes its git read, so it reads once per retry brief after an I6
- * failure and never otherwise.
+ * Whether an earlier attempt of the Task began and none ever implemented it:
+ * each failed, was blocked or was interrupted. A Task that was implemented once
+ * and returned is left out: its proof baseline predates work that was proven,
+ * which no first resort may rewind (ADR-0210). The receipts say so;
+ * `revalidation_required` does not, since a blocked attempt sets it too.
  */
-export function restoreSourceFor(task: Task, dispatch: WaveImplementationDispatch, read: () => RestoreSourceRead): RestoreSource {
-  return inheritedRedThenGreenFailures(task, dispatch).length === 0 ? RESTORE_SOURCE_NOT_NEEDED : read();
+const hasUnsettledPredecessor = ({ active_implementation_attempt: live, implementation_attempt_history: history = [] }: Task): boolean =>
+  (live !== undefined || history.length > 0) && history.every(({ transition }) => transition !== "implemented");
+
+/**
+ * The Tasks whose work the repair could discard. A Distill Task's scope lists
+ * the Wave's implementation files, but it runs only after every other Task of
+ * the Wave settled, and a reopen returns it to pending: its pass is never
+ * such work.
+ */
+const authoredTasks = (roster: readonly Task[]): readonly Task[] => roster.filter((candidate) => taskRoleOf(candidate) === "authored");
+
+/** The shell's two reads for the I6 repair, each made only when the choice needs it. */
+export type RepairReads = Readonly<{
+  /** The commit the repair restores from. */
+  startCommit: () => RestoreSourceRead;
+  /** The bytes the Task's next attempt starts from. */
+  nextAttempt: () => ArtifactBaseline<"declared-artifact">;
+}>;
+
+/**
+ * The I6 repair a brief renders and what it restores from, and the one home of
+ * that choice (ADR-0158, ADR-0210): after an inherited I6 failure, always; for
+ * a Task that owes I6 and whose earlier attempts never settled it, when its own
+ * implementation files no longer hold their proof-baseline bytes. Every other
+ * brief renders none, and a Task with no earlier attempt reads nothing.
+ */
+export function restoreSourceFor(
+  task: Task,
+  graph: Pick<TaskGraph, "tasks" | "verification_manifest">,
+  reads: RepairReads,
+): I6Repair {
+  const failures = inheritedRedThenGreenFailures(task);
+  if (failures !== null) return Object.freeze({ kind: "after-i6-failure", failures, source: reads.startCommit() });
+  const duty = redThenGreenDuty(task, graph.verification_manifest);
+  if (duty.kind !== "owed" || !hasUnsettledPredecessor(task)) return NO_I6_REPAIR;
+  const files = changedSinceProofBaseline({
+    taskId: task.id,
+    implementationFiles: classifyDeclaredTaskFiles(task, duty.testFiles).implementationFiles,
+    roster: authoredTasks(graph.tasks),
+    proofBaseline: proofBaselineOf(task),
+  }, reads.nextAttempt());
+  return files === null ? NO_I6_REPAIR : Object.freeze({ kind: "predecessor-work", files, source: reads.startCommit() });
+}
+
+/** The last step of the repair of a predecessor's work. */
+const WRITE_WORK_BACK = "3. Then write the implementation back with your file tools, correcting what is wrong in it, and run your tests green. " +
+  "Files put back by a shell copy show no implementation write.";
+
+/**
+ * How an attempt that finds a predecessor's work in `files` shows red: by a new
+ * failing test, or by the repair, whose steps are `repairSteps`. `whyNoRepair`
+ * says why the repair returns none of `files`, or is null when it returns any;
+ * without one to offer, the brief names neither the repair nor a call.
+ */
+function predecessorWorkLines(files: NonEmpty<string>, whyNoRepair: string | null, repairSteps: readonly string[]): readonly string[] {
+  const found = "**Work an earlier attempt left (ADR-0210).** An earlier attempt of this Task never settled it, and these implementation files no longer hold " +
+    `the bytes your Task started from: ${files.map((path) => `\`${path}\``).join(", ")}. Read them first. Its red never counts for this attempt, so show the order yourself`;
+  const missing = "Add a test that fails against the files as they are and that the missing work makes pass. That is your red: leave the files alone until you have it";
+  const stop = "write nothing, stop, and say so in your result: the operator decides what happens next. Never break a test or a file to get a red.";
+  if (whyNoRepair !== null) {
+    return [
+      `${found}. ${missing}.`,
+      `Loom cannot take these files back to where your Task started: ${whyNoRepair}. They may hold work that predates your Task, so never restore, delete or rewrite one wholesale.`,
+      `If the work is complete, so that no honest test fails, ${stop}`,
+    ];
+  }
+  return [
+    `${found}, in one of two ways:`,
+    `- **Work is still missing.** ${missing}, and do not run the call below.`,
+    "- **The work is complete, so no honest test fails.** Take the files back to where your Task started and prove the work again:",
+    ...repairSteps,
+    `If neither way is open to you, ${stop}`,
+  ];
 }
 
 /**
@@ -1017,41 +1094,52 @@ export function restoreSourceFor(task: Task, dispatch: WaveImplementationDispatc
  * predecessor's implementation can never show red: it returns the Task's
  * implementation files to its proof baseline (`baselineRestoreCommand`, a
  * Bash call, which mints no FileWrite), observes red, and only then
- * implements. `restoreInstructions` (`i6-restore-scope.ts`) decides each file
- * from recorded facts and says what the call does: a shared file holds
- * another Task's work, often uncommitted; a file of the Task's own is deleted
+ * implements. `restorePlan` (`i6-restore-scope.ts`) decides each file from
+ * recorded facts, and `restoreInstructions` says what the call does: a shared
+ * file holds another Task's work, often uncommitted; a file of the Task's own is deleted
  * only when its proof baseline records it absent, and restored from the start
  * commit only when that commit holds exactly its proof-baseline bytes. Every
  * other file stays as it is, and the retry shows red for it with a new
  * failing test against its current bytes. A Task populated without a start
- * commit restores from the commit `HEAD` named when the shell read it
- * (`restoreSource`), and the brief says so.
+ * commit restores from the commit `HEAD` named when the shell read it, and the
+ * brief says so.
+ *
+ * An attempt that finds an unsettled predecessor's work instead (ADR-0210) is
+ * given the same repair as the second of two ways to show red, when it returns
+ * any of that work (`predecessorWorkLines`).
  */
 export function redThenGreenRemedy(
   task: Task,
   classification: TestFileClassification,
-  failures: readonly RedThenGreenFailureKind[],
-  repair: Readonly<{ repositoryRoot: string; roster: readonly Task[]; restoreSource: RestoreSource }>,
+  { repositoryRoot, roster, i6Repair }: Pick<ImplementationBriefInput, "repositoryRoot" | "roster" | "i6Repair">,
 ): readonly string[] {
-  if (failures.length === 0) return [];
-  // A Distill Task's scope lists the Wave's implementation files, but it runs only after every other Task of the
-  // Wave settled, and a reopen returns it to pending: its pass is never work the restore could discard.
-  const authored = repair.roster.filter((candidate) => taskRoleOf(candidate) === "authored");
-  return [
-    "",
-    `**I6 repair for this retry.** The previous attempt failed I6 (${failures.map((kind) => `\`${kind}\``).join(", ")}). ` +
-      "This attempt is judged on its own ledger epoch, so it must show the order afresh:",
-    ...restoreInstructions({
-      taskId: task.id,
-      startSha: task.start_sha,
-      implementationFiles: classification.implementationFiles,
-      roster: authored,
-      proofBaseline: proofBaselineOf(task),
-      source: repair.restoreSource,
-    }, repair.repositoryRoot),
+  const planFrom = (source: RestoreSourceRead): RestorePlan => restorePlan({
+    taskId: task.id,
+    startSha: task.start_sha,
+    implementationFiles: classification.implementationFiles,
+    roster: authoredTasks(roster),
+    proofBaseline: proofBaselineOf(task),
+    source,
+  });
+  const stepsOf = (plan: RestorePlan, implement: string): readonly string[] => [
+    ...restoreInstructions(plan, task.start_sha, repositoryRoot),
     `2. Run your tests and observe red: ${TESTCASE_RED}${createdFilesRed(classification.createdImplementationFiles)}`,
-    "3. Then implement, and run your tests green.",
+    implement,
   ];
+  return match(i6Repair)
+    .returnType<readonly string[]>()
+    .with({ kind: "none" }, () => [])
+    .with({ kind: "after-i6-failure" }, ({ failures, source }) => [
+      "",
+      `**I6 repair for this retry.** The previous attempt failed I6 (${failures.map((kind) => `\`${kind}\``).join(", ")}). ` +
+        "This attempt is judged on its own ledger epoch, so it must show the order afresh:",
+      ...stepsOf(planFrom(source), "3. Then implement, and run your tests green."),
+    ])
+    .with({ kind: "predecessor-work" }, ({ files, source }) => {
+      const plan = planFrom(source);
+      return ["", ...predecessorWorkLines(files, whyNoneReturns(plan, files, task.start_sha), stepsOf(plan, WRITE_WORK_BACK))];
+    })
+    .exhaustive();
 }
 
 /** The section of the Test Support Files the Task may change (ADR-0152), only when there are any, so a brief without them reads as before. */
@@ -1112,16 +1200,15 @@ type RedThenGreenSectionRefusal = Readonly<{
 /**
  * The I6 section for a Task whose `redThenGreenDuty` is `owed` (AD-7): its
  * test and implementation files under the frozen classification the duty
- * carries (INV-2), the required order, what counts as a run, and — on a retry
- * after an I6 failure — the repair. Null for a Task that owes no I6; each
+ * carries (INV-2), the required order, what counts as a run, and the repair
+ * when there is one (`I6Repair`). Null for a Task that owes no I6; each
  * named disagreement refuses the brief instead of omitting the section.
  */
 function redThenGreenSection(
   task: Task,
-  dispatch: WaveImplementationDispatch,
-  input: Pick<ImplementationBriefInput, "verificationManifest" | "repositoryRoot" | "restoreSource" | "roster" | "testEvidence">,
+  input: Pick<ImplementationBriefInput, "verificationManifest" | "repositoryRoot" | "i6Repair" | "roster" | "testEvidence">,
 ): DomainResult<string | null, RedThenGreenSectionRefusal> {
-  const { verificationManifest: manifest, repositoryRoot, restoreSource, roster } = input;
+  const { verificationManifest: manifest, repositoryRoot, i6Repair, roster } = input;
   const duty = redThenGreenDuty(task, manifest);
   switch (duty.kind) {
     case "not-owed":
@@ -1162,11 +1249,11 @@ function redThenGreenSection(
           "I6 is judged per attempt: an earlier attempt's red never counts for this one."
         : "Only engine runs count for each step: run the red and the green with the engine test run under **Test evidence** below, never with your own test command. " +
           "I6 is judged per attempt: an earlier attempt's red never counts for this one.",
-      ...redThenGreenRemedy(task, classification, inheritedRedThenGreenFailures(task, dispatch), {
+      ...redThenGreenRemedy(task, classification, {
         // The agent starts at its own worktree's root, which does not exist yet when this is rendered.
         repositoryRoot: isolatesAttempts(manifest) ? "." : repositoryRoot,
         roster,
-        restoreSource,
+        i6Repair,
       }),
     ].join("\n"),
   };
@@ -1375,7 +1462,7 @@ export function renderImplementationBrief(
     return refused("predecessor-output-unavailable", `${task.id}: ${predecessorOutputErrorMessage(predecessors.error)}`);
   }
 
-  const redThenGreen = redThenGreenSection(task, dispatch, input);
+  const redThenGreen = redThenGreenSection(task, input);
   if (!redThenGreen.ok) return refused(redThenGreen.error.kind, redThenGreen.error.message);
 
   const policy = taskVerificationPolicy(task);

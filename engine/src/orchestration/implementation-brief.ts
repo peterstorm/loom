@@ -45,6 +45,7 @@ import { foreignDocumentsRefusal } from "../core/phase-artifact-relocation";
 import { parsePlanExportBindings, parsePlanModels } from "../core/parse-plan-models";
 import { StateManager } from "../state-manager";
 import type { PlanInvariant, Task, TaskGraph } from "../types";
+import { captureNextAttemptBaseline } from "./attempt-worktree-readiness";
 import { observeSkeletons } from "./skeleton-observation";
 import { observeSpecIndex } from "./spec-index-observation";
 
@@ -196,7 +197,11 @@ export function renderTaskImplementationBrief(
       verificationManifest: graph.verification_manifest,
       ...(graph.test_evidence === undefined ? {} : { testEvidence: graph.test_evidence }),
       repositoryRoot: projectRoot,
-      restoreSource: restoreSourceFor(task, derivation.dispatch, () => readRestoreSource(projectRoot, task)),
+      i6Repair: restoreSourceFor(task, graph, {
+        startCommit: () => readRestoreSource(projectRoot, task),
+        // Unreadable, it refuses the brief: registration needs the same bytes and would refuse the attempt.
+        nextAttempt: () => captureNextAttemptBaseline(resolveBaseDirectory(projectRoot), graphPath, graph, task),
+      }),
       commands: loomCommands(packageRoot),
       operatorNotes: request.operatorNotes,
       advisories: taskAdvisoryObligations(graph, task),

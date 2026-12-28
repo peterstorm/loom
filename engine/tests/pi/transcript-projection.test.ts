@@ -310,8 +310,10 @@ describe("writeTargetPathOf — the probe order over WRITE_TARGET_KEYS", () => {
       const guarded = piWriteTargetPaths(args);
       // An input with a target key present is read by its own target alone, so
       // the guard proves exactly the path the transcript attributes, or neither does.
-      if (WRITE_TARGET_KEYS.some((key) => key in args)) expect(guarded.ok ? guarded.value : null).toEqual(own === null ? null : [own]);
+      // The one it does not prove though it is named is a path Pi would write elsewhere.
+      if (!guarded.ok && guarded.error.includes("which Pi would read as another path")) expect(guarded.error).toContain(JSON.stringify(own));
+      else if (WRITE_TARGET_KEYS.some((key) => key in args)) expect(guarded.ok ? guarded.value : null).toEqual(own === null ? null : [own]);
       else expect(own).toBeNull();
-    }));
+    }), { examples: [[{ path: "~" }], [{ path: null, file_path: "@a.ts" }]] });
   });
 });

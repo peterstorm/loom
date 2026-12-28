@@ -4,6 +4,7 @@
 Accepted (2026-12-25). Amends [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md): its last
 consequence said that `agy` and `claude` are passed over until they get a launcher. This is that launcher. Amended by
 [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which adds reviewers and Agents that run commands.
+Amended by [ADR-0184](ADR-0184-claude-runs-implementers.md) and [ADR-0186](ADR-0186-agy-runs-implementers.md), which add implementers.
 
 ## Context
 The operator pays for subscriptions that Pi cannot use as a model provider: Google's terms allow the `agy` program to be
@@ -49,8 +50,8 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
   reported with the answer, not in place of it.
 - **Evidence.** A result carries `evidence: "agy-result"` or `"claude-result"`. Every step that needs a Pi transcript refuses it.
 - **Read-only, for `claude`.** It runs in the real folder with three reading tools, confined to the repository, and loads
-  no project or user setup. `ANTHROPIC_*` is removed from its environment, and Google's key variables for `agy`, so that no
-  key in the environment is billed in place of the plan. What the operator set up inside either program is theirs.
+  no project or user setup. `ANTHROPIC_*` is removed from its environment, and for `agy` Google's key variables and those
+  that name another gateway (`AGY_LLM_GATEWAY_*`), so that no key in the environment is billed in place of the plan. What the operator set up inside either program is theirs.
 - **Read-only, for `agy`.** It has no such switch. It runs in a disposable worktree that carries the uncommitted changes and
   no customizations, with an agent, permission rules and a hook of ours. The hook's receipt must show that no other tool
   ran, and must hold every call `agy` itself reports: `agy` goes on without a hook that fails. A call the hook denied never
@@ -59,7 +60,8 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
 - **The operator keeps a share.** Once subagents find 80% of the week of the Claude plan used, `claude` counts as out until
   the week resets. `PI_CLAUDE_WEEKLY_SHARE` changes the percentage.
 - **A program that hangs.** Both retry a full server without a word. A run that shows no answer in 3 minutes is stopped and
-  recorded as an outage. Silence of 10 minutes, or an hour in all, stops it as the task's failure. A Pi that ends, also by
+  recorded as an outage. Silence of 10 minutes, or an hour in all, stops it as the task's failure,
+  and so does more output than Pi can hold. A line that only says that the program tries again does not end the silence. A Pi that ends, also by
   Ctrl-C, kills the workers it still has.
 - **An outage is dated by the program, within reason.** A reset more than 8 days ahead is not believed, as in ADR-0180. When
   no quota group names the model, `agy` counts as out only once every group is spent.

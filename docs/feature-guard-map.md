@@ -60,12 +60,12 @@ Two persistence domains carry all authority:
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 27 files |
 | `engine/` | The engine: about 880 src files / 223k lines TS; `engine/tests/` holds about 1330 TS files / 349k lines (fixtures and helpers included) | — |
-| `pi/` | Pi adapter: about 63 modules / 18k lines | — |
+| `pi/` | Pi adapter: about 71 modules / 18k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 234 docs incl. **205 ADRs** (index test-enforced) | — |
+| `docs/` | 237 docs incl. **208 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -1387,7 +1387,7 @@ roster-provability checks.
 
 - **About 1160 executed test files** (326k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
-  (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 65,
+  (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 75,
   utils 40, machine 35, acceptance 20, security 23, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1396,7 +1396,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (205 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (208 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1761,7 +1761,7 @@ grandfathered-spawn-model.ts — grandfathered spawn-model authorization ·
 guarded-locations.ts — the guarded directories as one domain value ·
 guard-state-file.ts — the deny-by-default state-path Bash policy ·
 harness-capture/-resources/-tool-call.ts — capture rules, resource rendering, tool-call adapters ·
-i6-restore-scope.ts — the I6 repair: its plan (which implementation files it restores from the start commit, deletes or leaves alone, decided from the proof baseline), its one Bash call and the brief's words for it (ADR-0158) ·
+i6-restore-scope.ts — the I6 repair: its plan (which implementation files it restores from the start commit, deletes or leaves alone, decided from the proof baseline), its one Bash call and the brief's words for it (ADR-0158), and which files hold an unsettled predecessor's work (ADR-0210) ·
 implementation-* (application/binding/brief/completion/evidence/lifecycle/retry/window) — the attempt lifecycle: binding, briefs, completion aggregate, evidence precedence, retry admission, window policy ·
 invariant-id.ts — the branded Invariant id (INV-3) ·
 issued-emission-capability.ts — the emission capability contract ·
@@ -1981,8 +1981,8 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, about 780 ln); CLI backends (ADR-0183: cli-worker-port,
-cli-worker, cli-worker-brief, cli-process — the port the `subagent` launcher runs them through;
+extension.ts (registration shell, about 780 ln); child-end-report (ADR-0211); CLI backends (ADR-0183: cli-worker-port,
+cli-worker, cli-worker-brief, cli-process, run-clock, run-folder, process-end — the port the `subagent` launcher runs them through, and what ends a run and clears up after it;
 claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
 agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
 ADR-0184, ADR-0186, ADR-0192: cli-task-run, cli-child, cli-child-host — the process in which a `claude` or `agy` stands in for a Pi implementer or reviewer,

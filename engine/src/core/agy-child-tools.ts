@@ -14,7 +14,7 @@ import { match } from "ts-pattern";
 import type { BashToolOutcome } from "../machine/harness-tool-call-types";
 import { WORK_ALLOWS, type JudgedWork } from "./cli-backend";
 import {
-  addedTo, bashSaid, CLI_QUESTION_TOOL, QUESTION_TOOL, toldEnd,
+  addedTo, bashSaid, CLI_QUESTION_TOOL, onFile, QUESTION_TOOL, toldEnd,
   type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said,
 } from "./cli-child-dialect";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
@@ -69,12 +69,12 @@ function linesIn({ StartLine: first, EndLine: last }: UnknownRecord): UnknownRec
 
 /** The call's input as Pi's tool takes it, or why it is none that can be judged. */
 function piInputOf(tool: AgyChildTool, args: UnknownRecord): DomainResult<PiChildAct, string> {
-  const onFile = (toolName: string, rest: UnknownRecord): DomainResult<PiChildAct, string> =>
-    typeof args.Path === "string" && args.Path.startsWith("/") ? named(toolName, { path: args.Path, ...rest }) : failure(`${tool} takes one absolute Path`);
+  const onItsFile = (toolName: string, rest: UnknownRecord): DomainResult<PiChildAct, string> =>
+    typeof args.Path === "string" && args.Path.startsWith("/") ? onFile(toolName, args.Path, rest) : failure(`${tool} takes one absolute Path`);
   return match(tool)
-    .with("read_file", () => onFile("read", linesIn(args)))
-    .with("write_file", () => onFile("write", { content: args.Content }))
-    .with("edit_file", () => onFile("edit", { edits: editsIn(args) }))
+    .with("read_file", () => onItsFile("read", linesIn(args)))
+    .with("write_file", () => onItsFile("write", { content: args.Content }))
+    .with("edit_file", () => onItsFile("edit", { edits: editsIn(args) }))
     .with("run_command", () => {
       if (typeof args.CommandLine !== "string") return failure("run_command names no CommandLine");
       // The run would not wait for it, and nothing would tell how it ended.

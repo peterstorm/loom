@@ -8,7 +8,6 @@ import {
   agyWorkerArgs,
   agyWorkerResult,
   findGlobalAgyHookEntries,
-  findWorkspaceHookEntries,
   runAgyWorker,
   stripWorkspaceAgentHooks,
   type AgyProgress,
@@ -93,6 +92,7 @@ describe("agy worker pure parsing", () => {
     ["agy's own time limit", [resultEvent({ status: "ERROR", error: "timed out", finished_reason: "print_timeout" })], { exitCode: 3 }, "timed-out", "timed out", "run"],
     ["agy's own time limit, unexplained", [resultEvent({ status: "ERROR", finished_reason: "print_timeout" })], { exitCode: 3 }, "timed-out", "agy finished with print_timeout", "run"],
     ["our limit", [{ event: "init" }], { exitCode: null, stopped: "deadline" }, "timed-out", "agy ran for too long and was stopped", "run"],
+    ["more output than is kept", [BEGAN], { exitCode: null, stopped: "overflow" }, "failed", "agy printed more than Loom keeps and was stopped", "run"],
     ["silence from the start", [resultEvent({ status: "ERROR", error: "x" })], { exitCode: null, stopped: "unanswered" }, "timed-out", "agy gave no answer in time", "silence"],
     ["an abort, whatever came before it", [resultEvent({ status: "SUCCESS", response: "late" })], { stopped: "aborted" }, "aborted", "agy worker aborted", "run"],
     ["an end before the model began", [{ event: "init" }], { exitCode: 2, stderr: "flags provided but not defined: -x\nUsage of agy:\n" }, "failed", "agy ended without a result event (exit 2): flags provided but not defined: -x", "program"],
@@ -119,38 +119,13 @@ describe("agy worker pure parsing", () => {
     }
   });
 
-  it("finds untrusted workspace hook and plugin entries without following policy", () => {
-    const dir = tempDir();
-    expect(findWorkspaceHookEntries(dir)).toEqual([]);
-
-    mkdirSync(join(dir, ".agents"), { recursive: true });
-    writeFileSync(join(dir, ".agents", "hooks.json"), "{}");
-    expect(findWorkspaceHookEntries(dir)).toEqual([".agents/hooks.json"]);
-
-    mkdirSync(join(dir, ".agents", "plugins"), { recursive: true });
-    writeFileSync(join(dir, ".agents", "mcp_config.json"), "{}");
-    expect(findWorkspaceHookEntries(dir)).toEqual([
-      ".agents/hooks.json",
-      ".agents/plugins",
-      ".agents/mcp_config.json",
-    ]);
-  });
-
-  it("treats a symlinked .agents directory as untrusted", () => {
-    const dir = tempDir();
-    const target = tempDir();
-    symlinkSync(target, join(dir, ".agents"));
-    expect(findWorkspaceHookEntries(dir)).toContain(".agents (symlinked directory)");
-  });
-
   it("recognizes alternate customization directory names and strips their entries", () => {
     const dir = tempDir();
     mkdirSync(join(dir, ".agent"), { recursive: true });
     writeFileSync(join(dir, ".agent", "hooks.json"), "{}");
     mkdirSync(join(dir, "_agents", "plugins"), { recursive: true });
-    expect(findWorkspaceHookEntries(dir)).toEqual([".agent/hooks.json", "_agents/plugins"]);
     expect(stripWorkspaceAgentHooks(dir)).toEqual([".agent/hooks.json", "_agents/plugins"]);
-    expect(findWorkspaceHookEntries(dir)).toEqual([]);
+    expect(stripWorkspaceAgentHooks(dir)).toEqual([]);
   });
 
   it("finds user-global agy hooks and non-empty plugins to fail closed", () => {
@@ -234,7 +209,7 @@ describe("agy workspace customization stripping", () => {
       "GEMINI.md",
       ".gemini/config.json",
     ]);
-    expect(findWorkspaceHookEntries(dir)).toEqual([]);
+    expect(stripWorkspaceAgentHooks(dir)).toEqual([]);
     expect(existsSync(join(dir, ".agents", "keep.txt"))).toBe(true);
   });
 

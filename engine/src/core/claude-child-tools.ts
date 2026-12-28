@@ -11,7 +11,7 @@
 
 import { match } from "ts-pattern";
 import { WORK_ALLOWS, type JudgedWork } from "./cli-backend";
-import { addedTo, bashSaid, CLI_QUESTION_TOOL, QUESTION_TOOL, SILENT_HOOK, toldEnd, type AskedPermission, type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
+import { addedTo, bashSaid, CLI_QUESTION_TOOL, onFile, QUESTION_TOOL, SILENT_HOOK, toldEnd, type AskedPermission, type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
 import { claudeBashOutcome, claudeToolResult, isClaudeToolFailure, type ClaudeToolPayload } from "./harness-tool-call";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord, type UnknownRecord } from "./plain-record";
@@ -37,13 +37,12 @@ const named = (toolName: string, input: UnknownRecord): DomainResult<PiChildAct,
 
 /** The call's input as Pi's tool takes it, or why it is none that can be judged. */
 function piInputOf(tool: ClaudeChildTool, input: UnknownRecord): DomainResult<PiChildAct, string> {
-  const path = typeof input.file_path === "string" && input.file_path !== "" ? input.file_path : null;
-  const onFile = (toolName: string, rest: UnknownRecord): DomainResult<PiChildAct, string> =>
-    path === null ? failure(`${tool} names no file`) : named(toolName, { path, ...rest });
+  const onItsFile = (toolName: string, rest: UnknownRecord): DomainResult<PiChildAct, string> =>
+    typeof input.file_path === "string" && input.file_path !== "" ? onFile(toolName, input.file_path, rest) : failure(`${tool} names no file`);
   return match(tool)
-    .with("Read", () => onFile("read", { offset: input.offset, limit: input.limit }))
-    .with("Write", () => onFile("write", { content: input.content }))
-    .with("Edit", () => onFile("edit", { edits: [{ oldText: input.old_string, newText: input.new_string }] }))
+    .with("Read", () => onItsFile("read", { offset: input.offset, limit: input.limit }))
+    .with("Write", () => onItsFile("write", { content: input.content }))
+    .with("Edit", () => onItsFile("edit", { edits: [{ oldText: input.old_string, newText: input.new_string }] }))
     .with("Grep", () => named("grep", { pattern: input.pattern, path: input.path }))
     .with("Glob", () => named("find", { pattern: input.pattern, path: input.path }))
     .with(CLAUDE_QUESTION_TOOL, () => named(QUESTION_TOOL, { questions: input.questions }))
