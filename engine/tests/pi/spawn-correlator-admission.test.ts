@@ -12,7 +12,7 @@ import { issueEmissionBinding } from "../../src/core/emission-tool";
 import { issuedReviewerPayloadClaim } from "../../src/core/issued-emission-capability";
 import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
-import { REFUTATION_ANSWER_FORMAT, SECURITY_VERIFIER_ANSWER_FORMAT } from "../../src/core/answer-formats";
+import { ANSWER_FORMATS } from "../../src/core/answer-formats";
 import { issuedRequestInstruction } from "../../src/core/issued-request-task";
 import { renderReviewRequestMarker } from "../../src/core/review-request-marker";
 import { frameText, specCheckRetryAppendixFrame } from "../../src/core/reviewer-retry";
@@ -347,7 +347,7 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
 });
 
 /**
- * ADR-0211 changed what an issued request says. A run may have printed one
+ * ADR-0212 changed what an issued request says. A run may have printed one
  * before the engine that says it was in use, and dispatch it after.
  */
 describe("a request printed before the engine stated its answer format", () => {
@@ -358,6 +358,11 @@ describe("a request printed before the engine stated its answer format", () => {
       [{ item, taskExecutionSpawn: { kind: "non-implementation" }, emissionExpectation: { kind: "no-emission-tool" } }],
       [rosterId], `session-${call}`, item, IGNORE_ATTEMPT_CLAIMS));
   }
+  const issuedFormat = (request: AgentRequestAuthority): string => {
+    const answer = ANSWER_FORMATS[request.role];
+    if (answer.kind !== "issued") throw new Error(`${request.role} is not told in its request`);
+    return answer.format;
+  };
   const correlated = (handle: RunDirHandle, request: AgentRequestAuthority, call: string) =>
     handle.readHarnessCorrelator("pi", piSpawnRosterId(call, 0, request.role));
 
@@ -369,7 +374,7 @@ describe("a request printed before the engine stated its answer format", () => {
       explicit: ok({ runsRoot, runDirectory: join(runsRoot, RUN) }), bindings: () => ok([]),
     });
     if (expansion.kind !== "expanded") throw new Error(`expected an expansion, got ${JSON.stringify(expansion)}`);
-    expect(expansion.task).toContain(REFUTATION_ANSWER_FORMAT);
+    expect(expansion.task).toContain(issuedFormat(request));
     await dispatch(runsRoot, request, "call-marker", expansion.task);
     expect(correlated(handle, request, "call-marker")).toMatchObject({ ok: true, value: { requestId: request.requestId } });
   });
@@ -380,7 +385,7 @@ describe("a request printed before the engine stated its answer format", () => {
     }), attempt: 2 };
     const { runsRoot, handle } = await stagedRun(request);
     const printed = renderExtractionOnlyTask({ handle, authority: request, appendix: { kind: "security-verifier-retry", diagnostic: "no verdict object" } }).task;
-    const earlier = printed.replace(`\n${SECURITY_VERIFIER_ANSWER_FORMAT}`, "");
+    const earlier = printed.replace(`\n${issuedFormat(request)}`, "");
     expect(earlier).not.toBe(printed);
 
     await expect(dispatch(runsRoot, request, "call-earlier", earlier)).rejects.toThrow(

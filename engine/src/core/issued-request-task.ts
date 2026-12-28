@@ -51,9 +51,8 @@ import {
   type StandaloneRetryProtocolVersion,
 } from "./reviewer-retry";
 import { REVIEWER_RESULT_INSTRUCTION } from "./spawn-task-text";
-import { REFUTATION_ANSWER_FORMAT, SECURITY_VERIFIER_ANSWER_FORMAT } from "./answer-formats";
+import { ANSWER_FORMATS } from "./answer-formats";
 import { VERIFICATION_BRIEF_SECTION } from "./security-verification";
-import { SPEC_CHECK_FOOTER_FORMAT } from "./spec-check-footer";
 
 /** The attempt-2 Wave reviewer instruction: the packet is re-read, and the child
  *  is told which slot it retries rather than that it starts fresh. */
@@ -64,35 +63,41 @@ const WAVE_RETRY_INSTRUCTION =
 const SPEC_CHECK_RETRY_INSTRUCTION =
   "Read the immutable context packet at LOOM_CONTEXT_PATH, then retry the exact current Wave spec-check slot.";
 
-/** The attempt-1 Wave spec-check instruction. Its packet carries no footer
- *  format, so the request states it (ADR-0211); a retry's appendix does. */
-const SPEC_CHECK_INSTRUCTION = `${REVIEWER_RESULT_INSTRUCTION}\n${SPEC_CHECK_FOOTER_FORMAT}`;
-
 /** The Refutation Panel instruction: the verifier completes the pending lens request. */
 const REFUTATION_INSTRUCTION =
-  "Read the immutable context packet at LOOM_CONTEXT_PATH, then complete the exact pending Refutation Panel request.\n" +
-  REFUTATION_ANSWER_FORMAT;
+  "Read the immutable context packet at LOOM_CONTEXT_PATH, then complete the exact pending Refutation Panel request.";
 
 /** The security verifier's instruction: its authority sections are read whole
- *  and its verdict is the only admissible final message (ADR-0067). */
+ *  (ADR-0067). */
 const SECURITY_VERIFIER_INSTRUCTION =
-  `Read your brief with LOOM_CONTEXT_SECTION_COMMAND --section ${VERIFICATION_BRIEF_SECTION}, and try to refute every candidate in it.\n` +
-  SECURITY_VERIFIER_ANSWER_FORMAT;
+  `Read your brief with LOOM_CONTEXT_SECTION_COMMAND --section ${VERIFICATION_BRIEF_SECTION}, and try to refute every candidate in it.`;
 
 const SPEC_CHECK_ROLE = "spec-check-invoker" as const;
 
 /**
- * The instruction an issued request's child reads, selected only by facts the
- * request authority already carries. Total over the program vocabulary: a new
- * program is a compile error here, not a request that silently inherits the
- * reviewer sentence.
+ * The instruction an issued request's child reads: what its program asks, then
+ * the format of the answer when the role's entry in `ANSWER_FORMATS` says the
+ * request states it (ADR-0212). That record is the one authority, so a role
+ * declared `issued` is told in whatever program asks it. A spec-check retry
+ * alone leaves the format to its appendix, which closes on it.
  */
 export function issuedRequestInstruction(authority: AgentRequestAuthority): string {
+  const asked = programInstruction(authority);
+  const answer = ANSWER_FORMATS[authority.role];
+  const statedHere = answer.kind === "issued" && licensedAppendixKind(authority) !== "spec-check-retry";
+  return statedHere ? `${asked}\n${answer.format}` : asked;
+}
+
+/**
+ * What the request's program asks, selected only by facts the request authority
+ * already carries. Total over the program vocabulary: a new program is a
+ * compile error here, not a request that silently inherits the reviewer sentence.
+ */
+function programInstruction(authority: AgentRequestAuthority): string {
   return match(authority)
     .with({ program: "security-verification" }, () => SECURITY_VERIFIER_INSTRUCTION)
     .with({ program: "refutation-panel" }, () => REFUTATION_INSTRUCTION)
     .with({ program: "wave-gate", role: SPEC_CHECK_ROLE, attempt: 2 }, () => SPEC_CHECK_RETRY_INSTRUCTION)
-    .with({ program: "wave-gate", role: SPEC_CHECK_ROLE }, () => SPEC_CHECK_INSTRUCTION)
     .with({ program: "wave-gate", attempt: 2 }, () => WAVE_RETRY_INSTRUCTION)
     .with({ program: "wave-gate" }, () => REVIEWER_RESULT_INSTRUCTION)
     .with({ program: "standalone-review" }, () => REVIEWER_RESULT_INSTRUCTION)

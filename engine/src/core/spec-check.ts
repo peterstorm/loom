@@ -95,7 +95,11 @@ export function parseSpecCheckOutput(output: string): ParsedSpecCheckOutput {
   const finalWaveMarker = lastMatch(output, markerLine(SPEC_CHECK_MARKERS.wave, ".*"));
   const blockStart = finalWaveMarker?.index ?? 0;
   const footer = output.slice(blockStart);
-  const verdictMarker = markerLine(SPEC_CHECK_MARKERS.verdict, VERDICT_WORD).exec(footer);
+  // Verdicts are terminal but contradiction-sensitive: counts/findings after
+  // the first verdict remain trailing prose, while another complete verdict
+  // anywhere in this final Wave footer invalidates the whole footer.
+  const verdict = scalarMarker(footer, SPEC_CHECK_MARKERS.verdict, VERDICT_WORD);
+  const verdictMarker = verdict.matches[0];
   const blockEnd = verdictMarker?.index === undefined
     ? footer.length
     : verdictMarker.index + verdictMarker[0].length;
@@ -106,10 +110,6 @@ export function parseSpecCheckOutput(output: string): ParsedSpecCheckOutput {
   const criticalCount = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.criticalCount, "\\d+");
   const highCount = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.highCount, "\\d+");
   const mediumCount = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.mediumCount, "\\d+");
-  // Verdicts are terminal but contradiction-sensitive: counts/findings after
-  // the first verdict remain trailing prose, while another complete verdict
-  // anywhere in this final Wave footer invalidates the whole footer.
-  const verdict = scalarMarker(footer, SPEC_CHECK_MARKERS.verdict, VERDICT_WORD);
   const wave = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.wave, "\\d+");
   const override = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.override, ".*");
   const uniqueValue = (marker: ScalarMarker): string | null =>
@@ -356,33 +356,33 @@ export function reconcileSpecCheck(
     );
   }
   if (parsed.wave === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_WAVE marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.wave} marker not found - re-run /wave-gate`, "transcript");
   }
   if (!Number.isSafeInteger(parsed.wave) || parsed.wave !== wave) {
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_WAVE (${parsed.wave}) does not match protected Wave ${wave} - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.wave} (${parsed.wave}) does not match protected Wave ${wave} - re-run /wave-gate`,
       "transcript",
     );
   }
   if (parsed.criticalCount === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_CRITICAL_COUNT marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.criticalCount} marker not found - re-run /wave-gate`, "transcript");
   }
   if (parsed.highCount === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_HIGH_COUNT marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.highCount} marker not found - re-run /wave-gate`, "transcript");
   }
   if (parsed.mediumCount === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_MEDIUM_COUNT marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.mediumCount} marker not found - re-run /wave-gate`, "transcript");
   }
   if (parsed.verdict === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_VERDICT marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.verdict} marker not found - re-run /wave-gate`, "transcript");
   }
   if (parsed.criticalCount !== parsed.critical.length) {
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_CRITICAL_COUNT (${parsed.criticalCount}) does not match CRITICAL: findings (${parsed.critical.length}); counts must match the findings - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.criticalCount} (${parsed.criticalCount}) does not match ${SPEC_FINDING_PREFIXES.critical} findings (${parsed.critical.length}); counts must match the findings - re-run /wave-gate`,
       "transcript",
     );
   }
@@ -391,7 +391,7 @@ export function reconcileSpecCheck(
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_HIGH_COUNT (${highCount}) does not match HIGH: findings (${parsed.high.length}); counts must match the findings - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.highCount} (${highCount}) does not match ${SPEC_FINDING_PREFIXES.high} findings (${parsed.high.length}); counts must match the findings - re-run /wave-gate`,
       "transcript",
     );
   }
@@ -399,7 +399,7 @@ export function reconcileSpecCheck(
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_MEDIUM_COUNT (${parsed.mediumCount}) does not match MEDIUM: findings (${parsed.medium.length}); counts must match the findings - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.mediumCount} (${parsed.mediumCount}) does not match ${SPEC_FINDING_PREFIXES.medium} findings (${parsed.medium.length}); counts must match the findings - re-run /wave-gate`,
       "transcript",
     );
   }
@@ -409,7 +409,7 @@ export function reconcileSpecCheck(
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_VERDICT must be ${expectedVerdict} when SPEC_CHECK_CRITICAL_COUNT is ${parsed.criticalCount} - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.verdict} must be ${expectedVerdict} when ${SPEC_CHECK_MARKERS.criticalCount} is ${parsed.criticalCount} - re-run /wave-gate`,
       "transcript",
     );
   }

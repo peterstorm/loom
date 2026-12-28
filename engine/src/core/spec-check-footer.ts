@@ -1,8 +1,10 @@
 /**
  * The spec-check footer's grammar, in one place: the markers and finding
- * prefixes the parser reads (`spec-check.ts`) and the sentences a request
- * states them in (ADR-0211). Both sides are built from these constants, so a
- * marker renamed here is renamed for the reader and for the writer.
+ * prefixes the parser reads (`spec-check.ts`), the count the stop hook waits
+ * for (`store-spec-check-findings.ts`), the names their refusals print, and the
+ * sentences a request states them in (ADR-0212). All are built from these
+ * constants, so a marker renamed here is renamed for every reader and writer
+ * in the engine. Agent and skill documents still spell the markers out.
  *
  * Pure leaf: no imports, no I/O.
  */

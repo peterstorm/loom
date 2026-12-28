@@ -219,4 +219,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066 |
 | [ADR-0204](ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md) | An exhausted standalone review is restarted in its own run | Accepted (2026-12-27) | closes loom#350; exception to ADR-0089 |
 | [ADR-0206](ADR-0206-a-packet-the-engine-cannot-read-costs-the-reviewer-no-attempt.md) | A packet the engine cannot read costs the reviewer no attempt | Accepted (2026-12-27) | part of loom#489; amends ADR-0182 |
-| [ADR-0211](ADR-0211-a-request-states-the-format-of-the-answer-the-engine-parses.md) | A request states the format of the answer the engine parses | Accepted (2026-12-28) | closes loom#377; follows ADR-0115 |
+| [ADR-0212](ADR-0212-a-request-states-the-format-of-the-answer-the-engine-parses.md) | A request states the format of the answer the engine parses | Accepted (2026-12-28) | closes loom#377; follows ADR-0115 |

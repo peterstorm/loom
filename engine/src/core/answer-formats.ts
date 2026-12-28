@@ -1,6 +1,6 @@
 /**
  * Where each catalog role is told the format of the answer the engine parses
- * (ADR-0211).
+ * (ADR-0212).
  *
  * An agent's definition comes from the installed plugin, which is not always
  * the revision of the engine that reads its answer, so the definition is never
@@ -8,8 +8,8 @@
  * Agent Catalog: a new role does not compile until it says which of these
  * holds.
  *
- * - `issued`: an engine-issued request states the format in its instruction
- *   (`issuedRequestInstruction`), from the first attempt.
+ * - `issued`: an engine-issued request states the format in its instruction,
+ *   from the first attempt; `issuedRequestInstruction` reads it here.
  * - `spawned`: the parent writes the prompt, and the spawn boundary appends
  *   the format (`withAnswerFormat`).
  * - `carried`: the text the role already receives from the engine states it, so
@@ -18,7 +18,9 @@
  *   its final message is not parsed.
  * - `unparsed`: the engine reads nothing the role answers.
  *
- * Every format is built from the constant or schema its parser runs.
+ * Every format is built from the constant or schema its parser runs. The
+ * decompose parser reads its values field by field and runs no schema, so that
+ * format holds the key names only; the retry names every value it refuses.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -43,12 +45,10 @@ export type AnswerFormat =
 const jsonAnswer = (shape: string, rule: string): string =>
   `Your final message is exactly one JSON object of this shape ("key"? may be left out, no other key is accepted) and nothing else:\n${shape}\n${rule}`;
 
-/** What a Refutation Panel verifier answers. */
-export const REFUTATION_ANSWER_FORMAT =
+const REFUTATION_ANSWER_FORMAT =
   jsonAnswer(answerShape(refutationVerdictV1Schema), "Copy criterion from your brief, and judge every finding id you were given exactly once.");
 
-/** What a security verifier answers. */
-export const SECURITY_VERIFIER_ANSWER_FORMAT =
+const SECURITY_VERIFIER_ANSWER_FORMAT =
   jsonAnswer(VERIFICATION_RESULT_SHAPE, "Give one verdict per fingerprint in the brief; missingFact is null when no fact is missing.");
 
 const JUDGE_ANSWER_FORMAT = jsonAnswer(

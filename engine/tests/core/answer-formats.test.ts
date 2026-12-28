@@ -1,6 +1,6 @@
 /**
  * Every role whose answer the engine parses is told its format by the engine
- * (ADR-0211), from the value its parser runs. An agent definition may be older
+ * (ADR-0212), from the value its parser runs. An agent definition may be older
  * or newer than the engine that reads the answer, so it is never the only
  * place a format is stated.
  */
@@ -15,7 +15,13 @@ import { reconcileSpecCheck, parseSpecCheckOutput } from "../../src/core/spec-ch
 import { manualOverrideFloor } from "../../src/core/requirement-coverage";
 import { SPEC_CHECK_FOOTER_FORMAT } from "../../src/core/spec-check-footer";
 import { REVIEWER_RESULT_INSTRUCTION } from "../../src/core/spawn-task-text";
-import { DECOMPOSE_TASK_FIELDS } from "../../src/core/decompose-payload";
+import { answerShape } from "../../src/core/answer-shape";
+import { DECOMPOSE_FIELDS, DECOMPOSE_TASK_FIELDS } from "../../src/core/decompose-payload";
+import {
+  agentIdSchema, coverageRefsSchema, fingerprintSchema, positiveIntegerSchema, sourcePathSchema, visibleTextSchema,
+} from "../../src/core/security-audit-contract";
+import { verifierVoteShape } from "../../src/core/security-adjudication";
+import { baseBlockSchema } from "../../src/core/security-lens-index";
 import { findResidualPlaceholders } from "../../src/core/validate-template-substitution";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { emissionRouteFor, REVIEWER_V2 } from "../fixtures/issued-emission";
@@ -102,16 +108,35 @@ describe("a stated format is the one its parser admits", () => {
     expect(formatOf("arch-judge-agent")).toContain("highest score first");
   });
 
-  it("tells the hunter all three verdicts, and what it may leave out", () => {
-    for (const text of ['"verdict": "confirmed"', '"verdict": "needs_validation"', '"verdict": "rejected"', '"lifecycle"?', '"findings"?', '"unresolved"?']) {
-      const agent = text === '"lifecycle"?' ? "security-critic-agent" : "security-hunter-agent";
-      expect(formatOf(agent)).toContain(text);
+  it("tells the hunter its three verdicts, and the hunter and critic what they may leave out", () => {
+    for (const text of ['"verdict": "confirmed"', '"verdict": "needs_validation"', '"verdict": "rejected"', '"findings"?', '"unresolved"?']) {
+      expect(formatOf("security-hunter-agent")).toContain(text);
     }
+    expect(formatOf("security-critic-agent")).toContain('"lifecycle"?');
   });
 
-  it("tells the security roles the form of the fields only a hand-written check reads", () => {
-    expect(formatOf("security-hunter-agent")).toContain('"wave": positive integer');
-    expect(formatOf("security-critic-agent")).toMatch(/\{("\w+": string, )+"lifecycle"\?: string\}/);
+  it.each([
+    ["visible text", visibleTextSchema, "string", ["seen"], ["", 1, null]],
+    ["a source path", sourcePathSchema, "string", ["src/a.ts"], ["/etc/a", 1, null]],
+    ["an agent id", agentIdSchema, "string", ["security-hunter-agent"], ["Not An Id", 1, null]],
+    ["a fingerprint", fingerprintSchema, "string", ["auth.bypass:login"], ["", 1, null]],
+    ["a base block", baseBlockSchema, "string", ["ATTACK-CLASSES.md#injection"], ["", 1, null]],
+    ["a wave", positiveIntegerSchema, "positive integer", [1, 7], [0, -1, 1.5, "1", null]],
+  ] as const)("names %s by the form its check admits", (_name, schema, form, admitted, refused) => {
+    expect(answerShape(schema)).toBe(form);
+    for (const value of admitted) expect(schema.safeParse(value).success, JSON.stringify(value)).toBe(true);
+    for (const value of refused) expect(schema.safeParse(value).success, JSON.stringify(value)).toBe(false);
+  });
+
+  it("names exactly the coverage coordinates their parser reads, and which one may be left out", () => {
+    const stated = [...answerShape(coverageRefsSchema).matchAll(/"(\w+)"(\??): string/g)].map(([, key = "", optional]) => ({ key, optional: optional === "?" }));
+    const whole = Object.fromEntries(stated.map(({ key }) => [key, "x"]));
+    expect(coverageRefsSchema.safeParse(whole).success).toBe(true);
+    expect(coverageRefsSchema.safeParse({ ...whole, other: "x" }).success).toBe(false);
+    for (const { key, optional } of stated) {
+      const { [key]: _left, ...rest } = whole;
+      expect(coverageRefsSchema.safeParse(rest).success, key).toBe(optional);
+    }
   });
 
   it("counts neither an empty finding line nor one that says none", () => {
@@ -119,9 +144,29 @@ describe("a stated format is the one its parser admits", () => {
     expect({ critical, high, medium }).toEqual({ critical: [], high: [], medium: ["drift"] });
   });
 
-  it("names every field of a decompose Task, and the trace version", () => {
-    for (const field of DECOMPOSE_TASK_FIELDS) expect(formatOf("decompose-agent")).toContain(field);
-    expect(formatOf("decompose-agent")).toContain("spec_trace_version (2)");
+  it("names exactly the keys of the decompose object and of a Task, and the trace version", () => {
+    expect(formatOf("decompose-agent")).toContain(
+      `with exactly these keys: ${DECOMPOSE_FIELDS.join(", ").replace("spec_trace_version", "spec_trace_version (2)")}.\n`);
+    expect(formatOf("decompose-agent")).toContain(`every Task has exactly these keys: ${DECOMPOSE_TASK_FIELDS.join(", ")}.\n`);
+  });
+
+  it("lists for each interview field the vocabulary its parser enforces, and none for free text", () => {
+    const lines = formatOf("arch-interviewer-agent").split("\n").filter((line) => line.startsWith("**"));
+    const digest = (changed: string, value: string): string => lines.map((line) => {
+      const [label = ""] = line.split(" <");
+      const [first = ""] = (/<([^>]*)>/.exec(line)?.[1] ?? "").split(" | ");
+      return `${label} ${line === changed ? value : first}`;
+    }).join("\n");
+    for (const line of lines) {
+      const choices = (/<([^>]*)>/.exec(line)?.[1] ?? "").split(" | ");
+      for (const choice of choices) expect(parseInterviewDigest(digest(line, choice)).ok, `${line}: ${choice}`).toBe(true);
+      expect(parseInterviewDigest(digest(line, "zzz")).ok, line).toBe(choices[0] === "text");
+    }
+    expect(lines.filter((line) => !line.includes("<text>"))).toHaveLength(4);
+    const boundary = lines.find((line) => line.startsWith("**Sensitive boundaries:**")) ?? "";
+    expect(parseInterviewDigest(digest(boundary, "zzz"))).toEqual({
+      ok: false, errors: ["Sensitive boundaries must begin with 'flagged' or 'none'"],
+    });
   });
 
   it("states interview lines that, once filled in, are a digest", () => {
@@ -141,12 +186,30 @@ describe("a stated format is the one its parser admits", () => {
     for (const [critical, verdict] of [[[], "PASSED"], [["FR-001 missing"], "BLOCKED"]] as const) {
       const settled = reconcileSpecCheck(parseSpecCheckOutput(answer(critical, verdict)), 3, "now", manualOverrideFloor("format test"));
       expect(settled.kind).toBe("captured");
-      expect(SPEC_CHECK_FOOTER_FORMAT).toContain(verdict);
     }
+    expect(SPEC_CHECK_FOOTER_FORMAT).toContain("SPEC_CHECK_VERDICT is PASSED when SPEC_CHECK_CRITICAL_COUNT is 0, else BLOCKED.");
     const order = ["SPEC_CHECK_WAVE:", "CRITICAL:", "HIGH:", "MEDIUM:", "SPEC_CHECK_CRITICAL_COUNT", "SPEC_CHECK_HIGH_COUNT", "SPEC_CHECK_MEDIUM_COUNT", "SPEC_CHECK_VERDICT"];
     const at = order.map((name) => SPEC_CHECK_FOOTER_FORMAT.indexOf(name));
     expect(at).toEqual([...at].sort((left, right) => left - right));
     expect(at[0]).toBeGreaterThanOrEqual(0);
+  });
+
+  it.each([
+    ["SPEC_CHECK_WAVE"], ["SPEC_CHECK_CRITICAL_COUNT"], ["SPEC_CHECK_HIGH_COUNT"], ["SPEC_CHECK_MEDIUM_COUNT"], ["SPEC_CHECK_VERDICT"],
+  ])("refuses a footer without %s by the name the request states", (marker) => {
+    const lines = ["SPEC_CHECK_WAVE: 3", "SPEC_CHECK_CRITICAL_COUNT: 0", "SPEC_CHECK_HIGH_COUNT: 0", "SPEC_CHECK_MEDIUM_COUNT: 0", "SPEC_CHECK_VERDICT: PASSED"];
+    const parsed = parseSpecCheckOutput(lines.filter((line) => !line.startsWith(`${marker}:`)).join("\n"));
+    expect(SPEC_CHECK_FOOTER_FORMAT).toContain(marker);
+    expect(reconcileSpecCheck(parsed, 3, "now", manualOverrideFloor("format test"))).toMatchObject({
+      kind: "evidence-failed", specCheck: { error: `${marker} marker not found - re-run /wave-gate` },
+    });
+  });
+
+  it("tells a verifier apart a missing fact it left out and one it left blank", () => {
+    const refusal = (value: unknown) => verifierVoteShape.missingFact.safeParse(value).error?.issues.map(({ message }) => message);
+    expect(refusal(undefined)).toEqual(["required (null when none)"]);
+    expect(refusal(" ")).toEqual(["expected null or visible prose"]);
+    expect(refusal(null)).toBeUndefined();
   });
 });
 
@@ -168,6 +231,15 @@ describe("an issued request states its format from the first attempt", () => {
     const retry = request(role, 2);
     expect(licensedAppendixKind(retry)).toBe(APPENDIX[role].kind);
     expect(`${issuedRequestInstruction(retry)}\n${appendixText(route, APPENDIX[role])}`.split(formatOf(role))).toHaveLength(2);
+  });
+
+  it("reads the role's entry whatever the program, so a role declared issued is always told", () => {
+    for (const role of statedBy("issued")) {
+      for (const program of ["wave-gate", "standalone-review", "refutation-panel", "security-verification", "architecture-panel"] as const) {
+        const instruction = issuedRequestInstruction(agentRequestAuthority("run.answer-formats", { program, role, attempt: 1 }));
+        expect(instruction.endsWith(`\n${formatOf(role)}`), `${program}/${role}`).toBe(true);
+      }
+    }
   });
 
   it("does not grow a reviewer's request: its packet already states the format", () => {

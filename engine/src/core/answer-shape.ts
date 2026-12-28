@@ -1,5 +1,5 @@
 /**
- * The shape of an answer, as the text an agent reads (ADR-0211): a compact
+ * The shape of an answer, as the text an agent reads (ADR-0212): a compact
  * notation walked from the zod schema the answer's own parser runs, so the
  * format a request states and the format the engine admits are one value.
  *

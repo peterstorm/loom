@@ -338,6 +338,8 @@ export type CoverageRefs = Readonly<{
 }> & Readonly<{ [canonicalRefs]: true }>;
 
 const REF_FIELDS = ["surface", "boundary", "subsystem", "attack_class"] as const;
+/** The one coordinate a refs record may leave out. */
+const OPTIONAL_REF_FIELD = "lifecycle";
 
 function isCanonicalRef(value: unknown): value is string {
   return (
@@ -350,7 +352,7 @@ function isCanonicalRef(value: unknown): value is string {
 /** The fields a refs record must hold: the four coordinates, plus `lifecycle`
  *  when the record carries one. */
 const expectedRefFields = (record: Readonly<Record<string, unknown>>): readonly string[] =>
-  record.lifecycle === undefined ? REF_FIELDS : [...REF_FIELDS, "lifecycle"];
+  record[OPTIONAL_REF_FIELD] === undefined ? REF_FIELDS : [...REF_FIELDS, OPTIONAL_REF_FIELD];
 
 /** The one proof of a `CoverageRefs`: exactly the expected fields, each a
  *  canonical reference. A type guard rather than a cast, so the brand is earned
@@ -417,7 +419,7 @@ export const parseCoverageRefs = (raw: unknown): DomainResult<CoverageRefs, Cove
 /** A canonical refs tuple as a field schema: `parseCoverageRefs` stays the one
  *  proof of the brand. */
 export const coverageRefsSchema = wireForm(
-  `{${REF_FIELDS.map((field) => `"${field}": string`).join(", ")}, "lifecycle"?: string}`,
+  `{${REF_FIELDS.map((field) => `"${field}": string`).join(", ")}, "${OPTIONAL_REF_FIELD}"?: string}`,
   parsedBy(parseCoverageRefs),
 );
 

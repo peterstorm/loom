@@ -418,7 +418,7 @@ describe("expandSpawnMarkers: one composition for both markers", () => {
     };
     const expansion = await expandSpawnMarkers(input(renderReviewRequestMarker(verifier().requestId)), expanders);
     expect(order).toEqual([`review:${renderReviewRequestMarker(verifier().requestId)}`, "brief:T2"]);
-    expect(expansion).toMatchObject({ kind: "expanded", input: { tool_input: { prompt: "the brief" } } });
+    expect(expansion).toMatchObject({ kind: "rewritten", input: { tool_input: { prompt: "the brief" } } });
   });
 
   it("stops at a review request refusal: the brief expander is never reached", async () => {
@@ -453,12 +453,12 @@ describe("expandSpawnMarkers: one composition for both markers", () => {
     expect(describeReviewRequestRefusal(refusal)).toContain(`it was issued to ${VERIFIER}, but the spawn names no agent`);
   });
 
-  it("reports no marker, and renders nothing, for an ordinary prompt", async () => {
+  it("leaves an ordinary prompt unchanged, and renders nothing", async () => {
     const expanders: SpawnMarkerExpanders = {
       reviewRequest: async (): Promise<ReviewRequestExpansion> => ({ kind: "none" }),
       brief: () => { throw new Error("must not render"); },
     };
-    expect(await expandSpawnMarkers(input("Verify the findings."), expanders)).toEqual({ kind: "no-marker" });
+    expect(await expandSpawnMarkers(input("Verify the findings."), expanders)).toEqual({ kind: "unchanged" });
   });
 
   it("expands to the call with only its prompt replaced, every other field kept", async () => {
@@ -466,7 +466,7 @@ describe("expandSpawnMarkers: one composition for both markers", () => {
     const staged = await boundRun("payload", request);
     const original = input(renderReviewRequestMarker(request.requestId));
     const expansion = await expandSpawnMarkers(original);
-    expect(expansion).toEqual({ kind: "expanded", input: { ...original, tool_input: { ...original.tool_input, prompt: issuedText(staged, request) } } });
+    expect(expansion).toEqual({ kind: "rewritten", input: { ...original, tool_input: { ...original.tool_input, prompt: issuedText(staged, request) } } });
     expect(Object.isFrozen(expansion)).toBe(true);
   });
 });
@@ -562,7 +562,7 @@ describe("Claude PostToolUse correlates a marker spawn with the request it names
 });
 
 /**
- * ADR-0211: the engine states the answer format in the request. A run may have
+ * ADR-0212: the engine states the answer format in the request. A run may have
  * printed a request before the engine that states it was adopted.
  */
 describe("a request printed before the engine stated its format", () => {
@@ -610,9 +610,9 @@ describe("a role the parent spawns itself is told its answer format", () => {
 
   it("leaves the call as sent when it already states the format, or carries no prompt", async () => {
     const told = withAnswerFormat("arch-judge-agent", "Judge.");
-    expect(await expandSpawnMarkers(spawnInput(told, "arch-judge-agent"))).toEqual({ kind: "no-marker" });
+    expect(await expandSpawnMarkers(spawnInput(told, "arch-judge-agent"))).toEqual({ kind: "unchanged" });
     const { prompt: _omitted, ...toolInput } = spawnInput("", "arch-judge-agent").tool_input;
-    expect(await expandSpawnMarkers({ session_id: SESSION, tool_name: "Agent", tool_input: toolInput })).toEqual({ kind: "no-marker" });
+    expect(await expandSpawnMarkers({ session_id: SESSION, tool_name: "Agent", tool_input: toolInput })).toEqual({ kind: "unchanged" });
   });
 });
 
@@ -693,13 +693,5 @@ describe("validate-task-execution.sh without a TaskGraph", () => {
       expect(result.status, result.stderr).toBe(2);
       expect(result.stderr).toContain("review request request:elsewhere:1 refused: unknown request");
     }
-  });
-
-  it("tells a security hunter its answer format, and lets every other spawn through unread", () => {
-    const hunter = runShim("shim-hunter", stdinOf("Hunt this unit.", "security-hunter-agent"));
-    expect(hunter.status, hunter.stderr).toBe(0);
-    const output = JSON.parse(hunter.stdout) as { hookSpecificOutput: { updatedInput: { prompt: string } } };
-    expect(output.hookSpecificOutput.updatedInput.prompt).toBe(withAnswerFormat("security-hunter-agent", "Hunt this unit."));
-    expect(runShim("shim-other", stdinOf("Look around.", "deepen-agent"))).toMatchObject({ status: 0, stdout: "" });
   });
 });

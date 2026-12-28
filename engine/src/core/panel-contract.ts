@@ -118,18 +118,23 @@ const INTERVIEW_FIELDS = [
 
 type InterviewField = (typeof INTERVIEW_FIELDS)[number][0];
 
-/** The fields whose value the parser holds to a vocabulary. */
-const INTERVIEW_CHOICES: Readonly<Partial<Record<InterviewField, readonly string[]>>> = Object.freeze({
+/** The vocabulary of each field that has one: the one mapping, which the parser
+ *  holds a value to and the stated format lists. */
+const INTERVIEW_CHOICES = Object.freeze({
   primaryAxis: PRIMARY_AXES,
   testabilityBar: TESTABILITY_BARS,
   sensitiveBoundaries: SENSITIVE_BOUNDARY_STATUSES,
   codebaseMaturity: CODEBASE_MATURITIES,
-});
+} as const satisfies Partial<Record<InterviewField, readonly string[]>>);
 
-/** The digest `parseInterviewDigest` reads, as the interviewer's spawn states it (ADR-0211). */
+type ChoiceField = keyof typeof INTERVIEW_CHOICES;
+
+const hasChoices = (field: InterviewField): field is ChoiceField => Object.hasOwn(INTERVIEW_CHOICES, field);
+
+/** The digest `parseInterviewDigest` reads, as the interviewer's spawn states it (ADR-0212). */
 export const INTERVIEW_DIGEST_FORMAT: string = [
   "The digest carries each of these lines exactly once, at column 0, spelled exactly, with one value in place of <…>:",
-  ...INTERVIEW_FIELDS.map(([key, label]) => `${label} <${INTERVIEW_CHOICES[key]?.join(" | ") ?? "text"}>`),
+  ...INTERVIEW_FIELDS.map(([key, label]) => `${label} <${hasChoices(key) ? INTERVIEW_CHOICES[key].join(" | ") : "text"}>`),
   "No value may be empty: write none where a <text> line has nothing to say. The Sensitive boundaries value may go on after its first word.",
 ].join("\n");
 
@@ -175,14 +180,16 @@ function readInterviewFields(markdown: string): {
   return { values, errors };
 }
 
-/** A closed-vocabulary field's value, lower-cased; a value outside `allowed`
- *  records its error. */
+/** A closed-vocabulary field's value, lower-cased; a value outside the field's
+ *  own vocabulary (`INTERVIEW_CHOICES`) records its error. */
 function closedVocabularyValue(
   label: string,
-  raw: string | undefined,
-  allowed: readonly string[],
+  field: ChoiceField,
+  values: Readonly<Partial<Record<InterviewField, string>>>,
   errors: string[],
 ): string | undefined {
+  const allowed: readonly string[] = INTERVIEW_CHOICES[field];
+  const raw = values[field];
   const value = raw?.toLowerCase();
   if (raw !== undefined && value && !allowed.includes(value)) errors.push(enumError(label, raw, allowed));
   return value;
@@ -192,14 +199,14 @@ function closedVocabularyValue(
 export function parseInterviewDigest(markdown: string): ParseResult<InterviewDigest> {
   const { values, errors } = readInterviewFields(markdown);
 
-  const primaryAxis = closedVocabularyValue("Primary axis", values.primaryAxis, PRIMARY_AXES, errors);
-  const testabilityBar = closedVocabularyValue("Testability bar", values.testabilityBar, TESTABILITY_BARS, errors);
-  const codebaseMaturity = closedVocabularyValue("Codebase maturity", values.codebaseMaturity, CODEBASE_MATURITIES, errors);
+  const primaryAxis = closedVocabularyValue("Primary axis", "primaryAxis", values, errors);
+  const testabilityBar = closedVocabularyValue("Testability bar", "testabilityBar", values, errors);
+  const codebaseMaturity = closedVocabularyValue("Codebase maturity", "codebaseMaturity", values, errors);
 
   const sensitiveBoundaries = values.sensitiveBoundaries;
   const sensitiveStatus = sensitiveBoundaries?.match(SENSITIVE_BOUNDARY_PREFIX)?.[1]?.toLowerCase();
   if (sensitiveBoundaries && !sensitiveStatus) {
-    errors.push(`Sensitive boundaries must begin with ${SENSITIVE_BOUNDARY_STATUSES.map((status) => `'${status}'`).join(" or ")}`);
+    errors.push(`Sensitive boundaries must begin with ${INTERVIEW_CHOICES.sensitiveBoundaries.map((status) => `'${status}'`).join(" or ")}`);
   }
 
   if (errors.length > 0) return fail(errors);

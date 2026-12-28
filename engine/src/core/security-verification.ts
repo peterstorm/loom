@@ -117,7 +117,7 @@ export const answerJsonSchemaOf = (schema: z.ZodType): string => JSON.stringify(
  */
 export const VERIFICATION_RESULT_JSON_SCHEMA: string = answerJsonSchemaOf(verificationResultSchema);
 
-/** The same envelope as the verifier's request states it (ADR-0211). */
+/** The same envelope as the verifier's request states it (ADR-0212). */
 export const VERIFICATION_RESULT_SHAPE: string = answerShape(verificationResultSchema);
 
 /** The keys of the verifier's result envelope and of one vote in it, in wire
