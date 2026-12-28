@@ -9,11 +9,19 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 const CLI_PROCESS = fileURLToPath(new URL("../../../pi/cli-process.ts", import.meta.url));
 const AMPLE = { firstAnswerMs: 20_000, silenceMs: 20_000, totalMs: 20_000, finishMs: 20_000 };
 let dir: string;
-beforeEach(() => { dir = canonicalTempDir("loom-cli-process-"); });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+let testEnd: AbortController;
+beforeEach(() => {
+  dir = canonicalTempDir("loom-cli-process-");
+  testEnd = new AbortController();
+});
+afterEach(() => {
+  // A run that a failed test no longer waits for would go on, and print into the tests after it.
+  testEnd.abort();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const run = (script: string, request: Partial<CliProcessRequest> = {}) =>
-  runCliProcess({ command: process.execPath, args: ["-e", script], cwd: dir, env: process.env, limits: AMPLE, onLine: () => "answering", ...request });
+  runCliProcess({ command: process.execPath, args: ["-e", script], cwd: dir, env: process.env, limits: AMPLE, onLine: () => "answering", signal: testEnd.signal, ...request });
 
 const isAlive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch { return false; }
