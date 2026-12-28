@@ -1,8 +1,10 @@
 /** A slot's decision and a run's progress, for any program that gives each slot one child and one retry. */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { decideSlot, foldSlotsProgress, slotRequestIds, type AttemptEvidence, type SlotDecision } from "../../src/core/two-attempt-slots";
+import { decideSlot, foldSlotsProgress, recordedSlot, slotIdentities, slotRequestIds, type AttemptEvidence, type SlotDecision } from "../../src/core/two-attempt-slots";
+import { mintAgentRosterSlot } from "../../src/core/orchestration-contract";
 import { failure, success } from "../../src/core/orchestration-contract/identity";
+import { value } from "../fixtures/parse-result";
 
 /** A program that admits any answer but one that starts with "bad". */
 const admit = (text: string) => text.startsWith("bad") ? failure(`refused ${text}`) : success(text);
@@ -58,16 +60,46 @@ describe("foldSlotsProgress", () => {
     }));
   });
 
-  it("names exactly the slots still owed, and the admitted ones in roster order", () => {
+  it("names exactly the slots still owed, or all the admitted ones, in roster order and each as it was decided", () => {
     fc.assert(fc.property(fc.array(decision.filter(({ kind }) => kind !== "blocked"), { minLength: 1 }), (decisions) => {
       const progress = foldSlotsProgress(decisions.map((each, slot) => ({ slot, decision: each })));
       const slotsOf = (kind: string) => decisions.flatMap((each, slot) => each.kind === kind ? [slot] : []);
-      if (progress.kind === "awaiting") expect(progress.slots.map(({ slot }) => slot)).toEqual(slotsOf("awaiting"));
-      if (progress.kind === "complete") expect(progress.admitted.map(({ slot }) => slot)).toEqual(slotsOf("admitted"));
+      const ofItsDecision = (kind: string) => slotsOf(kind).map((slot) => ({ slot, ...decisions[slot] }));
+      if (progress.kind === "awaiting") expect(progress.slots.map((owed) => ({ kind: "awaiting", ...owed }))).toEqual(ofItsDecision("awaiting"));
+      if (progress.kind === "complete") expect(progress.admitted.map((admitted) => ({ kind: "admitted", ...admitted }))).toEqual(ofItsDecision("admitted"));
     }));
   });
 });
 
 it("gives a slot's two attempts distinct request ids", () => {
   fc.assert(fc.property(fc.string(), (slotId) => { expect(new Set(slotRequestIds(slotId)).size).toBe(2); }));
+});
+
+describe("recordedSlot", () => {
+  const ISSUER = { runId: "run-1", program: "architecture-panel", role: "arch-judge-agent" } as const;
+  const [ONE, TWO] = ["a".repeat(64), "b".repeat(64)] as const;
+  const identities = slotIdentities(ISSUER, "slot-1", [ONE, TWO]);
+  const minted = value(mintAgentRosterSlot(...identities));
+  const recorded = minted.attempts[0];
+
+  it("reads a slot back from its recorded attempt 1 as it was minted", () => {
+    expect(recordedSlot(identities, recorded)).toEqual({ ok: true, value: minted });
+    expect(minted.attempts.map(({ requestId, attempt, contextDigest, outputSlot }) => ({ requestId, attempt, contextDigest, path: outputSlot.path }))).toEqual([
+      { requestId: "slot-1:1", attempt: 1, contextDigest: ONE, path: "transcripts/slot-1/attempt-1.raw" },
+      { requestId: "slot-1:2", attempt: 2, contextDigest: TWO, path: "transcripts/slot-1/attempt-2.raw" },
+    ]);
+  });
+
+  it("refuses a record that is not the request this slot derives", () => {
+    expect(recordedSlot(slotIdentities(ISSUER, "slot-1", [TWO, TWO]), recorded))
+      .toEqual({ ok: false, error: "recorded request slot-1:1 differs from its slot's deterministic request" });
+  });
+
+  it("refuses a slot either of whose requests cannot be read, or whose two are of different slots", () => {
+    for (const digests of [["none", TWO], [ONE, "none"]] as const) {
+      expect(recordedSlot(slotIdentities(ISSUER, "slot-1", digests), recorded)).toEqual({ ok: false, error: "recorded request slot-1:1 cannot be read back" });
+    }
+    expect(recordedSlot([identities[0], slotIdentities(ISSUER, "slot-2", [ONE, TWO])[1]], recorded))
+      .toMatchObject({ ok: false, error: expect.stringContaining("slotId") });
+  });
 });
