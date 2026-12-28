@@ -100,9 +100,15 @@ export type ChangeGateInput = Readonly<{
 }>;
 
 export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGateInput, ports: ChangeGatePorts): Promise<ChangeGateSteps> {
+  /** What `judge` returned, timed; a step that threw is undecided, and names the cause. */
   const step = async <Step extends ChangeGateStep>(name: Step, judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepRecord<Step>> => {
     const started = ports.now();
-    const verdict = await caught(judge);
+    let verdict: StepVerdict;
+    try {
+      verdict = await judge();
+    } catch (cause) {
+      verdict = undecided(`the step failed while it ran: ${describeCause(cause)}`);
+    }
     return Object.freeze({ step: name, verdict, durationMs: ports.now() - started });
   };
   const lint = await step("lint", () => ports.lint(root, scope.present));
@@ -141,15 +147,6 @@ async function affectedTests(
   if (plan.kind === "settled") return { verdict: plan.verdict, found: [] };
   const run = await runTests({ root, base, runner: plan.runner, files: plan.files, revert: [] });
   return { verdict: affectedTestsVerdict(run), found: foundTestsOf(run, plan.files, plan.runner.cwd) };
-}
-
-/** What `judge` returned; a step that threw is undecided, and names the cause. */
-async function caught(judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepVerdict> {
-  try {
-    return await judge();
-  } catch (cause) {
-    return undecided(`the step failed while it ran: ${describeCause(cause)}`);
-  }
 }
 
 /** Each path's text at the base, null for a file the change created. */

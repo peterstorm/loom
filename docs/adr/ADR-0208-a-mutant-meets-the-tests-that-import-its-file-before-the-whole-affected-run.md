@@ -57,7 +57,8 @@ about the mutants still open. A failing test settles a mutant. Anything else lea
   about one mutant. So while the stage has time for one trial and one mutant's run, no file is refused for its share.
 - **One file's missing answer does not end the step.** Once a file could not be decided, the result is undecided, and no
   other file gets the whole affected run. The files after it still meet the changed tests and the direct ones, so the
-  receipt says which of their mutants are killed. A file another toolchain owns meets neither, so it is not run then.
+  receipt says which of their mutants are killed. A file another toolchain owns meets neither, so it is not run then, and the
+  reason names it.
 - **The receipt.** When the step passes or cannot decide, it names each mutant that one test file killed alone, with that
   file, and every reason a direct test was not asked or its answer not counted: no test imports the file, a file or
   tsconfig could not be read while looking, the test does not pass alone, its run was stopped or failed to run, no time

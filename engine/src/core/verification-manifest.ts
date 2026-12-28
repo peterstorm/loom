@@ -161,7 +161,7 @@ type DeclaredRunnerKeys =
     }>;
 
 /** `RunnerPair` as a frozen manifest stores it. */
-type FrozenRunnerKeys =
+export type FrozenRunnerKeys =
   | Readonly<{ affectedRunner?: AffectedRunner; toolchainRunners?: never }>
   | Readonly<{
       affectedRunner: AffectedRunner;

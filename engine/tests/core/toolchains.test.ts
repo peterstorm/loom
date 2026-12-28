@@ -6,7 +6,7 @@ import { nonEmpty } from "../../src/core/orchestration-contract";
 import { frozenNonTestFiles, renderTaskScopeProblem } from "../../src/core/task-scope-rules";
 import { engineRunnable } from "../../src/core/test-evidence-authority";
 import { isTestFile, testFileClassOf, testFileRuleOf } from "../../src/core/test-file-classification";
-import { describeOwner, isPrimary, mutationAskers, ownedBy, ownerOf, runnableRunners, runnerOf, toolchainRuns } from "../../src/core/toolchains";
+import { describeOwner, mutationAskers, ownedBy, ownerOf, runnableRunners, runnerOf, testsRunAlone, toolchainRuns } from "../../src/core/toolchains";
 import { defaultVerificationManifest, parseFrozenVerificationManifest } from "../../src/core/verification-manifest";
 import { canonicalizeManifestSource, frozenReportPaths, manifestExecutables, manifestReportPaths } from "../../src/core/verification-manifest-install";
 import { present } from "../fixtures/parse-result";
@@ -197,9 +197,16 @@ describe("who owns a file", () => {
   it("lets only the affectedRunner's files meet the tests run alone, and gives every file its own runner over that runner's tests", () => {
     const runners = present("the runners of the mixed manifest", runnableRunners(mixedManifest()) ?? undefined);
     const tests = [SCRIPT_TEST, JAVA_TEST];
-    expect(mutationAskers(runners, tests, "src/main/java/a/Alert.java")).toEqual({ kind: "primary", runner: MAVEN, tests: [JAVA_TEST] });
-    expect(mutationAskers(runners, tests, "scripts/loom-maven-tests.ts")).toEqual({ kind: "toolchain", runner: BUN, tests: [SCRIPT_TEST] });
-    expect(tests.map((path) => isPrimary(runners, path))).toEqual([false, true]);
+    const [java, script] = ["src/main/java/a/Alert.java", "scripts/loom-maven-tests.ts"];
+    expect(mutationAskers(runners, tests, "run alone", java)).toEqual({ kind: "primary", runner: MAVEN, tests: [JAVA_TEST], alone: "run alone" });
+    expect(mutationAskers(runners, tests, "run alone", script)).toEqual({ kind: "owner-only", runner: BUN, tests: [SCRIPT_TEST] });
+    expect(mutationAskers(runners, tests, null, java)).toEqual({ kind: "owner-only", runner: MAVEN, tests: [JAVA_TEST] });
+  });
+
+  it("lets only the affectedRunner's tests be run alone, whether the change holds them or its run found them", () => {
+    const runners = present("the runners of the mixed manifest", runnableRunners(mixedManifest()) ?? undefined);
+    const found = [{ path: "scripts/b.test.ts", tookMs: 1 }, { path: "src/test/java/a/OtherTest.java", tookMs: 2 }];
+    expect(testsRunAlone(runners, { changed: [SCRIPT_TEST, JAVA_TEST], found })).toEqual({ changed: [JAVA_TEST], found: [found[1]] });
   });
 
   it("splits files into one run per owner, losing and repeating none", () => {

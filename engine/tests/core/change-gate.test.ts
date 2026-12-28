@@ -242,6 +242,14 @@ describe("a change that holds files of another toolchain (loom#322)", () => {
     expect(fixProofStepVerdict(scopeOf(JAVA, SCRIPT), FAILED)).toBe(FAILED);
   });
 
+  it("leaves only the affected tests undecided once such files are deleted: none is left to mutate, or to prove a fix", () => {
+    const deleted = changeScopeOf([gone(SCRIPT), gone(SCRIPT_TEST)], [], mixedManifest());
+    for (const verdict of [PASSED, FAILED, NOT_OWED, UNDECIDED]) {
+      expect([mutationStepVerdict(deleted, verdict), fixProofStepVerdict(deleted, verdict)]).toEqual([verdict, verdict]);
+    }
+    expect(affectedStepVerdict(deleted, PASSED)).toEqual({ kind: "undecided", reason: naming(SCRIPT, SCRIPT_TEST) });
+  });
+
   it("changes no verdict of a change that holds none of them", () => {
     for (const scope of [scopeOf(JAVA, "scripts/README.md"), changeScopeOf(present("src/a.ts", "src/a.test.ts"), [], mutationManifest())]) {
       for (const verdict of [PASSED, FAILED, NOT_OWED, UNDECIDED]) {

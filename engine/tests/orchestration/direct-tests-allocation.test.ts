@@ -115,12 +115,26 @@ describe("the direct tests of a change to several files", () => {
     expect(launches.filter((launch) => launch.startsWith("wide"))).toEqual([`wide ${first}`]);
   });
 
-  it("goes to no later file once that run gives no answer, when it is the only run there is to ask", async () => {
-    const [first = "", second = ""] = FILES;
-    const { result, launches } = await step({ mutated: [first, second], tests: {}, overrides: { order: { kind: "affected-only" } } });
+  it("runs no later file once that run gives no answer, when it is the only run there is to ask, and names each one", async () => {
+    const [first = "", second = "", third = ""] = FILES;
+    const { result, launches } = await step({ mutated: [first, second, third], tests: {}, overrides: { order: { kind: "affected-only" } } });
     expect(launches).toEqual([`wide ${first}`]);
-    expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringContaining(first) });
-    expect(result).toMatchObject({ reason: expect.not.stringContaining(second) });
+    if (result.kind !== "unavailable") throw new Error("no affected run answered");
+    expect(result.reason).toContain(`the unmutated run of ${first} could not be observed`);
+    expect(result.reason).toContain(`; ${second} got no affected run after that; ${third} got no affected run after that; judged 0 of `);
+  });
+
+  it("runs nothing, and says there was nothing to mutate, when no changed line holds a mutation site", async () => {
+    const [file = ""] = FILES;
+    const { result, evidence, launches } = await step({ mutated: [], tests: { [testOf(file)]: { text: importing(file), says: kills } } });
+    expect([result.kind, evidence, launches]).toEqual(["no-mutants", { kills: [], notAsked: [] }, []]);
+  });
+
+  it("needs no worktree of the first file's when no changed test is to be tried, so one that cannot be made costs only that file", async () => {
+    const [refused, second = ""] = ["src/back\\slash.mjs", FILES[0]];
+    const { result, evidence } = await step({ mutated: [refused, second], tests: { [testOf(second)]: { text: importing(second), says: kills } } });
+    expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^implementation file must use POSIX '\/' separators; judged [1-9]/) });
+    expect(new Set(evidence.kills.map(({ mutant }) => mutant.path))).toEqual(new Set([second]));
   });
 
   it("gives a slow first file no more than its turn, so the last one is asked too", async () => {
@@ -165,11 +179,11 @@ describe("beside a second toolchain, whose files only its own runner may run (AD
     expect(evidence.notAsked).toEqual([]);
   });
 
-  it("goes past the toolchain's file once an earlier one could not be decided, and on to the next that a direct test can judge", async () => {
+  it("runs the toolchain's file no more once an earlier one could not be decided, names it, and goes on to the next that a direct test can judge", async () => {
     const [first = "", second = ""] = FILES;
     const { result, evidence, launches } = await step({ mutated: [first, tool, second], tests: { [testOf(second)]: { text: importing(second), says: kills } }, overrides: { runners } });
     expect(launches.filter((launch) => launch.startsWith("wide"))).toEqual([`wide ${first}`]);
-    expect(result).toMatchObject({ kind: "unavailable", reason: expect.not.stringContaining(tool) });
+    expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringContaining(`; ${tool} got no affected run after that`) });
     expect(new Set(evidence.kills.map(({ mutant }) => mutant.path))).toEqual(new Set([second]));
   });
 

@@ -3,7 +3,9 @@
  * toolchain: each of the manifest's `toolchains` owns one directory, and the
  * `affectedRunner` owns every file outside them. The directories never
  * overlap (the manifest parser refuses it), so every file has exactly one
- * owner (`ToolchainOwner`), and no other module decides it. Callers compare
+ * owner (`ToolchainOwner`). Which runner a file goes to is decided only here;
+ * the Test-File Classification applies the same `holdsPath` rule to its own
+ * list of directories to pick the suffixes (`isTestFile`). Callers compare
  * owners, never runners: a copied runner is still its owner's.
  *
  * Ownership is asked of source files too: a changed script is run by the
@@ -13,17 +15,17 @@
  * Pure.
  */
 
-import { nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
+import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 import { holdsPath, type SupportRootPrefix } from "./test-file-classification";
-import type { AffectedRunner, FrozenVerificationManifest } from "./verification-manifest";
+import type { AffectedRunner, FrozenRunnerKeys } from "./verification-manifest";
 
-/** The runners a frozen manifest declares. */
-export type DeclaredRunners = Pick<FrozenVerificationManifest, "affectedRunner" | "toolchainRunners">;
+/** The runners a frozen manifest declares: a toolchain's never without an `affectedRunner`. */
+export type DeclaredRunners = FrozenRunnerKeys;
 
 /** The declared runners of a manifest that can run tests at all. */
 export type RunnableRunners = Readonly<{
   affectedRunner: AffectedRunner;
-  toolchainRunners?: FrozenVerificationManifest["toolchainRunners"];
+  toolchainRunners?: FrozenRunnerKeys["toolchainRunners"];
 }>;
 
 /** The runners of a manifest that can run tests, or null when it declares no `affectedRunner`. */
@@ -60,33 +62,42 @@ export const owningRunner = (runners: RunnableRunners, path: string): AffectedRu
 
 /**
  * Who may be asked about the mutants of one file: always its own runner, over
- * the tests that runner owns. A `primary` file, the `affectedRunner`'s, first
- * meets the tests that are run alone (ADR-0208); a `toolchain` file has nobody
- * else to ask.
+ * the tests that runner owns. A `primary` file, the `affectedRunner`'s in a step
+ * that runs tests alone, first meets those (`alone`, ADR-0208). An `owner-only`
+ * file has nobody else to ask: a toolchain's always, and every file when the
+ * step runs no test alone.
  */
-export type MutationAskers = Readonly<{ kind: "primary" | "toolchain"; runner: AffectedRunner; tests: readonly string[] }>;
+export type MutationAskers<Alone> =
+  | Readonly<{ kind: "primary"; runner: AffectedRunner; tests: readonly string[]; alone: Alone }>
+  | Readonly<{ kind: "owner-only"; runner: AffectedRunner; tests: readonly string[] }>;
+
+/** Who may be asked about the mutants of `path`, given the change's `tests` and what the step runs alone, if anything. */
+export function mutationAskers<Alone>(runners: RunnableRunners, tests: readonly string[], alone: Alone | null, path: string): MutationAskers<Alone> {
+  const owner = ownerOf(runners, path);
+  const asked = { runner: owningRunner(runners, path), tests: ownedBy(runners, owner, tests) };
+  return owner === null && alone !== null
+    ? Object.freeze({ kind: "primary", ...asked, alone })
+    : Object.freeze({ kind: "owner-only", ...asked });
+}
+
+/** Tests one step might run alone: those the change holds, and those the affected run `found` by itself. */
+export type StepTests<Found> = Readonly<{ changed: readonly string[]; found: readonly Found[] }>;
 
 /**
- * Whether the `affectedRunner` owns `path`. What runs one test alone works from
- * where that runner does, so it may run only such a test, about only such a file.
+ * The tests that may be run alone. What runs one works from where the
+ * `affectedRunner` does, so it may run only a test that runner owns.
  */
-export const isPrimary = (runners: RunnableRunners, path: string): boolean => ownerOf(runners, path) === null;
-
-/** Who may be asked about the mutants of `path`, given the change's `tests`. */
-export const mutationAskers = (runners: RunnableRunners, tests: readonly string[], path: string): MutationAskers => Object.freeze({
-  kind: isPrimary(runners, path) ? "primary" : "toolchain",
-  runner: owningRunner(runners, path),
-  tests: ownedBy(runners, ownerOf(runners, path), tests),
+export const testsRunAlone = <Found extends Readonly<{ path: string }>>(runners: RunnableRunners, { changed, found }: StepTests<Found>): StepTests<Found> => Object.freeze({
+  changed: ownedBy(runners, null, changed),
+  found: found.filter(({ path }) => ownerOf(runners, path) === null),
 });
 
 /** `files` as one run per owner of any of them, in the order each owner first appears. */
 export function toolchainRuns(runners: RunnableRunners, files: NonEmpty<string>): NonEmpty<ToolchainRun> {
-  const runFrom = (path: string): ToolchainRun => {
-    const owner = ownerOf(runners, path);
-    const [, ...others] = ownedBy(runners, owner, files);
-    return Object.freeze({ owner, runner: owningRunner(runners, path), files: nonEmptyOf(path, ...others) });
-  };
-  const owners = files.map((path) => ownerOf(runners, path));
-  const [, ...laterOwners] = files.filter((path, index) => owners.indexOf(ownerOf(runners, path)) === index);
-  return nonEmptyOf(runFrom(files[0]), ...laterOwners.map(runFrom));
+  const [first] = files;
+  const owner = ownerOf(runners, first);
+  const [, ...others] = ownedBy(runners, owner, files);
+  const run: ToolchainRun = Object.freeze({ owner, runner: owningRunner(runners, first), files: nonEmptyOf(first, ...others) });
+  const elsewhere = nonEmpty(files.filter((path) => ownerOf(runners, path) !== owner));
+  return nonEmptyOf(run, ...(elsewhere === null ? [] : toolchainRuns(runners, elsewhere)));
 }
