@@ -307,7 +307,7 @@ export function checkArtifacts(
  * that imports it acquires — in type terms — the ability to write the state it
  * is meant to judge. Passing a read seam keeps that capability in the shell
  * and lets this module be exercised without a real state file. The shell
- * supplies `realPhaseOrderDeps`; nothing else may.
+ * builds it with `phaseOrderDepsAt`; nothing else may.
  */
 export interface PhaseOrderDeps {
   /**
@@ -315,7 +315,7 @@ export interface PhaseOrderDeps {
    *
    * `null` is the ALLOW answer, so the shell must return it only when absence
    * is proven (ENOENT). An unreadable-but-present graph must raise, never
-   * report "no plan" — see `realPhaseOrderDeps`.
+   * report "no plan" — see `phaseOrderDepsAt`.
    */
   readonly loadState: () => TaskGraph | null;
   /** Phase-artifact existence and content reads. */

@@ -111,6 +111,8 @@ Output is deduplicated in declaration order. Any other name (a Pi name written i
 
 Shared core functions decide phase order; Wave, dependency and review order; unresolved prompt-template variables; the expected model and Skill; direct-edit policy; and state-path Bash policy. Claude Code handlers adapt hook JSON to those inputs, and Pi `tool_call` handlers adapt Pi input. Both use the same protected-state read seam, so "no active orchestration" and malformed-state behaviour cannot drift.
 
+A Pi batch is ordered by the graph it targets, the one in the repository its declared `cwd` names, and the spec and plan that graph records are read in that repository. The directory the Pi process runs in decides neither.
+
 A guard shared by both harnesses needs:
 
 1. a harness-neutral input/result function;

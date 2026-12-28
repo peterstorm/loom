@@ -6,9 +6,9 @@ import {
   detectPhase,
   checkArtifacts,
   canRunPanelAgent,
-  realPhaseOrderDeps,
+  phaseOrderDepsAt,
 } from "../../src/handlers/pre-tool-use/validate-phase-order";
-import { realArtifactProbe } from "../../src/orchestration/artifact-probe";
+import { artifactProbeOf, realArtifactProbe } from "../../src/orchestration/artifact-probe";
 import type { ArtifactProbe, ArtifactState } from "../../src/handlers/pre-tool-use/validate-phase-order";
 import { VALID_TRANSITIONS } from "../../src/core/phase-policy";
 import { classifyAgent, validatePhaseOrder, type PhaseOrderDeps } from "../../src/core/validate-phase-order";
@@ -84,15 +84,20 @@ const emptyProbe = memoryProbe({});
 // ─── detectPhase ────────────────────────────────────────────────────────────
 
 describe("standalone lifecycle", () => {
+  const UNREAD: PhaseOrderDeps = {
+    loadState: () => { throw new Error("a standalone review reads no graph"); },
+    artifacts: emptyProbe,
+  };
+
   it("allows the marker only for the closed standalone review roster", () => {
     expect(validatePhaseOrder({
       agentType: "loom:code-reviewer",
       prompt: "LOOM_REVIEW_CONTEXT: standalone\nReview the frozen scope",
-    }, realPhaseOrderDeps)).toEqual({ kind: "allow" });
+    }, UNREAD)).toEqual({ kind: "allow" });
     expect(validatePhaseOrder({
       agentType: "review-verifier-agent",
       prompt: "LOOM_REVIEW_CONTEXT: standalone\nJudge the manifest",
-    }, realPhaseOrderDeps)).toEqual({ kind: "allow" });
+    }, UNREAD)).toEqual({ kind: "allow" });
   });
 
   it.each(["code-implementer-agent", "architecture-agent", "spec-check-invoker", "unknown-agent"])(
@@ -101,7 +106,7 @@ describe("standalone lifecycle", () => {
       expect(validatePhaseOrder({
         agentType,
         prompt: "LOOM_REVIEW_CONTEXT: standalone\nTask ID: T1",
-      }, realPhaseOrderDeps)).toMatchObject({
+      }, UNREAD)).toMatchObject({
         kind: "block",
         message: expect.stringContaining("not authorized"),
       });
@@ -112,23 +117,11 @@ describe("standalone lifecycle", () => {
   // is the answer validatePhaseOrder turns into `allow`. Bare `existsSync`
   // reported false for EACCES/ELOOP/ENOTDIR/EIO too, so an unreadable task
   // graph silently disarmed this spawn gate while its siblings stayed armed.
-  describe("realPhaseOrderDeps.loadState — absence must be proven", () => {
-    function withStatePath<T>(path: string, run: () => T): T {
-      const previous = process.env.LOOM_STATE_PATH;
-      process.env.LOOM_STATE_PATH = path;
-      try {
-        return run();
-      } finally {
-        if (previous === undefined) delete process.env.LOOM_STATE_PATH;
-        else process.env.LOOM_STATE_PATH = previous;
-      }
-    }
-
+  describe("phaseOrderDepsAt(…).loadState — absence must be proven", () => {
     it("returns null for a genuinely absent graph (ENOENT ⇒ allow)", () => {
       const dir = makeTmpDir();
       try {
-        expect(withStatePath(join(dir, "active_task_graph.json"), () => realPhaseOrderDeps.loadState()))
-          .toBeNull();
+        expect(phaseOrderDepsAt(join(dir, "active_task_graph.json")).loadState()).toBeNull();
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -144,7 +137,7 @@ describe("standalone lifecycle", () => {
       try {
         // A throw is the fail-closed answer: the route is a FAIL_CLOSED_ROUTE,
         // so it exits 2 (block). Returning null here would have exited 0.
-        expect(() => withStatePath(graphPath, () => realPhaseOrderDeps.loadState())).toThrow();
+        expect(() => phaseOrderDepsAt(graphPath).loadState()).toThrow();
       } finally {
         chmodSync(sealed, 0o700);
         rmSync(dir, { recursive: true, force: true });
@@ -152,7 +145,7 @@ describe("standalone lifecycle", () => {
     });
   });
 
-  it("resolves a late LOOM_STATE_PATH once per phase-order invocation", () => {
+  it("resolves a late LOOM_STATE_PATH once per phase-order invocation", async () => {
     const dir = makeTmpDir();
     const graphPath = join(dir, "active_task_graph.json");
     const previous = process.env.LOOM_STATE_PATH;
@@ -170,10 +163,10 @@ describe("standalone lifecycle", () => {
     }));
     process.env.LOOM_STATE_PATH = graphPath;
     try {
-      expect(validatePhaseOrder({
-        agentType: "arch-designer-agent",
-        prompt: "Design through the architecture panel",
-      }, realPhaseOrderDeps)).toMatchObject({
+      expect(await validatePhaseOrderHook(JSON.stringify({
+        tool_name: "Agent",
+        tool_input: { subagent_type: "arch-designer-agent", prompt: "Design through the architecture panel" },
+      }), [])).toMatchObject({
         kind: "block",
         message: expect.stringContaining("Architecture panel agents may run only during the architecture phase"),
       });
@@ -827,5 +820,19 @@ describe("realArtifactProbe", () => {
     } finally {
       chmodSync(spec, 0o644); // restore for cleanup
     }
+  });
+
+  it("reads one graph's relative artifacts in the project that owns the graph, and an absolute one as named", () => {
+    const state = join(tmp, ".claude", "state");
+    const probe = artifactProbeOf(join(state, "active_task_graph.json"));
+    mkdirSync(state, { recursive: true });
+    mkdirSync(join(tmp, "specs"));
+    const spec = writeFile(join(tmp, "specs"), "spec.md", "of the project");
+    expect([probe.exists("specs/spec.md"), probe.exists("specs/absent.md")]).toEqual([true, false]);
+    expect([probe.readText("specs/spec.md"), probe.sha256("specs/spec.md")]).toEqual(["of the project", sha256Hex("of the project")]);
+    expect([probe.findFile("specs", "spec.md"), probe.findFile("specs", "absent.md")]).toEqual([spec, null]);
+    expect(probe.readText(spec)).toBe("of the project");
+    // No layout names this graph's project, so a read that needed one would throw.
+    expect(artifactProbeOf(join(tmp, "elsewhere", "state", "graph.json")).readText(spec)).toBe("of the project");
   });
 });

@@ -46,10 +46,16 @@ const NOTHING_TO_TEST: VerificationPolicy = {
 
 let count = 0;
 let root: string;
+/** Where the extension's process runs: not the project, and not `engine/`, whose graph is no case's own (loom#484). */
+let elsewhere: string;
 let restore: () => void;
+const started = process.cwd();
 beforeEach(() => {
   root = join(temp, `project-${count += 1}`);
+  elsewhere = join(temp, `elsewhere-${count}`);
   mkdirSync(root);
+  mkdirSync(elsewhere);
+  process.chdir(elsewhere);
   committedRepository(root, { ".gitignore": ".pi/state/\ngen/\n", "src/one.ts": "one\n", "src/two.ts": "two\n", "src/shared.ts": "old\n" });
   // Uncommitted, so only a prepared worktree holds it.
   write(root, "src/shared.ts", "new\n");
@@ -58,7 +64,7 @@ beforeEach(() => {
     PI_CODING_AGENT_DIR: piAgentDir, LOOM_SUBAGENT_DIR: join(temp, `subagents-${count}`),
   });
 });
-afterEach(() => restore());
+afterEach(() => { process.chdir(started); restore(); });
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
 const statePath = () => join(root, ".pi", "state", "active_task_graph.json");
@@ -188,14 +194,14 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
 
   it("tells the parent session to dispatch the Wave, and never a child", async () => {
     plan();
-    // The resume text is read for the directory the process runs in, which no test can change.
-    const started = (prompt: string, marker?: string) => withEnvOverlay(
+    // The resume text is read for the directory the process runs in, which holds no graph.
+    const context = expect.objectContaining({ message: expect.objectContaining({ customType: "loom-context" }) });
+    const answersTo = (prompt: string, marker?: string) => withEnvOverlay(
       { LOOM_STATE_PATH: statePath(), [PI_SUBAGENT_ENV]: marker },
       () => piProcess().emit("before_agent_start", { prompt, systemPrompt: "" }, session(CHILD)),
     );
-    const context = expect.objectContaining({ message: expect.objectContaining({ customType: "loom-context" }) });
-    expect(await started("continue")).toContainEqual(context);
-    expect(await started("Task: do T1", "1")).not.toContainEqual(context);
+    expect(await answersTo("continue")).toContainEqual(context);
+    expect(await answersTo("Task: do T1", "1")).not.toContainEqual(context);
   });
 
   it("has a retry continue what the failed attempt changed, and start over from the main tree when it changed nothing", async () => {
@@ -312,5 +318,27 @@ describe("a Pi batch whose attempts have worktrees of their own", () => {
     expect(await dispatch(pi, "call-1", tasks)).toEqual([undefined]);
     expect([worktrees(), "cwd" in tasks[0]!, existsSync(join(root, ".pi", "worktrees"))]).toEqual([[], false, false]);
     await finish(pi, "call-1", tasks, 1);
+  });
+
+  describe("dispatched while the extension's process runs in another directory", () => {
+    const amend = (change: object) =>
+      write(root, ".pi/state/active_task_graph.json", JSON.stringify({ ...JSON.parse(readFileSync(statePath(), "utf8")), ...change }));
+
+    it("is ordered by its own graph and that project's files, not by a corrupt graph where the process runs (loom#484)", async () => {
+      write(elsewhere, ".claude/state/active_task_graph.json", "{}");
+      plan("off");
+      write(root, "plans/plan.md", "# Plan\n");
+      amend({ plan_file: "plans/plan.md", phase_artifacts: { architecture: "plans/plan.md" } });
+      const pi = piProcess();
+      const tasks = [item("T1")];
+      expect(await dispatch(pi, "call-1", tasks)).toEqual([undefined]);
+      await finish(pi, "call-1", tasks, 1);
+    });
+
+    it("is refused out of its own graph's phase order, though no graph is where the process runs", async () => {
+      plan("off");
+      amend({ current_phase: "specify" });
+      expect(await dispatch(piProcess(), "call-1", [item("T1")])).toEqual([expect.stringContaining("Invalid phase transition: specify → execute")]);
+    });
   });
 });
