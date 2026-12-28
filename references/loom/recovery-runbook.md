@@ -243,7 +243,7 @@ Hooks and `/wave-gate` drive most state-writing helpers themselves (`store-revie
 | `set-phase` | Loop-back to an earlier phase (Phase 3.5, Phase 4a). A move forward is refused while a document it passes is one the later phase refuses |
 | `amend-spec-trace` | Correcting a Requirement trace in place after population |
 | `amend-spec` | Changing the specification's text while the TaskGraph is live (ADR-0087) |
-| `revise-contract` | Operator Contract Revision of a frozen Acceptance Contract |
+| `revise-contract` | Operator Contract Revision of a frozen Acceptance Contract; `--apply <patch file>` makes the edit and records it |
 | `mark-tests-passed` | Read-only evidence status check during `/wave-gate`; it does not modify state |
 | `repair-task-graph` | Corrupt State File (below) |
 | `review-packet create` | Starts the packet-bound Review Run |

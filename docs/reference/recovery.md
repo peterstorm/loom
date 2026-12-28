@@ -248,7 +248,7 @@ Use this when status lists an entry under `problemReports`, or a Wave Gate refus
 
    | The file the report names | Recovery |
    |---|---|
-   | is frozen by an Acceptance Contract | correct it, then `helper revise-contract` ([A frozen acceptance test or contract types file is wrong](../verification.md#a-frozen-acceptance-test-or-contract-types-file-is-wrong)) |
+   | is frozen by an Acceptance Contract | `helper revise-contract --apply` with a patch that corrects it ([A frozen acceptance test or contract types file is wrong](../verification.md#a-frozen-acceptance-test-or-contract-types-file-is-wrong)) |
    | is needed by a reporting Task that is still pending, and no other Task of its Wave lists it | [`rescope-task`](#re-scoping-a-pending-task) |
    | belongs to an implemented Task of the active Wave | [`reopen-task`](#reopening-an-implemented-task-to-fix-a-wave-gate-finding) |
    | belongs to a Task of the active Wave that is not implemented yet | that Task's `helper orchestration brief`, with a `--note`, once status owes it a dispatch |

@@ -42,6 +42,7 @@ import {
   mkdirFailureTolerated,
   refreshSkeleton,
   renderSkeletonWriteResult,
+  replaceRevisedFile,
   withPreparedNameLeft,
   type SkeletonWriteResult,
 } from "../../src/orchestration/skeleton-writer";
@@ -64,21 +65,10 @@ import {
   type SkeletonRepo,
 } from "../fixtures/skeleton-repo";
 import { duringPreparedName } from "../fixtures/skeleton-write-race";
+import { preparedNameCleanup as cleanup } from "../fixtures/prepared-name-cleanup";
 
-/** Fault injection: while `failure` is set, every prepared-name cleanup throws
- *  it. Only the writer's prepared names fail: the State File and its sidecars
- *  remove their own files as ever. */
-const cleanup = vi.hoisted(() => ({ failure: null as Error | null }));
-vi.mock("../../src/utils/no-follow-fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/utils/no-follow-fs")>();
-  return {
-    ...actual,
-    removeDirectoryFileNoFollow: (...args: Parameters<typeof actual.removeDirectoryFileNoFollow>): void => {
-      if (cleanup.failure !== null && args[1].includes(".loom-skeleton-")) throw cleanup.failure;
-      actual.removeDirectoryFileNoFollow(...args);
-    },
-  };
-});
+vi.mock("../../src/utils/no-follow-fs", async (importOriginal) =>
+  (await import("../fixtures/prepared-name-cleanup")).failingPreparedCleanup(await importOriginal()));
 
 const EBUSY_MESSAGE = "EBUSY: resource busy or locked, unlink";
 
@@ -405,6 +395,35 @@ describe("INV-3 owner: refreshSkeleton", () => {
     } finally {
       chmodSync(join(root, "src"), 0o755);
     }
+  });
+});
+
+describe("INV-3 owner: replaceRevisedFile, the writer of a frozen path (ADR-0215)", () => {
+  const replace = (root: string, path = "src/a.ts") => replaceRevisedFile(root, path, sha256Hex(ENGINE), NEXT);
+
+  it.each([0o644, 0o600, 0o755])("replaces the bytes it was given the digest of, and keeps the file's mode %o", (mode) => {
+    const root = tempRepo();
+    put(root, "src/a.ts", ENGINE);
+    chmodSync(join(root, "src/a.ts"), mode);
+    expect(replace(root)).toEqual({ kind: "written", sha256: sha256Hex(NEXT), leftover: null });
+    expect(read(root, "src/a.ts")).toBe(NEXT);
+    expect(statSync(join(root, "src/a.ts")).mode & 0o777).toBe(mode);
+    expect(names(root, "src")).toEqual(["a.ts"]);
+  });
+
+  it("refuses every other target as refreshSkeleton does, and writes nothing", () => {
+    const root = tempRepo();
+    put(root, "src/a.ts", OTHER);
+    put(root, "outside/a.ts", ENGINE);
+    symlinkSync(join(root, "outside"), join(root, "linked"));
+    symlinkSync(join(root, "outside/a.ts"), join(root, "src/link.ts"));
+    expect(replace(root)).toEqual({ kind: "refused", reason: "modified", leftover: null });
+    expect(replace(root, "src/none.ts")).toEqual({ kind: "refused", reason: "absent" });
+    expect(replace(root, "linked/a.ts")).toEqual({ kind: "refused", reason: "symlinked-ancestor" });
+    expect(replace(root, "src/link.ts")).toEqual({ kind: "refused", reason: "not-a-regular-file" });
+    expect(replace(root, "../a.ts")).toEqual({ kind: "refused", reason: "not-repo-relative" });
+    expect([read(root, "src/a.ts"), read(root, "outside/a.ts")]).toEqual([OTHER, ENGINE]);
+    expect(names(root, "src")).toEqual(["a.ts", "link.ts"]);
   });
 });
 

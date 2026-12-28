@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import reviseContract, { createReviseContractHandler } from "../../../src/handlers/helpers/revise-contract";
@@ -11,6 +11,7 @@ import { newWaveGate } from "../../../src/core/wave-gate-model";
 import type { RevisionProbe } from "../../../src/orchestration/revision-collection-probe";
 import { StateManager, parseTaskGraph } from "../../../src/state-manager";
 import { WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
+import { unifiedDiff } from "../../../src/core/unified-diff";
 import { guardDecision } from "../../fixtures/guard-decision";
 import { KNOWN_HANDLERS, piRuntimeHandshakeRequired } from "../../../src/handler-routes";
 import type { Task } from "../../../src/types";
@@ -237,15 +238,6 @@ describe("revise-contract helper", () => {
       expect(readFileSync(statePath, "utf8")).toBe(before);
     });
 
-    it("refuses before any write when a subagent started while its tests were tried", async () => {
-      const { root, statePath } = fixture();
-      write(root, ACCEPTANCE, edited);
-      const before = readFileSync(statePath, "utf8");
-      expect(await createReviseContractHandler(appearsUnderTheLock().probe, async () => LOADS)("", ARGS))
-        .toMatchObject({ kind: "error", message: expect.stringContaining("refused while a subagent is active") });
-      expect(readFileSync(statePath, "utf8")).toBe(before);
-    });
-
     it("refuses when a frozen file changed while its tests were tried", async () => {
       const { root, statePath } = fixture();
       write(root, ACCEPTANCE, edited);
@@ -279,13 +271,201 @@ describe("revise-contract helper", () => {
     const { root, statePath } = fixture();
     write(root, TYPES, "export type Payload = { readonly id: number };\n");
     const before = readFileSync(statePath, "utf8");
-    // Quiet when the revision is admitted, before and after its tests are tried.
-    const subagent = appearsUnderTheLock(3);
+    // Quiet when the revision is judged, before its tests are tried.
+    const subagent = appearsUnderTheLock();
 
     const result = await createReviseContractHandler(subagent.probe)("", ARGS);
     expect(result).toMatchObject({ kind: "error", message: expect.stringContaining("became active before the Contract Revision") });
-    expect(subagent.observations()).toBe(3);
+    expect(subagent.observations()).toBe(2);
     expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  describe("applies the patch it is given (loom#259, ADR-0215)", () => {
+    const NEW_TYPES = "export type Payload = { readonly id: number };\n";
+    const NEW_ACCEPTANCE = "it('AS-001: one call wins', () => expect(wins()).toEqual({ kind: 'won' }));\n";
+    const BOTH = unifiedDiff(TYPES, FROZEN_TYPES, NEW_TYPES) + unifiedDiff(ACCEPTANCE, FROZEN_ACCEPTANCE, NEW_ACCEPTANCE);
+    const LOADS: RevisionProbe = { collection: { kind: "loads" }, leftover: null };
+    const quiet = createReviseContractHandler(undefined, async () => LOADS);
+
+    /** The arguments that apply `patch`, kept in a file outside the repository. */
+    const applying = (patch: string | Uint8Array): string[] => {
+      const scratch = canonicalTempDir("loom-revise-patch-");
+      cleanup.push(scratch);
+      writeFileSync(join(scratch, "fix.patch"), patch);
+      return [...ARGS, "--apply", join(scratch, "fix.patch")];
+    };
+
+    /** Everything a refused or failed revision must leave as it was. */
+    const treeOf = ({ root, statePath }: Fixture) => ({
+      types: readFileSync(join(root, TYPES), "utf8"),
+      acceptance: readFileSync(join(root, ACCEPTANCE), "utf8"),
+      state: readFileSync(statePath, "utf8"),
+      beside: [readdirSync(join(root, "src")), readdirSync(join(root, "tests"))],
+    });
+
+    const messageOf = (result: Awaited<ReturnType<typeof quiet>>): string => (result.kind === "error" ? result.message : `not an error: ${result.kind}`);
+
+    /** What a run that succeeds prints. */
+    async function said(run: () => ReturnType<typeof quiet>): Promise<string> {
+      const printed = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        const result = await run();
+        expect(result.kind, messageOf(result)).toBe("passthrough");
+        return printed.mock.calls.map(([text]) => String(text)).join("");
+      } finally {
+        printed.mockRestore();
+      }
+    }
+
+    /** `step` in place of the first locked update, given that update's transform and a way to run one for real. */
+    function firstUpdate(step: (transform: () => unknown, update: (transform: () => unknown) => Promise<unknown>) => Promise<unknown>) {
+      const real = StateManager.prototype.updateAndReturn;
+      return vi.spyOn(StateManager.prototype, "updateAndReturn").mockImplementationOnce(function (this: StateManager, transform) {
+        return step(() => transform(this.load()), (changed) => real.call(this, changed as typeof transform)) as never;
+      });
+    }
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it("writes both files, records them with the patch's digest, and keeps each file's mode", async () => {
+      const at = fixture();
+      chmodSync(join(at.root, ACCEPTANCE), 0o755);
+      const planned: unknown[] = [];
+      const handler = createReviseContractHandler(undefined, async (_root, _graph, _contract, texts) => {
+        planned.push([...(texts ?? [])], treeOf(at).types);
+        return LOADS;
+      });
+      const printed = await said(() => handler("", applying(BOTH)));
+
+      // The tests were tried on the patch's bytes while the repository still held the frozen ones.
+      expect(planned).toEqual([[[TYPES, NEW_TYPES], [ACCEPTANCE, NEW_ACCEPTANCE]], FROZEN_TYPES]);
+      expect(treeOf(at)).toMatchObject({ types: NEW_TYPES, acceptance: NEW_ACCEPTANCE, beside: [["payload-contract.ts"], ["payload.acceptance.test.ts"]] });
+      expect(statSync(join(at.root, ACCEPTANCE)).mode & 0o777).toBe(0o755);
+      const contract = new StateManager(at.statePath).load().acceptance_contracts?.[0];
+      expect(contract?.freeze).toEqual({ state: "revised", paths: [{ path: TYPES, sha256: sha(NEW_TYPES) }, { path: ACCEPTANCE, sha256: sha(NEW_ACCEPTANCE) }] });
+      expect(contract?.revisions).toMatchObject([{ revision: 1, patchSha256: sha(BOTH), revalidatedTaskIds: ["T2"] }]);
+      expect(printed).toContain(`It applied the patch sha256:${sha(BOTH)}.`);
+      expect(printed).not.toContain("already held");
+    });
+
+    it.each([
+      ["a file outside the contract", unifiedDiff("src/payload.ts", "a\n", "b\n"), "'src/payload.ts', which the contract does not freeze"],
+      ["a patch made from other bytes", unifiedDiff(TYPES, "export {};\n", NEW_TYPES), `hunk 1 of '${TYPES}' does not fit`],
+      ["no patch at all", "", "the patch is empty"],
+      ["a test file that would not parse", unifiedDiff(ACCEPTANCE, FROZEN_ACCEPTANCE, "it('AS-001: one call wins', () => {\n"), `CT-1's revised '${ACCEPTANCE}' does not parse`],
+      ["bytes that are not text", Uint8Array.of(0x2d, 0xff), "cannot read the patch"],
+    ])("refuses %s before it tries or writes anything", async (_label, patch, message) => {
+      const at = fixture();
+      const before = treeOf(at);
+      const handler = createReviseContractHandler(undefined, () => Promise.reject(new Error("asked")));
+      expect(messageOf(await handler("", applying(patch)))).toContain(message);
+      expect(treeOf(at)).toEqual(before);
+    });
+
+    it("refuses a patch file that is not there, an unknown contract, and a frozen file behind a link", async () => {
+      const at = fixture();
+      expect(messageOf(await quiet("", [...ARGS, "--apply", join(at.root, "none.patch")]))).toMatch(/cannot read the patch .*none\.patch: .*ENOENT/);
+      expect(messageOf(await quiet("", applying(BOTH).map((each) => each === "CT-1" ? "CT-9" : each)))).toContain("CT-9 is not an Acceptance Contract");
+      renameSync(join(at.root, TYPES), join(at.root, "elsewhere.ts"));
+      symlinkSync(join(at.root, "elsewhere.ts"), join(at.root, TYPES));
+      expect(messageOf(await quiet("", applying(BOTH)))).toContain(`frozen path '${TYPES}' cannot be read`);
+      expect(readFileSync(join(at.root, "elsewhere.ts"), "utf8")).toBe(FROZEN_TYPES);
+    });
+
+    it("refuses tests that cannot load, and a file that changed while they were tried, with the repository as it was", async () => {
+      const at = fixture();
+      const before = treeOf(at);
+      const broken = createReviseContractHandler(undefined, async () => ({ collection: { kind: "broken", faults: ["'a' does not load"] }, leftover: null }));
+      expect(messageOf(await broken("", applying(BOTH)))).toContain("nothing is recorded");
+      expect(treeOf(at)).toEqual(before);
+
+      const raced = createReviseContractHandler(undefined, async () => { write(at.root, ACCEPTANCE, `${FROZEN_ACCEPTANCE}// later\n`); return LOADS; });
+      expect(messageOf(await raced("", applying(BOTH)))).toContain(`'${ACCEPTANCE}' holds neither its frozen bytes nor what this patch makes of them`);
+      expect(treeOf(at)).toEqual({ ...before, acceptance: `${FROZEN_ACCEPTANCE}// later\n` });
+    });
+
+    it("puts the first file back when the second cannot be written", async () => {
+      const at = fixture();
+      const before = treeOf(at);
+      chmodSync(join(at.root, "tests"), 0o555);
+      try {
+        const message = messageOf(await quiet("", applying(BOTH)));
+        expect(message).toContain(`the patch could not be written: ${ACCEPTANCE}`);
+        expect(message).toContain("; every file it had written is put back");
+      } finally {
+        chmodSync(join(at.root, "tests"), 0o755);
+      }
+      expect(treeOf(at)).toEqual(before);
+    });
+
+    it("puts every file back when the commit fails after the files are written", async () => {
+      const at = fixture();
+      const before = treeOf(at);
+      firstUpdate((transform, update) => update(() => {
+        transform();
+        expect(treeOf(at)).toMatchObject({ types: NEW_TYPES, acceptance: NEW_ACCEPTANCE });
+        throw new Error("disk full");
+      }));
+      expect(messageOf(await quiet("", applying(BOTH)))).toBe("disk full; every file it had written is put back");
+      expect(treeOf(at)).toEqual(before);
+    });
+
+    it("leaves the files when the revision is recorded although the update failed", async () => {
+      const at = fixture();
+      firstUpdate(async (transform, update) => {
+        await update(transform);
+        throw new Error("the lock could not be released");
+      });
+      expect(messageOf(await quiet("", applying(BOTH)))).toBe("the lock could not be released; the revision is recorded all the same, and its files stay");
+      expect(treeOf(at)).toMatchObject({ types: NEW_TYPES, acceptance: NEW_ACCEPTANCE });
+      expect(new StateManager(at.statePath).load().acceptance_contracts?.[0]?.freeze.state).toBe("revised");
+    });
+
+    it("names a file someone changed before it could be put back, and never overwrites it", async () => {
+      const at = fixture();
+      firstUpdate((transform, update) => update(() => {
+        transform();
+        write(at.root, TYPES, "// theirs\n");
+        throw new Error("disk full");
+      }));
+      expect(messageOf(await quiet("", applying(BOTH)))).toBe(`disk full; not every file it had written could be put back: ${TYPES}: refused (modified)`);
+      expect(treeOf(at)).toMatchObject({ types: "// theirs\n", acceptance: FROZEN_ACCEPTANCE });
+    });
+
+    it("is finished by the same command when nothing could be put back, as after a crash", async () => {
+      const at = fixture();
+      const args = applying(BOTH);
+      firstUpdate(async (transform) => { transform(); throw new Error("killed"); })
+        .mockImplementationOnce(() => Promise.reject(new Error("no lock")));
+      const before = readFileSync(at.statePath, "utf8");
+      expect(messageOf(await quiet("", args)))
+        .toBe("killed; the files it had written could not be put back (no lock); run the same command again to finish the revision");
+      expect(treeOf(at)).toMatchObject({ types: NEW_TYPES, acceptance: NEW_ACCEPTANCE, state: before });
+
+      expect(await said(() => quiet("", args))).toContain(`${TYPES}, ${ACCEPTANCE} already held the patched bytes, from a run that recorded nothing\n`);
+      expect(new StateManager(at.statePath).load().acceptance_contracts?.[0]?.revisions).toMatchObject([{ patchSha256: sha(BOTH) }]);
+    });
+
+    it("finishes a half-written patch, and on a failure puts back only what this run wrote", async () => {
+      const at = fixture();
+      write(at.root, TYPES, NEW_TYPES);
+      const before = treeOf(at);
+      firstUpdate((transform, update) => update(() => { transform(); throw new Error("disk full"); }));
+      expect(messageOf(await quiet("", applying(BOTH)))).toContain("every file it had written is put back");
+      expect(treeOf(at)).toEqual(before);
+
+      const printed = await said(() => quiet("", applying(BOTH)));
+      expect(printed).toContain(`${TYPES} already held the patched bytes`);
+      expect(treeOf(at)).toMatchObject({ types: NEW_TYPES, acceptance: NEW_ACCEPTANCE });
+    });
+
+    it("refuses under the lock, before any write, when a subagent became active", async () => {
+      const at = fixture();
+      const before = treeOf(at);
+      const message = messageOf(await createReviseContractHandler(appearsUnderTheLock().probe, async () => LOADS)("", applying(BOTH)));
+      expect(message).toContain("became active before the Contract Revision");
+      expect(message).not.toContain("put back");
+      expect(treeOf(at)).toEqual(before);
+    });
   });
 
   it("refuses malformed arguments with the usage", async () => {

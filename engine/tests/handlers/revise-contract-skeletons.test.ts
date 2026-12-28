@@ -20,6 +20,8 @@ import reviseContract from "../../src/handlers/helpers/revise-contract";
 import { observeFrozenDigests } from "../../src/orchestration/frozen-path-observation";
 import { refreshRevisedSkeletons } from "../../src/orchestration/skeleton-revision";
 import type { SkeletonRecord } from "../../src/core/skeleton/types";
+import { unifiedDiff } from "../../src/core/unified-diff";
+import { StateManager } from "../../src/state-manager";
 import type { TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import {
@@ -38,7 +40,7 @@ import {
   TS_TYPES_TEXT,
   type SkeletonRepo,
 } from "../fixtures/skeleton-repo";
-import { duringPreparedName } from "../fixtures/skeleton-write-race";
+import { duringPreparedName, LOCK_DRAWS } from "../fixtures/skeleton-write-race";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -75,13 +77,13 @@ const frozenObservations = (repo: SkeletonRepo, graph: TaskGraph) => {
   return observeFrozenDigests(root.value, frozenPathsToObserve(graph.acceptance_contracts ?? []));
 };
 
-async function revise(contract: string): Promise<{ kind: string; message: string; stderr: string }> {
+async function revise(contract: string, ...more: readonly string[]): Promise<{ kind: string; message: string; stderr: string }> {
   const written: string[] = [];
   vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
     written.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
     return true;
   });
-  const result = await reviseContract("", ["--contract", contract, "--reason", "the frozen signature changed"]);
+  const result = await reviseContract("", ["--contract", contract, "--reason", "the frozen signature changed", ...more]);
   vi.restoreAllMocks();
   return { kind: result.kind, message: result.kind === "error" ? result.message : "", stderr: written.join("") };
 }
@@ -181,12 +183,75 @@ describe("the revise-contract handler", () => {
   });
 });
 
+describe("a revision that applies a patch (ADR-0215)", () => {
+  const before = canonicalSkeletonOf(PATHS.javaPricing);
+
+  /** A repository with one untouched skeleton, and the arguments that apply the types patch. */
+  function patched() {
+    const repo = seededRepo([PATHS.javaPricing]);
+    repo.write("fix.patch", unifiedDiff(JAVA_CONTRACT.types, repo.read(JAVA_CONTRACT.types), JAVA_TYPES_WITH_CURRENCY));
+    return { repo, args: ["--apply", join(repo.root, "fix.patch")] };
+  }
+
+  it("refreshes the untouched skeleton from the types it just wrote", async () => {
+    const { repo, args } = patched();
+    const revision = await revise("CT-2", ...args);
+    expect(revision.kind, revision.message).toBe("passthrough");
+    expect(repo.read(JAVA_CONTRACT.types)).toBe(JAVA_TYPES_WITH_CURRENCY);
+    expect(repo.read(PATHS.javaPricing)).toBe(JAVA_PRICING_REVISED);
+    expect(recordedSkeletons(repo.rawState()).get(PATHS.javaPricing)).toMatchObject({ origin: "revision", typesSha256: sha256(JAVA_TYPES_WITH_CURRENCY) });
+  });
+
+  it("puts the types back when the skeletons cannot be refreshed from them", async () => {
+    const repo = seededRepo([PATHS.tsQuotes]);
+    repo.write("fix.patch", unifiedDiff(TS_CONTRACT.types, TS_TYPES_TEXT, TS_TYPES_WITH_REFUND));
+    const state = repo.rawState();
+    // Gone after the revision was judged, while its first file is written.
+    const race = duringPreparedName(() => repo.remove(TS_CONTRACT.acceptance), LOCK_DRAWS);
+
+    const revision = await revise("CT-1", "--apply", join(repo.root, "fix.patch"));
+
+    expect(race.fired()).toBe(true);
+    expect(revision.message).toMatch(/^Contract Revision cannot refresh CT-1's skeletons: cannot read CT-1's acceptance file .*; every file it had written is put back$/);
+    expect(repo.read(TS_CONTRACT.types)).toBe(TS_TYPES_TEXT);
+    expect(repo.read(PATHS.tsQuotes)).toBe(canonicalSkeletonOf(PATHS.tsQuotes));
+    expect(repo.rawState()).toEqual(state);
+  });
+
+  it.each([
+    ["with a patch, puts the skeleton back beside the types", true],
+    ["without one, keeps the edited types and the skeleton that follows them", false],
+  ])("on a failed commit, %s", async (_label, applies) => {
+    const { repo, args } = patched();
+    const types = repo.read(JAVA_CONTRACT.types);
+    if (!applies) repo.write(JAVA_CONTRACT.types, JAVA_TYPES_WITH_CURRENCY);
+    const state = repo.rawState();
+    const real = StateManager.prototype.updateAndReturn;
+    const during: (string | null)[] = [];
+    vi.spyOn(StateManager.prototype, "updateAndReturn").mockImplementationOnce(function (this: StateManager, transform) {
+      return real.call(this, (locked) => {
+        transform(locked);
+        during.push(repo.read(PATHS.javaPricing));
+        throw new Error("disk full");
+      }) as never;
+    });
+
+    const revision = await revise("CT-2", ...(applies ? args : []));
+
+    expect(revision.message).toBe(applies ? "disk full; every file it had written is put back" : "disk full");
+    expect(during).toEqual([JAVA_PRICING_REVISED]);
+    expect(repo.read(JAVA_CONTRACT.types)).toBe(applies ? types : JAVA_TYPES_WITH_CURRENCY);
+    expect(repo.read(PATHS.javaPricing)).toBe(applies ? before : JAVA_PRICING_REVISED);
+    expect(repo.rawState()).toEqual(state);
+  });
+});
+
 describe("a skeleton modified after the revision observed it (ADR-0057)", () => {
   it("is refused by the writer as `modified`, keeps the implementer's bytes, and its record is flagged stale in the same commit", async () => {
     const repo = seededRepo([PATHS.javaPricing]);
     repo.write(JAVA_CONTRACT.types, JAVA_TYPES_WITH_CURRENCY);
     const implemented = "package com.acme.order.pricing;\n\nfinal class Pricing {}\n";
-    const race = duringPreparedName(() => writeFileSync(join(repo.root, PATHS.javaPricing), implemented));
+    const race = duringPreparedName(() => writeFileSync(join(repo.root, PATHS.javaPricing), implemented), LOCK_DRAWS);
 
     const revision = await revise("CT-2");
 

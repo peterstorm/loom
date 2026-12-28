@@ -1,9 +1,9 @@
 /**
  * The Contract Revision's skeleton refresh (AD-10, FR-033), run by the
- * `revise-contract` handler once the revision is known to be admissible and
- * before its locked update. Every binding of the revised contract is
- * re-resolved against its types file as it is on disk now, and each skeleton
- * record of the contract is planned by `planRecordRefresh`
+ * `revise-contract` handler under the TaskGraph lock, once the revision is
+ * known to be admissible and before it is committed. Every binding of the
+ * revised contract is re-resolved against its types file as it is on disk now,
+ * and each skeleton record of the contract is planned by `planRecordRefresh`
  * (INV-4, through `presentSkeletonOf`):
  * - untouched → regenerated from the revised types through the writer's
  *   guarded refresh (INV-3), or adopted when its bytes already are the
@@ -17,7 +17,8 @@
  * Every binding problem the revised types raise, and every other write the
  * writer refuses or fails, is a binding problem of the outcome; a prepared
  * name a write left behind is a non-blocking leftover of it. Writes precede
- * the locked update: a refused update leaves refreshed bytes that
+ * the commit: a revision that applies a patch puts them back when it fails
+ * (`revision-writes.ts`, ADR-0215), any other leaves refreshed bytes that
  * content-addressed recognition adopts.
  */
 
@@ -58,8 +59,8 @@ function settle(root: string, action: RecordRefreshAction, frozen: ReadonlySet<s
 /**
  * Regenerate the revised contract's untouched skeletons from its types file as
  * it is on disk now, and settle its modified ones and name every binding
- * problem. Writes through the writer; commits nothing (the handler's locked
- * update does). Nothing for an unknown contract or one with no types file.
+ * problem. Writes through the writer; commits nothing (the handler does,
+ * with the revision). Nothing for an unknown contract or one with no types file.
  */
 export function refreshRevisedSkeletons(root: string, graph: TaskGraph, contractId: string): DomainResult<SkeletonRevision, string> {
   const found = (graph.acceptance_contracts ?? []).find(({ id }) => id === contractId);

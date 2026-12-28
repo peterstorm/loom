@@ -63,7 +63,7 @@ At a claimant's stop, the engine runs the frozen acceptance files that decide it
 _Avoid_: Stop gate, pre-gate (it gates nothing the Wave Gate owns)
 
 **Contract Revision**:
-The operator-only way to change an **Acceptance Contract**'s frozen bytes: it re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. What completed Waves settled stays closed and is judged by the new bytes at the next gate. Refused while a Wave Gate is live, before the freeze, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam. A contract that carries a **Runtime Seam Deferral** may defer again, to a pending Task of a Wave after the current one.
+The operator-only way to change an **Acceptance Contract**'s frozen bytes: it applies the operator's patch, or takes the files as edited, re-stamps them, clears the roster for the next gate to re-record, appends an audited revision, and returns the current Wave's implemented claimants to revalidation. What completed Waves settled stays closed and is judged by the new bytes at the next gate. Refused while a Wave Gate is live, before the freeze, and while the revised acceptance tests, read with their **Acceptance Support Modules**, do not reference every declared runtime seam. A contract that carries a **Runtime Seam Deferral** may defer again, to a pending Task of a Wave after the current one.
 _Avoid_: Unfreeze, test fix, override
 
 **Acceptance Trend**:
