@@ -845,7 +845,7 @@ const describeRefusalPair = (
   emissionRefusal: Readonly<{ code: string; message: string }>,
   extraction: Readonly<{ reason: string; message: string }>,
 ): string =>
-  `emission arguments were refused [${emissionRefusal.code}]: ${emissionRefusal.message}; ` +
+  `the emission call was refused [${emissionRefusal.code}]: ${emissionRefusal.message}; ` +
     `final-message extraction was refused [${extraction.reason}]: ${extraction.message}`;
 
 /**

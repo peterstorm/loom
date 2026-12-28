@@ -71,5 +71,11 @@ describe("observations", () => {
     expect(sampleRetries(observed, unconstrained).map((retry) => retry.cause)).toEqual([
       "unenforced-schema-violation", "unenforced-schema-violation", "engine-only-refusal",
     ]);
+    // A second call that a failed first one led to is that failure's retry; two calls that both ran are their own cause.
+    const twoCalls = (toolErrors: readonly { class: "harness-schema-validation" }[]) => sampleRetries(sample(pair, "emission-enabled", 30_000, [
+      { outcome: { kind: "rejected", cause: { kind: "duplicate-call", calls: 2 } }, emissionCalls: 2, toolErrors: [...toolErrors] }, ACCEPT_EMISSION,
+    ]), unconstrained).filter(({ kind }) => kind === "semantic-retry").map(({ cause }) => cause);
+    expect(twoCalls([{ class: "harness-schema-validation" }])).toEqual(["unenforced-schema-violation"]);
+    expect(twoCalls([])).toEqual(["duplicate-call"]);
   });
 });
