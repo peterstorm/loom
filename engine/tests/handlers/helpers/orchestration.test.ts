@@ -3439,11 +3439,12 @@ describe("orchestration CLI", () => {
     // Regression: this prompt used to be BYTE-IDENTICAL to attempt 1 — the
     // engine re-asked the identical question and got the identical malformed
     // shape back, exhausting the slot. It must name what was refused and
-    // restate the one-JSON-object contract.
+    // restate the contract: the issued tool, one JSON object only as its fallback.
     const retryTask = retry.requests[0]!.task;
     expect(retryTask).toContain("Your previous attempt was rejected:");
     expect(retryTask).toContain("refutation verdict is not valid JSON");
-    expect(retryTask).toContain("exactly one JSON object and nothing else");
+    expect(retryTask).toContain("with a fresh one-call budget. Emit the required payload by calling the exact tool loom_emit_refutation_verdict");
+    expect(retryTask).toContain("fall back to the final message: exactly one JSON object");
     expect(retryTask).not.toBe(panel.requests[0]!.task);
 
     // Complete the retry with a VALID verdict, then drive the run to done. The

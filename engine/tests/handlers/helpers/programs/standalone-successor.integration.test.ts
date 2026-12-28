@@ -702,4 +702,28 @@ describe.sequential("actual standalone successor CLI lifecycle", { timeout: 60_0
       });
     });
   });
+
+  it("refuses a native successor's tool payload over the byte budget and records no source for it", async () => {
+    const root = project();
+    await ownedSession(root, async () => {
+      const f = await predecessor(root);
+      const p = await policy(root, "source", "policy-oversize-tool", f.publisher);
+      writeFileSync(join(root, "a.ts"), "export const value = 2;\n");
+      const s = await successor(root, "emission-oversize", p, f, "pi");
+      const { authority } = s.started.requests[0]!;
+      value(await s.handle.recordHarnessCorrelator({ schemaVersion: 1, harness: "pi", nativeId: "native-emission-oversize",
+        requestId: authority.requestId, role: authority.role, attempt: authority.attempt }));
+      const runtime = await import("../../../../src/orchestration/harness-capture-runtime");
+      const outcome = await runtime.captureHarnessResult({
+        harness: "pi", runsRoot: join(root, "runs"), runDirectory: s.handle.runDirectory, nativeId: "native-emission-oversize",
+        // The same valid answer, padded past the budget with JSON whitespace.
+        observe: () => runtime.captureEmissionObservation([{ kind: "complete", call: { requestId: authority.requestId,
+          toolCallId: "call-successor-oversize", kind: { kind: "reviewer-payload" }, version: "v3",
+          arguments: `${payload(s)}${" ".repeat(1_048_577)}` } }], []),
+      });
+      expect(outcome).toMatchObject({ kind: "terminal-rejection", reason: "emission-and-extraction-refused",
+        message: expect.stringContaining("[payload-too-large]") });
+      expect(existsSync(join(s.handle.runDirectory, "capture-sources"))).toBe(false);
+    });
+  });
 });
