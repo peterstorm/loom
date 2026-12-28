@@ -168,7 +168,7 @@ const { expression } = fc.letrec<{ expression: Tokens }>((tie) => {
   const within = (before: Tokens, after: Tokens) => tie("expression").map((tokens): Tokens => [...before, ...tokens, ...after]);
   return {
     expression: fc.oneof({ maxDepth: 3 },
-      fc.constantFrom<Tokens[]>(["a"], ["1"], ["x", ".", "y"], ["'//'"], ["\"/*\""], ["`// t`"], ["/re/g"], ["/[/]/"], ["/b  c/"], ["a", "++"]),
+      fc.constantFrom<Tokens[]>(["a"], ["1"], ["x", ".", "y"], ["'//'"], ["\"/*\""], ["`// t`"], ["/re/g"], ["/[/]/"], ["/b  c/"], ["a", "++"], ["x", "!"], ["x", "as", "A", "<", "B", ">"]),
       fc.tuple(tie("expression"), fc.constantFrom("+", "-", "*", "/", "<", ",", "&&"), tie("expression"))
         .map(([left, operator, right]): Tokens => [...left, operator, ...right]),
       within(["("], [")"]), within(["["], ["]"]), within(["{", "k", ":"], ["}"]), within(["f", "("], [")"]), within(["typeof"], []),
@@ -214,6 +214,20 @@ describe("commentStrippedSource is sound against the TypeScript parser, on sourc
       fc.pre(stripped !== null);
       expect(readingOf(stripped)).toEqual(readingOf(source));
     }), { numRuns: 1500 });
+  });
+
+  // A `/` after one of these may divide or open a regular expression, and either
+  // guess reads the slashes behind it differently. The blanks are the pattern's.
+  it.each([
+    ["a brace that ends an object", "x = { k: 1 }\n/ /b  c/ / 2;"],
+    ["a non-null assertion", "x = y! / /b  c/ / 2;"],
+    ["a type argument", "x = y as A<B> / /b  c/ / 2;"],
+    ["a brace that ends a block", "if (a) { b }\n/b  c/.test(d) / 2;"],
+  ])("keeps the blanks of a pattern on the line of a slash after %s", (_label, source) => {
+    expect(parses(source)).toBe(true);
+    const stripped = commentStrippedSource(source);
+    expect(stripped).toContain("/b  c/");
+    expect(readingOf(stripped!)).toEqual(readingOf(source));
   });
 
   it("two sources with equal stripped forms read the same", () => {
