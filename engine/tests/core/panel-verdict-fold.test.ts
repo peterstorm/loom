@@ -1,21 +1,12 @@
 /**
- * The panel verdict fold (T8, AD-8/AD-9): refutation v1 enters the persistent
- * panel through the SAME deterministic selection seam the reviewer capture
- * path uses — the emission observation is folded and bound ONCE, the
- * selection runs BEFORE the authoritative parse, and the accepted source is
- * returned by the same decision and carried on the durable accepted event
- * (with a historical projection for pre-feature events). The panel parser
- * keeps its lens binding and complete finding coverage: a source can choose
- * WHICH bytes are parsed, never what they bind to — a source cannot override
- * issuance.
+ * A verdict enters the persistent panel with the source capture accepted its
+ * bytes from (ADR-0212). The panel records that source on the durable accepted
+ * event and selects nothing: its parser keeps the lens binding and complete
+ * finding coverage whatever the source is, so a source can never override
+ * issuance. The selection itself is `emission-ingestion.test.ts`.
  *
- * These tests cross the SAME production seam the submissions run
- * (`submitRefutationVerdict` over the real publication authority, folded by
- * the kernel's ONE verdict-source selection), never a test twin, and pin the
- * AD-9 matrix at the panel boundary: extraction-selected states keep the
- * containment law (identical to the plain parse on the same raw bytes),
- * duplicate and misbound calls are pinned as rejections in their own right
- * rather than skipped.
+ * These tests cross the production seam (`submitRefutationVerdict` over the
+ * real publication authority).
  */
 
 import { createHash } from "node:crypto";
@@ -32,14 +23,12 @@ import {
   submitRefutationVerdict,
   type RefutationPanelState,
 } from "../../src/core/persistent-panel";
-import { projectPanelVerdictSourceArm } from "../../src/core/panel-verdict-source";
-import { issueEmissionBinding, type IssuedEmissionBindingOf } from "../../src/core/emission-tool";
-import { observeEmissionCalls, type EmissionCallFrame, type EmissionToolCall } from "../../src/core/emission-observation";
-import { parseArtifactDigest } from "../../src/core/orchestration-contract/identity";
+import { EXTRACTION_SOURCE, type AcceptedSource } from "../../src/core/accepted-source";
 import {
   createPanelPublications,
   type RefutationPanelFixture as RefutationFixture,
 } from "../fixtures/panel-authority";
+import { emissionSource } from "../fixtures/accepted-source";
 import { value } from "../fixtures/parse-result";
 
 /** This suite's private publication store: its resolver reads only the panels issued here. */
@@ -54,72 +43,8 @@ const hexDigest = (seed: string): string => createHash("sha256").update(seed).di
 const refutationFixture = (suffix: string): RefutationFixture =>
   refutationPanelFixture(`run.verdict-fold.ref.${suffix}`, ["reproduction", "intent"]);
 
-// ---------------------------------------------------------------------------
-// Emission fixtures: minted bindings, valid/refused verdict arguments
-// ---------------------------------------------------------------------------
-
-function mintRefutationBinding(requestId: string): IssuedEmissionBindingOf<"refutation-verdict"> {
-  return value(issueEmissionBinding({ requestId, kind: "refutation-verdict", version: "v1" }));
-}
-
-const callOf = (
-  binding: IssuedEmissionBindingOf<"refutation-verdict">,
-  toolCallId: string,
-  args: unknown,
-): EmissionToolCall => ({
-  requestId: binding.requestId,
-  toolCallId,
-  kind: binding.kind,
-  version: binding.version,
-  arguments: args,
-});
-
-const singleCallObservation = (call: EmissionToolCall) =>
-  observeEmissionCalls([Object.freeze({ kind: "complete" as const, call })] as readonly EmissionCallFrame[]);
-
-/** Every AD-9 observation row the verdict fold distinguishes. */
-const FOLD_OBSERVATION_KINDS = ["absent", "valid-call", "refused-call", "duplicate", "replayed", "wrong-request", "unusable"] as const;
-type FoldObservationKind = (typeof FOLD_OBSERVATION_KINDS)[number];
-
-/**
- * The transport frames of one AD-9 observation row over one call's
- * arguments: no frame, one complete call, two distinct calls (the second
- * named `<callId>-second`), an exact replay, a call observed under another
- * request, or an incomplete frame. A refused call is the single-call row over
- * arguments the emission edge refuses, so its frames are the valid row's.
- */
-function framesFor(
-  kind: FoldObservationKind,
-  args: unknown,
-  binding: IssuedEmissionBindingOf<"refutation-verdict">,
-  callId: string,
-): readonly EmissionCallFrame[] {
-  const complete = (overrides: Partial<EmissionToolCall> = {}): EmissionCallFrame =>
-    Object.freeze({ kind: "complete" as const, call: { ...callOf(binding, callId, args), ...overrides } });
-  switch (kind) {
-    case "absent": return [];
-    case "valid-call":
-    case "refused-call": return [complete()];
-    case "duplicate": return [complete(), complete({ toolCallId: `${callId}-second` })];
-    case "replayed": return [complete(), complete()];
-    case "wrong-request": return [complete({ requestId: "some-other-request" })];
-    // An incomplete/failed frame is representable as itself: the fold refuses
-    // it with its reason and never reclassifies it as absence.
-    case "unusable": return [Object.freeze({ kind: "incomplete" as const, toolCallId: callId, reason: "the tool call ended without arguments" })];
-  }
-}
-
-const validRefutationArguments = (lens: string, findingIds: readonly string[], verdict = "refuted"): unknown => ({
+const verdictText = (fixture: RefutationFixture, index: number, lens: string = fixture.authority.lenses[index]!): string => JSON.stringify({
   criterion: lens,
-  verdicts: findingIds.map((findingId) => ({
-    finding_id: findingId,
-    verdict,
-    reasoning: "the current packet does not exhibit the finding",
-  })),
-});
-
-const refutationExtractionText = (fixture: RefutationFixture, index: number): string => JSON.stringify({
-  criterion: fixture.authority.lenses[index],
   verdicts: fixture.authority.findings.map(({ id }) => ({
     finding_id: id,
     verdict: "upheld",
@@ -127,21 +52,11 @@ const refutationExtractionText = (fixture: RefutationFixture, index: number): st
   })),
 });
 
-function submitRefutationEmission(
-  state: RefutationPanelState,
-  fixture: RefutationFixture,
-  index: number,
-  emission: NonNullable<Parameters<typeof submitRefutationVerdict>[4]>,
-  rawJson: unknown = refutationExtractionText(fixture, index),
-) {
-  return submitRefutationVerdict(state, publicationResolver, panelRequestIdentity(fixture.requests[index]!), rawJson, emission);
-}
+/** A single call refused at the tool, the final message accepted over it. */
+const OVER_REFUSAL: AcceptedSource = { source: "extraction", emissionRefusal: { code: "invalid-schema", message: "verdict must be upheld or refuted" } };
 
-/** The awaiting-verdicts slots of a state that has not left the verifier stage. */
-function awaitingVerdictSlots(state: RefutationPanelState) {
-  if (state.stage !== "awaiting-verdicts") throw new Error(`expected awaiting-verdicts, got ${state.stage}`);
-  return state.slots;
-}
+const submit = (state: RefutationPanelState, fixture: RefutationFixture, index: number, rawJson: unknown, source: AcceptedSource) =>
+  value(submitRefutationVerdict(state, publicationResolver, panelRequestIdentity(fixture.requests[index]!), rawJson, source));
 
 const refutationHistoryValue = (fixture: RefutationFixture) => ({
   criterion: fixture.authority.lenses[0],
@@ -152,216 +67,40 @@ const refutationHistoryValue = (fixture: RefutationFixture) => ({
   })),
 });
 
-// ---------------------------------------------------------------------------
-// Refutation v1 through the persistent seam
-// ---------------------------------------------------------------------------
-
-describe("refutation v1 through the persistent panel seam", () => {
-  it("selects the emission verdict before the authoritative parse and records the accepted source", () => {
-    const fixture = refutationFixture("emission-accepted");
-    const step = startPersistentRefutationPanel(fixture.authority);
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const findingIds = fixture.authority.findings.map(({ id }) => id);
-    const call = callOf(binding, "tool-call-verifier-1", validRefutationArguments(fixture.authority.lenses[0], findingIds));
-    const submitted = value(submitRefutationEmission(step.state, fixture, 0, {
-      binding,
-      observation: singleCallObservation(call),
-    }, "prose, not a verdict"));
+describe("a verdict submitted with its accepted source", () => {
+  it.each([
+    ["the emission tool", emissionSource("tool-call-verifier-1")],
+    ["the final message", EXTRACTION_SOURCE],
+    ["the final message over a refused call", OVER_REFUSAL],
+  ])("records %s on the accepted event, beside the same verdict", (_label, source) => {
+    const fixture = refutationFixture(`accepted-${source.source}-${"emissionRefusal" in source}`);
+    const submitted = submit(startPersistentRefutationPanel(fixture.authority).state, fixture, 0, verdictText(fixture, 0), source);
     const event = submitted.recordedEvent!;
-    expect(event.type).toBe("refutation-verdict-accepted");
-    if (event.type !== "refutation-verdict-accepted") throw new Error("unreachable");
-    expect(event.source).toEqual({
-      source: "emission-tool",
-      toolCallId: "tool-call-verifier-1",
-      producerKind: "refutation-verdict",
-      emissionSchemaVersion: "v1",
-      schemaDigest: binding.schemaDigest,
-    });
+    if (event.type !== "refutation-verdict-accepted") throw new Error(`expected acceptance, got ${event.type}`);
+    expect(event.source).toEqual(source);
     expect(event.value.criterion).toBe(fixture.authority.lenses[0]);
     expect(event.value.entries).toHaveLength(2);
   });
 
-  it("keeps the lens and finding-coverage joins: a foreign lens refuses through the emission source", () => {
-    const fixture = refutationFixture("foreign-lens");
-    const step = startPersistentRefutationPanel(fixture.authority);
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const findingIds = fixture.authority.findings.map(({ id }) => id);
-    const submitted = value(submitRefutationEmission(step.state, fixture, 0, {
-      binding,
-      observation: singleCallObservation(callOf(binding, "tool-call-foreign-lens", validRefutationArguments("blast-radius", findingIds))),
-    }, refutationExtractionText(fixture, 0)));
-    expect(submitted.recordedEvent).toMatchObject({
-      type: "refutation-verdict-rejected",
-      category: "result-binding-mismatch",
-      message: expect.stringContaining("emission tool call tool-call-foreign-lens produced a refutation verdict that refuses its authoritative parse"),
-    });
-  });
-
-  it("rejects duplicate emission calls and accepts extraction over a refused call with the refusal retained", () => {
-    const fixture = refutationFixture("refutation-rows");
-    const step = startPersistentRefutationPanel(fixture.authority);
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const findingIds = fixture.authority.findings.map(({ id }) => id);
-    const args = validRefutationArguments(fixture.authority.lenses[0], findingIds);
-
-    const duplicated = value(submitRefutationEmission(step.state, fixture, 0, {
-      binding,
-      observation: observeEmissionCalls(framesFor("duplicate", args, binding, "call-a")),
-    }, refutationExtractionText(fixture, 0)));
-    expect(duplicated.recordedEvent).toMatchObject({
-      type: "refutation-verdict-rejected",
-      message: expect.stringContaining("2 distinct emission tool calls (call-a, call-a-second)"),
-    });
-
-    // Refused call + usable final text → extraction with the refusal retained.
-    const invalidArgs = { criterion: fixture.authority.lenses[0], verdicts: [{ finding_id: findingIds[0], verdict: "maybe", reasoning: "unknown verdict enum" }] };
-    const refused = value(submitRefutationEmission(step.state, fixture, 0, {
-      binding,
-      observation: singleCallObservation(callOf(binding, "call-refused", invalidArgs)),
-    }, refutationExtractionText(fixture, 0)));
-    const event = refused.recordedEvent!;
-    expect(event.type).toBe("refutation-verdict-accepted");
-    if (event.type !== "refutation-verdict-accepted") throw new Error("unreachable");
-    expect(event.source).toEqual({
-      source: "extraction",
-      emissionRefusal: { code: "invalid-schema", message: expect.any(String) },
-    });
-    expect(refused.state.stage).toBe("awaiting-verdicts");
-    if (refused.state.stage !== "awaiting-verdicts") throw new Error("unreachable");
-    expect(refused.state.slots[0]?.status).toBe("accepted");
-  });
-
-  it("refuses an incomplete emission observation as a typed rejection, never reclassified as absence", () => {
-    const fixture = refutationFixture("incomplete-observation");
-    const step = startPersistentRefutationPanel(fixture.authority);
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const submitted = value(submitRefutationEmission(step.state, fixture, 0, {
-      binding,
-      observation: observeEmissionCalls(framesFor("unusable", {}, binding, "call-truncated")),
-    }, refutationExtractionText(fixture, 0)));
-    expect(submitted.recordedEvent).toMatchObject({
-      type: "refutation-verdict-rejected",
-      category: "malformed-result",
-      message: expect.stringContaining("unusable-observation"),
-    });
-    // The usable final text is NOT consulted: an unusable observation is
-    // representable as itself, never as absence (AD-8), so there is no
-    // extraction fallback and no acceptance.
-    expect(submitted.state.stage).toBe("awaiting-verdicts");
-    if (submitted.state.stage !== "awaiting-verdicts") throw new Error("unreachable");
-    expect(submitted.state.slots[0]?.status).toBe("pending");
-  });
-
-  it("records both causes when a refused refutation call's extraction fallback also refuses its parse", () => {
-    const fixture = refutationFixture("refused-no-fallback");
-    const step = startPersistentRefutationPanel(fixture.authority);
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const findingIds = fixture.authority.findings.map(({ id }) => id);
-    // The verdict enum outside the frozen schema refuses the emission edge.
-    const invalidArgs = {
-      criterion: fixture.authority.lenses[0],
-      verdicts: [{ finding_id: findingIds[0], verdict: "maybe", reasoning: "unknown verdict enum" }],
-    };
-    const submitted = value(submitRefutationEmission(step.state, fixture, 0, {
-      binding,
-      observation: singleCallObservation(callOf(binding, "call-refused-both", invalidArgs)),
-    }, "not json at all"));
-    const event = submitted.recordedEvent!;
-    expect(event).toMatchObject({ type: "refutation-verdict-rejected", category: "malformed-result" });
-    if (event.type !== "refutation-verdict-rejected") throw new Error("unreachable");
-    expect(event.message).toContain("emission arguments were refused [invalid-schema]");
-    expect(event.message).toContain("authoritative verdict parse was refused");
-    // One rejection carrying BOTH causes — never two (AD-9).
-    expect(event.message).toContain("refutation verdict is not valid JSON");
-  });
-
-  it("refuses an emission binding minted for another refutation request before any selection", () => {
-    const fixture = refutationFixture("foreign-binding");
-    const step = startPersistentRefutationPanel(fixture.authority);
-    const otherBinding = mintRefutationBinding(fixture.requests[1]!.authority.requestId);
-    const findingIds = fixture.authority.findings.map(({ id }) => id);
-    const submitted = submitRefutationEmission(step.state, fixture, 0, {
-      binding: otherBinding,
-      observation: singleCallObservation(callOf(otherBinding, "call-foreign-binding", validRefutationArguments(fixture.authority.lenses[1], findingIds))),
-    }, refutationExtractionText(fixture, 0));
-    // A caller defect (a binding that does not certify THIS slot's request)
-    // is a typed failure before any selection — not a rejection event, not an
-    // acceptance.
-    expect(submitted.ok).toBe(false);
-    if (submitted.ok) throw new Error("unreachable");
-    expect(submitted.error).toMatchObject({
-      kind: "invalid-authority",
-      message: expect.stringContaining("issued emission binding certifies request"),
-    });
-  });
-});
-
-describe("refutation v1 misbinding, replay, and baseline rows", () => {
   it.each([
-    ["wrong-request", (binding: IssuedEmissionBindingOf<"refutation-verdict">, findingIds: readonly string[]): EmissionToolCall => callOf(
-      { ...binding, requestId: "not-this-request" } as IssuedEmissionBindingOf<"refutation-verdict">,
-      "tool-call-misbound",
-      validRefutationArguments("reproduction", findingIds),
-    ), "wrong-request"],
-    ["unexpected-kind", (binding: IssuedEmissionBindingOf<"refutation-verdict">): EmissionToolCall => ({
-      requestId: binding.requestId,
-      toolCallId: "tool-call-wrong-kind",
-      kind: { kind: "reviewer-payload" },
-      version: "v2",
-      arguments: {},
-    }), "unexpected-kind"],
-    ["unexpected-version", (binding: IssuedEmissionBindingOf<"refutation-verdict">): EmissionToolCall => ({
-      requestId: binding.requestId,
-      toolCallId: "tool-call-wrong-version",
-      kind: { kind: "refutation-verdict" },
-      version: "v2",
-      arguments: {},
-    }), "unexpected-version"],
-  ] as const)("refuses a %s emission call as a typed rejection, never extraction fallback", (_label, buildCall, expectedCode) => {
-    const fixture = refutationFixture(`misbound-${_label}`);
-    const step = startPersistentRefutationPanel(fixture.authority);
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const findingIds = fixture.authority.findings.map(({ id }) => id);
-    const submitted = value(submitRefutationEmission(step.state, fixture, 0, {
-      binding,
-      observation: singleCallObservation(buildCall(binding, findingIds)),
-    }, refutationExtractionText(fixture, 0)));
+    ["the emission tool", emissionSource("tool-call-foreign"), /^emission tool call tool-call-foreign produced a refutation verdict that refuses its authoritative parse: refutation criterion/],
+    ["the final message", EXTRACTION_SOURCE, /^refutation criterion/],
+  ])("keeps the lens join whatever the source: a foreign lens from %s is refused", (_label, source, message) => {
+    const fixture = refutationFixture(`foreign-lens-${source.source}`);
+    const submitted = submit(startPersistentRefutationPanel(fixture.authority).state, fixture, 0, verdictText(fixture, 0, "blast-radius"), source);
     expect(submitted.recordedEvent).toMatchObject({
-      type: "refutation-verdict-rejected",
-      category: "result-binding-mismatch",
-      message: expect.stringContaining(expectedCode),
-    });
-    // The usable final text is NOT consulted: a misbound observation refuses,
-    // it never falls back (FR-014/AD-9).
-    expect(awaitingVerdictSlots(submitted.state).every((slot) => slot.status === "pending")).toBe(true);
-  });
-
-  it("treats an exact replay of one call as one call and accepts it", () => {
-    const fixture = refutationFixture("replay");
-    const step = startPersistentRefutationPanel(fixture.authority);
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const args = validRefutationArguments(fixture.authority.lenses[0], fixture.authority.findings.map(({ id }) => id));
-    const observation = observeEmissionCalls(framesFor("replayed", args, binding, "call-replayed"));
-    const submitted = value(submitRefutationEmission(step.state, fixture, 0, { binding, observation }, refutationExtractionText(fixture, 0)));
-    expect(submitted.recordedEvent).toMatchObject({
-      type: "refutation-verdict-accepted",
-      source: { source: "emission-tool", toolCallId: "call-replayed" },
+      type: "refutation-verdict-rejected", category: "result-binding-mismatch", message: expect.stringMatching(message),
     });
   });
 
-  it("keeps the no-emission baseline byte-identical and records the extraction source", () => {
-    const fixture = refutationFixture("baseline");
-    const step = startPersistentRefutationPanel(fixture.authority);
-    const raw = refutationExtractionText(fixture, 0);
-    const submitted = value(submitRefutationVerdict(step.state, publicationResolver, panelRequestIdentity(fixture.requests[0]!), raw));
-    expect(submitted.recordedEvent).toMatchObject({
-      type: "refutation-verdict-accepted",
-      source: { source: "extraction" },
-    });
-    if (submitted.recordedEvent!.type !== "refutation-verdict-accepted") throw new Error("unreachable");
-    expect(submitted.recordedEvent!.value.criterion).toBe(fixture.authority.lenses[0]);
-    // The baseline's accepted value equals the plain parse of the same bytes.
-    expect(submitted.recordedEvent!.value.entries).toHaveLength(2);
+  it("names both causes when the message accepted over a refused call is refused too (AD-9)", () => {
+    const fixture = refutationFixture("refused-both");
+    const submitted = submit(startPersistentRefutationPanel(fixture.authority).state, fixture, 0, "not json at all", OVER_REFUSAL);
+    const event = submitted.recordedEvent!;
+    if (event.type !== "refutation-verdict-rejected") throw new Error(`expected rejection, got ${event.type}`);
+    expect(event.category).toBe("malformed-result");
+    expect(event.message).toContain("emission arguments were refused [invalid-schema]: verdict must be upheld or refuted");
+    expect(event.message).toContain("refutation verdict is not valid JSON");
   });
 });
 
@@ -408,12 +147,7 @@ describe("the durable accepted-event source arm", () => {
   it("replays a recorded emission source arm into a fresh panel verbatim", () => {
     const fixture = refutationFixture("replay-arm");
     const started = startPersistentRefutationPanel(fixture.authority);
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const findingIds = fixture.authority.findings.map(({ id }) => id);
-    const submitted = value(submitRefutationEmission(started.state, fixture, 0, {
-      binding,
-      observation: singleCallObservation(callOf(binding, "call-replay-arm", validRefutationArguments(fixture.authority.lenses[0], findingIds))),
-    }, "prose, not a verdict"));
+    const submitted = submit(started.state, fixture, 0, verdictText(fixture, 0), emissionSource("call-replay-arm"));
     const recorded = submitted.recordedEvent!;
     // The recorded event replays into a fresh panel: the projected arm is the
     // SAME source, and the slot re-accepts from the replayed event alone.
@@ -426,14 +160,9 @@ describe("the durable accepted-event source arm", () => {
   it("round-trips a checkpoint whose event prefix carries emission source arms", () => {
     const fixture = refutationFixture("checkpoint-parse");
     let step = startPersistentRefutationPanel(fixture.authority);
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const findingIds = fixture.authority.findings.map(({ id }) => id);
-    step = value(submitRefutationEmission(step.state, fixture, 0, {
-      binding,
-      observation: singleCallObservation(callOf(binding, "call-cp", validRefutationArguments(fixture.authority.lenses[0], findingIds))),
-    }, "prose, not a verdict"));
+    step = submit(step.state, fixture, 0, verdictText(fixture, 0), emissionSource("call-cp"));
     const emissionEvent = step.recordedEvent!;
-    step = value(submitRefutationVerdict(step.state, publicationResolver, panelRequestIdentity(fixture.requests[1]!), refutationExtractionText(fixture, 1)));
+    step = submit(step.state, fixture, 1, verdictText(fixture, 1), EXTRACTION_SOURCE);
     const extractionEvent = step.recordedEvent!;
     const completed = value(completePersistentRefutationPanel(step.state, publicationResolver));
     const tallyEvent = completed.recordedEvent!;
@@ -449,137 +178,25 @@ describe("the durable accepted-event source arm", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// The historical projection's exact rule
-// ---------------------------------------------------------------------------
+const arbitrarySource = fc.oneof<fc.Arbitrary<AcceptedSource>[]>(
+  fc.constant(EXTRACTION_SOURCE),
+  fc.constant(OVER_REFUSAL),
+  fc.stringMatching(/^call-[a-z0-9]{1,8}$/).map(emissionSource),
+);
 
-describe("projectPanelVerdictSourceArm", () => {
-  it("projects absence as extraction and validates every present shape", () => {
-    expect(projectPanelVerdictSourceArm(undefined)).toEqual({ ok: true, value: { source: "extraction" } });
-    expect(projectPanelVerdictSourceArm({ source: "extraction" })).toEqual({ ok: true, value: { source: "extraction" } });
-    const refusal = { source: "extraction", emissionRefusal: { code: "invalid-schema", message: "m" } };
-    expect(projectPanelVerdictSourceArm(refusal)).toEqual({ ok: true, value: refusal });
-    const emission = {
-      source: "emission-tool",
-      toolCallId: "call",
-      producerKind: "judge-verdict",
-      emissionSchemaVersion: "v1",
-      schemaDigest: value(parseArtifactDigest(hexDigest("schema"))),
-    };
-    expect(projectPanelVerdictSourceArm(emission)).toEqual({ ok: true, value: emission });
-    for (const malformed of [null, "extraction", 7, { source: "unknown" }, { source: "emission-tool", extra: 1 }]) {
-      expect(projectPanelVerdictSourceArm(malformed).ok).toBe(false);
-    }
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Property: the verdict fold's outcome matrix (AD-9, with the containment law
-// claimed only for the extraction-selected states)
-// ---------------------------------------------------------------------------
-
-const refutationArgumentsArb = fc.record({
-  lens: fc.constantFrom("reproduction", "intent"),
-  verdict: fc.constantFrom("refuted", "upheld", "uncertain"),
-});
-
-describe("property: refutation submissions fold every AD-9 row through the panel seam", () => {
-  it("accepts exactly the single-call rows, records the source by decision, and rejects duplicates, misbindings, and unusable observations", () => {
+describe("property: a source never decides a verdict", () => {
+  it("accepts and refuses exactly the same bytes whatever source they came from", () => {
     const fixture = refutationFixture("property");
-    const baseState = startPersistentRefutationPanel(fixture.authority).state;
-    const binding = mintRefutationBinding(fixture.requests[0]!.authority.requestId);
-    const findingIds = fixture.authority.findings.map(({ id }) => id);
-    const extractionRaw = refutationExtractionText(fixture, 0);
-    /** One row of the matrix: fold `kind` over the generated payload and assert
-     *  that row's outcome. The property drives EVERY row per generated case, so
-     *  no row's assertion depends on the generator happening to draw it. */
-    const assertRow = (raw: Readonly<{ lens: string; verdict: string }>, kind: FoldObservationKind, callId: string): void => {
-      // The verdicts always cover the authority's EXACT finding set (the
-      // property's variable is the lens and the verdict — the join the payload
-      // must satisfy to be acceptable). A refused call carries a verdict
-      // outside the frozen schema's enum.
-      const args = validRefutationArguments(raw.lens, findingIds, kind === "refused-call" ? "maybe" : raw.verdict);
-      const observation = observeEmissionCalls(framesFor(kind, args, binding, callId));
-      const submitted = value(submitRefutationVerdict(baseState, publicationResolver, panelRequestIdentity(fixture.requests[0]!), extractionRaw, { binding, observation }));
-      const event = submitted.recordedEvent!;
-      const slotAccepted = awaitingVerdictSlots(submitted.state).some((slot) => slot.status === "accepted");
-      switch (kind) {
-        case "absent": {
-          expect(event.type).toBe("refutation-verdict-accepted");
-          if (event.type !== "refutation-verdict-accepted") throw new Error("unreachable");
-          expect(event.source).toEqual({ source: "extraction" });
-          expect(slotAccepted).toBe(true);
-          break;
-        }
-        case "valid-call":
-        case "replayed": {
-          if (raw.lens !== fixture.authority.lenses[0]) {
-            // The payload carries a foreign lens: the emission edge admitted it
-            // (shape-level string) and the authoritative parse refused the
-            // join — the source cannot override issuance.
-            expect(event.type).toBe("refutation-verdict-rejected");
-            if (event.type !== "refutation-verdict-rejected") throw new Error("unreachable");
-            expect(event.category).toBe("result-binding-mismatch");
-            expect(event.message).toContain("refuses its authoritative parse");
-            expect(slotAccepted).toBe(false);
-            break;
-          }
-          expect(event.type).toBe("refutation-verdict-accepted");
-          if (event.type !== "refutation-verdict-accepted") throw new Error("unreachable");
-          expect(event.source).toEqual({
-            source: "emission-tool",
-            toolCallId: callId,
-            producerKind: "refutation-verdict",
-            emissionSchemaVersion: "v1",
-            schemaDigest: binding.schemaDigest,
-          });
-          expect(slotAccepted).toBe(true);
-          break;
-        }
-        case "refused-call": {
-          expect(event.type).toBe("refutation-verdict-accepted");
-          if (event.type !== "refutation-verdict-accepted") throw new Error("unreachable");
-          expect(event.source).toEqual({ source: "extraction", emissionRefusal: { code: expect.any(String), message: expect.any(String) } });
-          expect(slotAccepted).toBe(true);
-          break;
-        }
-        case "duplicate": {
-          expect(event.type).toBe("refutation-verdict-rejected");
-          if (event.type !== "refutation-verdict-rejected") throw new Error("unreachable");
-          expect(event.message).toContain("2 distinct emission tool calls");
-          expect(slotAccepted).toBe(false);
-          break;
-        }
-        case "wrong-request": {
-          expect(event.type).toBe("refutation-verdict-rejected");
-          if (event.type !== "refutation-verdict-rejected") throw new Error("unreachable");
-          expect(event.message).toContain("wrong-request");
-          expect(slotAccepted).toBe(false);
-          break;
-        }
-        case "unusable": {
-          // An incomplete frame is representable as itself (AD-8): a typed
-          // rejection with its reason — never absence, so never an
-          // extraction fallback over the usable final text, never accepted.
-          expect(event.type).toBe("refutation-verdict-rejected");
-          if (event.type !== "refutation-verdict-rejected") throw new Error("unreachable");
-          expect(event.category).toBe("malformed-result");
-          expect(event.message).toContain("unusable-observation");
-          expect(slotAccepted).toBe(false);
-          break;
-        }
-        default: {
-          const unhandled: never = kind;
-          throw new Error(`unhandled AD-9 row: ${String(unhandled)}`);
-        }
-      }
-    };
-    fc.assert(fc.property(
-      refutationArgumentsArb,
-      fc.string({ minLength: 2, maxLength: 12 }).filter((s) => /^[a-z][a-z0-9]+$/.test(s)),
-      (raw, callId) => {
-        for (const kind of FOLD_OBSERVATION_KINDS) assertRow(raw, kind, callId);
-      },
-    ), { numRuns: 40 });
+    const { state } = startPersistentRefutationPanel(fixture.authority);
+    const bytes = fc.oneof(
+      fc.constantFrom("reproduction", "intent", "blast-radius").map((lens) => verdictText(fixture, 0, lens)),
+      fc.string({ maxLength: 40 }),
+    );
+    fc.assert(fc.property(bytes, arbitrarySource, (raw, source) => {
+      const fromSource = submit(state, fixture, 0, raw, source);
+      const plain = submit(state, fixture, 0, raw, EXTRACTION_SOURCE);
+      expect(fromSource.recordedEvent!.type).toBe(plain.recordedEvent!.type);
+      expect(fromSource.state.slots.map(({ status }) => status)).toEqual(plain.state.slots.map(({ status }) => status));
+    }), { numRuns: 60 });
   });
 });

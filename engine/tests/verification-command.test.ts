@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { execFile, type ExecFileException } from "node:child_process";
 import vitestConfig from "../vitest.config";
 import { freezeVerificationManifest } from "../src/core/verification-manifest";
-import { MAX_STRUCTURED_REPORT_BYTES, readTestReport, reportCounts } from "../src/core/structured-test-report";
+import { MAX_STORED_REPORT_BYTES, readTestReport, reportCounts } from "../src/core/structured-test-report";
 import { ENGINE, REPOSITORY as repository } from "./fixtures/repository-roots";
 
 const rootPackage = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
@@ -257,7 +257,7 @@ describe('enrollment', () => {
     expect(readFileSync(join(directory, "stages"), "utf8").trim().split("\n")).toEqual(expectedStages);
     const bytes = readFileSync(join(directory, ".loom/completion-reports/verify.junit.xml"));
     expect(bytes.byteLength).toBeGreaterThan(0);
-    expect(bytes.byteLength).toBeLessThan(MAX_STRUCTURED_REPORT_BYTES);
+    expect(bytes.byteLength).toBeLessThan(MAX_STORED_REPORT_BYTES);
     const parsed = reportCounts(readTestReport(bytes));
     expect(parsed).toEqual({ ok: true, value: { total: 2, failed, source: "junit-xml" } });
     if (!parsed.ok) throw new Error(parsed.error.message);

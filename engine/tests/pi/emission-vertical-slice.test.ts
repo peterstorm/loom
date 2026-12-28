@@ -61,6 +61,7 @@ import type { AgentRequestAuthority } from "../../src/core/orchestration-contrac
 import { buildContextPacket, encodeByteSection } from "../../src/orchestration/context-packets";
 import { createRunDirectory, openRunDirectory, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
 import { captureEmissionObservation, captureHarnessResult } from "../../src/orchestration/harness-capture-runtime";
+import { storedCaptureSource } from "../fixtures/stored-capture-source";
 import { piEmissionCallFrames, piResultFinalPayloadCandidates } from "../../../pi/transcript-adapter";
 import type { EmissionCallFrame } from "../../src/core/emission-observation";
 import type { IssuedEmissionBinding } from "../../src/core/emission-tool";
@@ -205,11 +206,8 @@ const captureThroughSeam = (
     observe: () => captureEmissionObservation(observation.frames, observation.candidates),
   });
 
-const sourceRecord = (staged: StagedRun): Record<string, unknown> | null => {
-  const read = staged.handle.readArtifactBytes(`capture-sources/${staged.request.requestId}.json`, 16_384);
-  if (!read.ok) throw new Error(read.error.message);
-  return read.value === null ? null : JSON.parse(Buffer.from(read.value).toString("utf-8")) as Record<string, unknown>;
-};
+const sourceRecord = (staged: StagedRun): Record<string, unknown> | null =>
+  storedCaptureSource(staged.handle, staged.request.requestId) as Record<string, unknown> | null;
 
 const capturedBytes = (staged: StagedRun): string =>
   readFileSync(join(staged.directory, "transcripts", staged.request.slotId, `attempt-${staged.request.attempt}.raw`), "utf-8");

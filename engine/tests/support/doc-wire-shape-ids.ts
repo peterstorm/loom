@@ -19,6 +19,7 @@ export const WIRE_SHAPE_IDS = [
   "judge-verdict",
   "linter-project-config",
   "linter-regex-rule",
+  "panel-judging-input",
   "refutation-verdict",
   "remediation-start",
   "review-request-marker",

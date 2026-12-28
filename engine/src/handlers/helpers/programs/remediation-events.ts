@@ -8,14 +8,28 @@ import {
 import type { ArtifactDigest, DomainResult } from "../../../core/orchestration-contract";
 import { sha256Bytes } from "../../../core/digest";
 import { describeMissingReport, parseFoundInstead, type MissingReport } from "../../../core/missing-report";
-import { MAX_STRUCTURED_REPORT_BYTES, readTestReport, reportCounts } from "../../../core/structured-test-report";
+import { MAX_STORED_REPORT_BYTES, readTestReport, reportCounts, type StructuredReportParseResult } from "../../../core/structured-test-report";
 import type {
   RemediationCheckExecution,
   RemediationReportObservation,
 } from "../../../orchestration/completion-check-runner";
 import { parseRunEventResourcePolicy } from "../../../orchestration/run-directory-handle";
 
-export const MAX_REMEDIATION_REPORT_BASE64_LENGTH = 4 * Math.ceil(MAX_STRUCTURED_REPORT_BYTES / 3);
+export const MAX_REMEDIATION_REPORT_BASE64_LENGTH = 4 * Math.ceil(MAX_STORED_REPORT_BYTES / 3);
+
+declare const STORED_REPORT: unique symbol;
+
+/** Report bytes within the stored bound. Only `storedReportBytes` mints them, and an event is written and replayed from nothing else. */
+type StoredReportBytes = Uint8Array & { readonly [STORED_REPORT]: true };
+
+/** The bytes `read` yields, or null when `byteLength`, which is known before reading, is over the stored bound: nothing larger is ever copied or decoded. */
+const storedReportBytes = (byteLength: number, read: () => Uint8Array): StoredReportBytes | null =>
+  byteLength > MAX_STORED_REPORT_BYTES ? null : read() as StoredReportBytes;
+
+const encodeStoredReport = (bytes: StoredReportBytes): string =>
+  Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+
+const storedReportCounts = (bytes: StoredReportBytes): StructuredReportParseResult => reportCounts(readTestReport(bytes));
 
 /** V2 only: 12 MiB admits one 8 MiB base64 report plus envelope; the whole
  * retained journal is limited to 64 MiB / 1024 records, before JSON decoding. */
@@ -95,10 +109,10 @@ function durableReport(report: RemediationReportObservation | null): DurableReme
     return Object.freeze({ kind: "unreadable", path: report.outcome.path, message: report.outcome.message });
   }
   if (!("bytes" in report)) throw new Error("produced remediation report lost its stable bytes");
-  if (report.bytes.byteLength > MAX_STRUCTURED_REPORT_BYTES || report.outcome.byteLength > MAX_STRUCTURED_REPORT_BYTES) {
+  const bytes = storedReportBytes(Math.max(report.bytes.byteLength, report.outcome.byteLength), () => Uint8Array.from(report.bytes));
+  if (bytes === null) {
     return Object.freeze({ kind: "unreadable", path: report.outcome.path, message: "structured report exceeds byte limit before persistence" });
   }
-  const bytes = Uint8Array.from(report.bytes);
   return Object.freeze({
     kind: "produced",
     path: report.outcome.path,
@@ -106,7 +120,7 @@ function durableReport(report: RemediationReportObservation | null): DurableReme
     byteLength: report.outcome.byteLength,
     mode: report.mode,
     encoding: "base64",
-    bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+    bytes: encodeStoredReport(bytes),
   });
 }
 
@@ -209,26 +223,24 @@ export function replayRemediationCheckObservedEvent(
     return failure("produced remediation report encoding is invalid");
   }
   if (typeof report.value.byteLength !== "number" || !Number.isSafeInteger(report.value.byteLength) ||
-      report.value.byteLength < 0 || report.value.byteLength > MAX_STRUCTURED_REPORT_BYTES ||
+      report.value.byteLength < 0 || report.value.byteLength > MAX_STORED_REPORT_BYTES ||
       report.value.bytes.length > MAX_REMEDIATION_REPORT_BASE64_LENGTH) {
     return failure("produced remediation report exceeds byte limit before base64 decoding");
   }
   // The final base64 quantum can represent up to two bytes beyond the raw
   // limit despite having an allowed encoded length; reject those before decode.
   const padding = report.value.bytes.endsWith("==") ? 2 : Number(report.value.bytes.endsWith("="));
-  if (report.value.bytes.length / 4 * 3 - padding > MAX_STRUCTURED_REPORT_BYTES) {
-    return failure("produced remediation report exceeds byte limit before base64 decoding");
-  }
-  let bytes: Buffer;
-  try { bytes = Buffer.from(report.value.bytes, "base64"); } catch { return failure("report bytes are not base64"); }
-  if (bytes.toString("base64") !== report.value.bytes) return failure("report bytes are not canonical base64");
+  const encoded = report.value.bytes;
+  const bytes = storedReportBytes(encoded.length / 4 * 3 - padding, () => Buffer.from(encoded, "base64"));
+  if (bytes === null) return failure("produced remediation report exceeds byte limit before base64 decoding");
+  if (encodeStoredReport(bytes) !== encoded) return failure("report bytes are not canonical base64");
   if (!Number.isSafeInteger(report.value.byteLength) || report.value.byteLength !== bytes.byteLength ||
       typeof report.value.digest !== "string" || report.value.digest !== sha256Bytes(bytes) ||
       !Number.isSafeInteger(report.value.mode) || typeof report.value.mode !== "number" || report.value.mode < 0 ||
       report.value.path !== authorized.command.reportPolicy.path) {
     return failure("produced remediation report path, byte length, digest, or mode is invalid");
   }
-  const parsed = reportCounts(readTestReport(bytes));
+  const parsed = storedReportCounts(bytes);
   if (!parsed.ok) return terminal(authorized.command.checkId, parsed.error.message);
   const observed = parseRegisteredRemediationCheckObservation(authorized, candidate, candidate, {
     kind: "remediation-check-observed",

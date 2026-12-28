@@ -20,7 +20,6 @@
  * Pure module: no I/O, no clock, no randomness. Every refusal is data.
  */
 
-import { match } from "ts-pattern";
 import { z } from "zod/v4";
 import { sha256Hex } from "./digest";
 import { compareStrings } from "./ordering";
@@ -36,15 +35,7 @@ import {
   type DomainResult,
   type NonEmpty,
 } from "./orchestration-contract/identity";
-import {
-  parseAgentRosterSlot,
-  parseStoredAgentRequestAuthorityForAttempt,
-  rosterSlotErrorMessages,
-  sameAgentRequestAuthority,
-  type AgentRequestAuthority,
-  type AgentRosterSlot,
-  type AgentRosterSlotIdentities,
-} from "./orchestration-contract/roster";
+import type { AgentRequestAuthority, AgentRosterSlotIdentities } from "./orchestration-contract/roster";
 import { SECURITY_VERIFICATION_PROGRAM } from "./orchestration-contract/programs";
 import {
   SECURITY_VERIFIER_ROLE,
@@ -59,6 +50,7 @@ import { expecting, isSecurityFingerprint, isWireRecord, parseWire } from "./sec
 import type { ConfirmedFinding, SecurityFinding } from "./security-findings";
 import { quoteShellArgument } from "./shell-quoting";
 import { ballotsAttested, type AttestationLookup } from "./capture-attestation";
+import { decideSlot, slotIdentities, type AttemptEvidence, type SlotDecision } from "./two-attempt-slots";
 
 /**
  * At most this many fingerprints share one verifier spawn. Four keeps a brief
@@ -300,9 +292,6 @@ export const verificationSlotId = (issue: SecurityVerificationStart, fingerprint
 /** Every verifier slot id's prefix, before the 32 hex digits it derives. */
 export const VERIFICATION_SLOT_PREFIX = "security-verification-slot:";
 
-/** A slot's two request ids, in attempt order. */
-export const verificationRequestIds = (slotId: string): readonly [string, string] => [`${slotId}:1`, `${slotId}:2`];
-
 /**
  * The briefs a verification run issues: every confirmed candidate without a
  * ballot, sorted by fingerprint and cut into consecutive briefs of at most
@@ -529,46 +518,12 @@ export function parseRegisteredSecurityVerificationProgram(raw: unknown): Domain
 
 /** A brief's two request identities, as the issuer mints them (`program`,
  *  `role` and `outputSlot` fixed here; profile and binding by the catalog). */
-export function verifierSlotIdentities(
+export const verifierSlotIdentities = (
   verificationRunId: string,
   brief: VerificationBrief,
   contextDigests: readonly [string, string],
-): AgentRosterSlotIdentities {
-  const [first, retry] = verificationRequestIds(brief.slotId);
-  const identity = <Attempt extends 1 | 2>(attempt: Attempt, requestId: string, contextDigest: string) => ({
-    runId: verificationRunId,
-    requestId,
-    slotId: brief.slotId,
-    program: SECURITY_VERIFICATION_PROGRAM,
-    role: SECURITY_VERIFIER_ROLE,
-    attempt,
-    contextDigest,
-    outputSlot: `transcripts/${brief.slotId}/attempt-${attempt}.raw`,
-  });
-  return [identity(1, first, contextDigests[0]), identity(2, retry, contextDigests[1])];
-}
-
-/**
- * A slot's requests as HISTORY (ADR-0023): when its attempt-1 request is on
- * record, both attempts carry the recorded profile, bindings and Skill — the
- * retry is read from the same issuance — and the recorded attempt 1 must be
- * exactly the request this slot's identity derives. Re-minting a recorded slot
- * would compare today's catalog with the recorded one and strand the run.
- */
-export function recordedVerifierSlot(
-  identities: AgentRosterSlotIdentities,
-  recorded: AgentRequestAuthority,
-): DomainResult<AgentRosterSlot, string> {
-  const fromRecord = { modelProfile: recorded.modelProfile, harnessBinding: recorded.harnessBinding, requiredSkill: recorded.requiredSkill };
-  const first = parseStoredAgentRequestAuthorityForAttempt({ ...identities[0], ...fromRecord }, 1);
-  const retry = parseStoredAgentRequestAuthorityForAttempt({ ...identities[1], ...fromRecord }, 2);
-  if (!first.ok || !retry.ok) return failure(`recorded verifier request ${recorded.requestId} cannot be read back`);
-  if (!sameAgentRequestAuthority(first.value, recorded)) {
-    return failure(`recorded verifier request ${recorded.requestId} differs from the brief's deterministic request`);
-  }
-  const slot = parseAgentRosterSlot(first.value, retry.value);
-  return slot.ok ? success(slot.value) : failure(rosterSlotErrorMessages(slot.error).join("; "));
-}
+): AgentRosterSlotIdentities => slotIdentities(
+  { runId: verificationRunId, program: SECURITY_VERIFICATION_PROGRAM, role: SECURITY_VERIFIER_ROLE }, brief.slotId, contextDigests);
 
 /** The audit facts a verifier reads beside its candidates. */
 export type BriefAudit = Readonly<{ target: string; commit: string }>;
@@ -693,84 +648,11 @@ export function bindBallots(input: Readonly<{
   return success(input.votes.map((vote) => ({ ...vote, wave: input.wave, binding })));
 }
 
-// --- One slot's decision, and the run's ---
-
-/** What the run directory holds for one attempt of a slot. */
-export type AttemptEvidence =
-  | Readonly<{ kind: "absent" }>
-  | Readonly<{ kind: "capture-rejected"; diagnostic: string }>
-  | Readonly<{ kind: "captured"; text: string; digest: string }>;
-
-/** What one slot needs next. An attempt-2 retry exists only because attempt 1
- *  was refused, so its diagnostic is present by construction: the awaiting
- *  cases are the two attempts, not one case with a nullable field. */
-export type SlotDecision =
-  | Readonly<{ kind: "awaiting"; attempt: 1; diagnostic: null }>
-  | Readonly<{ kind: "awaiting"; attempt: 2; diagnostic: string }>
-  | Readonly<{ kind: "admitted"; attempt: 1 | 2; votes: readonly VerifierVote[]; digest: string }>
-  | Readonly<{ kind: "blocked"; message: string }>;
-
-/** An attempt's outcome: admitted votes, or the diagnostic that refused it. */
-function judgeAttempt(brief: VerificationBrief, evidence: Exclude<AttemptEvidence, { kind: "absent" }>):
-  DomainResult<Readonly<{ votes: readonly VerifierVote[]; digest: string }>, string> {
-  return match(evidence)
-    .with({ kind: "capture-rejected" }, ({ diagnostic }) => failure(`capture rejected: ${diagnostic}`))
-    .with({ kind: "captured" }, ({ text, digest }) => {
-      const admitted = admitVerificationResult(brief, text);
-      return admitted.ok ? success({ votes: admitted.value, digest }) : admitted;
-    })
-    .exhaustive();
-}
-
-/**
- * One slot's next step, from its two attempts' durable evidence: attempt 1 is
- * awaited until it lands; a refused attempt 1 gets exactly one retry, told why;
- * a refused attempt 2 blocks the run. The decision is recomputed from the run
- * directory on every drive, so nothing about it needs a checkpoint.
- */
-export function decideVerificationSlot(brief: VerificationBrief, first: AttemptEvidence, retry: AttemptEvidence): SlotDecision {
-  if (first.kind === "absent") return { kind: "awaiting", attempt: 1, diagnostic: null };
-  const judgedFirst = judgeAttempt(brief, first);
-  if (judgedFirst.ok) return { kind: "admitted", attempt: 1, ...judgedFirst.value };
-  if (retry.kind === "absent") return { kind: "awaiting", attempt: 2, diagnostic: judgedFirst.error };
-  const judgedRetry = judgeAttempt(brief, retry);
-  return judgedRetry.ok
-    ? { kind: "admitted", attempt: 2, ...judgedRetry.value }
-    : { kind: "blocked", message: `brief ${brief.slotId} exhausted its retry: ${judgedRetry.error}` };
-}
-
-/** One slot still owed a spawn: an attempt-1 spawn has no rejection to name,
- *  an attempt-2 spawn always has the one that justifies it. */
-export type OwedVerificationAttempt<Slot> =
-  | Readonly<{ slot: Slot; attempt: 1; diagnostic: null }>
-  | Readonly<{ slot: Slot; attempt: 2; diagnostic: string }>;
-
-/** Where a whole run stands: spawns still owed, a terminal block, or every
- *  brief admitted. A blocked brief blocks the run — its claims can never be
- *  ballotted by this run — so it takes precedence over spawns still owed. */
-export type VerificationProgress<Slot> =
-  | Readonly<{ kind: "awaiting"; slots: readonly OwedVerificationAttempt<Slot>[] }>
-  | Readonly<{ kind: "blocked"; messages: readonly string[] }>
-  | Readonly<{ kind: "complete"; admitted: readonly Readonly<{ slot: Slot; attempt: 1 | 2; votes: readonly VerifierVote[]; digest: string }>[] }>;
-
-export function foldVerificationProgress<Slot>(
-  decisions: readonly Readonly<{ slot: Slot; decision: SlotDecision }>[],
-): VerificationProgress<Slot> {
-  const blocked = decisions.flatMap(({ decision }) => decision.kind === "blocked" ? [decision.message] : []);
-  if (blocked.length > 0) return { kind: "blocked", messages: blocked };
-  const awaiting = decisions.flatMap(({ slot, decision }): OwedVerificationAttempt<Slot>[] => {
-    if (decision.kind !== "awaiting") return [];
-    return decision.attempt === 1
-      ? [{ slot, attempt: 1, diagnostic: null }]
-      : [{ slot, attempt: 2, diagnostic: decision.diagnostic }];
-  });
-  if (awaiting.length > 0) return { kind: "awaiting", slots: awaiting };
-  return {
-    kind: "complete",
-    admitted: decisions.flatMap(({ slot, decision }) =>
-      decision.kind === "admitted" ? [{ slot, attempt: decision.attempt, votes: decision.votes, digest: decision.digest }] : []),
-  };
-}
+/** One brief's next step, from its two attempts' durable evidence. */
+export const decideVerificationSlot = (
+  brief: VerificationBrief, first: AttemptEvidence, retry: AttemptEvidence,
+): SlotDecision<readonly VerifierVote[]> =>
+  decideSlot(`brief ${brief.slotId}`, (text) => admitVerificationResult(brief, text), first, retry);
 
 // --- The published result (D3) ---
 

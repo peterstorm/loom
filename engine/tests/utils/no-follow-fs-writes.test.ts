@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  publishRunBytesExclusiveNoFollow,
   publishStagedRunFile,
   writeRunFileExclusiveNoFollow,
   writeRunFileNoFollow,
@@ -24,6 +25,21 @@ afterEach(() => {
  * identity.
  */
 describe("no-follow run-file writes", () => {
+  it("publishes run bytes whole under a name nothing holds, and leaves nothing else behind", () => {
+    const runDir = canonicalTempDir("loom-publish-whole-");
+    roots.push(runDir);
+    const target = join(runDir, "verdict-1.json");
+    // A write that stopped halfway never had the final name.
+    writeFileSync(`${target}.claim-1-1-interrupted`, "{");
+    publishRunBytesExclusiveNoFollow(target, Buffer.from("whole"));
+    expect(readFileSync(target, "utf-8")).toBe("whole");
+    expect(() => publishRunBytesExclusiveNoFollow(target, Buffer.from("other"))).toThrow(expect.objectContaining({ code: "EEXIST" }));
+    expect(readFileSync(target, "utf-8")).toBe("whole");
+    symlinkSync(target, join(runDir, "link"));
+    expect(() => publishRunBytesExclusiveNoFollow(join(runDir, "link"), Buffer.from("other"))).toThrow(expect.objectContaining({ code: "EEXIST" }));
+    expect(readdirSync(runDir).sort()).toEqual(["link", "verdict-1.json", "verdict-1.json.claim-1-1-interrupted"]);
+  });
+
   it("refuses a symlink swapped in at the target", () => {
     const runDir = canonicalTempDir("loom-panel-write-");
     roots.push(runDir);

@@ -29,8 +29,8 @@
  * spec-check record), and this module only writes the words those facts select.
  * That is what makes Pi's dispatch check an equality rather than a guess for the
  * words-licensed programs: the tail Pi proves is composed from the same record
- * the engine composed it from. The two frame-only licenses (spec-check, security
- * verifier) are the deliberate exception — their rejection is a decision under
+ * the engine composed it from. The three frame-only licenses (spec-check, security
+ * verifier, architecture judge) are the deliberate exception — their rejection is a decision under
  * state a spawn boundary may not re-read, so Pi proves the licensed frame around
  * one line of facts instead of the record's words.
  *
@@ -42,6 +42,7 @@ import type { IssuedSpawnEmissionRoute } from "./issued-emission-capability";
 import {
   frameText,
   refutationRetryAppendixFrame,
+  panelJudgeRetryAppendixFrame,
   securityVerifierRetryAppendixFrame,
   specCheckRetryAppendixFrame,
   standaloneRestartAppendixFrame,
@@ -72,6 +73,10 @@ const SECURITY_VERIFIER_INSTRUCTION =
   `Read your brief with LOOM_CONTEXT_SECTION_COMMAND --section ${VERIFICATION_BRIEF_SECTION}, try to refute ` +
   `every candidate in it, and make your FINAL message exactly one ${VERIFICATION_RESULT_KIND} JSON object.`;
 
+/** The architecture judge's instruction: every candidate is a section of its packet (ADR-0213). */
+const PANEL_JUDGE_INSTRUCTION =
+  "Read the immutable context packet at LOOM_CONTEXT_PATH, then rank every candidate in it by the one criterion its brief names.";
+
 const SPEC_CHECK_ROLE = "spec-check-invoker" as const;
 
 /**
@@ -88,7 +93,7 @@ export function issuedRequestInstruction(authority: AgentRequestAuthority): stri
     .with({ program: "wave-gate", attempt: 2 }, () => WAVE_RETRY_INSTRUCTION)
     .with({ program: "wave-gate" }, () => REVIEWER_RESULT_INSTRUCTION)
     .with({ program: "standalone-review" }, () => REVIEWER_RESULT_INSTRUCTION)
-    .with({ program: "architecture-panel" }, () => REVIEWER_RESULT_INSTRUCTION)
+    .with({ program: "architecture-panel" }, () => PANEL_JUDGE_INSTRUCTION)
     .exhaustive();
 }
 
@@ -134,6 +139,7 @@ export type RetryAppendix =
   | Readonly<{ kind: "spec-check-retry"; reason: string }>
   | Readonly<{ kind: "refutation-retry"; diagnostic: string }>
   | Readonly<{ kind: "security-verifier-retry"; diagnostic: string }>
+  | Readonly<{ kind: "panel-judge-retry"; diagnostic: string }>
   | Readonly<{
     kind: "standalone-retry";
     diagnostic: string;
@@ -152,7 +158,7 @@ export type RunObservedRetryAppendixKind = "wave-reviewer-retry" | "refutation-r
 /**
  * Every other retry appendix: its diagnostic is a decision under state a
  * spawn boundary may not re-read (the State File's spec-check reconciliation,
- * the verifier's rejection), so only its licensed frame is knowable there.
+ * what a security verifier's or a judge's program made of its answer), so only its licensed frame is knowable there.
  * Derived, so the two sets partition the licensed appendices by construction.
  */
 export type FrameOnlyRetryAppendixKind = Exclude<RetryAppendix["kind"], "none" | RunObservedRetryAppendixKind>;
@@ -164,8 +170,7 @@ export type FrameOnlyRetryAppendixKind = Exclude<RetryAppendix["kind"], "none" |
  * hand a reviewer another program's rejection block, and an attempt-2 retry
  * cannot be rendered without the rejection fact that justifies it — the state
  * those callers would otherwise mint exists only to be refused at dispatch
- * (`issuedTaskForDispatch`). `architecture-panel` licenses no retry machinery,
- * so no attempt-2 render of one is representable. Total over the program
+ * (`issuedTaskForDispatch`). Total over the program
  * vocabulary: a new program is a compile error here, not a request that
  * silently inherits another program's rejection block.
  */
@@ -197,7 +202,7 @@ export function licensedAppendixKind(authority: AgentRequestAuthority): Exclude<
     .with({ program: "wave-gate" }, () => "wave-reviewer-retry" as const)
     .with({ program: "refutation-panel" }, () => "refutation-retry" as const)
     .with({ program: "security-verification" }, () => "security-verifier-retry" as const)
-    .with({ program: "architecture-panel" }, () => null)
+    .with({ program: "architecture-panel" }, () => "panel-judge-retry" as const)
     .exhaustive();
 }
 
@@ -222,15 +227,25 @@ function appendixWords(
     .with({ kind: "spec-check-retry" }, ({ reason }) =>
       ({ frame: specCheckRetryAppendixFrame(), diagnostic: reason }))
     .with({ kind: "refutation-retry" }, ({ diagnostic }) =>
-      ({ frame: refutationRetryAppendixFrame(), diagnostic }))
+      ({ frame: refutationRetryAppendixFrame(route), diagnostic }))
     .with({ kind: "security-verifier-retry" }, ({ diagnostic }) =>
       ({ frame: securityVerifierRetryAppendixFrame(), diagnostic }))
+    .with({ kind: "panel-judge-retry" }, ({ diagnostic }) =>
+      ({ frame: panelJudgeRetryAppendixFrame(route), diagnostic }))
     .with({ kind: "standalone-retry" }, ({ diagnostic, protocolVersion }) =>
       ({ frame: standaloneRetryAppendixFrame(route, protocolVersion), diagnostic }))
     .with({ kind: "standalone-restart" }, ({ diagnostic, protocolVersion }) =>
       ({ frame: standaloneRestartAppendixFrame(protocolVersion), diagnostic }))
     .exhaustive();
 }
+
+/** The licensed frame of a retry whose diagnostic a spawn boundary may not re-read. */
+export const frameOnlyAppendixFrame = (license: FrameOnlyRetryAppendixKind, route: IssuedSpawnEmissionRoute): DiagnosticFrame => match(license)
+  .with("spec-check-retry", () => specCheckRetryAppendixFrame())
+  .with("security-verifier-retry", () => securityVerifierRetryAppendixFrame())
+  .with("panel-judge-retry", () => panelJudgeRetryAppendixFrame(route))
+  .exhaustive();
+
 /**
  * The words one retry appendix adds after the issued task: empty for `none`,
  * otherwise the block a render appends after exactly one newline. The writers
