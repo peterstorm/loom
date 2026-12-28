@@ -1,7 +1,7 @@
-/** Every operation that works on a run does so as its one call (loom#539, ADR-0201). */
+/** Every operation that works on a run does so as its one call (loom#539, ADR-0201), and what a restart does by the run's program (ADR-0204). */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseAgentRequestAuthority } from "../../../src/core/orchestration-contract";
@@ -16,7 +16,8 @@ import { withAnchoredDirectoryLock } from "../../../src/utils/no-follow-fs";
 import { agentRequestAuthority } from "../../fixtures/agent-request-authority";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { EMPTY_TREE } from "../../fixtures/facade-parent";
-import { value } from "../../fixtures/parse-result";
+import { restoring, stopAtReviewer, useInProcessReviews, type InProcessReview } from "../../fixtures/in-process-standalone-review";
+import { narrowed, value } from "../../fixtures/parse-result";
 import { groupId } from "../../fixtures/process-group-id";
 
 const RUN = "run.one-call";
@@ -97,7 +98,9 @@ describe("a second call", () => {
     ["restart", at("restart", "--new-run", NEXT), ""],
     ["abandon", at("abandon", "--reason", "it hangs"), ""],
     ["recover-orphan", ["recover-orphan", "--runs-root", ROOT, "--run-id", "run.lost", "--wave", "1", "--digest", "a".repeat(64), "--new-run", RUN], ""],
-  ])("%s is refused, names the holder, and leaves every byte as it was", async (_operation, args, stdin) => {
+  ])("%s is refused, names the holder, and leaves every byte as it was", async (operation, args, stdin) => {
+    // What a restart does depends on the program, so it reads that before it takes the run.
+    if (operation === "restart") await registerWaveGate();
     await reserveRequest();
     occupy(RUN);
     const before = everyByte(root);
@@ -132,6 +135,67 @@ describe("a second call", () => {
     occupy(RUN);
     expect(await orchestrate("", args)).toEqual({ kind: "allow" });
     expect(readFileSync(runCallRecordPath(run.runDirectory), "utf8")).toBe(renderRunCall(LIVE()));
+  });
+});
+
+describe("what a restart does", () => {
+  useInProcessReviews();
+  const exhausted = restoring(stopAtReviewer);
+  const restartOf = ({ handle }: InProcessReview, ...more: readonly string[]): string[] =>
+    ["restart", "--runs-root", dirname(handle.runDirectory), "--run", handle.runId, ...more];
+
+  it("goes on with a standalone review in its own run, which it has until its answer is printed (ADR-0204)", async () => {
+    const { of, slot } = await exhausted();
+    const record = runCallRecordPath(of.handle.runDirectory);
+    const held: unknown[] = [];
+    expect(await orchestrate("", restartOf(of), () => { held.push(value(parseRunCall(readFileSync(record, "utf8")))?.operation); })).toEqual({ kind: "allow" });
+    expect(held).toEqual(["restart"]);
+    expect(existsSync(record)).toBe(false);
+    expect(value(of.handle.readIssuedRequests()).map(({ slotId, attempt }) => [slotId, attempt]).sort())
+      .toEqual([[slot.slotId, 1], [slot.slotId, 2], [`${slot.slotId}:restart-1`, 1]]);
+  });
+
+  it("is refused for a standalone review that another call has, or that is to go on in another run, and changes nothing", async () => {
+    const { of } = await exhausted();
+    const before = everyByte(of.handle.runDirectory);
+    expect(await orchestrate("", restartOf(of, "--new-run", NEXT))).toEqual({ kind: "error", message:
+      "a standalone review is restarted in its own run, so restart takes no --new-run for it: its accepted answers are bound to the run they were given in (ADR-0204)" });
+    expect(everyByte(of.handle.runDirectory)).toEqual(before);
+    writeFileSync(runCallRecordPath(of.handle.runDirectory), renderRunCall(LIVE()));
+    const occupied = everyByte(of.handle.runDirectory);
+    expect(await orchestrate("", restartOf(of))).toEqual({ kind: "error", message: expect.stringContaining(`run ${of.handle.runId} takes one call at a time`) });
+    expect(everyByte(of.handle.runDirectory)).toEqual(occupied);
+  });
+
+  it("needs a new run for a Wave Gate", async () => {
+    await registerWaveGate();
+    expect(await orchestrate("", at("restart"))).toEqual({ kind: "error", message: "restart requires --runs-root, --run, and --new-run" });
+  });
+
+  const NO_RESTART = "restart requires a registered Wave Gate run or standalone review";
+  it.each([
+    ["nothing", null, NO_RESTART],
+    ["a program that has no restart", { schemaVersion: 1, kind: "remediation", input: { sourceRunsRoot: "/runs", sourceRun: "run.source", supportPaths: [] } }, NO_RESTART],
+    ["a program that is not valid", { schemaVersion: 1, kind: "wave-gate", input: { wave: 0 } }, expect.stringMatching(/^registered orchestration program is invalid: \S/u)],
+  ])("is refused for a run that registered %s", async (_what, program, message) => {
+    if (program !== null) value(await run.registerProgram(program));
+    expect(await orchestrate("", at("restart", "--new-run", NEXT))).toEqual({ kind: "error", message });
+    expect(existsSync(join(root, NEXT))).toBe(false);
+  });
+
+  it("is refused for a run whose registration cannot be read, and for no run", async () => {
+    mkdirSync(join(run.runDirectory, "program.json"));
+    expect(await orchestrate("", at("restart", "--new-run", NEXT))).toEqual({ kind: "error", message: expect.stringMatching(/^orchestration program registration is unreadable: \S/u) });
+    expect(await orchestrate("", ["restart"])).toEqual({ kind: "error", message: expect.stringContaining("--run") });
+  });
+
+  it("is told by the usage text, for both programs", async () => {
+    const { message } = narrowed("a refusal", await orchestrate("", []), (result) => result.kind === "error");
+    expect(message).toContain("start creates it, and restart/recover-orphan create --new-run; the runs-root must exist.");
+    expect(message).toContain("  restart --runs-root <root> --run <exhausted-wave-run> --new-run <fresh-run-directory>\n"
+      + "  restart --runs-root <root> --run <exhausted-standalone-review>\n"
+      + "          (gives each reviewer or verifier whose both attempts were refused a fresh slot in the same run, and goes on;\n"
+      + "          accepted answers stay; refused when no slot is exhausted)\n");
   });
 });
 

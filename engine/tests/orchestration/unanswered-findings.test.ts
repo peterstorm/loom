@@ -4,6 +4,7 @@ import type { AgentRequestAuthority } from "../../src/core/orchestration-contrac
 import type { RunDirectoryError } from "../../src/orchestration/run-directory-handle";
 import { renderUnansweredReport, summaryWithUnanswered, unansweredAttempts, unansweredReport, withUnansweredFindings } from "../../src/orchestration/unanswered-findings";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
+import { value } from "../fixtures/parse-result";
 
 type Captured = Readonly<{ request: AgentRequestAuthority; answer: string | null }>;
 
@@ -24,12 +25,43 @@ const run = (captured: readonly Captured[], unreadable: string | null = null): P
   },
 });
 
+/** The refused attempts of a run holding `captured` that left something unanswered. */
+const named = (captured: readonly Captured[]) => (value(unansweredAttempts(run(captured))) ?? []).map(({ requestId }) => requestId);
+
 describe("unansweredAttempts", () => {
   it.each(["standalone-review", "wave-gate"])("names what a refused %s attempt reported and its retry left out", (program) => {
     expect(unansweredAttempts(run([{ request: request(1, { program }), answer: REPORTED }, { request: request(2, { program }), answer: CLEAN }]))).toEqual({ ok: true, value: [{
       role: "code-reviewer", requestId: "request:reviewer:1", transcript: "transcripts/slot-1/attempt-1.raw",
       open: { kind: "findings", unreadable: 0, findings: [{ severity: "critical", location: { file: "src/a.ts", line: 4 }, claim: "lost critical" }] },
     }] });
+  });
+
+  describe("of a restarted slot (ADR-0204)", () => {
+    const fresh = (attempt: 1 | 2, restart: number) => request(attempt, {
+      slotId: `slot-1:restart-${restart}`, requestId: `request:reviewer:${attempt}:restart-${restart}`,
+      outputSlot: { kind: "fixed-artifact-slot", path: `transcripts/slot-1:restart-${restart}/attempt-${attempt}.raw` },
+    });
+
+    it("compares every refused attempt, of both slots, with the last answer", () => {
+      expect(named([
+        { request: fresh(1, 1), answer: REPORTED }, { request: request(2), answer: REPORTED }, { request: fresh(2, 1), answer: CLEAN }, { request: request(1), answer: REPORTED },
+      ])).toEqual(["request:reviewer:1", "request:reviewer:2", "request:reviewer:1:restart-1"]);
+    });
+
+    it("has nothing to say when the last answer repeats what the slot it replaced reported", () => {
+      expect(named([{ request: request(1), answer: REPORTED }, { request: request(2), answer: CLEAN }, { request: fresh(1, 1), answer: REPORTED }])).toEqual([]);
+    });
+
+    it("reads the last restart's answer as the last", () => {
+      expect(named([{ request: fresh(1, 2), answer: CLEAN }, { request: fresh(1, 1), answer: REPORTED }])).toEqual(["request:reviewer:1:restart-1"]);
+    });
+  });
+
+  it("says nothing of another slot's attempts, and names what it finds in the order of the last answers", () => {
+    const other = (attempt: 1 | 2) => request(attempt, { slotId: "slot-0", requestId: `request:other:${attempt}` });
+    expect(named([
+      { request: request(1), answer: REPORTED }, { request: other(1), answer: REPORTED }, { request: other(2), answer: CLEAN }, { request: request(2), answer: CLEAN },
+    ])).toEqual(["request:other:1", "request:reviewer:1"]);
   });
 
   it.each([

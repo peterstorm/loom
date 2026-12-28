@@ -1,6 +1,7 @@
 /**
- * Where a retry appendix's words come from: the durable record of the rejected
- * attempt 1, re-observed on every drive.
+ * Where a retry appendix's words come from: the durable records of the refused
+ * attempts before the request (its attempt 1, and after a slot restart every
+ * earlier attempt), re-observed on every drive.
  *
  * The pass that DISCOVERS a rejection can always name the defect; a later
  * resume that only re-issues an already-recorded retry could not, so it
@@ -21,7 +22,7 @@
  * writes, never spawns, and never throws for a missing record — absence is a
  * refusal, which is the only way a drive can report it without guessing.
  */
-import type { AgentRequestAuthority, DomainResult } from "../../../core/orchestration-contract";
+import { bySlotAttempt, isLaterAttempt, type AgentRequestAuthority, type DomainResult } from "../../../core/orchestration-contract";
 import {
   licensedAppendixKind,
   type FrameOnlyRetryAppendixKind,
@@ -172,19 +173,50 @@ export async function observeStandaloneRetry(input: {
   if (authority.program !== "standalone-review" || authority.attempt !== 2) {
     return { ok: false, error: `request ${authority.requestId} is not a standalone reviewer retry` };
   }
-  const journal = await durableJournalRejection(handle, STANDALONE_REJECTION_KIND, attemptOne);
+  const refusal = await standaloneRefusal(handle, attemptOne);
+  if (!refusal.ok) return refusal;
+  const earlier = await refusalsBeforeRestart(handle, authority);
+  if (!earlier.ok) return earlier;
+  return { ok: true, value: { kind: "standalone-retry", diagnostic: [refusal.value, ...earlier.value].join("\n\n"), protocolVersion } };
+}
+
+/** Why one standalone attempt was refused: its journal event, else the capture runtime's tombstone, else a refusal to name it. */
+async function standaloneRefusal(handle: RunDirHandle, refused: AgentRequestAuthority): Promise<DomainResult<string, string>> {
+  const journal = await durableJournalRejection(handle, STANDALONE_REJECTION_KIND, refused);
   if (journal.kind === "malformed") return { ok: false, error: journal.message };
-  if (journal.kind === "recorded") {
-    return { ok: true, value: { kind: "standalone-retry", diagnostic: journal.diagnostic, protocolVersion } };
-  }
-  const tombstone = await durableCaptureRejection(handle, attemptOne);
-  if (tombstone !== null) {
-    return { ok: true, value: { kind: "standalone-retry", diagnostic: tombstone, protocolVersion } };
-  }
-  return { ok: false, error:
-    `standalone attempt-1 request ${attemptOne.requestId} has no durable rejection record ` +
+  if (journal.kind === "recorded") return { ok: true, value: journal.diagnostic };
+  const tombstone = await durableCaptureRejection(handle, refused);
+  return tombstone !== null ? { ok: true, value: tombstone } : { ok: false, error:
+    `standalone attempt-${refused.attempt} request ${refused.requestId} has no durable rejection record ` +
     "(no standalone-result-rejected journal event and no capture-rejection tombstone), " +
-    "so attempt 2 cannot name the defect" };
+    "so the request after it cannot name the defect" };
+}
+
+/** Why each attempt before the restart of `request`'s slot was refused, first to last (ADR-0204); none for a slot never restarted. */
+async function refusalsBeforeRestart(handle: RunDirHandle, request: AgentRequestAuthority): Promise<DomainResult<readonly string[], string>> {
+  const issued = handle.readIssuedRequests();
+  if (!issued.ok) return { ok: false, error: `the run's issued requests are unreadable: ${issued.error.message}` };
+  const refused = issued.value
+    .filter((earlier) => earlier.slotId !== request.slotId && isLaterAttempt(request, earlier))
+    .sort(bySlotAttempt);
+  const reasons: string[] = [];
+  for (const [index, attempt] of refused.entries()) {
+    const refusal = await standaloneRefusal(handle, attempt);
+    if (!refusal.ok) return refusal;
+    reasons.push(`Before the restart, attempt ${index + 1}: ${refusal.value}`);
+  }
+  return { ok: true, value: reasons };
+}
+
+/** The appendix of a restarted slot's first request: why every attempt before the restart was refused, with the findings each reported. */
+export async function observeStandaloneRestart(handle: RunDirHandle, request: AgentRequestAuthority): Promise<DomainResult<RetryAppendix, string>> {
+  const protocolVersion = registeredStandaloneProtocolVersion(handle);
+  if (!protocolVersion.ok) return protocolVersion;
+  const refusals = await refusalsBeforeRestart(handle, request);
+  if (!refusals.ok) return refusals;
+  return refusals.value.length === 0
+    ? { ok: false, error: `the run issued no attempt before the restart of ${request.slotId}, so its first request cannot name what was refused` }
+    : { ok: true, value: { kind: "standalone-restart", diagnostic: refusals.value.join("\n\n"), protocolVersion: protocolVersion.value } };
 }
 
 /**
@@ -275,9 +307,10 @@ const REFUTATION_REJECTION_KIND = "refutation-result-rejected" as const;
  * the answer Pi's extraction-only dispatch proof asks of every request it
  * dispatches:
  *
- *  - `observed`: the appendix the request carries — `none` for attempt 1 and
- *    for a program that licenses none, otherwise the words its durable
- *    rejection record produces (`observeRunRetryAppendix`);
+ *  - `observed`: the appendix the request carries — `none` for a request that
+ *    licenses none (every attempt 1 except a restarted standalone reviewer's),
+ *    otherwise the words its durable rejection record produces
+ *    (`observeRunRetryAppendix`);
  *  - `frame-only`: the request's license is a `FrameOnlyRetryAppendixKind`,
  *    whose diagnostic is a decision under state a spawn boundary may not
  *    re-read, so only the licensed frame is knowable here, never the words.
@@ -297,7 +330,6 @@ export async function observeIssuedRetryAppendix(
   request: AgentRequestAuthority,
   issued: readonly AgentRequestAuthority[],
 ): Promise<DomainResult<IssuedRetryAppendix, string>> {
-  if (request.attempt === 1) return NO_APPENDIX;
   const licensed = licensedAppendixKind(request);
   switch (licensed) {
     case null:
@@ -307,7 +339,8 @@ export async function observeIssuedRetryAppendix(
       return { ok: true, value: { kind: "frame-only", license: licensed } };
     case "wave-reviewer-retry":
     case "refutation-retry":
-    case "standalone-retry": {
+    case "standalone-retry":
+    case "standalone-restart": {
       const observed = await observeRunRetryAppendix(handle, request, licensed, issued);
       return observed.ok ? { ok: true, value: { kind: "observed", appendix: observed.value } } : observed;
     }
@@ -338,6 +371,8 @@ export async function observeRunRetryAppendix(
       return observeWaveReviewerRetry(handle, request);
     case "refutation-retry":
       return observeRefutationRetry({ handle, authority: request });
+    case "standalone-restart":
+      return observeStandaloneRestart(handle, request);
     case "standalone-retry": {
       const attemptOne = issued.find((candidate) => candidate.slotId === request.slotId && candidate.attempt === 1);
       if (attemptOne === undefined) {

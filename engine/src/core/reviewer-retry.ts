@@ -10,6 +10,7 @@
  * hands over its own issued route, so nothing here re-derives the route from
  * rendered prose.
  */
+import { match } from "ts-pattern";
 import { canonicalRecord, type DomainResult } from "./orchestration-contract";
 import type { PersistentRefutationPanelEvent } from "./persistent-panel";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "./issued-emission-capability";
@@ -120,19 +121,44 @@ export function standaloneRetryAppendixFrame(
       "", "Your previous attempt was rejected by the engine's admission check:", "",
     ], [
       "",
-      "Re-emit the exact required reviewer result. It must satisfy BOTH admission rules:",
-      "1. End with a `### Machine Summary` block carrying literal `CRITICAL_COUNT:` and",
-      "   `ADVISORY_COUNT:` lines and a fenced ```findings``` block — even when both counts are 0.",
-      "2. Every structured finding must name a path strictly inside the frozen scope.",
+      ...standaloneAdmissionRules(1),
     ]);
   }
   return lineFrame([
     "", "Your previous attempt was rejected by the engine's admission check.",
   ], [
-    "", CURRENT_STANDALONE_RETRY_RULES, "",
-    ...(protocolVersion === 6 ? [CITED_STANDALONE_RETRY_RULE, ""] : []),
-    ...(protocolVersion === 3 ? [SUCCESSOR_STANDALONE_RETRY_RULE, ""] : []),
+    "", ...standaloneAdmissionRules(protocolVersion), "",
     `This is your final attempt. ${reviewerRetryInstruction(route)}`,
+  ], jsonDiagnostic);
+}
+
+/** The admission rules a standalone reviewer's result is refused by, as its protocol version states them. */
+function standaloneAdmissionRules(protocolVersion: StandaloneRetryProtocolVersion): readonly string[] {
+  return match(protocolVersion)
+    .with(1, () => [
+      "Re-emit the exact required reviewer result. It must satisfy BOTH admission rules:",
+      "1. End with a `### Machine Summary` block carrying literal `CRITICAL_COUNT:` and",
+      "   `ADVISORY_COUNT:` lines and a fenced ```findings``` block — even when both counts are 0.",
+      "2. Every structured finding must name a path strictly inside the frozen scope.",
+    ])
+    .with(2, () => [CURRENT_STANDALONE_RETRY_RULES])
+    .with(3, () => [CURRENT_STANDALONE_RETRY_RULES, "", SUCCESSOR_STANDALONE_RETRY_RULE])
+    .with(6, () => [CURRENT_STANDALONE_RETRY_RULES, "", CITED_STANDALONE_RETRY_RULE])
+    .exhaustive();
+}
+
+/**
+ * What a restarted reviewer slot's first request says (ADR-0204): that every
+ * attempt before it was refused, why, and what those attempts reported, so the
+ * fresh reviewer neither repeats the refusal nor loses a finding. It has both
+ * its attempts, so it is not told that this one is final.
+ */
+export function standaloneRestartAppendixFrame(protocolVersion: StandaloneRetryProtocolVersion): DiagnosticFrame {
+  return lineFrame([
+    "", "Earlier attempts at this review were rejected by the engine's admission check, and none of their findings counted.",
+  ], [
+    "", "Make your own review. Report each finding named above that holds.",
+    "", ...standaloneAdmissionRules(protocolVersion),
   ], jsonDiagnostic);
 }
 

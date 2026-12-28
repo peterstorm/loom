@@ -58,7 +58,7 @@ import {
   type SessionRunBinding,
 } from "../engine/src/orchestration/session-run-bindings";
 import { captureKey } from "../engine/src/core/harness-capture";
-import { observedSpawn, parseAttemptSpawn, type AttemptSpawn } from "../engine/src/core/request-attempt";
+import { ATTEMPT_TWO_IS_FINAL, observedSpawn, parseAttemptSpawn, type AttemptSpawn } from "../engine/src/core/request-attempt";
 import type { PiAttemptClaim } from "./spawn-claims";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
 import type {
@@ -499,7 +499,7 @@ export async function recordPiSpawnCorrelators(
     if (captureRejection.value !== null) {
       const retryAuthority = request.attempt === 1
         ? "a new attempt-2 issuance is required"
-        : "attempt 2 is terminal; no further issuance is permitted";
+        : ATTEMPT_TWO_IS_FINAL;
       throw new Error(
         `issued request ${exactRequestId} attempt ${request.attempt} is terminally rejected; ${retryAuthority}`,
       );

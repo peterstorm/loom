@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  buildContextPacket, buildReviewerContextPacket, parseContextPacket, encodeByteSection,
+  buildContextPacket, buildReviewerContextPacket, buildStandaloneReviewerContextPacketV3, parseContextPacket, encodeByteSection, reissuedContextPacket,
   contextPacketDigest, CONTEXT_PACKET_SCHEMA_VERSION, REVIEWER_CONTEXT_PACKET_SCHEMA_VERSION,
   type ByteSection, type ContextPacketInput, type ReviewerContextPacketV2,
 } from "../../src/core/context-packets";
 import {
   REVIEWER_PROTOCOL_V2, REVIEWER_FIXED_SECTIONS, REVIEWER_OUTPUT_CONTRACT, REVIEWER_PROTOCOL_V6, STANDALONE_REVIEW_ROSTER, WAVE_REVIEWER_PROTOCOL_V5,
-  parseStandaloneReviewerProtocolDescriptor, REVIEWER_PAYLOAD_EXAMPLE_V2, waveRequestProtocol, waveReviewRoster, type ReviewerProtocolDescriptor,
+  parseStandaloneReviewerProtocolDescriptor, standaloneRequestProtocol, REVIEWER_PAYLOAD_EXAMPLE_V2, waveRequestProtocol, waveReviewRoster, type ReviewerProtocolDescriptor,
 } from "../../src/core/reviewer-contract";
 import { parseReviewerPayloadV2 } from "../../src/core/reviewer-protocol";
 import { parseRequestId } from "../../src/core/orchestration-contract";
 import { sha256Hex } from "../../src/core/digest";
+import { value } from "../fixtures/parse-result";
 
 function section(label: string, text: string): ByteSection {
   const encoded = encodeByteSection(label, text);
@@ -163,6 +164,27 @@ describe("reviewer-only v2 Context Packet", () => {
     for (const raw of [new Proxy({}, { getPrototypeOf() { throw new Error("hostile"); } }), { get protocol() { throw new Error("hostile"); } }]) expect(parseStandaloneReviewerProtocolDescriptor(raw).ok).toBe(false);
     expect(parseContextPacket({ get schemaVersion() { throw new Error("hostile"); } }).ok).toBe(false);
     expect(parseContextPacket({ ...current(), get reviewerProtocol() { throw new Error("must not invoke accessor"); } }).ok).toBe(false);
+  });
+});
+
+describe("reissuedContextPacket", () => {
+  const other = value(parseRequestId("reviewer-request-1:restart-1"));
+  const successor = () => value(buildStandaloneReviewerContextPacketV3({
+    requestId: input.requestId, role: input.role, requiredSkill: input.requiredSkill, variableContext: [section("current", "src/a.ts")],
+    fixedContext: ["standalone-successor-authority", "standalone-lineage"].map((label) => section(label, "{}")),
+  }));
+
+  it.each([
+    ["a v1", () => value(buildContextPacket(input))],
+    ["a v2", () => current()],
+    ["a v6", () => value(buildReviewerContextPacket(input, standaloneRequestProtocol(REVIEWER_PROTOCOL_V6)))],
+    ["a v3", successor],
+  ])("gives %s packet to another request with everything else as it was", (_label, build) => {
+    const packet = build();
+    const reissued = value(reissuedContextPacket(packet, other));
+    expect({ ...reissued, requestId: packet.requestId, digest: packet.digest }).toEqual(packet);
+    expect(reissued.requestId).toBe(other);
+    expect(reissued.digest).not.toBe(packet.digest);
   });
 });
 
