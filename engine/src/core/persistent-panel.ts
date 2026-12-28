@@ -64,7 +64,7 @@ import {
   boundRefutationLens,
   boundedPanelMessage,
   panelError,
-  parseRefutationPanelAuthority,
+  parseRestartableRefutationPanelAuthority,
   persistentFailure,
   persistentSuccess,
   type PersistentPanelError,
@@ -736,7 +736,9 @@ const REFUTATION_PROGRAM: PanelProgramDefinition<RefutationPanelAuthority, Refut
   action: refutationAction,
   parseEvent: parsePersistentRefutationPanelEvent,
   transition: reduceRefutationTransition,
-  parseAuthority: parseRefutationPanelAuthority,
+  // Only a standalone review stores a panel checkpoint, so one may hold restarted verifiers (ADR-0204).
+  // A Wave Gate prepares its panel anew on every drive, through the parser that refuses them.
+  parseAuthority: parseRestartableRefutationPanelAuthority,
   authorityJson: (authority) => Object.freeze({
     runId: authority.runId,
     identityRunId: authority.identityRunId,

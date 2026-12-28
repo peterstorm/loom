@@ -18,6 +18,7 @@ import type {
   AdjudicatedStandaloneReview, FrozenStandaloneReviewAuthority, StandaloneReviewAggregate, StandaloneReviewerEvidence,
 } from "./standalone-review-model";
 import { STANDALONE_REVIEWER_ROLES, exactKeys, type StandaloneReviewerRole } from "./standalone-review-scope";
+import { describeRestartedSlots } from "./standalone-slot-restart";
 
 export function serializeStandaloneReviewAuthority(authority: FrozenStandaloneReviewAuthority): string {
   return JSON.stringify({
@@ -159,6 +160,7 @@ function adjudicatedStandaloneReviewRecord(result: AdjudicatedStandaloneReview) 
         uncertain_from: outcome.uncertainFrom,
       })),
     },
+    ...(result.restartedSlots === undefined ? {} : { restarted_slots: result.restartedSlots }),
   };
 }
 
@@ -193,9 +195,15 @@ function renderStandaloneSuccessorSummary(result: Extract<AdjudicatedStandaloneR
   ].join("\n");
 }
 
-/** Human read model only: emitted and surviving counts have distinct, derived meanings. */
+/** Human read model only: a restarted slot is named first, with how often it was given a fresh one (ADR-0204). */
 export function renderStandaloneReviewSummary(result: AdjudicatedStandaloneReview): string {
-  if (result.schemaVersion === 3) return renderStandaloneSuccessorSummary(result);
+  const summary = result.schemaVersion === 3 ? renderStandaloneSuccessorSummary(result) : renderFreshSummary(result);
+  return result.restartedSlots === undefined ? summary
+    : `Restarted after both attempts were refused: ${describeRestartedSlots(result.restartedSlots)}.\n${summary}`;
+}
+
+/** Emitted and surviving counts have distinct, derived meanings. */
+function renderFreshSummary(result: AdjudicatedStandaloneReview): string {
   const rows = [
     ...result.survivingCriticals.map((finding) => ({ disposition: "surviving", finding })),
     ...result.refutedCriticals.map(({ finding }) => ({ disposition: "refuted", finding })),

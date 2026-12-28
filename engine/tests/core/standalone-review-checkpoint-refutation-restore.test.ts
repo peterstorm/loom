@@ -37,7 +37,7 @@ function jsonAt(files: Files, path: string): unknown {
 }
 
 function registeredAuthority(files: Files): FrozenStandaloneReviewAuthority {
-  return value(parsedAuthority(value(parseRegistration(jsonAt(files, "program.json")))));
+  return value(parsedAuthority(value(parseRegistration(jsonAt(files, "program.json"))))).registered;
 }
 
 function contextualPublications(files: Files): PublicationAuthorityResolver {
@@ -64,7 +64,7 @@ function contextualPublications(files: Files): PublicationAuthorityResolver {
 
 function protocols(files: Files): ReviewerProtocolAuthorityResolver {
   const registration = value(parseRegistration(jsonAt(files, "program.json")));
-  const authority = value(parsedAuthority(registration));
+  const { registered: authority } = value(parsedAuthority(registration));
   if (registration.schemaVersion !== 1) throw new Error("historical registration must remain v1");
   const resolvePublication = contextualPublications(files);
   return (request) => {

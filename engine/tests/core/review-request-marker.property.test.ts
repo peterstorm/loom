@@ -98,6 +98,11 @@ describe("reviewRequestMarkerLicense", () => {
     expect(reviewRequestMarkerLicense(agentRequestAuthority("run.marker"))).toEqual({ kind: "licensed", appendix: null });
   });
 
+  it("licenses the first attempt of a restarted reviewer slot with the refusals before it (ADR-0204)", () => {
+    const restarted = agentRequestAuthority("run.marker", { program: "standalone-review", slotId: "slot:a:restart-1" });
+    expect(reviewRequestMarkerLicense(restarted)).toEqual({ kind: "licensed", appendix: "standalone-restart" });
+  });
+
   it.each([
     ["a Wave reviewer retry", { role: "code-reviewer" as const, program: "wave-gate" as const }, "wave-reviewer-retry"],
     ["a refutation verifier retry", { role: "review-verifier-agent" as const, program: "refutation-panel" as const }, "refutation-retry"],

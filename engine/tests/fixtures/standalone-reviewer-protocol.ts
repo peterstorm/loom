@@ -36,7 +36,7 @@ export function fixtureReviewerProtocols(
   packets: readonly ContextPacket[],
 ): ReviewerProtocolAuthorityResolver {
   const registration = standaloneFixtureRegistration(authority);
-  const registered = value(parsedAuthority(registration));
+  const { registered } = value(parsedAuthority(registration));
   // Each request is kept as the bytes a Run Directory would hold, so the
   // resolver reads it back through the production parser, never as a typed value.
   const durableRequests = requests.map(({ authority: issuedTo }, index) => ({ issuedTo, bytes: JSON.stringify(requests[index]) }));

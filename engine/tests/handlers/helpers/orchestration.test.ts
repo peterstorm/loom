@@ -3584,24 +3584,26 @@ describe("orchestration CLI", () => {
     // because the capture runtime will never accept its bytes again. Attempt 2
     // is the FINAL attempt, so the resume must terminalize through the panel's
     // own rejection path (the panel machine terminal-blocks) instead of
-    // re-failing the same raw recovery error on every resume.
+    // re-failing the same raw recovery error on every resume. The run is
+    // blocked, and says which command gives the slot a fresh one (ADR-0204).
     await tombstone(retry.requests[0]!.authority);
     const blocked = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
-    expect(blocked.status, blocked.stdout).not.toBe(0);
+    expect(blocked.status, blocked.stderr).toBe(0);
     // The panel owns the rejection prose: the diagnostic is the panel's
     // terminal one, carrying the capture cause — not the raw recovery prefix
     // the resume used to re-fail with forever.
-    expect(blocked.stderr).toContain("no-final-payload: result carried no final text payload");
-    expect(blocked.stderr).not.toContain("exhausted after capture rejection");
-    // And the resume must NOT re-issue the attempt-2 spawn: no capture will
-    // ever land, so the spawn is unissuable.
-    expect(blocked.stdout).not.toContain("spawn-batch");
+    expect(blocked.stdout).not.toContain("exhausted after capture rejection");
+    expect(JSON.parse(blocked.stdout)).toMatchObject({ kind: "blocked", diagnostic: {
+      kind: "refutation-verifier-exhausted",
+      slotId: retry.requests[0]!.authority.slotId,
+      requestId: retry.requests[0]!.authority.requestId,
+      message: expect.stringContaining("no-final-payload: result carried no final text payload"),
+      restart: expect.stringContaining("helper orchestration restart --runs-root "),
+    } });
 
-    // Idempotent: a further resume repeats the same loud terminal failure —
-    // never a spawn.
+    // Idempotent: a further resume repeats the same answer — never a spawn.
     const replayed = (await runCli(["resume", "--runs-root", runsRoot, "--run", runDir], "", root));
-    expect(replayed.status, replayed.stderr).not.toBe(0);
-    expect(replayed.stdout).not.toContain("spawn-batch");
+    expect(replayed.stdout).toBe(blocked.stdout);
   }, 30_000);
 
   /**
@@ -4827,6 +4829,18 @@ describe("orchestration CLI", () => {
       expect(usage.status).not.toBe(0);
       expect(usage.stderr).toContain("inspect --runs-root <root> --run <run-directory> [--json]");
       expect(usage.stderr).toContain("abandon --runs-root <root> --run <run-directory> --reason <text>");
+    });
+
+    it("lists both forms of restart: a Wave Gate's into a new run, and a standalone review's in its own", async () => {
+      const usage = (await runCli(["not-an-operation"], "", project())).stderr;
+
+      expect(usage).toContain("start creates it, and restart/recover-orphan create --new-run");
+      expect(usage).toContain("restart --runs-root <root> --run <exhausted-wave-run> --new-run <fresh-run-directory>");
+      expect(usage).toContain([
+        "  restart --runs-root <root> --run <exhausted-standalone-review>",
+        "          (gives each reviewer or verifier whose both attempts were refused a fresh slot in the same run, and goes on;",
+        "          accepted answers stay; refused when no slot is exhausted)",
+      ].join("\n"));
     });
   });
 

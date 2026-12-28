@@ -56,6 +56,10 @@ _Avoid_: Workspace snapshot (alias), file dump, worktree state
 An accepted Wave reviewer slot that a restart carries into its replacement Wave Gate run by reference instead of reissuing it (ADR-0089). The slot keeps the slot, request and context identity of the run that issued it, and names that run, its authority digest and its Review Packet as its origin. A Task whose whole roster was accepted is not reissued at all, and its acceptance stays the one its own run recorded. Evidence carries only along the recorded restart lineage (the unbroken chain of carrying restarts that led to the run, oldest first), only under the same reviewer protocol, and only while the Review Generation, reviewed workspace, prior Findings and roster are unchanged. Spec-check is never carried.
 _Avoid_: Inherited origin (a standalone successor's Finding lineage, which a later review assesses again), reused review, copied transcript, re-minted slot
 
+**Slot Restart**:
+A fresh slot an operator gives an exhausted reviewer or verifier of a standalone review, in the same run (ADR-0204). It asks the same work on the same bytes, has its own two attempts, and takes the exhausted slot's place in the roster. The run records each one, and its result names the slot and how often it was restarted.
+_Avoid_: Third attempt (attempt 2 stays final in every slot), carried evidence (a Wave Gate restart, into another run), re-run
+
 ### Panels and programs
 
 **Candidate**:

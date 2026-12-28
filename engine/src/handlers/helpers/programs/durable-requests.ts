@@ -132,6 +132,15 @@ export function durablePublicationDigest(
   return receipt.kind === "found" ? { kind: "found", digest: receipt.digest } : receipt;
 }
 
+/** What `authority`'s request is published and recovered with: itself, and its Context Packet where the run stores it. */
+export const requestInput = (authority: AgentRequestAuthority) => Object.freeze({
+  authority,
+  context: Object.freeze({
+    digest: authority.contextDigest,
+    slot: Object.freeze({ kind: "fixed-artifact-slot" as const, path: `contexts/${authority.contextDigest}.json` }),
+  }),
+});
+
 /** The durable effect of one refutation batch: its label and the ordered request ids it publishes. */
 export function refutationBatchEffectId(label: string, requestIds: readonly string[]): ReturnType<typeof parseEffectId> {
   return parseEffectId(`effect:${label}:${createHash("sha256").update(requestIds.join("|")).digest("hex")}`);

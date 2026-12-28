@@ -180,7 +180,7 @@ async function completeCriticalStandaloneReview(repository: string, runsRoot: st
   const authority = parsedAuthority(registered);
   if (!authority.ok) throw new Error(authority.message);
   const replay = parseStandaloneReviewMachineState(JSON.parse(readFileSync(join(created.value.runDirectory, "checkpoint.json"), "utf8")),
-    publicationResolver(created.value), reviewerProtocolResolver(created.value, registered), authority.value);
+    publicationResolver(created.value), reviewerProtocolResolver(created.value, registered), authority.value.registered);
   if (!replay.ok || replay.value.kind !== "done") throw new Error(JSON.stringify(replay));
   expect(replay.value.result.schemaVersion).toBe(2);
   const accounting = prepareDefectFamilyAccounting(replay.value.result, defectFamily(published.surviving_critical_findings[0]!.id));

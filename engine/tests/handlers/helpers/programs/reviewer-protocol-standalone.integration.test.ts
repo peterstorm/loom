@@ -193,7 +193,7 @@ async function registeredPrefix(p: Project, reviewerProtocol: StandaloneReviewer
   const issue = () => withFixturePiSession(p.root, () => publishReviewInitialBatch(handle, prepared.initialRequests.map((authority) => ({ authority,
     context: { digest: authority.contextDigest, slot: { kind: "fixed-artifact-slot", path: `contexts/${authority.contextDigest}.json` } } })),
     attemptOne(packets), "standalone-review", registration));
-  return { handle, authority: value(parsedAuthority(registration)), issue };
+  return { handle, authority: value(parsedAuthority(registration)).registered, issue };
 }
 
 /** A run as the engine registered it while fresh reviews issued v2 with read coverage, before ADR-0182. */
@@ -532,7 +532,7 @@ describe("standalone registered protocol delivery and publication", () => {
     const { handle, initial } = await legacyPrefix(p);
     const registration = registered(handle);
     const request = initial.requests![0]!.authority;
-    const authority = value(parsedAuthority(registration));
+    const { registered: authority } = value(parsedAuthority(registration));
     expect(value(reviewerProtocolResolver(handle, registration)(request)).subject.scope).toEqual(authority.scope);
     const publicationPath = join(handle.runDirectory, "artifacts", publicationFile(value(standalonePublicationEffectId(authority))));
     const original = readFileSync(publicationPath);

@@ -11,7 +11,7 @@
  * The traversal is an immutable value: each step returns the next traversal,
  * and a finished child walk hands its remaining budget back to its parent.
  */
-import { canonicalStructuralEquals, type DomainResult, type NonEmpty } from "./orchestration-contract";
+import { bySlotAttempt, canonicalStructuralEquals, nonEmpty, slotAttemptOrder, slotRestarts, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import type { StandalonePreviousSnapshot } from "./standalone-lineage-contract";
 import type { ContextPacketPurpose } from "./context-packet-decoder";
 import type { PredecessorArchiveRecord } from "./predecessor-archive";
@@ -55,32 +55,33 @@ export function resumeAfterChildWalk(parent: PredecessorTraversal, child: Predec
 }
 
 /** The issued-request fields the roster rule reads. */
-export type PredecessorIssuedRequest = Readonly<{ program: string; role: string; attempt: number }>;
+export type PredecessorIssuedRequest = Readonly<{ program: string; role: string; slotId: string; attempt: number }>;
 export type PredecessorRoleAttempts<R> = Readonly<{ role: string; attempts: NonEmpty<R> }>;
 
 /**
  * Every predecessor reviewer role must show exactly attempt 1, or attempts 1
  * and 2, of issued standalone-review requests — never invented, never gapped.
+ * After both of them it may show those of its restarted slot (ADR-0204), and
+ * so on for each restart.
  */
 export function predecessorAttemptRoster<R extends PredecessorIssuedRequest>(requests: readonly R[],
   roles: readonly string[]): DomainResult<readonly PredecessorRoleAttempts<R>[], string> {
   const roster: PredecessorRoleAttempts<R>[] = [];
   for (const role of roles) {
-    const candidates = requests.filter(request => request.program === "standalone-review" && request.role === role)
-      .sort((left, right) => left.attempt - right.attempt);
-    const [first, ...rest] = candidates;
-    if (first === undefined || first.attempt !== 1 || rest.length > 1 || (rest.length === 1 && rest[0].attempt !== 2)) {
+    const attempts = nonEmpty(requests.filter(request => request.program === "standalone-review" && request.role === role)
+      .sort(bySlotAttempt));
+    if (attempts === null || attempts.some((request, index) => request.attempt > 2 || slotAttemptOrder(request) !== index + 1)) {
       return { ok: false, error: "predecessor context requires exact issued attempt roster" };
     }
-    const attempts: NonEmpty<R> = Object.freeze([first, ...rest] as const);
     roster.push(Object.freeze({ role, attempts }));
   }
   return { ok: true, value: Object.freeze(roster) };
 }
 
 /** The retained-context section label of one issued predecessor attempt. */
-export function predecessorContextLabel(role: string, attempt: number): string {
-  return `predecessor-context:${role}${attempt === 2 ? ":attempt-2" : ""}`;
+export function predecessorContextLabel({ role, slotId, attempt }: Omit<PredecessorIssuedRequest, "program">): string {
+  const restarts = slotRestarts(slotId);
+  return `predecessor-context:${role}${restarts === 0 ? "" : `:restart-${restarts}`}${attempt === 2 ? ":attempt-2" : ""}`;
 }
 
 /**

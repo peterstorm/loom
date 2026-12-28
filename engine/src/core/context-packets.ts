@@ -603,6 +603,21 @@ export function parseStandaloneReviewerContextPacketV3(raw: unknown): DomainResu
   }
 }
 
+/** `packet` issued to another request: the same sections and contract, under that request's own digest (ADR-0204). */
+export function reissuedContextPacket(packet: ContextPacket, requestId: RequestId): DomainResult<ContextPacket, ContextPacketError>;
+export function reissuedContextPacket(
+  packet: ContextPacket | StandaloneReviewerContextPacketV3,
+  requestId: RequestId,
+): DomainResult<ContextPacket | StandaloneReviewerContextPacketV3, ContextPacketError>;
+export function reissuedContextPacket(
+  packet: ContextPacket | StandaloneReviewerContextPacketV3,
+  requestId: RequestId,
+): DomainResult<ContextPacket | StandaloneReviewerContextPacketV3, ContextPacketError> {
+  const reissued = { ...packet, requestId };
+  const raw = { ...reissued, digest: contextPacketDigest(reissued) };
+  return packet.schemaVersion === 3 ? parseStandaloneReviewerContextPacketV3(raw) : parseContextPacket(raw);
+}
+
 /** Exact JSON.stringify bytes; reuse only constructor/parser-owned immutable sections across the roster. */
 export function serializeStandaloneReviewerContextPacketV3(raw: unknown): DomainResult<string, ContextPacketError> {
   const parsed = parseStandaloneReviewerContextPacketV3(raw);

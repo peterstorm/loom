@@ -85,8 +85,8 @@ export function renderReviewRequestMarker(requestId: RequestId): string {
  * text keeps travelling in full.
  *
  * A licence names the appendix the spawn boundary must observe to recompose
- * the text: `null` for attempt 1, which carries none, else the run-observed
- * appendix the retry's program licenses. A frame-only appendix is never
+ * the text: `null` for an attempt 1 that carries none, else the run-observed
+ * appendix the request licenses, a restarted slot's attempt 1 included. A frame-only appendix is never
  * licensed, so an expansion never meets one.
  */
 export type ReviewRequestMarkerLicense =
@@ -97,11 +97,12 @@ const licensed = (appendix: RunObservedRetryAppendixKind | null): ReviewRequestM
   canonicalRecord({ kind: "licensed" as const, appendix });
 
 export function reviewRequestMarkerLicense(authority: AgentRequestAuthority): ReviewRequestMarkerLicense {
-  if (authority.attempt === 1) return licensed(null);
+  const appendix = licensedAppendixKind(authority);
+  if (authority.attempt === 1 && appendix === null) return licensed(null);
   const unlicensed = (why: string): ReviewRequestMarkerLicense =>
     canonicalRecord({ kind: "unlicensed" as const, reason: `request ${authority.requestId} (attempt 2) ${why}` });
-  return match(licensedAppendixKind(authority))
-    .with("wave-reviewer-retry", "refutation-retry", "standalone-retry", (appendix) => licensed(appendix))
+  return match(appendix)
+    .with("wave-reviewer-retry", "refutation-retry", "standalone-retry", "standalone-restart", (observed) => licensed(observed))
     .with("spec-check-retry", "security-verifier-retry", (license) =>
       unlicensed(`carries a ${license} appendix whose diagnostic a spawn boundary cannot re-read`))
     .with(null, () => unlicensed("belongs to a program that licenses no retry"))

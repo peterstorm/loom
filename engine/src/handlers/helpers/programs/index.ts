@@ -72,6 +72,7 @@ export {
   startPreparedFixReview,
   startStandaloneFacade,
 } from './standalone';
+export { restartStandaloneFacade } from './standalone-restart';
 // loom#425: the Fix Review's preflight, and the ledger record each completed review and disposition leaves.
 export { prepareFixReviewStart } from './fix-review-start';
 // ADR-0170: the contract review's preflight, and the contract reviews status finds owed.
