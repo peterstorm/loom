@@ -422,6 +422,25 @@
       }
     },
     {
+      "id": "project:guard-segment-release-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/guard-state-file-segments.test.ts",
+        "tests/handlers/pre-tool-use/guard-state-file.test.ts",
+        "--outputFile=../.loom/completion-reports/guard-segment-release-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/guard-segment-release-repair.xml"
+      }
+    },
+    {
       "id": "project:interpreter-ways-repair",
       "scope": "wave",
       "executable": "npm",

@@ -2,7 +2,8 @@
 
 ## Status
 Accepted (2026-12-25). Part of loom#331 (A4, A10). Amends ADR-0009 (independent standalone reviews issue v6) and
-ADR-0128 (Wave reviews issue v6). Keeps ADR-0128's rule that a prior closes only on an admitted answer.
+ADR-0128 (Wave reviews issue v6). Keeps ADR-0128's rule that a prior closes only on an admitted answer. Amended by
+ADR-0206.
 
 ## Context
 Two places let a reviewer's prose decide something the engine could not check.
@@ -76,8 +77,9 @@ naming the finding and the citation, and never counts with less weight.**
   counts the rest, so it is never cut in silence. An omitted prior and a finding outside the scope are still named
   beside it.
 - **What the engine cannot read is not the reviewer's fault.** The issued subject carries the file each prior Finding
-  names. When a packet's frozen source cannot be read, admission answers `authority-unavailable` and refuses no
-  citation.
+  names. When a packet's frozen source or its list of IDs cannot be read, the request is refused as
+  `authority-unavailable` before any answer is judged, and no attempt is used
+  ([ADR-0206](ADR-0206-a-packet-the-engine-cannot-read-costs-the-reviewer-no-attempt.md)).
 - **Retirement reads the type.** A stored v6 vote carries its citations, and a cited `still_present` always counts.
   The pattern over prose reads only a vote that has none, which only versions 1 to 5 can store. A retired Finding's
   ledger is stamped `cited`.

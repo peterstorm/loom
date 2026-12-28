@@ -152,13 +152,17 @@ import { displayText, holdsAnyTag, literalFields, literalText, tagAt, wordParts,
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
 import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
+  analyzeCommandHead,
   bindingNames,
   commandNamesRebound,
   escapeRegExp,
   hasReadOnlyHead,
   isRedirectsOnly,
+  isSetByShell,
+  mayBindUnseenName,
   pipeChains,
   placedPipeChains,
+  resolvedCommand,
   SHELL_STATE_NAMES,
   type PlacedSegment,
   shellWords,
@@ -215,8 +219,9 @@ const BLOCK: HookResult = {
  *  the chain has more than one link) so operators stop bisecting command
  *  text to find the tripwire. First line is byte-identical to BLOCK for
  *  anything that pattern-matches the message. The segments are guard text, so
- *  each tag shows as its glyph (`displayText`). */
-function blockFor(chain: readonly string[], segment: string): HookResult {
+ *  each tag shows as its glyph (`displayText`). `advice` is a line on how to
+ *  write the command instead, where there is one. */
+function blockFor(chain: readonly string[], segment: string, advice: string | null): HookResult {
   const shown = (text: string): string => JSON.stringify(displayText(text));
   const lines = [
     "BLOCKED: Command referencing loom-guarded state must be read-only.",
@@ -225,6 +230,7 @@ function blockFor(chain: readonly string[], segment: string): HookResult {
   if (chain.length > 1) {
     lines.push(`In chain: ${chain.map(shown).join(" | ")}`);
   }
+  if (advice !== null) lines.push(advice);
   lines.push("State is managed by hooks and helper scripts only.", ALLOWED_LINE);
   return { kind: "block", message: lines.join("\n") };
 }
@@ -629,10 +635,10 @@ function judgePipeChains(command: string, flattened: string, scope: GuardScope):
   const touchesGuarded = placedPipeChains(flattened)
     .map((chain) => chain.some(({ start, text }) => scope.guardedState(inert.slice(start, start + text.length))));
   const moved = chains.flat().map(({ move }) => move).filter((move) => move.kind !== "stays");
+  const movesTowardGuarded = moved.some((move) => mayLeadTowardGuarded(move, scope)) ||
+    (moved.length > 0 && PARENT_SEGMENT.test(flattened));
   const facts: LineFacts = {
-    everyChainInScope: chains.some((chain) => chain.some(({ segment }) => bindingNames(segment) !== null)) ||
-      moved.some((move) => mayLeadTowardGuarded(move, scope)) ||
-      (moved.length > 0 && PARENT_SEGMENT.test(flattened)),
+    everyChainInScope: movesTowardGuarded || chains.some((chain) => chain.some(({ segment }) => bindingNames(segment) !== null)),
     relativeTargetsKnown: moved.length === 0,
   };
   for (const [index, chain] of chains.entries()) {
@@ -642,9 +648,71 @@ function judgePipeChains(command: string, flattened: string, scope: GuardScope):
     // path there. (Tested quote-collapsed, like every pattern site.)
     if (!facts.everyChainInScope && touchesGuarded[index] === false) continue;
     const refused = chain.find((segmentMove) => !segmentAdmitted(segmentMove, scope, facts));
-    if (refused !== undefined) return blockFor(chain.map(({ segment }) => segment), refused.segment);
+    if (refused === undefined) continue;
+    const texts = chain.map(({ segment }) => segment);
+    // Nothing but a binding brought this chain into scope: it names nothing guarded, and no move leads there.
+    const bindingAlone = touchesGuarded[index] === false && !movesTowardGuarded;
+    const harmless = bindingAlone && !headedForGuarded(texts, flattened, scope);
+    return blockFor(texts, refused.segment, harmless ? BINDING_ADVICE : null);
   }
   return { kind: "allow" };
+}
+
+/** What a refusal adds where only a binding on the line had the command judged (loom#400). */
+const BINDING_ADVICE =
+  "It is judged only because this line sets a variable, which could carry a guarded path into it. Write the value out in place of the variable, or run this command in a Bash call of its own.";
+
+/**
+ * May a refused chain that names nothing guarded be on its way there all the
+ * same? It decides the advice of a refusal, never a verdict: advice for such a
+ * command would say how to get past this guard. Yes unless every variable on
+ * the line is given one written value, each command of the chain only reads or
+ * is one that touches what it names (`touchesWhatItNames`), and each word is
+ * plain and leads nowhere near guarded state, both with the values written in and
+ * with the variables empty, as a binding that did not run leaves them.
+ */
+function headedForGuarded(chain: readonly string[], line: string, scope: GuardScope): boolean {
+  const values = writtenValues(line);
+  if (values === null) return true;
+  const readings = [(name: string) => values.get(name), (name: string) => (values.has(name) ? "" : undefined)];
+  return chain.some((segment) => !(hasReadOnlyHead(segment) || touchesWhatItNames(segment)) || readings.some((valueOf) =>
+    shellWords(segment.replace(/\$(?:\{(\w+)\}|(\w+))/g, (read, braced?: string, bare?: string) => valueOf(braced ?? bare ?? "") ?? read))
+      .some((word) => wordLeadsTowardGuarded(word, scope))));
+}
+
+/** The value written for each variable the line binds, or null when one may hold anything else. */
+function writtenValues(line: string): ReadonlyMap<string, string> | null {
+  if (mayBindUnseenName(line)) return null;
+  const words = pipeChains(line).flat().filter((segment) => bindingNames(segment) !== null).flatMap(shellWords);
+  const values = new Map<string, string>();
+  for (const word of words) {
+    const [, name = "", value = ""] = /^(\w+)=(.*)$/s.exec(word) ?? [];
+    const spelled = staticSpelling(value);
+    if (name === "" || values.has(name) || isSetByShell(name) || spelled === null) return null;
+    values.set(name, spelled);
+  }
+  return values;
+}
+
+/** The commands the advice is for: build and test runs, and writers of the files they name. A package runner counts
+ *  only with a form that launches no other program. */
+const ADVISED_COMMAND =
+  /^(?:npm (?:test|run)|bun (?:test|\S+\.[cm]?[jt]s)|node|nvim|python3|pytest|vitest|tsc|eslint|cargo|go|gradle|make|sed|tee|touch|mkdir)(?: |$)/;
+
+/** Is the program the segment runs, behind any wrapper, one of those? */
+function touchesWhatItNames(segment: string): boolean {
+  const analyzed = analyzeCommandHead(segment, "head-judgment");
+  const command = analyzed && (resolvedCommand(analyzed) ?? analyzed);
+  return command !== null && ADVISED_COMMAND.test([command.head, ...command.args].join(" "));
+}
+
+/** May this word, or a path fused into it, lead toward guarded state? A word that could be code may. */
+function wordLeadsTowardGuarded(word: string, scope: GuardScope): boolean {
+  const spelled = staticSpelling(word);
+  if (spelled === null || /[\s"'`()\\$~]/.test(spelled)) return true;
+  return spelled.split(/[^\w./-]+/)
+    .flatMap((piece) => [piece, piece.replace(/^-+[A-Za-z]*/, "")])
+    .some((piece) => piece !== "" && leadsTowardGuarded(piece, scope));
 }
 
 /** May this segment of an in-scope chain, making `move`, run? */
@@ -681,13 +749,16 @@ function mayLeadTowardGuarded(move: DirectoryMove, scope: GuardScope): boolean {
   return match(move)
     .with({ kind: "stays" }, () => false)
     .with({ kind: "unknown" }, { kind: "launches", target: null }, () => true)
-    .with({ kind: "moves" }, { kind: "launches", target: P.string }, ({ target }) => {
-      if (/^[-+~]/.test(target)) return true;
-      const path = lexicalPath(target);
-      if (path === "" || path === "/" || path.split("/").includes("..")) return true;
-      return scope.guardedState(target) || scope.guardedState(path) || scope.ancestorOfGuarded(path);
-    })
+    .with({ kind: "moves" }, { kind: "launches", target: P.string }, ({ target }) =>
+      /^[-+~]/.test(target) || leadsTowardGuarded(target, scope))
     .exhaustive();
+}
+
+/** Does `target` name guarded state, a place a relative path reaches it from, or a place the guard cannot tell from one (`.`, `/`, a `..` climb)? */
+function leadsTowardGuarded(target: string, scope: GuardScope): boolean {
+  const path = lexicalPath(target);
+  if (path === "" || path === "/" || path.split("/").includes("..")) return true;
+  return scope.guardedState(target) || scope.guardedState(path) || scope.ancestorOfGuarded(path);
 }
 
 /**

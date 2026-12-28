@@ -21,7 +21,7 @@ import {
   issuedFor,
   issuedTask,
   missingIssuedRequest,
-  REGISTRY_CELLS,
+  REGISTRY_BINDINGS,
   REVIEWER_V2,
   spawnItem,
 } from "../fixtures/issued-emission";
@@ -274,7 +274,7 @@ describe("admitPiSpawnBatch emission expectations", () => {
   });
 
   it("blocks every self-consistent forged descriptor without an independently reserved request", () => {
-    fc.assert(fc.property(fc.constantFrom(...REGISTRY_CELLS), (binding) => {
+    fc.assert(fc.property(fc.constantFrom(...REGISTRY_BINDINGS), (binding) => {
       const agent = binding.kind.kind === "judge-verdict" ? "arch-judge-agent" : "review-verifier-agent";
       expect(admitPiSpawnBatch(emissionItem(agent, binding), allowPorts())).toMatchObject({
         kind: "block", guard: "expected-emission-capability",

@@ -71,7 +71,9 @@ describe("read-only packet command", () => {
     expect(section.stdout).not.toContain("export const");
     const page = run([...f.args, "--file", "src/a.ts", "--offset", "4096", "--limit", "2048"]);
     expect(page.status, page.stderr).toBe(0);
-    expect(JSON.parse(page.stdout)).toEqual({ offset: 4096, nextOffset: 6144, totalUnits: f.text.length, text: f.text.slice(4096, 6144) });
+    // Every line of the file is 69 units long, so unit 4096 is on line 60.
+    expect(f.text.indexOf("\n")).toBe(68);
+    expect(JSON.parse(page.stdout)).toEqual({ offset: 4096, nextOffset: 6144, totalUnits: f.text.length, firstLine: 60, text: f.text.slice(4096, 6144) });
     expect(readFileSync(f.path, "utf8")).toBe(f.bytes);
     expect(Buffer.byteLength(page.stdout)).toBeLessThan(48 * 1024);
   });
@@ -340,6 +342,17 @@ describe("read-only packet command", () => {
       expect(refused).toMatchObject({ ok: false });
       if (!refused.ok) expect(refused.error.message).toContain("looks like another flag");
     }
+  });
+
+  it("says on which line a source file's page starts, and says no line of a section, which has none to cite", () => {
+    const f = fixture();
+    const read = (...selection: readonly string[]) => value(projectContextPacket(f.packet, value(parseContextReaderArguments([...f.args, ...selection]))));
+    // The newline is the last unit of its own line, and the unit after it the first of the next.
+    for (const [offset, firstLine] of [[0, 1], [68, 1], [69, 2], [f.text.length, 1501]]) {
+      expect(read("--file", "src/a.ts", "--offset", String(offset), "--limit", "1"), String(offset)).toMatchObject({ firstLine });
+    }
+    expect(read("--section", STANDALONE_FROZEN_SOURCE_SECTION)).not.toHaveProperty("firstLine");
+    expect(read()).toMatchObject({ usage: expect.stringContaining("the firstLine of a --file page is the line its text starts on") });
   });
 
   it("pages exact source units under generated valid bounds without mutating the packet", () => {

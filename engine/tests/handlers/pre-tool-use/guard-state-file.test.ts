@@ -4,7 +4,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import fc from "fast-check";
 import { DEFAULT_SUBAGENT_DIR, machinesDir } from "../../../src/config";
 import { guardStateFileDecision, WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
-import { runGuardStateFile, stampCallStart } from "../../../src/handlers/pre-tool-use/guard-state-file";
+import { guardStateFile, runGuardStateFile, stampCallStart } from "../../../src/handlers/pre-tool-use/guard-state-file";
 import { type SessionRegistry } from "../../../src/machine/evidence";
 import { inMemorySessionRegistry } from "../../machine/fake-session-registry";
 import type { HookResult } from "../../../src/types";
@@ -1394,6 +1394,21 @@ describe("guard-state-file handler — malformed stdin fails CLOSED (round-11)",
     });
     const result = await runGuardStateFile(stdin, inMemorySessionRegistry());
     expect(result.kind).toBe("allow");
+  });
+});
+
+describe("guard-state-file handler — a compound command (loom#400)", () => {
+  it.each([
+    ["allow", "bun /l/cli.ts helper orchestration add-task --task T9 && jq . .claude/state/active_task_graph.json"],
+    ["allow", "nohup bun /l/cli.ts helper orchestration start wave-gate > /tmp/s/out 2> /tmp/s/err & jq . .claude/state/active_task_graph.json"],
+    ["allow", "nvim -l tests/run.lua > /tmp/s/out 2>&1; jq . .claude/state/active_task_graph.json"],
+    ["allow", "sed -i 's|a|b|' tests/foo_spec.lua && jq . .claude/state/active_task_graph.json"],
+    ["block", "T=/tmp/s; npm test > $T/out 2>&1; jq . .claude/state/active_task_graph.json"],
+    ["block", "npm test > /tmp/s/out 2>&1; rm .claude/state/active_task_graph.json"],
+  ])("gives %s for %s", async (verdict, command) => {
+    const stdin = JSON.stringify({ session_id: "s-compound", tool_name: "Bash", tool_input: { command }, tool_use_id: "toolu_compound" });
+    const result = await runGuardStateFile(stdin, inMemorySessionRegistry(), (text) => guardStateFile(text, () => true));
+    expect(result.kind).toBe(verdict);
   });
 });
 

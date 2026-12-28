@@ -26,7 +26,7 @@ import {
 } from "../src/core/reviewer-contract";
 import { EMISSION_TOOL_SPECS } from "../src/core/emission-tool";
 import { STANDALONE_ASSESSMENT_ROSTER_SECTION, STANDALONE_SUCCESSOR_ROSTER_RULE } from "../src/core/standalone-lineage-contract";
-import { REGISTRY_CELLS } from "./fixtures/issued-emission";
+import { REGISTRY_BINDINGS } from "./fixtures/issued-emission";
 import { compactSchemaOf, describeCompactSchemaError } from "./support/compact-schema";
 import { describeMarkdownError, fencesOf, markdown } from "../src/linter/markdown";
 import { orFail } from "./support/or-fail";
@@ -255,7 +255,7 @@ describe("the fragment's tool-primary emission wording (FR-020/AS-012)", () => {
     ]) expect(fragment, phrase).toContain(phrase);
   });
 
-  it.each(REGISTRY_CELLS.map((binding) => [`${binding.kind.kind}/${binding.version}`, binding] as const))(
+  it.each(REGISTRY_BINDINGS.map((binding) => [`${binding.kind.kind}/${binding.version}`, binding] as const))(
     "placeholder substitution reproduces the exact per-spawn emission render for %s",
     (_cell, binding) => {
       const rendered = renderReviewerWireInstructions({ kind: "emission", toolName: binding.toolName });

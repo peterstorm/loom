@@ -153,6 +153,7 @@ import {
   isReadOnlySubcommandInvocation,
   headBase,
   loopHeader,
+  isSetByShell,
   mayBindUnseenName,
   mayRebind,
   pipeChains,
@@ -268,15 +269,6 @@ declare const INHERITED_ENVIRONMENT: unique symbol;
  */
 export type InheritedEnvironment = ReadonlyMap<string, string> & { readonly [INHERITED_ENVIRONMENT]: true };
 
-/** Names bash sets itself, whatever the environment holds: the working
- *  directory and its predecessor, the nesting level, word splitting, and the
- *  dynamic and informational variables. Every `BASH…` name is one too. */
-const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
-  "PWD", "OLDPWD", "SHLVL", "_", "IFS", "SHELLOPTS", "PPID", "UID", "EUID", "GROUPS", "RANDOM", "SRANDOM",
-  "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME", "HISTCMD", "OPTIND", "OPTARG", "REPLY", "PIPESTATUS",
-  "DIRSTACK", "FUNCNAME", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE",
-]);
-
 const SHELL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const LITERAL_PATH_TEXT = /^[A-Za-z0-9_.\/:@%+,=-]*$/;
 
@@ -284,7 +276,7 @@ const LITERAL_PATH_TEXT = /^[A-Za-z0-9_.\/:@%+,=-]*$/;
 export function parseInheritedEnvironment(environment: Readonly<Record<string, string | undefined>>): InheritedEnvironment {
   const inherited = new Map<string, string>();
   for (const [name, value] of Object.entries(environment)) {
-    if (value === undefined || !SHELL_IDENTIFIER.test(name) || SHELL_SET_NAMES.has(name) || name.startsWith("BASH")) continue;
+    if (value === undefined || !SHELL_IDENTIFIER.test(name) || isSetByShell(name)) continue;
     if (LITERAL_PATH_TEXT.test(value)) inherited.set(name, value);
   }
   // The one mint of the brand.
