@@ -164,6 +164,10 @@ export const describeAttemptChild = (spawn: AttemptSpawn): string =>
 const describeHolder = (holder: AttemptSpawn | null): string =>
   holder === null ? "no recorded child" : describeAttemptChild(holder);
 
+/** What is said of a rejected attempt 2: it stays final, and only an operator gives a review's slot a fresh one. */
+export const ATTEMPT_TWO_IS_FINAL =
+  "attempt 2 is terminal; no further issuance is permitted in this slot. `orchestration restart` gives an exhausted review slot a fresh one";
+
 /**
  * The operator-facing refusal of one duplicate spawn: the request, its
  * attempt, the state it met and the child that holds it. Each state names its
@@ -183,7 +187,7 @@ export function describeDuplicateSpawn(request: AttemptSubject, duplicate: Dupli
       `duplicate spawn refused: ${subject} is terminally rejected (${describeHolder(spawn)}: ${diagnostic}); ` +
       (request.attempt === 1
         ? "resume issues attempt 2 as a new request id"
-        : "attempt 2 is terminal; no further issuance is permitted"))
+        : ATTEMPT_TWO_IS_FINAL))
     .exhaustive();
 }
 

@@ -11,6 +11,7 @@
  *                              --runs-root <root> [--fresh-review] < program.json
  *   helper orchestration restart --run <exhausted-wave-run> --new-run <fresh-run-directory>
  *                                --runs-root <root>
+ *   helper orchestration restart --run <exhausted-standalone-run> --runs-root <root>
  *   helper orchestration recover-orphan --run-id <missing-wave-run-id> --wave <N>
  *                                --digest <authority-digest> --new-run <fresh-run-directory>
  *                                --runs-root <root>
@@ -62,6 +63,11 @@
  * including event and receipt reconciliation, until the next true external
  * boundary; it then returns exactly one external action. The parent therefore
  * never assembles an action itself or needs to know which program produced it.
+ *
+ * `restart` replaces an exhausted Wave Gate by a new run that carries its
+ * accepted slots (ADR-0089). A standalone review goes on in its own run: each
+ * reviewer or verifier whose both attempts were refused gets a fresh slot
+ * (ADR-0204), so it takes no `--new-run`.
  *
  * One call at a time works on a run (ADR-0201): `start`, `resume`, `decide`,
  * `submit`, `restart`, `recover-orphan` and `abandon` refuse at once while
@@ -218,6 +224,7 @@ import {
   resumeStandaloneFacade,
   resumeWaveGateFacade,
   recoverOrphanedWaveGateFacade,
+  restartStandaloneFacade,
   restartWaveGateFacade,
   startRemediationFacade,
   earlierRoundRefusal,
@@ -352,7 +359,7 @@ function usage(): HookResult {
       "Usage: bun cli.ts helper orchestration <operation> [flags]",
       "",
       "  <run-directory> is a bare run id or a full path to that direct child of",
-      "  --runs-root. start/restart/recover-orphan create it; the runs-root must exist.",
+      "  --runs-root. start creates it, and restart/recover-orphan create --new-run; the runs-root must exist.",
       "",
       "  status  [--json] [--wave N] [--runs-root <wave-gate-runs-root>]",
       "          --runs-root <root> --run <run-directory> selects read-only Run inspection",
@@ -376,6 +383,9 @@ function usage(): HookResult {
       "          --fresh-review carries nothing and reviews every Task in full;",
       "          standalone-disposition: [--repo <repository>] names the repository the chain's Fix Rounds are read, blamed and recorded in, by default the working directory)",
       "  restart --runs-root <root> --run <exhausted-wave-run> --new-run <fresh-run-directory>",
+      "  restart --runs-root <root> --run <exhausted-standalone-review>",
+      "          (gives each reviewer or verifier whose both attempts were refused a fresh slot in the same run, and goes on;",
+      "          accepted answers stay; refused when no slot is exhausted)",
       "  recover-orphan --runs-root <root> --run-id <missing-run-id> --wave <N> --digest <sha256> --new-run <fresh-run-directory>",
       "  resume  --runs-root <root> --run <run-directory> [--repo <repository>]",
       "          (a completed standalone review or disposition is recorded for --repo, by default the working directory)",
@@ -1688,36 +1698,67 @@ async function recoverOrphanOperation(args: readonly string[], emission: Emissio
     emitDriven(handle, await recoverOrphanedWaveGateFacade(runsRoot, expected, handle), emission));
 }
 
+/** The two programs with a restart: a Wave Gate goes on in a new run (ADR-0089), a standalone review in its own (ADR-0204). */
+type RestartableProgram = Extract<FacadeRegistration, { kind: "wave-gate" | "standalone-review" }>;
+
+function restartableProgram(handle: RunDirHandle): ProgramParse<RestartableProgram> {
+  const stored = handle.readProgramRegistration(STANDALONE_LINEAGE_LIMITS.retainedBytes);
+  if (!stored.ok) return { ok: false, message: stored.error.message };
+  const parsed = parseRegisteredFacadeProgram(stored.value);
+  if (parsed.kind === "invalid") return { ok: false, message: `registered orchestration program is invalid: ${parsed.message}` };
+  return parsed.kind === "registered" && (parsed.program.kind === "wave-gate" || parsed.program.kind === "standalone-review")
+    ? { ok: true, value: parsed.program }
+    : { ok: false, message: "restart requires a registered Wave Gate run or standalone review" };
+}
+
 async function restartOperation(args: readonly string[], emission: Emission): Promise<HookResult> {
   const previous = bindLiveRun(args);
   if (!isBound(previous)) return previous;
+  const program = restartableProgram(previous.value.handle);
+  if (!program.ok) return { kind: "error", message: program.message };
+  return match(program.value)
+    .with({ kind: "standalone-review" }, (registration) => restartInItsOwnRun(previous.value, registration, args, emission))
+    .with({ kind: "wave-gate" }, (registration) => restartInANewRun(previous.value, registration, args, emission))
+    .exhaustive();
+}
+
+async function restartInItsOwnRun(
+  bound: RunBinding,
+  registration: Extract<RestartableProgram, { kind: "standalone-review" }>,
+  args: readonly string[],
+  emission: Emission,
+): Promise<HookResult> {
+  if (args.includes("--new-run")) {
+    return { kind: "error", message: "a standalone review is restarted in its own run, so restart takes no --new-run for it: its accepted answers are bound to the run they were given in (ADR-0204)" };
+  }
+  return asTheRunsOneCall(bound, "restart", async ({ handle }) =>
+    emitDriven(handle, await restartStandaloneFacade(handle, registration), emission));
+}
+
+async function restartInANewRun(
+  previous: RunBinding,
+  registration: Extract<RestartableProgram, { kind: "wave-gate" }>,
+  args: readonly string[],
+  emission: Emission,
+): Promise<HookResult> {
   const runsRoot = argumentValue(args, "--runs-root");
   const nextRunDirectory = argumentValue(args, "--new-run");
   if (runsRoot === null || nextRunDirectory === null) {
     return { kind: "error", message: "restart requires --runs-root, --run, and --new-run" };
   }
-  return asTheRunsOneCall(previous.value, "restart", (run) => restartInto(run, runsRoot, nextRunDirectory, emission));
+  return asTheRunsOneCall(previous, "restart", (run) => restartInto(run, registration, runsRoot, nextRunDirectory, emission));
 }
 
 /** Replace `previous` by the run `nextRunDirectory` names, and drive that one as its one call too. */
 async function restartInto(
   { handle: previous }: Claimed<RunBinding>,
+  registration: Extract<RestartableProgram, { kind: "wave-gate" }>,
   runsRoot: string,
   nextRunDirectory: string,
   emission: Emission,
 ): Promise<HookResult> {
   const next = createRunDirectory(runsRoot, nextRunDirectory);
   if (!next.ok) return { kind: "error", message: `cannot bind replacement run directory: ${next.error.message}` };
-  const stored = previous.readProgramRegistration();
-  if (!stored.ok) return { kind: "error", message: stored.error.message };
-  const storedParse = stored.value === null ? null : parseRegisteredFacadeProgram(stored.value);
-  if (storedParse?.kind === "invalid") {
-    return { kind: "error", message: `registered Wave Gate program is invalid: ${storedParse.message}` };
-  }
-  const registration = storedParse?.kind === "registered" ? storedParse.program : null;
-  if (registration === null || registration.kind !== "wave-gate") {
-    return { kind: "error", message: "restart currently requires a registered Wave Gate run" };
-  }
   const drive = async (): Promise<HookResult> =>
     emitDriven(next.value, await restartWaveGateFacade(previous, next.value, registration), emission);
   // This call already has `previous`, and the driver refuses a restart into the run itself.

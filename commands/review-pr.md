@@ -134,7 +134,13 @@ Execute only the one typed action `start` or `resume` returns:
   ([ADR-0156](../docs/adr/ADR-0156-an-engine-issued-batch-is-sized-to-its-parent-harness.md)),
   so a chunk never exceeds what the harness runs at once. Never change, drop,
   duplicate or reorder a request.
-- `blocked` — stop and report the complete diagnostic.
+- `blocked` — stop and report the complete diagnostic. When it has a `restart`,
+  a reviewer or verifier used up both attempts, and that command asks those slots
+  again in the same run, with any request still unanswered, and no accepted
+  answer again
+  ([ADR-0204](../docs/adr/ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md)).
+  Give the user the command and the reasons for the refusals, and run it only
+  when they say so.
 - `done` — report the result (step 5). When it carries `unansweredFindings`
   (reported by a refused attempt, not matched to its accepted retry), report
   each one the result does not already state in other words as unconfirmed,

@@ -18,8 +18,12 @@ import {
   parseExactRoster,
   prepareInitialBatchPublicationIntent,
   spawnBatchAction,
+  mintAgentRosterSlot,
+  restartedIdentity,
+  slotRestarts,
   type AcceptedAgentResult,
   type AgentRequestAuthority,
+  type AgentRosterSlot,
   type BatchPublishedReceipt,
   type CompleteRoster,
   type OrchestrationRunId,
@@ -37,10 +41,17 @@ import {
   STANDALONE_REVIEW_DECLARED_TRANSITIONS,
   isDeclaredStandaloneReviewTransition,
   parseAuthoritativeStandaloneReviewResult,
+  reduceStandaloneReviewEvents,
   reduceStandaloneReviewMachine,
   startStandaloneReviewMachine,
   type StandaloneReviewMachineEvent,
+  type StandaloneReviewMachineState,
 } from "../../src/core/standalone-review";
+import { parseSlotRestart, type SlotRestart } from "../../src/core/standalone-slot-restart";
+import { parseStandaloneRunState, standaloneRunAuthority } from "../../src/core/standalone-run-authority";
+import { agentRequestIdentity } from "../fixtures/agent-request-identity";
+import { value } from "../fixtures/parse-result";
+import { restartedOver, storedRestart } from "../fixtures/slot-restart";
 import {
   bindStandaloneCaptureAuthority,
   captureStandaloneReviewerBytes,
@@ -52,7 +63,7 @@ import {
 } from "../../src/core/standalone-reviewer-capture";
 import { parseStandalonePanelOutcomes, type FrozenStandalonePanelAuthority } from "../../src/core/standalone-refutation-panel";
 import { prepareFreshStandaloneReview, prepareStandaloneReview, parseStandaloneReviewAuthority } from "../../src/core/standalone-review-preparation";
-import { serializeAdjudicatedStandaloneReview, serializeStandaloneAggregate, serializeStandaloneReviewAuthority } from "../../src/core/standalone-review-records";
+import { renderStandaloneReviewSummary, serializeAdjudicatedStandaloneReview, serializeStandaloneAggregate, serializeStandaloneReviewAuthority } from "../../src/core/standalone-review-records";
 import { admitStandaloneTranscript } from "../../src/core/standalone-transcript-admission";
 import { type FrozenStandaloneReviewAuthority, type StandaloneReviewState } from "../../src/core/standalone-review-model";
 import { parseStandaloneReviewScope } from "../../src/core/standalone-review-scope";
@@ -60,7 +71,7 @@ import { freezeStandaloneRefutationPanelAuthority, parseStandaloneRefutationComp
 import { parseStandaloneReviewMachineState, serializeStandaloneReviewMachineState } from "../../src/core/standalone-review-checkpoint";
 import {
   deriveRefutationVerifierBinding,
-  parseRefutationPanelAuthority,
+  parseRestartableRefutationPanelAuthority,
   type RefutationPanelAuthority,
 } from "../../src/core/panel-authority";
 import {
@@ -660,7 +671,7 @@ function admitIssuedLegacyTranscript(scope: readonly string[], output: string) {
 function registeredFixtureAuthority(authority: FrozenStandaloneReviewAuthority) {
   const parsed = parsedAuthority(standaloneFixtureRegistration(authority));
   if (!parsed.ok) throw new Error(parsed.message);
-  return parsed.value;
+  return parsed.value.registered;
 }
 
 function aggregationEntry(authority: FrozenStandaloneReviewAuthority) {
@@ -682,6 +693,8 @@ function aggregationEntry(authority: FrozenStandaloneReviewAuthority) {
 function completedRefutationPanel(
   standaloneAuthority: FrozenStandaloneReviewAuthority,
   aggregate: ReturnType<typeof required>["aggregate"],
+  /** The lens whose verifier was restarted once (ADR-0204). */
+  restartedLens: string | null = null,
 ): Readonly<{
   frozen: FrozenStandalonePanelAuthority;
   authority: RefutationPanelAuthority;
@@ -704,12 +717,13 @@ function completedRefutationPanel(
   const verifierSlots = lenses.map((lens, index) => {
     const derived = deriveRefutationVerifierBinding(panelRunId as OrchestrationRunId, lens as ReviewLens, findingIds);
     if (!derived.ok) throw new Error(derived.errors.join("; "));
+    const restart = lens === restartedLens ? ":restart-1" : "";
     return {
-      slotId: derived.value.slotId,
+      slotId: `${derived.value.slotId}${restart}`,
       attempts: ([1, 2] as const).map((attempt, attemptIndex) => ({
         runId: panelRunId,
-        requestId: derived.value.requestIds[attemptIndex],
-        slotId: derived.value.slotId,
+        requestId: `${derived.value.requestIds[attemptIndex]}${restart}`,
+        slotId: `${derived.value.slotId}${restart}`,
         program: "refutation-panel",
         role: "review-verifier-agent",
         attempt,
@@ -721,7 +735,7 @@ function completedRefutationPanel(
       })),
     };
   });
-  const parsedAuthority = parseRefutationPanelAuthority({
+  const parsedAuthority = parseRestartableRefutationPanelAuthority({
     runId: panelRunId,
     findings: brief.findings,
     lenses,
@@ -1969,6 +1983,218 @@ describe("LC-2 standalone lifecycle machine", () => {
     }
   });
 
+  describe("a restart of the exhausted slot (ADR-0204)", () => {
+    const reduced = (state: StandaloneReviewMachineState, event: StandaloneReviewMachineEvent): StandaloneReviewMachineState => {
+      const next = reduceStandaloneReviewMachine(state, event);
+      if (!next.ok) throw new Error(next.error.message);
+      return next.value;
+    };
+    const refusal = (state: StandaloneReviewMachineState, event: StandaloneReviewMachineEvent) => {
+      const next = reduceStandaloneReviewMachine(state, event);
+      return next.ok ? null : [next.error.kind, next.error.message];
+    };
+    const freshSlotOf = (slot: AgentRosterSlot): SlotRestart => {
+      const contexts = slot.attempts.map(({ runId, requestId, role, attempt }) => legacyStandaloneContext(
+        { runId, requestId: restartedIdentity(requestId, slotRestarts(requestId) + 1), role, attempt, requiredSkill: null }, ["src/x.ts"]).digest);
+      return restartedOver(slot, [contexts[0]!, contexts[1]!]);
+    };
+    /** `state` after both attempts of its slot at `index` were refused. */
+    const exhausted = (state: StandaloneReviewMachineState, index: number): StandaloneReviewMachineState =>
+      state.authority.roster.orderedSlots[index]!.attempts.reduce<StandaloneReviewMachineState>(
+        (blocked, request) => reduced(blocked, { kind: "result-rejected", request, message: "malformed" }), state);
+    const awaiting = () => reduced(startStandaloneReviewMachine(preparedAuthority()), { kind: "review-batch-published", runId: preparedAuthority().runId });
+    /** The first reviewer answered, the second is exhausted. */
+    const blocked = () => {
+      const { roster } = completeCapturedRoster(preparedAuthority(), [transcript([], ["accepted sibling"]), transcript()]);
+      return exhausted(reduced(awaiting(), { kind: "result-accepted", result: roster.ordered[0]! }), 1);
+    };
+    const restarted = (state: StandaloneReviewMachineState) =>
+      reduced(state, { kind: "slot-restarted", restart: freshSlotOf(state.authority.roster.orderedSlots[1]!) });
+    const aggregated = (state: StandaloneReviewMachineState, outputs: readonly string[]) => {
+      const captured = completeCapturedRoster(state.authority, outputs);
+      const aggregating = reduced(state, { kind: "complete-roster-proved", completion: captured.completion });
+      const aggregate = aggregateStandaloneReview({ authority: state.authority, completion: captured.completion });
+      if (!aggregate.ok) throw new Error(aggregate.errors.join("; "));
+      return { captured, aggregating, aggregate: aggregate.value.aggregate };
+    };
+    const finalized = (state: StandaloneReviewMachineState) => {
+      if (state.kind !== "ready-to-finalize") throw new Error(`ready-to-finalize required, not ${state.kind}`);
+      return state;
+    };
+    const reloaded = (state: StandaloneReviewMachineState, { resolver, reviewerProtocols }: Pick<ProvenCapturedRoster, "resolver" | "reviewerProtocols">) =>
+      parseStandaloneReviewMachineState(JSON.parse(serializeStandaloneReviewMachineState(state)), resolver, reviewerProtocols, registeredFixtureAuthority(state.authority));
+
+    it("asks a fresh slot at attempt 1 and keeps every accepted answer", () => {
+      const before = blocked();
+      const after = restarted(before);
+      if (before.kind !== "terminal-blocked" || after.kind !== "awaiting-results") throw new Error(`${before.kind}, ${after.kind}`);
+      expect(after.accepted).toEqual(before.accepted);
+      expect(after.pending).toEqual([{ slotId: "slot:2:restart-1", expectedAttempt: 1 }]);
+      expect(after.authority.roster.orderedSlots.map(({ slotId }) => slotId)).toEqual(["slot:1", "slot:2:restart-1"]);
+    });
+
+    it("leaves a slot that still waits where it stood", () => {
+      const after = restarted(exhausted(awaiting(), 1));
+      expect(after.kind === "awaiting-results" && after.pending).toEqual([
+        { slotId: "slot:1", expectedAttempt: 1 }, { slotId: "slot:2:restart-1", expectedAttempt: 1 },
+      ]);
+    });
+
+    it("is possible again when the fresh slot is exhausted too", () => {
+      const twice = restarted(exhausted(restarted(blocked()), 1));
+      expect(twice.kind === "awaiting-results" && twice.pending).toEqual([{ slotId: "slot:2:restart-2", expectedAttempt: 1 }]);
+    });
+
+    it("refuses another slot than the exhausted one, and a fresh slot that does not fit the roster", () => {
+      const state = blocked();
+      expect(refusal(state, { kind: "slot-restarted", restart: freshSlotOf(state.authority.roster.orderedSlots[0]!) }))
+        .toEqual(["unknown-slot", "slot slot:1 is not the exhausted one, slot:2 is"]);
+      /** A slot of the exhausted one's name that another role, or another program, answers for. */
+      const namesake = (role: "code-reviewer" | "review-verifier-agent", program: "standalone-review" | "refutation-panel") => {
+        const slot = { runId: state.authority.runId, slotId: "slot:2", program };
+        return freshSlotOf(value(mintAgentRosterSlot(agentRequestIdentity(role, 1, slot), agentRequestIdentity(role, 2, slot))));
+      };
+      expect(refusal(state, { kind: "slot-restarted", restart: namesake("code-reviewer", "standalone-review") }))
+        .toEqual(["roster-mismatch", "the roster has no code-reviewer slot slot:2 to restart"]);
+      expect(refusal(state, { kind: "slot-restarted", restart: namesake("review-verifier-agent", "refutation-panel") }))
+        .toEqual(["roster-mismatch", "the roster has no review-verifier-agent slot slot:2 to restart"]);
+    });
+
+    it("refuses a restart recorded for another run", () => {
+      const slot = { runId: "run.other", slotId: "slot:2" };
+      const foreign = freshSlotOf(value(mintAgentRosterSlot(agentRequestIdentity("type-design-analyzer", 1, slot), agentRequestIdentity("type-design-analyzer", 2, slot))));
+      expect(refusal(blocked(), { kind: "slot-restarted", restart: foreign })?.[0]).toBe("foreign-run-event");
+    });
+
+    describe("which a crash separated from the checkpoint", () => {
+      /** The second reviewer exhausted, restarted, exhausted again and restarted again: each state, and what the run recorded. */
+      const history = () => {
+        const first = exhausted(awaiting(), 1);
+        const once = restarted(first);
+        const second = exhausted(once, 1);
+        const verifier = { runId: first.authority.runId, slotId: "slot:verifier", program: "refutation-panel" } as const;
+        const restarts = [
+          freshSlotOf(first.authority.roster.orderedSlots[1]!),
+          freshSlotOf(second.authority.roster.orderedSlots[1]!),
+          // The last record is a verifier's, so the last restart of a reviewer is not the last record.
+          freshSlotOf(value(mintAgentRosterSlot(agentRequestIdentity("review-verifier-agent", 1, verifier), agentRequestIdentity("review-verifier-agent", 2, verifier)))),
+        ];
+        return { first, once, second, twice: restarted(second), restarts };
+      };
+      const authorityOver = (restarts: readonly SlotRestart[]) =>
+        value(standaloneRunAuthority({ registered: registeredFixtureAuthority(preparedAuthority()) }, restarts));
+      const read = (state: StandaloneReviewMachineState, restarts: readonly SlotRestart[]) => {
+        const { resolver, reviewerProtocols } = completeCapturedRoster(preparedAuthority(), [transcript(), transcript()]);
+        return parseStandaloneRunState(JSON.parse(serializeStandaloneReviewMachineState(state)), authorityOver(restarts), resolver, reviewerProtocols);
+      };
+      const slots = ({ roster }: FrozenStandaloneReviewAuthority) => roster.orderedSlots.map(({ slotId }) => slotId);
+
+      it("knows what the run is under now, and was before its last restart of a reviewer", () => {
+        const { restarts } = history();
+        const { inForce, last } = authorityOver(restarts);
+        expect(slots(inForce)).toEqual(["slot:1", "slot:2:restart-2"]);
+        expect(last?.restart).toEqual(restarts[1]);
+        expect(last && slots(last.before)).toEqual(["slot:1", "slot:2:restart-1"]);
+        expect(authorityOver([restarts[2]!])).toEqual({ inForce: registeredFixtureAuthority(preparedAuthority()), last: null });
+      });
+
+      it("refuses recorded restarts that do not follow each other", () => {
+        const [once, twice] = history().restarts;
+        const registered = { registered: registeredFixtureAuthority(preparedAuthority()) };
+        const missing = (slotId: string) => ({ ok: false, error: `the roster has no type-design-analyzer slot ${slotId} to restart` });
+        expect(standaloneRunAuthority(registered, [twice!])).toEqual(missing("slot:2:restart-1"));
+        expect(standaloneRunAuthority(registered, [twice!, once!])).toEqual(missing("slot:2:restart-1"));
+      });
+
+      it("takes a checkpoint that followed the last restart as it is", () => {
+        const { twice, restarts } = history();
+        expect(value(read(twice, restarts))).toEqual({ state: twice, behind: false });
+      });
+
+      it("applies the last restart to a checkpoint it left behind, after an earlier one the checkpoint has", () => {
+        const { second, twice, restarts } = history();
+        expect(value(read(second, restarts))).toEqual({ state: twice, behind: true });
+      });
+
+      it("refuses any other checkpoint, and says why it is not one the last restart left behind", () => {
+        const { first, once, restarts } = history();
+        const refused = (reason: RegExp) => ({ ok: false, error: expect.stringMatching(new RegExp(`.+; and it does not end where the last restart began: ${reason.source}`, "u")) });
+        expect(read(first, restarts)).toEqual(refused(/.*authority/u));
+        expect(read(once, restarts)).toEqual(refused(/.*slot-restarted/u));
+        const unrestarted = read(once, []);
+        expect(unrestarted).toEqual({ ok: false, error: expect.stringMatching(/\S/u) });
+        expect(unrestarted).not.toEqual({ ok: false, error: expect.stringContaining("the last restart began") });
+      });
+    });
+
+    it("names the restarted reviewer in the result, its record and its summary, and nothing when there was none", () => {
+      const { captured, aggregating, aggregate } = aggregated(restarted(blocked()), [transcript([], ["accepted sibling"]), transcript()]);
+      const ready = finalized(reduced(aggregating, { kind: "aggregate-clean", aggregate }));
+      const expected = [{ slot_id: "slot:2:restart-1", role: "type-design-analyzer", restarts: 1 }];
+      const record = JSON.parse(serializeAdjudicatedStandaloneReview(ready.result));
+      expect(record.restarted_slots).toEqual(expected);
+      expect(renderStandaloneReviewSummary(ready.result).split("\n")[0]).toBe("Restarted after both attempts were refused: type-design-analyzer (once).");
+      expect(value(reloaded(ready, captured))).toEqual(ready);
+      const receipt = { kind: "artifact-set-published" as const, effectId: ready.publicationIntent.effectId, runId: ready.authority.runId, artifacts: ready.publicationIntent.artifacts };
+      expect(parseAuthoritativeStandaloneReviewResult(ready, record, receipt).ok).toBe(true);
+      expect(parseAuthoritativeStandaloneReviewResult(ready, { ...record, restarted_slots: [] }, receipt).ok).toBe(false);
+
+      const plain = aggregated(awaiting(), [transcript(), transcript()]);
+      const unrestarted = finalized(reduced(plain.aggregating, { kind: "aggregate-clean", aggregate: plain.aggregate })).result;
+      expect(JSON.parse(serializeAdjudicatedStandaloneReview(unrestarted))).not.toHaveProperty("restarted_slots");
+      expect(renderStandaloneReviewSummary(unrestarted)).not.toContain("Restarted");
+    });
+
+    describe("of a verifier", () => {
+      const awaitingPanel = () => {
+        const { aggregating, aggregate } = aggregated(awaiting(), [transcript(["durable blocker"]), transcript()]);
+        const original = completedRefutationPanel(aggregating.authority, aggregate);
+        const fresh = completedRefutationPanel(aggregating.authority, aggregate, "intent");
+        const state = reduced(aggregating, { kind: "aggregate-has-criticals", aggregate, panelAuthority: original.frozen, refutationAuthority: original.authority });
+        const [, replaced] = original.authority.verifierRoster.orderedSlots;
+        const restart = value(parseSlotRestart(storedRestart(replaced!.slotId, fresh.authority.verifierRoster.orderedSlots[1]!)));
+        return { state, original, fresh, restart };
+      };
+
+      it("puts the fresh verifier's panel in force and names it, with its lens, in the result", () => {
+        const { state, original, fresh, restart } = awaitingPanel();
+        // A reviewer's restart, which a run records beside its verifiers', is none of the panel's.
+        const after = reduced(state, { kind: "verifiers-in-force", restarts: [freshSlotOf(state.authority.roster.orderedSlots[0]!), restart] });
+        expect(after).toEqual({ ...state, panelAuthority: fresh.frozen, refutationAuthority: fresh.authority });
+        expect(refusal(after, { kind: "refutation-completed", completion: original.completion })?.[0]).toBe("aggregate-route-mismatch");
+        const { result } = finalized(reduced(after, { kind: "refutation-completed", completion: fresh.completion }));
+        expect(result.restartedSlots).toEqual([
+          { slot_id: fresh.authority.verifierRoster.orderedSlots[1]!.slotId, role: "review-verifier-agent", lens: "intent", restarts: 1 },
+        ]);
+      });
+
+      it("is put in place and counted in one reduction, which ends at the first event refused", () => {
+        const { state, fresh, restart } = awaitingPanel();
+        const inForce = { kind: "verifiers-in-force", restarts: [restart] } as const;
+        const completed = { kind: "refutation-completed", completion: fresh.completion } as const;
+        expect(value(reduceStandaloneReviewEvents(state, []))).toEqual(state);
+        expect(value(reduceStandaloneReviewEvents(state, [inForce, completed]))).toEqual(reduced(reduced(state, inForce), completed));
+        const refused = reduceStandaloneReviewEvents(state, [completed, inForce]);
+        expect(refused).toEqual(reduceStandaloneReviewMachine(state, completed));
+        expect(refused.ok).toBe(false);
+      });
+
+      it("leaves the panel as it was issued while no verifier was restarted", () => {
+        const { state } = awaitingPanel();
+        expect(reduced(state, { kind: "verifiers-in-force", restarts: [] })).toEqual(state);
+      });
+
+      it("refuses a restart of no verifier in force, and a panel that cannot be frozen again", () => {
+        const { state, restart } = awaitingPanel();
+        expect(refusal(state, { kind: "verifiers-in-force", restarts: [restart, restart] }))
+          .toEqual(["roster-mismatch", `the roster has no review-verifier-agent slot ${restart.replaced} to restart`]);
+        if (state.kind !== "awaiting-refutation") throw new Error(`awaiting-refutation required, not ${state.kind}`);
+        const unfreezable = { ...state, panelAuthority: { ...state.panelAuthority, threshold: 0 } };
+        expect(refusal(unfreezable, { kind: "verifiers-in-force", restarts: [restart] })?.[0]).toBe("aggregate-route-mismatch");
+      });
+    });
+  });
+
   it("property: terminal states reject every late, stale, or surplus event", () => {
     const authority = preparedAuthority();
     const started = startStandaloneReviewMachine(authority);
@@ -2005,17 +2231,17 @@ describe("LC-2 standalone lifecycle machine", () => {
       preparing: ["review-batch-published", "recoverable-effect-failed"],
       "awaiting-results": ["result-accepted", "result-rejected", "complete-roster-proved", "recoverable-effect-failed"],
       aggregating: ["aggregate-clean", "aggregate-has-criticals", "recoverable-effect-failed"],
-      "awaiting-refutation": ["refutation-completed", "recoverable-effect-failed"],
+      "awaiting-refutation": ["refutation-completed", "verifiers-in-force", "recoverable-effect-failed"],
       "ready-to-finalize": ["result-published", "recoverable-effect-failed"],
       "recoverable-blocked": ["recoverable-effect-failed", "recovery-receipt-accepted"],
       done: [],
-      "terminal-blocked": [],
+      "terminal-blocked": ["slot-restarted"],
     });
     const states = Object.keys(STANDALONE_REVIEW_DECLARED_TRANSITIONS) as (keyof typeof STANDALONE_REVIEW_DECLARED_TRANSITIONS)[];
     const events: StandaloneReviewMachineEvent["kind"][] = [
       "review-batch-published", "result-accepted", "result-rejected", "complete-roster-proved",
       "aggregate-clean", "aggregate-has-criticals", "refutation-completed", "result-published",
-      "recoverable-effect-failed", "recovery-receipt-accepted",
+      "recoverable-effect-failed", "recovery-receipt-accepted", "slot-restarted", "verifiers-in-force",
     ];
     fc.assert(fc.property(fc.constantFrom(...states), fc.constantFrom(...events), (state, event) => {
       expect(isDeclaredStandaloneReviewTransition(state, event)).toBe(

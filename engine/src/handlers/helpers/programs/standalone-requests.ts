@@ -10,13 +10,14 @@ import { match } from 'ts-pattern';
 import { reproveStandaloneSuccessorReviewerContext } from '../../../core/standalone-successor-reviewer';
 import {
   AGENT_REQUIRED_SKILLS,
+  baseIdentity,
   canonicalStructuralEquals,
   parseEffectId,
   parseIssuedSpawnRequest,
   parseRequestId,
+  slotRestarts,
   type AgentRequestAuthority,
   type EffectId,
-  type InitialSpawnRequestInput,
   type PublicationAuthorityResolver,
   type SpawnRequest,
 } from '../../../core/orchestration-contract';
@@ -39,8 +40,9 @@ import type { CanonicalRepositoryRoot } from '../../../utils/workspace-digest';
 import { readRepositoryLeafNoFollow } from '../../../orchestration/repository-leaf';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import type { RegisteredReviewProgram } from './registration';
-import { durablePublicationDigest, durableRefutationRequests, type DurableRequestRecovery } from './durable-requests';
+import { durablePublicationDigest, durableRefutationRequests, requestInput, type DurableRequestRecovery } from './durable-requests';
 import { publishReviewInitialBatch } from './request-publication';
+import { durableRestartedRequest } from './slot-restart-requests';
 import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION, type FrozenDiff, type FrozenDiffSide } from '../../../core/standalone-read-coverage';
 import { changedPathUnion } from '../../../core/scope-classification';
 import { baselineBlob, isFileDeletedSince, isSubmodule, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
@@ -256,9 +258,10 @@ export function readPublishedStandaloneResult(handle: RunDirHandle, state: Stand
   }
 }
 
+/** The effect the review's first batch was published under. A restart leaves it as it was: it hashes the ids the slots began with. */
 export function standalonePublicationEffectId(authority: FrozenStandaloneReviewAuthority) {
   return parseEffectId(`effect:standalone-review:${createHash("sha256").update(authority.roster.orderedSlots.map((entry) =>
-    entry.attempts[0].requestId).join("|")).digest("hex")}`);
+    baseIdentity(entry.attempts[0].requestId)).join("|")).digest("hex")}`);
 }
 
 export function durableRequests(
@@ -271,21 +274,22 @@ export function durableRequests(
   if (!effectId.ok) return { kind: "corrupt", message: effectId.error.message };
   const publication = durablePublicationDigest(handle, effectId.value);
   if (publication.kind !== "found") return publication;
-  for (const slot of authority.roster.orderedSlots) {
-    const raw = slot.attempts[0];
+  for (const [batchIndex, { slotId, attempts: [raw] }] of authority.roster.orderedSlots.entries()) {
+    if (slotRestarts(slotId) > 0) {
+      const fresh = durableRestartedRequest(handle, raw, resolver);
+      if (fresh.kind !== "found") return fresh;
+      requests.push(...fresh.requests);
+      continue;
+    }
     const parsed = parseIssuedSpawnRequest(resolver, {
-      authority: raw,
-      context: {
-        digest: raw.contextDigest,
-        slot: { kind: "fixed-artifact-slot", path: `contexts/${raw.contextDigest}.json` },
-      },
+      ...requestInput(raw),
       issuance: {
         schemaVersion: 1,
         kind: "issued-spawn-request-proof",
         runId: authority.runId,
         effectId: effectId.value,
         publicationDigest: publication.digest,
-        batchIndex: requests.length,
+        batchIndex,
       },
     });
     if (!parsed.ok) return { kind: "corrupt", message: `durable issued request is invalid: ${parsed.error.message}` };
@@ -324,13 +328,7 @@ export async function recoverOrPublishStandaloneRetry(
   if (retryAuthority.attempt !== 2 || retryAuthority.program !== "standalone-review") {
     return { ok: false, message: `slot ${slot.slotId} has no canonical standalone attempt-2 authority` };
   }
-  const input: InitialSpawnRequestInput = Object.freeze({
-    authority: retryAuthority,
-    context: Object.freeze({
-      digest: retryAuthority.contextDigest,
-      slot: Object.freeze({ kind: "fixed-artifact-slot" as const, path: `contexts/${retryAuthority.contextDigest}.json` }),
-    }),
-  });
+  const input = requestInput(retryAuthority);
 
   if (authority.schemaVersion === 3) {
     const packet = handle.readStandaloneSuccessorContext(retryAuthority.contextDigest);
@@ -392,8 +390,7 @@ export async function recoverOrPublishStandaloneRetry(
   if (publication.kind === "corrupt") return { ok: false, message: publication.message };
   if (publication.kind === "found") {
     const parsed = parseIssuedSpawnRequest(resolver, {
-      authority: input.authority,
-      context: input.context,
+      ...input,
       issuance: {
         schemaVersion: 1,
         kind: "issued-spawn-request-proof",

@@ -42,6 +42,19 @@ describe("readRunReviews", () => {
     });
   });
 
+  it("counts the attempts of a slot that was restarted as refused, and takes the restarted verifier's vote (ADR-0204)", () => {
+    const freshReview = request("review:restart-1", "code-reviewer", "standalone-review");
+    const freshBallot = request("ballot:restart-1", "review-verifier-agent", "refutation-panel");
+    const refuted = { ...verdict, verdicts: [{ ...verdict.verdicts[0], verdict: "refuted" }] };
+    const answers: Readonly<Record<string, unknown>> = { [BALLOT.requestId]: verdict, [freshBallot.requestId]: refuted };
+    const read = value(readRunReviews(run({
+      readIssuedRequests: () => ok([freshBallot, freshReview,{ ...BALLOT, attempt: 2 }, { ...REVIEW, attempt: 2 }]),
+      readTranscriptBytes: ({ requestId }) => ok(text(answers[requestId] ?? { findings: [filed] })),
+    }), AUTHORITY));
+    expect(read.attempts.map(({ outcome }) => outcome.kind)).toEqual(["refused", "accepted"]);
+    expect(read.verified.map(({ survived }) => survived)).toEqual([false]);
+  });
+
   it("takes a verifier without an answer, or whose packet holds no brief, for no vote", () => {
     const unanswered = run({ readRequestAttempt: ({ requestId }) => ok(requestId === REVIEW.requestId ? { kind: "captured", spawn: null } : { kind: "unspawned" }) });
     expect(value(readRunReviews(unanswered, AUTHORITY)).verified).toEqual([]);

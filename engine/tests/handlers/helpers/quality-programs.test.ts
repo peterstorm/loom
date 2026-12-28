@@ -228,6 +228,7 @@ describe("quality-program helper boundaries", () => {
       "replayStandaloneResultFromEvidence",
       "replayVerificationOutcome",
       "replayVerificationResult",
+      "restartStandaloneFacade",
       "restartWaveGateFacade",
       "resumeRemediationFacade",
       "resumeSecurityVerificationFacade",
