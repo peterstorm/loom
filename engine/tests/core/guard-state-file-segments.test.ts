@@ -1,62 +1,62 @@
 /**
- * Each segment of a compound command is judged on its own, as far as nothing
- * carries from one segment into another (loom#400, ADR-0205):
+ * What a compound command is judged by (loom#400, ADR-0113):
  *
- *  - the four commands the issue reports, as quoted and with the scratch
- *    directory in a variable, are allowed;
- *  - a pipe carries data to its right only, so what stands left of the first
- *    segment naming guarded state is judged as it is in front of `&`;
- *  - a line that binds a name releases a segment only when every value is
- *    known, harmless and followed; anything else on the line keeps every
- *    segment judged.
+ *  - the four commands the issue reports are allowed as it quotes them;
+ *  - a line that names guarded state and binds a name has every segment
+ *    judged, and a pipe-chain that names it is one unit: a program on either is
+ *    refused, however harmless it looks;
+ *  - where only the binding had a harmless command judged, the refusal says so
+ *    and says what to write instead.
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { GUARDED, guardDecision } from "../fixtures/guard-decision";
+import { guardStateFileDecision } from "../../src/core/guard-state-file";
+import { defaultGuardedLocations, GUARDED, guardDecision } from "../fixtures/guard-decision";
 
 const CLI = "bun /home/u/loom/engine/src/cli.ts";
 const READ = `jq '.tasks[].id' ${GUARDED}`;
 const START = `${CLI} helper orchestration start wave-gate --wave 1`;
+const ADVICE = "It is judged only because this line sets a variable";
+
+/** The refusal's message, or "allow". */
+const refusal = (command: string): string => {
+  const decision = guardStateFileDecision(command, defaultGuardedLocations());
+  return decision.kind === "block" ? decision.message : decision.kind;
+};
 
 describe("the commands loom#400 reports", () => {
   it.each([
     ["a helper, then a state read", `${CLI} helper orchestration add-task --task T9 --reason "split" && ${READ}`],
     ["a background helper writing to scratch, beside a state read", `nohup ${START} > /tmp/s/out 2> /tmp/s/err & ${READ}`],
-    ["the same with the scratch directory in a variable", `T=/tmp/s; nohup ${START} > $T/out 2> $T/err & ${READ}`],
     ["an nvim test run redirected to scratch, beside a state read", `nvim -l tests/run.lua > /tmp/s/out.txt 2>&1; ${READ}`],
-    ["the same with the scratch directory in a variable", `T=/tmp/s; nvim -l tests/run.lua > "\${T}/out.txt" 2>&1; ${READ}`],
     ["sed with | as its delimiter on a test file", "sed -i 's|a|b|' tests/foo_spec.lua"],
     ["the same beside a state read", `sed -i 's|a|b|' tests/foo_spec.lua && ${READ}`],
-    ["the same with the file in a variable", `F=tests/foo_spec.lua; sed -i 's|a|b|' $F; ${READ}`],
   ])("allows: %s", (_name, command) => {
     expect(guardDecision(command)).toBe("allow");
   });
-});
 
-describe("a program beside a state read, on a line that binds and moves nothing", () => {
   it.each([
-    ["writing where the guard cannot tell", `npm test > $OUT; ${READ}`],
-    ["on a path that climbs", `npm test ../other/*.ts; ${READ}`],
-  ])("is not judged: %s", (_name, command) => {
-    expect(guardDecision(command)).toBe("allow");
+    ["the background helper", `T=/tmp/s; nohup ${START} > $T/out 2> $T/err & ${READ}`],
+    ["the nvim test run", `T=/tmp/s; nvim -l tests/run.lua > "\${T}/out.txt" 2>&1; ${READ}`],
+    ["sed", `F=tests/foo_spec.lua; sed -i 's|a|b|' $F; ${READ}`],
+  ])("refuses %s with a path in a variable, and says to write it out", (_name, command) => {
+    expect(refusal(command)).toContain(ADVICE);
+    expect(refusal(command)).toContain("Write the value out in place of the variable, or run this command in a Bash call of its own.");
   });
 });
 
-describe("a pipe carries data to its right only", () => {
+describe("a pipe-chain that names guarded state is one unit", () => {
   it.each([
     ["a program piped into a state read", `npm test | ${READ}`],
     ["a program piped, with its errors, into a state read", `npm test |& ${READ}`],
     ["a helper piped into a state read", `${CLI} helper orchestration status | ${READ}`],
     ["a program writing to a followed value", `T=/tmp/s; npm test 2> $T/err | ${READ}`],
     ["a program piped into a chain of reads", `npm test | cat ${GUARDED} - | head -3`],
-  ])("allows: %s", (_name, command) => {
-    expect(guardDecision(command)).toBe("allow");
-  });
-
-  it.each([
+    ["a program, then a state read whose output is discarded", `npm test | ${READ} >/dev/null`],
     ["a state read piped into a shell", `${READ} | sh`],
     ["a program, a state read, then a shell", `npm test | ${READ} | sh`],
     ["a program, a path, then xargs", `npm test | echo ${GUARDED} | xargs rm`],
+    ["a program piped into a read of nothing guarded, then a state read", `npm test | head -3 | ${READ}`],
     ["a program given another's output, then a state read", `npm test | tee /tmp/s/log | ${READ}`],
     ["a program on a directory above state, then a state read", `tar -cf /tmp/s/a.tar .claude | ${READ}`],
     ["a program on an unknown path, then a state read", `npm test > $T/out | ${READ}`],
@@ -68,10 +68,11 @@ describe("a pipe carries data to its right only", () => {
     ["a move toward state on the line", `cd .claude; rm -rf state | ${READ}`],
   ])("blocks: %s", (_name, command) => {
     expect(guardDecision(command)).toBe("block");
+    expect(refusal(command)).not.toContain(ADVICE);
   });
 });
 
-describe("a line that binds a name releases only what it can follow", () => {
+describe("a line that names guarded state and binds a name has every segment judged", () => {
   it.each([
     ["a single-quoted value", `T='/tmp/s'; npm test > $T/out; ${READ}`],
     ["a double-quoted value", `T="/tmp/s"; npm test > $T/out; ${READ}`],
@@ -81,11 +82,9 @@ describe("a line that binds a name releases only what it can follow", () => {
     ["bindings on lines of their own", `T=/tmp/s\nN=out && npm test > $T/$N\n${READ}`],
     ["a move to an unrelated directory", `T=/tmp/s; cd /home/u/repo && npm test > $T/out; ${READ}`],
     ["a state read through the value's line, its errors discarded", `T=/tmp/s; npm test > $T/out; ${READ} 2>/dev/null`],
-  ])("allows: %s", (_name, command) => {
-    expect(guardDecision(command)).toBe("allow");
-  });
-
-  it.each([
+    ["a state read whose output is discarded", `T=/tmp/s; npm test > $T/out; ${READ} >/dev/null 2>&1`],
+    ["a read of what the program wrote", `T=/tmp/s; npm test > $T/out; tail -5 $T/out; ${READ}`],
+    ["a name with a digit", `T1=/tmp/s; npm test > $T1/out; ${READ}`],
     // The value reaches guarded state, whole or in part.
     ["a guarded value", `F=${GUARDED}; npm test; rm $F`],
     ["a guarded value no segment reads by name", `F=${GUARDED}; npm test; ${READ}`],
@@ -110,10 +109,10 @@ describe("a line that binds a name releases only what it can follow", () => {
     ["a name appended to", `T=/tmp/s; T+=x; npm test > $T/out; ${READ}`],
     ["a name bound by a loop", `for T in /tmp/s; do npm test > $T/out; done; ${READ}`],
     ["a name bound by read", `W=3; read T; npm test > $T/out; ${READ}`],
-    ["a name another segment mentions unread", `T=/tmp/s; npm run T; npm test > $T/out; ${READ}`],
-    ["a name mentioned through a value", `T=/tmp/s N=T; npm run $N; npm test > $T/out; ${READ}`],
-    ["a name mentioned in quoted parts", `TMPX=/tmp/s; npm run T'MPX'; npm test > $TMPX/out; ${READ}`],
-    ["a name mentioned behind an escape", `TMPX=/tmp/s; npm run T\\MPX; npm test > $TMPX/out; ${READ}`],
+    ["a name another segment mentions unread", `T=/tmp/s; echo T; npm test > $T/out; ${READ}`],
+    ["a name mentioned through a value", `T=/tmp/s N=T; echo $N; npm test > $T/out; ${READ}`],
+    ["a name mentioned in quoted parts", `T1=/tmp/s; npm run T'1' > $T1/out; ${READ}`],
+    ["a name mentioned behind an escape", `T1=/tmp/s; npm run T\\1 > $T1/out; ${READ}`],
     ["a binding builtin escaped", `W=3; \\printf x; npm test; ${READ}`],
     ["a binding builtin behind another", `W=3; command printf x; npm test; ${READ}`],
     ["a binding builtin with a redirect", `W=3; read Q < /tmp/f; npm test; ${READ}`],
@@ -155,6 +154,7 @@ describe("a line that binds a name releases only what it can follow", () => {
     ["a state read saved to a file", `W=3; npm test; ${READ} > /tmp/s/ids`],
     ["the shell's own output moved", `W=3; exec 2>/dev/null; npm test; ${READ}`],
     ["a move toward guarded state", `W=3; cd .claude; npm test; ${READ}`],
+    ["a move that names guarded state and climbs out of it", `cd .claude/state/../x; touch y; ${READ}`],
     ["a move to a bound value", `T=/tmp/s; cd $T; npm test; ${READ}`],
     // What was refused before a value was followed is refused still.
     ["a shell-state name", `HOME=/tmp/s; npm test; ${READ}`],
@@ -164,40 +164,144 @@ describe("a line that binds a name releases only what it can follow", () => {
   ])("blocks: %s", (_name, command) => {
     expect(guardDecision(command)).toBe("block");
   });
-});
 
-describe("a line that runs a builtin which can bind a name it does not show", () => {
   it.each([
-    "printf", "exec", "eval", "read", "declare", "typeset", "local", "export", "readonly", "let", "getopts", "unset",
-  ])("blocks a program beside %s and a binding", (builtin) => {
-    expect(guardDecision(`W=3; ${builtin} x; npm test; ${READ}`)).toBe("block");
-  });
-
-  it("blocks a program piped into a state read", () => {
-    expect(guardDecision(`read T < /tmp/f; npm test $T | ${READ}`)).toBe("block");
+    // Names the shell writes or protects itself, in bash and in zsh.
+    "_", "UID", "EUID", "PPID", "GROUPS", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME",
+    "HISTCMD", "SHLVL", "OPTIND", "OPTARG", "REPLY", "PIPESTATUS", "FUNCNAME", "HOSTNAME", "HOSTTYPE", "MACHTYPE",
+    "OSTYPE", "BASHPID", "BASH_COMMAND", "BASH_SUBSHELL", "BASH_LINENO", "BASH_ARGV0", "COMP_WORDS", "MAPFILE",
+    "path", "status", "argv", "cdpath",
+    // Names that change how the shell, or a program it starts, runs what follows.
+    "PATH", "IFS", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH", "HOME", "PWD", "OLDPWD", "PS4", "PROMPT_COMMAND",
+    "LD_PRELOAD", "NODE_OPTIONS", "GIT_DIR", "GIT_PAGER", "PAGER", "TMPDIR", "POSIXLY_CORRECT", "LC_ALL", "PYTHONPATH",
+  ])("blocks a program beside a binding of %s", (name) => {
+    expect(guardDecision(`${name}=x; npm test; ${READ}`)).toBe("block");
+    expect(guardDecision(`${name}=/tmp/s; npm test > $${name}/out; ${READ}`)).toBe("block");
   });
 });
 
-/** Segments allowed alone that carry nothing out: a program or a helper writing outside guarded state, and reads of it. */
-const writer = fc.constantFrom(
+describe("a program beside a state read and a binding, or piped into the read, is refused whatever it is", () => {
+  it.each([
+    ["a script of the project", `W=3; npm run test:unit; ${READ}`],
+    ["a runner with an option in front", `W=3; npm --prefix=engine test; ${READ}`],
+    ["a script file", `W=3; bun scripts/check.ts --all; ${READ}`],
+    ["a script file behind run", `W=3; bun run scripts/check.ts; ${READ}`],
+    ["a listed program behind a wrapper", `W=3; timeout 60 cargo test; ${READ}`],
+    ["a print of a line range", `W=3; sed -n 1,5p a.txt; ${READ}`],
+    ["a Maven goal", `W=3; mvn -q test -Dtest=A:b; ${READ}`],
+    ["a value in a sed substitution's file", `F=a.lua; sed -i 's/a b/(c)/g' $F; ${READ}`],
+    // One command writes what the other runs.
+    ["a script the line writes, then runs", `T=/tmp/s; echo x > $T/x.js; node $T/x.js; ${READ}`],
+    ["a script the line writes, then runs before a pipe", `echo x > /tmp/s/x.js; node /tmp/s/x.js | ${READ}`],
+    ["a script a substitution writes", `W=3; echo $(echo x > /tmp/s/x.js); node /tmp/s/x.js; ${READ}`],
+    ["two programs", `W=3; touch /tmp/s/x.js; node /tmp/s/x.js; ${READ}`],
+    ["a program and a copy", `W=3; cp a.js /tmp/s/x.js; node /tmp/s/x.js; ${READ}`],
+    ["a helper writing by a redirect with no named target, then a program before a pipe", `${CLI} helper set-phase execute >& /tmp/s/x.js; node /tmp/s/x.js | ${READ}`],
+    // Code in a word can build a path.
+    ["inline node", `W=3; node -e 'fs.rmSync(".cla"+"ude")'; ${READ}`],
+    ["inline python, piped", `python3 -c 'print(chr(46))' | ${READ}`],
+    ["a sed script that runs its text", `W=3; sed 's/a/b/e' x.txt; ${READ}`],
+    ["sed given a word that is not plain", `W=3; sed s/a/b/ "(x y)"; ${READ}`],
+    ["a sed script that writes", `W=3; sed 's/a/b/w out' x.txt; ${READ}`],
+    ["a sed script that runs its text, after an option", `W=3; sed -n -e s/a/b/e x.txt; ${READ}`],
+    ["a second sed script after the files", `W=3; sed s/a/b/ x.txt -e1e; ${READ}`],
+    ["a sed command that runs a file's lines", `W=3; sed 1e x.txt; ${READ}`],
+    // Programs that act on what no word names, or run words.
+    ["git clean", `W=3; git clean -fdx; ${READ}`],
+    ["git stash, piped", `git stash -u | ${READ}`],
+    ["find", `W=3; find -delete; ${READ}`],
+    ["rm of a directory", `T=/repo; rm -rf $T; ${READ}`],
+    ["xargs", `W=3; xargs rm -rf < /tmp/ids; ${READ}`],
+    ["rsync", `W=3; rsync -a --delete /tmp/s/ /repo; ${READ}`],
+    ["a shell script", `W=3; sh /tmp/s/x; ${READ}`],
+    ["npm launching a program", `W=3; npm exec git clean; ${READ}`],
+    ["pnpm launching a program", `W=3; pnpm git clean -fdx; ${READ}`],
+    ["bun launching a program", `W=3; bun run git clean -fdx; ${READ}`],
+    ["bun launching a program behind an option's value", `W=3; bun --cwd test git clean -fdx; ${READ}`],
+    ["Maven launching a program", `W=3; mvn exec:exec -Dexec.executable=git; ${READ}`],
+    ["just launching a program", `W=3; just --command git clean -fdx; ${READ}`],
+    // A word that leads to guarded state in another spelling.
+    ["a path folding into guarded state", `W=3; touch .claude/x/../state/new; ${READ}`],
+    ["a path folding to a directory above it", `W=3; make --directory=.claude/x/..; ${READ}`],
+  ])("blocks: %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+  });
+});
+
+describe("the advice is given only for a command that is not headed for guarded state", () => {
+  it.each([
+    ["a program that reads no variable", `W=3; npm test; ${READ}`],
+    ["a quoted value", `T="/tmp/s"; npm test > $T/out; ${READ}`],
+    ["two values", `T=/tmp/s N=out; npm test > $T/log.$N; ${READ}`],
+    ["a program piped on, away from the read", `T=/tmp/s; npm test | tee $T/out; ${READ}`],
+    ["a program piped into a read of its output", `T=/tmp/s; npm test | tail -3; ${READ}`],
+    ["a move elsewhere", `T=/tmp/s; cd /srv/x && npm test > $T/out; ${READ}`],
+  ])("gives it for %s", (_name, command) => {
+    expect(refusal(command)).toContain(ADVICE);
+  });
+
+  it.each([
+    ["that names guarded state", `T=/tmp/s; rm ${GUARDED}`],
+    ["reading a guarded value", `F=${GUARDED}; rm $F`],
+    ["reading a value above guarded state", `D=.claude; touch $D; ${READ}`],
+    ["completing a value into a guarded name", `P=x/.cla; tee \${P}ude/state; ${READ}`],
+    ["joining two values into a guarded name", `P=x/.cla Q=ude/state; tee $P$Q; ${READ}`],
+    ["reaching a guarded name when the binding does not run", `T=x & tee .claude$T/state; ${READ}`],
+    ["with an option fused to a directory above", `W=3; make -C.claude; ${READ}`],
+    ["climbing out of a guarded value", `D=.claude/state/.; tee \${D}./x; ${READ}`],
+    ["that climbs",`W=3; make -C ../x; ${READ}`],
+    ["in the home directory", `W=3; touch ~/x; ${READ}`],
+    ["that holds code", `W=3; node -e 'f(".cla"+"ude")'; ${READ}`],
+    ["with a word nobody knows", `W=3; tee $X/state; ${READ}`],
+    ["reading a value nobody knows", `T=$(mktemp -d); npm test > $T/out; ${READ}`],
+    ["reading a name bound twice", `T=/tmp/s; T=/tmp/r; npm test > $T/out; ${READ}`],
+    ["reading a name the shell writes", `_=x; tee $_/state; ${READ}`],
+    ["reading a name bound by read", `read T; tee $T/state; ${READ}`],
+    ["beside a builtin that may bind the name again", `T=/tmp/s; printf -v T x; tee $T/state; ${READ}`],
+    ["after a move toward guarded state", `W=3; cd .claude; touch state; ${READ}`],
+    ["that acts on what it does not name", `W=3; /usr/bin/git clean -fdx; ${READ}`],
+    ["that launches another program", `W=3; pnpm git clean -fdx; ${READ}`],
+    ["that launches another through a run", `W=3; bun run git clean -fdx; ${READ}`],
+    ["of a program nobody listed", `W=3; tar -xf a.tar; ${READ}`],
+    ["that is given its targets", `W=3; xargs touch < ids; ${READ}`],
+    ["that is the binding", `HOME=/tmp/s; ${READ}`],
+  ])("withholds it for a command %s", (_name, command) => {
+    expect(guardDecision(command)).toBe("block");
+    expect(refusal(command)).not.toContain(ADVICE);
+  });
+
+  it("property: whatever two values a word joins, a path to guarded state or above it gets no advice", () => {
+    const value = fc.constantFrom(".claude", ".claude/state", "/", "..", "x/.cla", "ude/state", "ude", ".cla", "/tmp", "/tm", "p", "a", "claude-subagents");
+    const shape = fc.constantFrom("$P$Q", "${P}$Q", "$P/$Q", "-C$P$Q", "--directory=$P$Q", "a:$P$Q", '"$P"$Q');
+    fc.assert(fc.property(value, value, shape, (p, q, word) => {
+      const path = word.replace(/["{}]/g, "").replace("$P", p).replace("$Q", q).replace(/^(?:-C|--directory=|a:)/, "").replace(/\/+/g, "/");
+      const line = `P=${p} Q=${q}; make ${word}; ${READ}`;
+      expect(guardDecision(line), line).toBe("block");
+      if (/(?:^|\/)\.claude(?:\/state.*)?\/?$|^\/?tmp(?:\/claude-subagents.*)?$|(?:^|\/)\.\.(?:\/|$)|^\/$/.test(path)) expect(refusal(line), line).not.toContain(ADVICE);
+    }), { numRuns: 1000 });
+  });
+});
+
+/** Segments allowed alone: programs or a helper writing outside guarded state, and reads of it. */
+const program = fc.constantFrom(
   "npm test > /tmp/s/out 2>&1",
   "sed -i 's|a|b|' tests/foo_spec.lua",
-  `${CLI} helper orchestration add-task --task T9 --reason "split"`,
   "nvim -l tests/run.lua",
   "touch /tmp/s/done",
+  "npm test > $T/out",
 );
+const helper = fc.constant(`${CLI} helper orchestration add-task --task T9 --reason "split"`);
 const reader = fc.constantFrom(READ, `cat ${GUARDED}`, `grep -c T1 ${GUARDED}`, "ls .claude/state 2>/dev/null", "git status --short");
-/** The same writers reading their paths from the names `PLAIN` binds. */
-const PLAIN = "T=/tmp/s F=tests/foo_spec.lua";
-const followedWriter = fc.constantFrom("npm test > $T/out 2>&1", "sed -i 's|a|b|' ${F}", 'touch "$T/done"', "nvim -l $F");
+const segment = fc.oneof(program, helper, reader);
 const separator = fc.constantFrom(" && ", "; ", " & ", " || ", "\n");
+const anySeparator = fc.oneof(separator, fc.constant(" | "));
+const binding = fc.constantFrom("T=/tmp/s", "W=3", "T=/tmp/s F=a.lua", "for T in a b", "read T");
 
 const joined = (segments: readonly string[], separators: readonly string[]): string =>
-  segments.reduce((line, segment, index) => (index === 0 ? segment : `${line}${separators[index - 1] ?? "; "}${segment}`), "");
-const listOf = (segment: fc.Arbitrary<string>) =>
-  fc.tuple(fc.array(segment, { minLength: 1, maxLength: 5 }), fc.array(separator, { minLength: 4, maxLength: 4 }));
+  segments.reduce((line, text, index) => (index === 0 ? text : `${line}${separators[index - 1] ?? "; "}${text}`), "");
+const separators = (of: fc.Arbitrary<string>) => fc.array(of, { minLength: 9, maxLength: 9 });
 
-/** Segments refused alone, each through a different judgment. */
+/** Segments refused on their own, each through a different judgment. */
 const refused = fc.constantFrom(
   `rm ${GUARDED}`,
   `echo x > ${GUARDED}`,
@@ -213,48 +317,37 @@ const refused = fc.constantFrom(
 
 describe("compound commands", () => {
   it("property: segments allowed alone stay allowed joined by &&, ;, ||, & or a newline", () => {
-    fc.assert(fc.property(listOf(fc.oneof(writer, reader)), ([segments, separators]) => {
-      for (const segment of segments) expect(guardDecision(segment), segment).toBe("allow");
-      const line = joined(segments, separators);
-      expect(guardDecision(line), line).toBe("allow");
-    }));
-  });
-
-  it("property: they stay allowed behind plain bindings their writers read", () => {
-    fc.assert(fc.property(listOf(fc.oneof(writer, followedWriter, reader)), ([segments, separators]) => {
-      const line = `${PLAIN}; ${joined(segments, separators)}`;
-      expect(guardDecision(line), line).toBe("allow");
-    }));
-  });
-
-  it("property: a writer piped into a chain of reads stays allowed", () => {
-    fc.assert(fc.property(writer, fc.array(reader, { maxLength: 3 }), (first, readers) => {
-      const line = [first, READ, ...readers].join(" | ");
+    fc.assert(fc.property(fc.array(segment, { minLength: 1, maxLength: 5 }), separators(separator), (segments, between) => {
+      const line = joined(segments, between);
       expect(guardDecision(line), line).toBe("allow");
     }));
   });
 
   it("property: a refused segment anywhere refuses the whole, with or without bindings", () => {
-    const anySeparator = fc.oneof(separator, fc.constant(" | "));
+    const some = fc.array(fc.oneof(segment, binding), { maxLength: 4 });
+    fc.assert(fc.property(some, refused, some, separators(anySeparator), (before, bad, after, between) => {
+      expect(guardDecision(bad), bad).toBe("block");
+      const line = joined([...before, bad, ...after], between);
+      expect(guardDecision(line), line).toBe("block");
+    }), { numRuns: 400 });
+  });
+
+  it("property: a program, a binding and a state read on one line are refused, in any order", () => {
+    const some = fc.array(segment, { maxLength: 2 });
     fc.assert(fc.property(
-      fc.array(fc.oneof(writer, followedWriter, reader), { maxLength: 4 }),
-      refused,
-      fc.nat({ max: 4 }),
-      fc.array(anySeparator, { minLength: 5, maxLength: 5 }),
-      fc.constantFrom("", `${PLAIN}; `, "W=3\n"),
-      (segments, bad, at, separators, prefix) => {
-        expect(guardDecision(bad), bad).toBe("block");
-        const line = `${prefix}${joined([...segments.slice(0, at), bad, ...segments.slice(at)], separators)}`;
+      fc.shuffledSubarray([0, 1, 2], { minLength: 3 }), program, binding, some, separators(separator),
+      (order, run, bind, more, between) => {
+        const line = joined([...order.map((at) => [run, bind, READ][at] ?? READ), ...more], between);
         expect(guardDecision(line), line).toBe("block");
       },
     ), { numRuns: 400 });
   });
 
-  it("property: a line whose values are followed gets no verdict its values written in would not get", () => {
-    fc.assert(fc.property(listOf(fc.oneof(followedWriter, reader, refused)), ([segments, separators]) => {
-      const line = joined(segments, separators);
-      const written = line.replace(/\$T/g, "/tmp/s").replace(/\$\{F\}|\$F/g, "tests/foo_spec.lua");
-      if (guardDecision(`${PLAIN}; ${line}`) === "allow") expect(guardDecision(written), written).toBe("allow");
+  it("property: a program anywhere in a chain with a state read is refused", () => {
+    const links = fc.array(reader, { maxLength: 2 });
+    fc.assert(fc.property(links, program, links, fc.boolean(), (left, run, right, readFirst) => {
+      const line = [...(readFirst ? [READ] : []), ...left, run, ...right, ...(readFirst ? [] : [READ])].join(" | ");
+      expect(guardDecision(line), line).toBe("block");
     }));
   });
 });

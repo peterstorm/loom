@@ -6968,15 +6968,19 @@ describe("Pi extension tool_call fail-closed backstops", () => {
     }));
   });
 
-  it.each<[last: string, refusals: readonly string[]]>([
-    ["jq . .claude/state/active_task_graph.json", []],
-    ["rm .claude/state/active_task_graph.json", ["loom-guarded state"]],
-  ])("judges a compound command ending in %j segment by segment (loom#400)", async (last, refusals) => {
+  it.each<[command: string, refusals: readonly string[]]>([
+    ["bun /l/cli.ts helper orchestration add-task --task T9 && jq . .claude/state/active_task_graph.json", []],
+    ["nohup bun /l/cli.ts helper orchestration start wave-gate > /tmp/s/out 2> /tmp/s/err & jq . .claude/state/active_task_graph.json", []],
+    ["nvim -l tests/run.lua > /tmp/s/out 2>&1; jq . .claude/state/active_task_graph.json", []],
+    ["sed -i 's|a|b|' tests/foo_spec.lua && jq . .claude/state/active_task_graph.json", []],
+    ["T=/tmp/s; npm test > $T/out 2>&1; jq . .claude/state/active_task_graph.json", ["It is judged only because this line sets a variable"]],
+    ["npm test > /tmp/s/out 2>&1; rm .claude/state/active_task_graph.json", ["loom-guarded state"]],
+  ])("judges the compound command %j as the state guard does (loom#400)", async (command, refusals) => {
     const pi = await extension();
     const results = await pi.emit("tool_call", {
       toolName: "bash",
       toolCallId: "call-compound-bash",
-      input: { command: `T=/tmp/s; npm test > $T/out 2>&1; ${last}` },
+      input: { command },
     }, PARENT_CONTEXT);
 
     expect(results.filter((result) => result !== undefined))

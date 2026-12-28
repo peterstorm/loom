@@ -5,8 +5,7 @@ Accepted (2026-12-01). Amends ADR-0067 (the subagent authority guard's assignmen
 substitution's output, a known heredoc word and the state guard's placeholders are tagged word parts rendered by one
 codec, no longer the spellings this record names. Amended by ADR-0120: both guards read every `cd`, `pushd` and
 `popd` through one move resolver, which replaces the detection and admission this record describes for the state
-guard; the scope policy for a move it decided is kept. Amended by ADR-0205: on a line that binds a name, the state
-guard no longer judges a command the line is proven to give nothing guarded.
+guard; the scope policy for a move it decided is kept.
 
 ## Context
 loom#282 collected read-only commands that the two Bash guards refused.
@@ -127,3 +126,17 @@ Investigating these turned up fail-opens in the state guard. Each one was allowe
     multi-hop `cd .claude; cd state; rm *.json` or a substitution body that changes directory.
   - An ancestor of a state directory removed by name (`rm -rf .claude`) is not in the state guard's scope.
   - A symlink under a static `cd` target can lead anywhere.
+
+## Note (2026-12-27): releasing a followed line was rejected
+loom#400 asked for a program beside a state read to run although the line binds a variable, as in a scratch directory
+kept in `T`. A rule that released a command once the line's values were followed, or once it was only piped into a
+read, was built, reviewed and rejected. A line that binds a variable still has every chain judged.
+
+- **The values are not all the shell's own to hold.** The shell writes or protects some variables itself, and others
+  change what a later program does. A proof about values rests on a list of names, and a name the list misses is an
+  allowance.
+- **A harmless-looking program still writes.** A command can reach guarded state with no word that says so, and one
+  command on the line can prepare what another runs. Each limit that closed one such way left a narrower rule.
+- **The literal spelling already passes.** The commands of loom#400 are allowed with their paths written out. A refusal
+  that comes from the binding alone now says so, and says to write the value out or use a separate call. It says
+  nothing of the kind for a command that may be headed for guarded state.
