@@ -4,9 +4,10 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { nonEmpty } from "../../src/core/orchestration-contract";
 import { frozenNonTestFiles, renderTaskScopeProblem } from "../../src/core/task-scope-rules";
+import { engineRunnable } from "../../src/core/test-evidence-authority";
 import { isTestFile, testFileClassOf, testFileRuleOf } from "../../src/core/test-file-classification";
 import { describeOwner, ownedBy, ownerOf, runnableRunners, runnerOf, toolchainRuns } from "../../src/core/toolchains";
-import { parseFrozenVerificationManifest } from "../../src/core/verification-manifest";
+import { defaultVerificationManifest, parseFrozenVerificationManifest } from "../../src/core/verification-manifest";
 import { canonicalizeManifestSource, frozenReportPaths, manifestExecutables, manifestReportPaths } from "../../src/core/verification-manifest-install";
 import { present } from "../fixtures/parse-result";
 import { BUN, freezeSource, MAVEN, mixedManifest, mixedSource, runnerWriting, SCRIPTS } from "../fixtures/second-toolchain";
@@ -44,6 +45,15 @@ describe("the toolchains key", () => {
     const manifest = mixedManifest({ toolchains: undefined });
     expect("toolchainRunners" in manifest).toBe(false);
     expect("toolchains" in testFilesOf(manifest)).toBe(false);
+    expect(manifest.affectedRunner).toEqual(MAVEN);
+    expect("affectedRunner" in mixedManifest({ toolchains: undefined, affectedRunner: undefined })).toBe(false);
+  });
+
+  it("lets the engine run a manifest's runners, and none of a manifest that names no runner", () => {
+    const manifest = mixedManifest();
+    expect(engineRunnable(manifest)).toEqual({ ok: true, value: { manifest, runners: runnableRunners(manifest) } });
+    expect(engineRunnable(mixedManifest({ toolchains: undefined, affectedRunner: undefined })))
+      .toEqual({ ok: false, error: "the frozen Verification Manifest declares no affectedRunner" });
   });
 
   it("covers the directory, the suffixes and the runner with the digest", () => {
@@ -103,6 +113,33 @@ describe("the toolchains key", () => {
     }
   });
 
+  const frozenRunner = (entry: unknown) => () => ({ toolchainRunners: [entry] });
+  const frozenSuffixes = (entry: unknown) => () => ({ testFiles: { ...testFilesOf(), toolchains: [entry] } });
+  it.each<[string, () => Readonly<Record<string, unknown>>, RegExp]>([
+    ["runner entry with an unknown field", frozenRunner({ directory: "scripts", runner: BUN, glob: "**" }), /toolchainRunners\[0\].*glob/u],
+    ["runner entry that is no object", frozenRunner("scripts"), /toolchainRunners\[0\]/u],
+    ["runner entry whose directory is not canonical", frozenRunner({ directory: "scripts/", runner: BUN }), /toolchainRunners\[0\]\.directory must be/u],
+    ["suffix entry with an unknown field", frozenSuffixes({ directory: "scripts", suffixes: [".test.ts"], glob: "**" }), /testFiles\.toolchains\[0\].*glob/u],
+    ["suffix entry that is no object", frozenSuffixes("scripts"), /testFiles\.toolchains\[0\]/u],
+    ["suffix entry without suffixes", frozenSuffixes({ directory: "scripts", suffixes: [] }), /testFiles\.toolchains\[0\]\.suffixes must be/u],
+    ["runner that writes another runner's report", frozenRunner({ directory: "scripts", runner: { ...BUN, report: MAVEN.report } }), /maven\.xml is also another runner's report path/u],
+    ["Java test source root that no suffix names a file for", () => ({
+      testFiles: { source: "operator-manifest", suffixes: [".spec.ts"], supportRoots: [{ kind: "java-test-source" }], toolchains: testFilesOf().toolchains },
+    }), /java-test-source only beside a \.java suffix/u],
+  ])("refuses a frozen %s, and says which", (_name, overrides, message) => {
+    expect(parseFrozenVerificationManifest({ ...storedForm(), ...overrides() })).toMatchObject({
+      ok: false, error: { errors: expect.arrayContaining([expect.stringMatching(message)]) },
+    });
+  });
+
+  it("reads the engine default back, and refuses toolchains on it", () => {
+    const stored = storedForm(defaultVerificationManifest());
+    expect(parseFrozenVerificationManifest(stored)).toEqual({ ok: true, value: defaultVerificationManifest() });
+    expect(parseFrozenVerificationManifest({ ...stored, toolchainRunners: [{ directory: "scripts", runner: BUN }] })).toMatchObject({
+      ok: false, error: { errors: expect.arrayContaining(["frozenVerificationManifest engine-default source cannot carry toolchains"]) },
+    });
+  });
+
   it("names every toolchain's report and executable to the install helper", () => {
     const source = canonicalizeManifestSource(JSON.stringify(mixedSource()));
     if (!source.ok) throw new Error(source.error);
@@ -115,9 +152,6 @@ describe("the toolchains key", () => {
 });
 
 describe("who owns a file", () => {
-  const manifest = mixedManifest();
-  const runners = present("the runners of the mixed manifest", runnableRunners(manifest) ?? undefined);
-
   it.each([
     [JAVA_TEST, "test"],
     [SCRIPT_TEST, "test"],
@@ -127,11 +161,12 @@ describe("who owns a file", () => {
     ["web/a.test.ts", "implementation"],
     ["scripts-old/a.test.ts", "implementation"],
   ])("classes %s as %s", (path, expected) => {
-    expect(testFileClassOf(path, testFilesOf(manifest))).toBe(expected);
-    expect(isTestFile(path, testFileRuleOf(testFilesOf(manifest)))).toBe(expected === "test");
+    expect(testFileClassOf(path, testFilesOf())).toBe(expected);
+    expect(isTestFile(path, testFileRuleOf(testFilesOf()))).toBe(expected === "test");
   });
 
   it("refuses a test file no toolchain owns, and says each toolchain's suffixes", () => {
+    const manifest = mixedManifest();
     expect(frozenNonTestFiles(manifest, [JAVA_TEST, SCRIPT_TEST, "web/a.test.ts"])).toEqual(["web/a.test.ts"]);
     const refused = (frozen: ReturnType<typeof mixedManifest>) =>
       renderTaskScopeProblem({ kind: "no-test-file", taskId: "T1", testFiles: testFileRuleOf(testFilesOf(frozen)) });
@@ -141,6 +176,7 @@ describe("who owns a file", () => {
   });
 
   it("gives a file its directory's runner, source files included, and every other file the affectedRunner", () => {
+    const manifest = mixedManifest();
     expect(runnerOf(manifest, "scripts/loom-maven-tests.ts")).toEqual(BUN);
     expect(runnerOf(manifest, "scripts-old/a.ts")).toEqual(MAVEN);
     expect(ownerOf(manifest, SCRIPT_TEST)).toBe("scripts");
@@ -149,6 +185,7 @@ describe("who owns a file", () => {
   });
 
   it("names an owner's files in their order, and its runner in words", () => {
+    const manifest = mixedManifest();
     const files = ["scripts/b.test.ts", JAVA_TEST, SCRIPT_TEST];
     const scripts = ownerOf(manifest, SCRIPT_TEST);
     expect(ownedBy(manifest, scripts, files)).toEqual(["scripts/b.test.ts", SCRIPT_TEST]);
@@ -158,6 +195,7 @@ describe("who owns a file", () => {
   });
 
   it("splits files into one run per owner, losing and repeating none", () => {
+    const runners = present("the runners of the mixed manifest", runnableRunners(mixedManifest()) ?? undefined);
     expect(toolchainRuns(runners, [SCRIPT_TEST, JAVA_TEST, "scripts/b.test.ts"])).toEqual([
       { owner: "scripts", runner: BUN, files: [SCRIPT_TEST, "scripts/b.test.ts"] },
       { owner: null, runner: MAVEN, files: [JAVA_TEST] },

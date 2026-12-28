@@ -36,7 +36,8 @@ describe("ownResults: a runner vouches only for the files it owns", () => {
     ["reads a JVM class", "a.AlertTest", runner(["src/test/java/a/AlertTest.java"], ["scripts/a.test.ts"]), ["src/test/java/a/AlertTest.java"]],
     // The same relative path exists in both toolchains: the runner's cwd says which one it ran.
     ["prefers the file beneath its cwd to another toolchain's of the same relative path", "src/x.test.ts", runner(["web/src/x.test.ts"], ["src/x.test.ts"], "web"), ["web/src/x.test.ts"]],
-    ["drops another toolchain's file it ran too", "src/x.test.ts", runner(["web/src/x.test.ts"], ["src/x.test.ts"]), []],
+    ["prefers the file beneath its cwd to a deeper one of its own that ends alike", "x.test.ts", runner(["web/src/x.test.ts", "web/x.test.ts"], [], "web"), ["web/x.test.ts"]],
+    ["drops another toolchain's file it ran too","src/x.test.ts", runner(["web/src/x.test.ts"], ["src/x.test.ts"]), []],
     ["drops another toolchain's file it names by a suffix", "x.test.ts", runner([], ["src/x.test.ts", "lib/x.test.ts"]), []],
     ["keeps a file nobody declares as the report wrote it", "scripts/other.test.ts", runner(["scripts/a.test.ts"], ["src/x.test.ts"]), ["scripts/other.test.ts"]],
     ["keeps an absolute path outside the repository", "/elsewhere/a.test.ts", runner(["a.test.ts"], []), ["/elsewhere/a.test.ts"]],
@@ -163,7 +164,12 @@ describe("joinedReport: every runner's report, or none", () => {
     expect(joinedReport(nonEmptyOf(json))).toBe(json);
   });
 
-  it("joins two formats under the JUnit rule: a file that failed to load is one failing testcase", () => {
+  it("joins two reports of one format in that format, whichever it is", () => {
+    const json = (file: string) => summary("vitest-json", passed(file));
+    expect(joinedReport(nonEmptyOf(json("a.test.ts"), json("scripts/a.test.ts")))).toMatchObject({ source: "vitest-json", total: 2, failed: 0 });
+  });
+
+  it("joins two formats under the JUnit rule:a file that failed to load is one failing testcase", () => {
     const unloaded = summary("vitest-json", { file: "scripts/a.test.ts", executed: 0, failed: 0, skipped: 0, collectionError: true });
     const joined = joinedReport(nonEmptyOf(java, unloaded));
     expect(joined).toMatchObject({ source: "junit-xml", total: 2, failed: 1 });

@@ -18,7 +18,7 @@ import { writeStateFile } from "../../fixtures/contract-status-fixtures";
 import { value } from "../../fixtures/parse-result";
 import { owingNewTests, runTestsHelper } from "../../fixtures/run-tests-helper";
 import { BUN, MAVEN, mixedManifest, SCRIPTS } from "../../fixtures/second-toolchain";
-import { argvOf, CLEAN_EXIT, FAILED_EXIT, type RunEnding } from "../../fixtures/stop-check-runners";
+import { argvOf, CLEAN_EXIT, FAILED_EXIT, observedRun, parsedRun, type RunEnding } from "../../fixtures/stop-check-runners";
 import { junitReport, type JunitCase } from "../../fixtures/task-mutation";
 
 const JAVA = "src/test/java/a/AlertTest.java";
@@ -112,6 +112,23 @@ describe("run-tests gives each test file to the runner that owns it", () => {
     expect(ran.result).toEqual({ kind: "error", message: `run-tests: bun over ${SCRIPT}: the runner timed out; a partial run proves nothing` });
     expect(ran.stdout).toBe("");
     expect(ran.released).toBe(1);
+  });
+
+  it.each<[string, RunTestsPorts["runCheck"], string]>([
+    ["could not be contained", async () => ({ ok: false, error: { kind: "containment-unsupported", message: "no containment here" } }), "the runner did not complete: no containment here"],
+    ["could not be started", async ({ checkId }) => parsedRun({ checkId, scope: "wave", outcome: { kind: "spawn-failed", message: "ENOENT" } }), "the runner could not start: ENOENT"],
+    ["ended with no exit code", async (command) => observedRun(command, null, { ending: { exitCode: null, timedOut: false, signal: null } }), "the runner's exit is unknown"],
+  ])("prints no receipt for a runner that %s, naming it", async (_what, runCheck, reason) => {
+    const ran = await run([SCRIPT], {}, { ports: { runCheck } });
+    expect(ran.result).toEqual({ kind: "error", message: `run-tests: bun over ${SCRIPT}: ${reason}` });
+    expect(ran.stdout).toBe("");
+  });
+
+  it("runs nothing when one runner cannot reach its file, though the other could run", async () => {
+    const manifest = mixedManifest({ affectedRunner: { ...MAVEN, cwd: "backend" } });
+    const ran = await run([JAVA, SCRIPT], {}, { manifest });
+    expect(ran.result).toEqual({ kind: "error", message: `run-tests: affectedRunner.cwd backend does not contain ${JAVA}` });
+    expect(ran.launches).toEqual([]);
   });
 
   it("runs no later runner once one did not finish", async () => {

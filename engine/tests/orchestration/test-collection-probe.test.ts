@@ -169,7 +169,11 @@ describe("probeCollection over two toolchains", () => {
     ...files,
   });
 
-  it("asks each file's own runner, and joins what they say", { timeout: 15_000 }, async () => {
+  it("observes nothing when asked about no file", async () => {
+    expect(await probeCollection("/not/a/repository", mixed, [])).toEqual({ kind: "observed", asked: [], uncollected: [] });
+  });
+
+  it("asks each file's own runner, and joins what they say",{ timeout: 15_000 }, async () => {
     const asked = ["apps/new.test.ts", "scripts/unit/new.check.ts", "lib/new.test.ts", "scripts/e2e/new.check.ts"];
     expect(await probeCollection(twoRunners(), mixed, asked))
       .toEqual({ kind: "observed", asked, uncollected: ["lib/new.test.ts", "scripts/e2e/new.check.ts"] });

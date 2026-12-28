@@ -1471,16 +1471,30 @@ export function parseFrozenVerificationManifest(raw: unknown): Parsed<FrozenVeri
     const { source, checks, declaredDigest } = fields;
     const runners = parseFrozenRunners(fields);
     const errors = [...frozenTagErrors(record.value), ...frozenFieldErrors(fields, runners)];
-    if (errors.length > 0 || !source.ok || !checks.ok || !declaredDigest.ok || !runners.ok) return failure(errors);
-    const canonical = canonicalFrozenManifest(source.value, checks.value, runners.value, fields);
-    const refusals = [
-      ...engineDefaultTestFilesErrors(valueOrNull(fields.testFiles)),
-      ...(canonical.manifestDigest === declaredDigest.value
-        ? []
-        : ["frozenVerificationManifest.manifestDigest does not match its canonical authority"]),
-    ];
-    return refusals.length === 0 ? success(canonical) : failure(refusals);
+    // A field that did not parse is among the errors, so the second arm always has one to report.
+    return match({ refused: errors.length > 0, source, checks, declaredDigest, runners })
+      .returnType<Parsed<FrozenVerificationManifest>>()
+      .with(
+        { refused: false, source: { ok: true }, checks: { ok: true }, declaredDigest: { ok: true }, runners: { ok: true } },
+        (admitted) => sealedAsDeclared(
+          canonicalFrozenManifest(admitted.source.value, admitted.checks.value, admitted.runners.value, fields),
+          admitted.declaredDigest.value,
+          valueOrNull(fields.testFiles),
+        ),
+      )
+      .otherwise(() => failure(errors));
   });
+}
+
+/** `canonical`, unless its digest is not the declared one or its engine-default classification was changed. */
+function sealedAsDeclared(canonical: FrozenVerificationManifest, declaredDigest: string, testFiles: FrozenTestFiles | null): Parsed<FrozenVerificationManifest> {
+  const refusals = [
+    ...engineDefaultTestFilesErrors(testFiles),
+    ...(canonical.manifestDigest === declaredDigest
+      ? []
+      : ["frozenVerificationManifest.manifestDigest does not match its canonical authority"]),
+  ];
+  return refusals.length === 0 ? success(canonical) : failure(refusals);
 }
 
 const ENGINE_LINT_CHECK = freeze({

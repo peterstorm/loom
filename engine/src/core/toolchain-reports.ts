@@ -44,7 +44,7 @@ function runnerFilesOf({ owner, runner }: Pick<ToolchainRun, "owner" | "runner">
 function vouchedName(reported: string, { cwd, own, foreign, repositoryRoot }: RunnerFiles): string | null {
   const written = normalizePlanPath(reported);
   const relative = repositoryRelative(written, repositoryRoot);
-  if (relative === null) return reported;
+  // Null outside the repository: no known file is there, so the report's own name is kept.
   const located = relative === written && cwd !== "." ? `${cwd}/${relative}` : relative;
   const isLocated = (file: string): boolean => normalizePlanPath(file) === located;
   const exact = own.find(isLocated);

@@ -464,13 +464,13 @@ async function baselineComparisons(
   ports: RunTestsPorts,
 ): Promise<readonly TestcaseComparison[]> {
   const arms = armsTheRunPassed(baselineArmPlan(graph.tasks, finished.receipt.files), finished.receipt, root);
+  const owned = arms.flatMap(({ file, revision }) =>
+    finished.parts.flatMap(({ files, runner, current }) => (current !== null && files.includes(file) ? [{ file, revision, runner, current }] : [])));
   const comparisons: TestcaseComparison[] = [];
-  for (const { file, revision } of arms) {
-    const part = finished.parts.find(({ files }) => files.includes(file));
-    if (part === undefined || part.current === null) continue;
-    const baseline = await baselineArm(root, part.runner, file, revision, ports);
+  for (const { file, revision, runner, current } of owned) {
+    const baseline = await baselineArm(root, runner, file, revision, ports);
     if (baseline === null) continue;
-    const comparison = Object.freeze({ file, baselineRevision: revision, baseline, current: armObservationOf(part.current, file, root) });
+    const comparison = Object.freeze({ file, baselineRevision: revision, baseline, current: armObservationOf(current, file, root) });
     ports.writeDiagnostic(`run-tests: ${file} against its baseline at ${revision}: ${armText(comparison.baseline)} then, ${armText(comparison.current)} now\n`);
     comparisons.push(comparison);
   }
