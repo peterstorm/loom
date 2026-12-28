@@ -41,7 +41,6 @@ export const LOOM_TEMPLATE_VARIABLES: ReadonlySet<string> = new Set([
   "frozen_signatures",
   "implementation_retry_context",
   "interview_file_path",
-  "interview_json_path",
   "invariant_ownership",
   "judge_verdicts",
   "lens_name",
