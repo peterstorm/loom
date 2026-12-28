@@ -37,6 +37,7 @@ import { StateManager } from "../../../../src/state-manager";
 import type { RetiredWaveReviewRun, Task, TaskGraph } from "../../../../src/types";
 import { stubParentAnnouncement } from "../../../fixtures/facade-parent";
 import { committedRepository, ignoredRunsRoot } from "../../../fixtures/git-repository";
+import { repositoryHolding } from "../../../fixtures/graph-project";
 import { diagnosticLines, implementedTask } from "../../../fixtures/in-process-wave-gate";
 import { value } from "../../../fixtures/parse-result";
 import { graphFixture } from "../../../fixtures/task-lifecycle";
@@ -45,6 +46,7 @@ import { changedPlan, wavePlan } from "../../../fixtures/wave-plan";
 const REVIEWED_PLAN = "# Model-free plan\n";
 const EDITED_PLAN = "# Another plan\n";
 const REVIEWED_Y = "export const y = 2;\n";
+const REVIEWED = { "src/x.ts": "export const x = 1;\n", "src/y.ts": REVIEWED_Y, "plan.md": REVIEWED_PLAN };
 const PREVIOUS: RetiredWaveReviewRun = {
   schemaVersion: 1, kind: "retired-wave-review-run", runId: value(parseOrchestrationRunId("run.previous")), wave: 1,
   authorityDigest: value(parseArtifactDigest("a".repeat(64))), retirement: "abandoned",
@@ -56,12 +58,13 @@ const startingDirectory = process.cwd();
 const planPath = join(root, "plan.md");
 const siblingPath = join(root, "src", "y.ts");
 const runsRoot = join(root, "runs");
+const elsewhere = repositoryHolding(REVIEWED);
 /** Wave 1 with T1 and T2 accepted by `run.previous`, as each test finds it. */
 let accepted: TaskGraph;
 
 /** The acceptance `run.previous` recorded of `task` over the project's current files and plan. */
 function sealedAcceptance(graph: TaskGraph, task: Task): CurrentAcceptedReviewAuthority {
-  const [bytes] = observeReviewedWorkspace([task]);
+  const [bytes] = observeReviewedWorkspace([task], root);
   const review = derivedWaveTaskReview(graph, 2, task);
   if (bytes === undefined || review.kind !== "roster") throw new Error(`fixture Task ${task.id} must be reviewed`);
   return {
@@ -89,7 +92,7 @@ const reportedPlanDrift = (taskId: string) =>
 
 beforeAll(async () => {
   ignoredRunsRoot(root);
-  committedRepository(root, { "src/x.ts": "export const x = 1;\n", "src/y.ts": REVIEWED_Y, "plan.md": REVIEWED_PLAN });
+  committedRepository(root, REVIEWED);
   process.chdir(root);
   writeFileSync(statePath, JSON.stringify({
     ...graphFixture([implementedTask("T1", "src/x.ts"), implementedTask("T2", "src/y.ts")]), plan_file: planPath, spec_trace_version: 2,
@@ -109,6 +112,8 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  process.chdir(root);
+  vi.stubEnv("CLAUDE_PROJECT_DIR", undefined);
   writeFileSync(planPath, REVIEWED_PLAN);
   writeFileSync(siblingPath, REVIEWED_Y);
   await install(accepted);
@@ -122,7 +127,7 @@ afterEach(() => {
 afterAll(() => {
   vi.unstubAllEnvs();
   process.chdir(startingDirectory);
-  rmSync(root, { recursive: true, force: true });
+  for (const path of [root, elsewhere]) rmSync(path, { recursive: true, force: true });
 });
 
 describe("a fresh start after a retired run", () => {
@@ -144,6 +149,13 @@ describe("a fresh start after a retired run", () => {
     const start = prepared();
     expect(start.registration.succession?.carry.carried).toEqual([carriedTask("T1")]);
     expect(start.notCarried).toEqual([{ taskId: "T2", reason: { kind: "drift", fields: ["head", "subject"] } }]);
+  });
+
+  it("does not carry a Task whose file was edited in the project, though the process's repository holds the reviewed bytes (loom#484)", () => {
+    writeFileSync(siblingPath, "export const y = 3;\n");
+    process.chdir(elsewhere);
+    vi.stubEnv("CLAUDE_PROJECT_DIR", elsewhere);
+    expect(prepared().notCarried).toEqual([{ taskId: "T2", reason: { kind: "drift", fields: ["head", "subject"] } }]);
   });
 
   it("carries nothing once the plan was edited, and names every Task", () => {

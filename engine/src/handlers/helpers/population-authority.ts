@@ -1,14 +1,15 @@
 /**
- * Population authority: what decompose admission and population observe of
- * the repository before they read a payload: the canonical Git root and the
- * frozen verification manifest (its test-file classification among it).
+ * Population authority: the frozen verification manifest (its test-file
+ * classification among it) that decompose admission and population take from
+ * the graph's project before they read a payload. The project is given, so
+ * the manifest is of the repository the plan was read in.
  *
  * Shell module, shared by populate-task-graph and the decompose capture at
  * SubagentStop, so both admit a decomposition under the same observation.
  */
 
 import { lstatSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { CANONICAL_TASK_GRAPH_LOCATIONS_TEXT, projectRootOfCanonicalStatePath } from "../../core/engine-owned-paths";
 import {
   VERIFICATION_MANIFEST_SOURCE_PATH,
@@ -18,15 +19,11 @@ import {
 } from "../../core/verification-manifest";
 import { frozenReportPaths } from "../../core/verification-manifest-install";
 import { reportPathsRefusal } from "../../orchestration/manifest-report-paths";
-import { readRunBytesNoFollow, resolveNamedBaseDirectory, type ResolvedBaseDirectory } from "../../utils/no-follow-fs";
-import { runGit } from "../../utils/git-execution-policy";
+import type { GraphProject } from "../../orchestration/graph-project";
+import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 
 type PreparedManifest =
   | Readonly<{ ok: true; value: I6EraVerificationManifest }>
-  | Readonly<{ ok: false; error: string }>;
-
-type ResolvedProjectRoot =
-  | Readonly<{ ok: true; value: string }>
   | Readonly<{ ok: false; error: string }>;
 
 type ManifestFile =
@@ -74,77 +71,16 @@ function readManifestFile(manifestPath: string): ManifestFile {
   }
 }
 
-function projectRootFromCanonicalStatePath(statePath: string): ResolvedProjectRoot {
-  const projectRoot = projectRootOfCanonicalStatePath(resolve(statePath));
-  return projectRoot !== null
-    ? { ok: true, value: projectRoot }
-    : {
-        ok: false,
-        error:
-          `cannot derive verification manifest authority from non-canonical State File path ${statePath}; ` +
-          `expected ${CANONICAL_TASK_GRAPH_LOCATIONS_TEXT}`,
-      };
-}
-
-export type CanonicalGitRootObservation =
-  | Readonly<{ kind: "repository"; root: ResolvedBaseDirectory }>
-  | Readonly<{ kind: "not-a-repository"; cause: string }>
-  | Readonly<{ kind: "unavailable"; cause: string }>;
-
-function gitFailureCause(error: unknown): string {
-  if (typeof error !== "object" || error === null) return String(error);
-  const detail = error as {
-    code?: unknown;
-    status?: unknown;
-    signal?: unknown;
-    stderr?: unknown;
-    message?: unknown;
-  };
-  const facts = [
-    typeof detail.code === "string" ? detail.code : null,
-    typeof detail.status === "number" ? `exit ${detail.status}` : null,
-    typeof detail.signal === "string" ? `signal ${detail.signal}` : null,
-    detail.stderr === undefined ? null : String(detail.stderr).trim(),
-    typeof detail.message === "string" ? detail.message : null,
-  ].filter((fact): fact is string => fact !== null && fact !== "");
-  return facts.join(": ") || "unknown git failure";
-}
-
-function canonicalGitRoot(): CanonicalGitRootObservation {
-  const candidate = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
-  try {
-    const output = runGit(["rev-parse", "--show-toplevel"], { output: "text", cwd: candidate }).trim();
-    if (output === "" || !isAbsolute(output) || resolve(output) !== output) {
-      return {
-        kind: "unavailable",
-        cause: `git returned an invalid repository root from ${candidate}: ${JSON.stringify(output)}`,
-      };
-    }
-    // Git's answer is parsed through the one resolved-base seam (ADR-0116).
-    const root = resolveNamedBaseDirectory(output, "Git's repository root");
-    return root.ok ? { kind: "repository", root: root.value } : { kind: "unavailable", cause: root.error.reason };
-  } catch (error) {
-    const cause = gitFailureCause(error);
-    const stderr = typeof error === "object" && error !== null && "stderr" in error
-      ? String((error as { stderr?: unknown }).stderr ?? "")
-      : "";
-    return /fatal: not a git repository(?: \([^\n]*\))?/i.test(stderr)
-      ? { kind: "not-a-repository", cause }
-      : { kind: "unavailable", cause };
-  }
-}
-
-function resolveManifestProjectRoot(
-  statePath: string,
-  repositoryRoot: CanonicalGitRootObservation,
-): ResolvedProjectRoot {
-  if (repositoryRoot.kind === "not-a-repository") return projectRootFromCanonicalStatePath(statePath);
-  return repositoryRoot.kind === "repository"
-    ? { ok: true, value: repositoryRoot.root }
-    : {
-        ok: false,
-        error: `cannot resolve Git repository root for verification manifest authority: ${repositoryRoot.cause}`,
-      };
+/**
+ * Why the project may not supply the manifest, or null. The manifest names
+ * commands Loom will run. Outside a repository only the State File's place
+ * says whose they are, so only a canonical place is taken.
+ */
+function manifestPlacementRefusal({ kind, statePath }: GraphProject): string | null {
+  return kind === "git-repository" || projectRootOfCanonicalStatePath(resolve(statePath)) !== null
+    ? null
+    : `cannot derive verification manifest authority from non-canonical State File path ${statePath}; ` +
+      `expected ${CANONICAL_TASK_GRAPH_LOCATIONS_TEXT}`;
 }
 
 /** The frozen verification manifest under the resolved project root, or the engine default when none is installed. */
@@ -163,30 +99,16 @@ function prepareVerificationManifest(projectRoot: string): PreparedManifest {
     : { ok: false, error: `${manifestPath} is invalid: ${parsed.error.errors.join("; ")}` };
 }
 
-/** What admission and population observe of the repository, once, before reading a payload. */
-export type PopulationAuthority = Readonly<{
-  repositoryRoot: CanonicalGitRootObservation;
-  /** The project root the manifest was read from and admission observes the repository below. */
-  projectRoot: string;
-  manifest: I6EraVerificationManifest;
-}>;
-
-export type PopulationAuthorityObservation =
-  | Readonly<{ ok: true; value: PopulationAuthority }>
-  | Readonly<{ ok: false; error: string }>;
-
-/** Observe the repository root and the frozen verification manifest for the TaskGraph at `statePath`. */
-export function observePopulationAuthority(statePath: string): PopulationAuthorityObservation {
-  const repositoryRoot = canonicalGitRoot();
-  const projectRoot = resolveManifestProjectRoot(statePath, repositoryRoot);
-  if (!projectRoot.ok) return { ok: false, error: `Verification manifest authority unavailable: ${projectRoot.error}` };
-  const manifest = prepareVerificationManifest(projectRoot.value);
-  if (!manifest.ok) return { ok: false, error: `Verification manifest authority unavailable: ${manifest.error}` };
+/** The verification manifest admission and population of the graph in `project` run under, frozen from that project. */
+export function observePopulationManifest(project: GraphProject): PreparedManifest {
+  const unavailable = (cause: string): PreparedManifest => ({ ok: false, error: `Verification manifest authority unavailable: ${cause}` });
+  const misplaced = manifestPlacementRefusal(project);
+  if (misplaced !== null) return unavailable(misplaced);
+  const manifest = prepareVerificationManifest(project.root);
+  if (!manifest.ok) return unavailable(manifest.error);
   // Outside a repository no Git change is observed, so a report cannot be read as one.
-  const refusal = repositoryRoot.kind === "repository"
-    ? reportPathsRefusal(repositoryRoot.root, frozenReportPaths(manifest.value))
+  const refusal = project.kind === "git-repository"
+    ? reportPathsRefusal(project.root, frozenReportPaths(manifest.value))
     : null;
-  return refusal === null
-    ? { ok: true, value: Object.freeze({ repositoryRoot, projectRoot: projectRoot.value, manifest: manifest.value }) }
-    : { ok: false, error: `Verification manifest authority unavailable: ${refusal}` };
+  return refusal === null ? manifest : unavailable(refusal);
 }

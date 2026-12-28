@@ -1200,7 +1200,7 @@ describe("Wave Gate restart carries accepted review evidence", () => {
   async function restartedBeforeFirstResume() {
     const { p, previous } = await exhausted();
     const before = graph(p);
-    const carried = value(observeRestartCarry(previous, before, registration(previous), { kind: "state-layout", root: p.root }, p.root));
+    const carried = value(observeRestartCarry(previous, before, registration(previous), { kind: "state-layout", root: p.root }));
     const exhaustedKeys = new Set(before.tasks.flatMap(({ review_run: run }) => (run?.slot_authority ?? [])
       .filter((slot) => slot.attempted === 2 && !run!.evidence.some(({ agent }) => agent === slot.agent))
       .map(({ slot_id }) => captureKey(slot_id, 2))));

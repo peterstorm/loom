@@ -6,7 +6,7 @@
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispositionAnchor } from "../../../src/core/advisory-anchor";
 import { reviewedWorkspaceObservation } from "../../../src/core/reviewed-workspace";
 import { taskReviewScope } from "../../../src/core/wave-review-authority";
@@ -17,9 +17,11 @@ import { piRuntimeHandshakeRequired, routeConsumesStdin } from "../../../src/han
 import { parseOrchestrationRunId } from "../../../src/core/orchestration-contract";
 import { parseTaskId } from "../../../src/core/task-id";
 import { reopenedTaskIds } from "../../../src/core/task-revalidation";
-import type { TaskGraph, TaskReopeningAudit } from "../../../src/types";
+import type { Task, TaskGraph, TaskReopeningAudit } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { findingFixture } from "../../fixtures/finding";
+import { write } from "../../fixtures/git-repository";
+import { graphOfUnknownProject, repositoryHolding, unknownProjectOf } from "../../fixtures/graph-project";
 import { i6PlanTask } from "../../fixtures/i6-plan-task";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 import { value } from "../../fixtures/parse-result";
@@ -85,7 +87,7 @@ function installState(extra: Partial<TaskGraph> = {}): string {
 }
 
 /** The reviewed bytes of each Task, as its declared files holding `content`. */
-const observer = (content: string): ReviewedWorkspaceObserver => (tasks) => tasks.map((task) => {
+const observer = (content: string) => (tasks: readonly Task[]): ReturnType<ReviewedWorkspaceObserver> => tasks.map((task) => {
   const scope = taskReviewScope(task);
   return value(reviewedWorkspaceObservation(task.id, scope, scope.map((path) => ({ path, bytes: Buffer.from(`${path}:${content}`) }))));
 });
@@ -203,6 +205,50 @@ describe("disposition shell", () => {
       kind: "error", message: expect.stringContaining("git is unavailable"),
     });
     expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  describe("run in another repository that holds the reviewed bytes (loom#484)", () => {
+    const startingDirectory = process.cwd();
+    const REVIEWED = "export const t1 = 1;\n";
+    beforeEach(() => {
+      const elsewhere = repositoryHolding({ "src/t1.ts": REVIEWED });
+      cleanup.push(elsewhere);
+      process.chdir(elsewhere);
+      vi.stubEnv("CLAUDE_PROJECT_DIR", elsewhere);
+    });
+    afterEach(() => {
+      process.chdir(startingDirectory);
+      vi.unstubAllEnvs();
+    });
+
+    it("anchors the record to the project's edited bytes", async () => {
+      vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      const statePath = installState();
+      const edited = "export const t1 = 2;\n";
+      write(join(statePath, "..", "..", ".."), "src/t1.ts", edited);
+      const t1 = i6PlanTask("T1", 1, ["src/t1.ts", "src/t1.test.ts"]);
+      const anchorOver = (text: string) => {
+        const scope = taskReviewScope(t1);
+        return dispositionAnchor(ADVICE, value(reviewedWorkspaceObservation(t1.id, scope, scope.map((path) =>
+          ({ path, bytes: path === "src/t1.ts" ? Buffer.from(text) : null })))).artifacts);
+      };
+
+      expect(await createAdvisoryDispositionOperation(quiescentActivity)(STDIN)).toEqual({ kind: "allow" });
+
+      expect(written(statePath).advisory_dispositions).toMatchObject([{ anchor: anchorOver(edited) }]);
+      expect(anchorOver(edited)).not.toEqual(anchorOver(REVIEWED));
+    });
+
+    it("refuses, naming the cause and writing nothing, when the graph's project cannot be known", async () => {
+      const unknown = graphOfUnknownProject(JSON.parse(readFileSync(installState(), "utf8")));
+      cleanup.push(unknown.dir);
+      process.env.LOOM_STATE_PATH = unknown.statePath;
+      const before = readFileSync(unknown.statePath, "utf8");
+      expect(await createAdvisoryDispositionOperation(quiescentActivity)(STDIN)).toMatchObject({
+        kind: "error", message: expect.stringContaining(unknownProjectOf(unknown.statePath)),
+      });
+      expect(readFileSync(unknown.statePath, "utf8")).toBe(before);
+    });
   });
 
   it("refuses without writing while a subagent is active, before or under the lock", async () => {

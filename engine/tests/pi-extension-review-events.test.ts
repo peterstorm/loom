@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveBaseDirectory } from "../src/utils/no-follow-fs";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 import { standalonePayload } from "./fixtures/cited-review";
 import { withEnvOverlay } from "./fixtures/env-overlay";
@@ -580,7 +581,7 @@ async function waveCaptureRequests(
     authorityDigest: waveGateAuthorityDigest(1, ["T1", "T2"], graph) };
   const registered = await handle.registerProgram(registration);
   if (!registered.ok) throw new Error(registered.error.message);
-  const batch = waveRequests(handle, registration, graph, 1, { kind: "git-repository", root: repository });
+  const batch = waveRequests(handle, registration, graph, 1, { kind: "git-repository", root: resolveBaseDirectory(repository) });
   const reviewers = batch.subjects.flatMap((subject, index): readonly ContextPacket[] => {
     if (subject.role !== "code-reviewer") return [];
     const source = batch.packets[index];

@@ -55,6 +55,7 @@ import { parseRuleFile } from "../../linter/loader";
 import type { BindingProblem, ExportBindingsDeclaration } from "../../core/skeleton/types";
 import { artifactDigestOfBytes } from "../../core/digest";
 import type { ArtifactDigest } from "../../core/orchestration-contract/identity";
+import type { GraphProject } from "../../orchestration/graph-project";
 import type { OwnershipProblem, PlanInvariant } from "../../types";
 import { observePathPresence, type PathPresence } from "../../utils/path-presence";
 import { changesFamily, invariantRoles, type InvariantRoles, type OwnedInvariant } from "../../core/plan-paths";
@@ -79,6 +80,8 @@ type PlanBytesRead =
 
 /** The binding port plus the one read `checkPlanModelBindings` makes of the plan itself. */
 export interface PlanBindingDeps extends ModelBindingDeps {
+  /** The directory a relative path is read under; a refusal names it. */
+  readonly baseDir: string;
   /** Reads the plan's raw bytes: the check digests these bytes and parses the text decoded from them. */
   readonly readPlan: (path: string) => PlanBytesRead;
 }
@@ -86,30 +89,35 @@ export interface PlanBindingDeps extends ModelBindingDeps {
 /** A caught failure's message: the read errors the adapter reports and the JSON parse errors the check reports. */
 const failureMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** The production filesystem adapter for the binding check, reading each declared path where `locate` places it. */
-const filesystemBindingDeps = (locate: (path: string) => string): PlanBindingDeps => ({
+/** The filesystem adapter of the binding check: a relative path is read under `baseDir`, an absolute one as named. */
+export const modelBindingDepsAt = (baseDir: string): PlanBindingDeps => ({
+  baseDir,
   readFile: (path) => {
     try {
-      return { ok: true, content: readFileSync(locate(path), "utf-8") };
+      return { ok: true, content: readFileSync(resolve(baseDir, path), "utf-8") };
     } catch (error) {
       return { ok: false, error: failureMessage(error) };
     }
   },
   readPlan: (path) => {
     try {
-      return { ok: true, bytes: readFileSync(locate(path)) };
+      return { ok: true, bytes: readFileSync(resolve(baseDir, path)) };
     } catch (error) {
       return { ok: false, error: failureMessage(error) };
     }
   },
-  pathPresence: (path) => observePathPresence(locate(path)),
+  pathPresence: (path) => observePathPresence(resolve(baseDir, path)),
 });
 
-/** Paths as the helpers read them, from the repository root they are run in. */
-export const productionModelBindingDeps: PlanBindingDeps = filesystemBindingDeps((path) => path);
+/** Port: the binding reads of a graph whose project was observed. */
+export type GraphBindingDeps = (project: GraphProject) => PlanBindingDeps;
 
-/** Paths as a SubagentStop reads them: against the project that owns the TaskGraph, wherever the hook runs. */
-export const modelBindingDepsAt = (baseDir: string): PlanBindingDeps => filesystemBindingDeps((path) => resolve(baseDir, path));
+/**
+ * The binding reads in the graph's project, wherever the process runs
+ * (loom#484). It only says where: each read is of the disk as it is then, so
+ * a check that must judge the bytes another check read is given those bytes.
+ */
+export const graphBindingDeps: GraphBindingDeps = (project) => modelBindingDepsAt(project.root);
 
 function renderOwnershipProblem(problem: OwnershipProblem): string {
   return match(problem)
@@ -516,7 +524,7 @@ function readParsedPlan(planFile: string, deps: PlanBindingDeps): PlanUnavailabl
   const read = deps.readPlan(planFile);
   if (!read.ok) {
     return planUnavailable(
-      `cannot read plan_file '${planFile}': ${read.error} — executable-model bindings cannot be verified (fix the path or run from the repo root)`,
+      `cannot read plan_file '${planFile}': ${read.error} — executable-model bindings cannot be verified (fix the path; a relative one is read under ${deps.baseDir})`,
     );
   }
   const text = Buffer.from(read.bytes).toString("utf-8");

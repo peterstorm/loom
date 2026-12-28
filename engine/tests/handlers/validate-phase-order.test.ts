@@ -6,9 +6,11 @@ import {
   detectPhase,
   checkArtifacts,
   canRunPanelAgent,
-  realPhaseOrderDeps,
+  phaseOrderDepsAt,
 } from "../../src/handlers/pre-tool-use/validate-phase-order";
-import { realArtifactProbe } from "../../src/orchestration/artifact-probe";
+import { artifactProbeOf } from "../../src/orchestration/artifact-probe";
+import { applyEnvOverlayUntilRestored, withEnvOverlay } from "../fixtures/env-overlay";
+import { answered, failedToStart, scriptedGitSpawn } from "../fixtures/scripted-git";
 import type { ArtifactProbe, ArtifactState } from "../../src/handlers/pre-tool-use/validate-phase-order";
 import { VALID_TRANSITIONS } from "../../src/core/phase-policy";
 import { classifyAgent, validatePhaseOrder, type PhaseOrderDeps } from "../../src/core/validate-phase-order";
@@ -54,8 +56,8 @@ function baseState(overrides: Partial<ArtifactState> = {}): ArtifactState {
  *
  * The artifact reads are an injected port, so the phase-gating rule can be
  * driven with plain fixtures instead of a real temp directory per case. The
- * blocks that specifically exercise the REAL probe (unreadable file, cwd
- * fallback) keep using `realArtifactProbe` — those are about the shell.
+ * block that exercises the REAL probe uses `artifactProbeOf`: it is about the
+ * shell.
  */
 function memoryProbe(files: Readonly<Record<string, string>>): ArtifactProbe {
   const has = (path: string): boolean => Object.hasOwn(files, path);
@@ -84,15 +86,20 @@ const emptyProbe = memoryProbe({});
 // ─── detectPhase ────────────────────────────────────────────────────────────
 
 describe("standalone lifecycle", () => {
+  const UNREAD: PhaseOrderDeps = {
+    loadState: () => { throw new Error("a standalone review reads no graph"); },
+    artifacts: emptyProbe,
+  };
+
   it("allows the marker only for the closed standalone review roster", () => {
     expect(validatePhaseOrder({
       agentType: "loom:code-reviewer",
       prompt: "LOOM_REVIEW_CONTEXT: standalone\nReview the frozen scope",
-    }, realPhaseOrderDeps)).toEqual({ kind: "allow" });
+    }, UNREAD)).toEqual({ kind: "allow" });
     expect(validatePhaseOrder({
       agentType: "review-verifier-agent",
       prompt: "LOOM_REVIEW_CONTEXT: standalone\nJudge the manifest",
-    }, realPhaseOrderDeps)).toEqual({ kind: "allow" });
+    }, UNREAD)).toEqual({ kind: "allow" });
   });
 
   it.each(["code-implementer-agent", "architecture-agent", "spec-check-invoker", "unknown-agent"])(
@@ -101,7 +108,7 @@ describe("standalone lifecycle", () => {
       expect(validatePhaseOrder({
         agentType,
         prompt: "LOOM_REVIEW_CONTEXT: standalone\nTask ID: T1",
-      }, realPhaseOrderDeps)).toMatchObject({
+      }, UNREAD)).toMatchObject({
         kind: "block",
         message: expect.stringContaining("not authorized"),
       });
@@ -112,23 +119,11 @@ describe("standalone lifecycle", () => {
   // is the answer validatePhaseOrder turns into `allow`. Bare `existsSync`
   // reported false for EACCES/ELOOP/ENOTDIR/EIO too, so an unreadable task
   // graph silently disarmed this spawn gate while its siblings stayed armed.
-  describe("realPhaseOrderDeps.loadState — absence must be proven", () => {
-    function withStatePath<T>(path: string, run: () => T): T {
-      const previous = process.env.LOOM_STATE_PATH;
-      process.env.LOOM_STATE_PATH = path;
-      try {
-        return run();
-      } finally {
-        if (previous === undefined) delete process.env.LOOM_STATE_PATH;
-        else process.env.LOOM_STATE_PATH = previous;
-      }
-    }
-
+  describe("phaseOrderDepsAt(…).loadState — absence must be proven", () => {
     it("returns null for a genuinely absent graph (ENOENT ⇒ allow)", () => {
       const dir = makeTmpDir();
       try {
-        expect(withStatePath(join(dir, "active_task_graph.json"), () => realPhaseOrderDeps.loadState()))
-          .toBeNull();
+        expect(phaseOrderDepsAt(join(dir, "active_task_graph.json")).loadState()).toBeNull();
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -144,7 +139,7 @@ describe("standalone lifecycle", () => {
       try {
         // A throw is the fail-closed answer: the route is a FAIL_CLOSED_ROUTE,
         // so it exits 2 (block). Returning null here would have exited 0.
-        expect(() => withStatePath(graphPath, () => realPhaseOrderDeps.loadState())).toThrow();
+        expect(() => phaseOrderDepsAt(graphPath).loadState()).toThrow();
       } finally {
         chmodSync(sealed, 0o700);
         rmSync(dir, { recursive: true, force: true });
@@ -152,10 +147,9 @@ describe("standalone lifecycle", () => {
     });
   });
 
-  it("resolves a late LOOM_STATE_PATH once per phase-order invocation", () => {
+  it("resolves a late LOOM_STATE_PATH once per phase-order invocation", async () => {
     const dir = makeTmpDir();
     const graphPath = join(dir, "active_task_graph.json");
-    const previous = process.env.LOOM_STATE_PATH;
     writeFileSync(graphPath, JSON.stringify({
       current_phase: "execute",
       verification_manifest: preI6DefaultVerificationManifest(),
@@ -168,18 +162,15 @@ describe("standalone lifecycle", () => {
       tasks: [],
       wave_gates: {},
     }));
-    process.env.LOOM_STATE_PATH = graphPath;
     try {
-      expect(validatePhaseOrder({
-        agentType: "arch-designer-agent",
-        prompt: "Design through the architecture panel",
-      }, realPhaseOrderDeps)).toMatchObject({
+      expect(await withEnvOverlay({ LOOM_STATE_PATH: graphPath }, () => validatePhaseOrderHook(JSON.stringify({
+        tool_name: "Agent",
+        tool_input: { subagent_type: "arch-designer-agent", prompt: "Design through the architecture panel" },
+      }), []))).toMatchObject({
         kind: "block",
         message: expect.stringContaining("Architecture panel agents may run only during the architecture phase"),
       });
     } finally {
-      if (previous === undefined) delete process.env.LOOM_STATE_PATH;
-      else process.env.LOOM_STATE_PATH = previous;
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -301,16 +292,16 @@ describe("an agent outside Loom's catalog is not phase work", () => {
   });
 
   describe("through the Claude Code shell, which keeps the namespace", () => {
-    const previous = process.env.LOOM_STATE_PATH;
     let dir = "";
+    let restoreEnv = (): void => undefined;
     beforeEach(() => {
       dir = makeTmpDir();
-      process.env.LOOM_STATE_PATH = join(dir, "active_task_graph.json");
-      writeFileSync(process.env.LOOM_STATE_PATH, JSON.stringify(executing().loadState()));
+      const graphPath = join(dir, "active_task_graph.json");
+      restoreEnv = applyEnvOverlayUntilRestored({ LOOM_STATE_PATH: graphPath });
+      writeFileSync(graphPath, JSON.stringify(executing().loadState()));
     });
     afterEach(() => {
-      if (previous === undefined) delete process.env.LOOM_STATE_PATH;
-      else process.env.LOOM_STATE_PATH = previous;
+      restoreEnv();
       rmSync(dir, { recursive: true, force: true });
     });
     const spawn = (subagent_type: string, prompt: string) =>
@@ -792,38 +783,61 @@ describe("checkArtifacts — existing phases (regression)", () => {
   });
 });
 
-// ─── realArtifactProbe — the shell half of the seam ──────────────────────────
+// ─── artifactProbeOf — the shell half of the seam ────────────────────────────
 
-describe("realArtifactProbe", () => {
+describe("artifactProbeOf", () => {
   let tmp: string;
+  let graph: string;
 
-  beforeEach(() => { tmp = makeTmpDir(); });
+  beforeEach(() => {
+    tmp = makeTmpDir();
+    mkdirSync(join(tmp, ".claude", "state"), { recursive: true });
+    graph = join(tmp, ".claude", "state", "active_task_graph.json");
+  });
   afterEach(() => { rmSync(tmp, { recursive: true, force: true }); });
 
-  it("reports existence and contents from the real filesystem", () => {
-    const spec = writeFile(tmp, "spec.md", "real content");
-    expect(realArtifactProbe.exists(spec)).toBe(true);
-    expect(realArtifactProbe.exists(join(tmp, "absent.md"))).toBe(false);
-    expect(realArtifactProbe.readText(spec)).toBe("real content");
-    expect(realArtifactProbe.sha256(spec)).toBe(sha256Hex("real content"));
+  const writeSpec = (): string => {
+    mkdirSync(join(tmp, "specs", "sub"), { recursive: true });
+    return writeFile(join(tmp, "specs", "sub"), "spec.md", "of the project");
+  };
+
+  it("reads a relative artifact in the project that owns the graph, asking Git for that project once", () => {
+    const spec = writeSpec();
+    // The script holds one answer: a second question fails the case.
+    const probe = artifactProbeOf(graph, scriptedGitSpawn([answered(`${tmp}\n`)]).spawn);
+    expect([probe.exists("specs/sub/spec.md"), probe.exists("specs/absent.md")]).toEqual([true, false]);
+    expect([probe.readText("specs/sub/spec.md"), probe.sha256("specs/sub/spec.md")]).toEqual(["of the project", sha256Hex("of the project")]);
+    expect([probe.findFile("specs", "spec.md"), probe.findFile("specs", "absent.md")]).toEqual([spec, null]);
+    expect(probe.project()).toEqual({ ok: true, value: { kind: "git-repository", root: tmp, statePath: graph } });
   });
 
-  it("finds a file recursively beneath a directory", () => {
-    const sub = join(tmp, "specs", "sub");
-    mkdirSync(sub, { recursive: true });
-    const alignment = writeFile(sub, "plan-alignment.md");
-    expect(realArtifactProbe.findFile(join(tmp, "specs"), "plan-alignment.md")).toBe(alignment);
-    expect(realArtifactProbe.findFile(join(tmp, "specs"), "absent.md")).toBeNull();
+  it("reads an absolute artifact as named, never asking for the project", () => {
+    const spec = writeSpec();
+    const probe = artifactProbeOf(graph, scriptedGitSpawn([]).spawn);
+    expect([probe.exists(spec), probe.readText(spec), probe.sha256(spec), probe.findFile(join(tmp, "specs"), "spec.md")])
+      .toEqual([true, "of the project", sha256Hex("of the project"), spec]);
+  });
+
+  it("throws from every relative read, saying why, when the graph's project cannot be known", () => {
+    writeSpec();
+    const probe = artifactProbeOf(graph, scriptedGitSpawn([failedToStart("spawnSync git ENOENT", "ENOENT")]).spawn);
+    const unknown = `the project of the TaskGraph ${graph} cannot be determined: git rev-parse could not start: spawnSync git ENOENT`;
+    expect(probe.project()).toEqual({ ok: false, error: unknown });
+    for (const read of [
+      () => probe.exists("specs/sub/spec.md"), () => probe.readText("specs/sub/spec.md"),
+      () => probe.sha256("specs/sub/spec.md"), () => probe.findFile("specs", "spec.md"),
+    ]) expect(read).toThrow(unknown);
   });
 
   it("propagates a read failure for a present-but-unreadable artifact", () => {
     const spec = writeFile(tmp, "spec.md", "content");
+    const probe = artifactProbeOf(graph);
     chmodSync(spec, 0o000);
     try {
-      expect(realArtifactProbe.exists(spec)).toBe(true);
+      expect(probe.exists(spec)).toBe(true);
       // The gate turns this throw into "spec.md unreadable" rather than
       // silently reading the spec as marker-free.
-      expect(() => realArtifactProbe.readText(spec)).toThrow();
+      expect(() => probe.readText(spec)).toThrow();
     } finally {
       chmodSync(spec, 0o644); // restore for cleanup
     }

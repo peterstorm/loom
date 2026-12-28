@@ -313,21 +313,9 @@ type ObservedLint = Readonly<{ result: CompletionCheckResult; refusal: string | 
 function observedLintResult(
   graph: TaskGraph,
   wave: number,
-  repositoryRoot: string,
+  repositoryRoot: CanonicalRepositoryRoot,
 ): ObservedLint {
-  const waveTasks = graph.tasks.filter((task) => task.wave === wave);
-  const previousCwd = process.cwd();
-  const previousProjectDir = process.env.CLAUDE_PROJECT_DIR;
-  let lint: ReturnType<typeof runFullTierWaveLint>;
-  try {
-    process.chdir(repositoryRoot);
-    process.env.CLAUDE_PROJECT_DIR = repositoryRoot;
-    lint = runFullTierWaveLint(waveTasks);
-  } finally {
-    process.chdir(previousCwd);
-    if (previousProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR;
-    else process.env.CLAUDE_PROJECT_DIR = previousProjectDir;
-  }
+  const lint = runFullTierWaveLint(graph.tasks.filter((task) => task.wave === wave), repositoryRoot);
   return freeze({ result: lintCheckResult(FULL_TIER_LINT_CHECK_ID, lint), refusal: lint.kind === "block" ? lint.message : null });
 }
 

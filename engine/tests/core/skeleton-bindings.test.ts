@@ -572,6 +572,7 @@ ${bindingLine}
   const check = (plan: string, roster: readonly Record<string, unknown>[] = ROSTER) =>
     checkPlanModelBindings("plan.md", roster, {
       ...NO_FILES,
+      baseDir: "/the/base",
       readPlan: (path) => (path === "plan.md" ? { ok: true, bytes: Buffer.from(plan) } : { ok: false, error: `ENOENT: ${path}` }),
     });
 

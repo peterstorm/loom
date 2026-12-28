@@ -67,7 +67,7 @@ import { guardStateFileDecision } from "../engine/src/core/guard-state-file";
 import { validatePhaseOrder } from "../engine/src/core/validate-phase-order";
 // Both harnesses share ONE protected-state read seam, so a Pi gate and a
 // Claude gate cannot disagree about what "no active plan" means.
-import { realPhaseOrderDeps } from "../engine/src/handlers/pre-tool-use/validate-phase-order";
+import { phaseOrderDepsAt } from "../engine/src/handlers/pre-tool-use/validate-phase-order";
 import { ENGINE_RENDERED_BRIEF, parentAssembled, validateTemplateSubstitution } from "../engine/src/core/validate-template-substitution";
 import { admitPiSpawnBatch } from "../engine/src/core/spawn-admission";
 
@@ -553,7 +553,7 @@ export default function (
               },
               checkPhaseOrder: (agent, task) => {
                 enterGuard("validate-phase-order");
-                return validatePhaseOrder({ agentType: agent, prompt: task }, realPhaseOrderDeps);
+                return validatePhaseOrder({ agentType: agent, prompt: task }, phaseOrderDepsAt(graph.path));
               },
               checkTemplateSubstitution: (task) => {
                 enterGuard("validate-template-substitution");

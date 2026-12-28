@@ -15,6 +15,7 @@ import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { isFlagToken } from "../../core/cli-flag-token";
 import { amendSpec, type SpecAmendmentOutcome } from "../../core/spec-amendment";
+import { locateInProject, observeGraphProject } from "../../orchestration/graph-project";
 import { observeSpecIndex, projectSpecBytes } from "../../orchestration/spec-index-observation";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 
@@ -75,6 +76,10 @@ export function createAmendSpecHandler(subagentActive: SubagentActivity = graphS
     const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
     if (refusal !== null) return { kind: "error", message: `amend-spec: ${refusal}` };
 
+    // The spec is read and written in the graph's project; `--from` is the operator's own path.
+    const project = observeGraphProject(statePath);
+    if (!project.ok) return { kind: "error", message: `amend-spec: ${project.error}` };
+
     let proposedBytes: Buffer;
     try {
       proposedBytes = readFileSync(parsed.from);
@@ -90,13 +95,13 @@ export function createAmendSpecHandler(subagentActive: SubagentActivity = graphS
       const outcome = await manager.updateAndReturn((locked) => {
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         // Observed under the lock, so the audit's `before` names the bytes this run replaces.
-        const decided = amendSpec(locked, observeSpecIndex(locked.spec_file ?? specFile), proposed, parsed.reason);
+        const decided = amendSpec(locked, observeSpecIndex(locked.spec_file ?? specFile, project.value), proposed, parsed.reason);
         if (!decided.ok) throw new Error(`refused without changing state (${decided.error.kind}): ${decided.error.message}`);
         return { state: decided.value.kind === "amended" ? decided.value.graph : locked, value: decided.value };
       });
       if (outcome.kind !== "unchanged") {
         try {
-          writeAtomically(specFile, proposedBytes);
+          writeAtomically(locateInProject(project.value, specFile), proposedBytes);
         } catch (error) {
           return {
             kind: "error",
