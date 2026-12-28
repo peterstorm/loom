@@ -135,9 +135,9 @@
     { "name": "a model of any provider, and an id with a slash", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["*/a", "openrouter/qwen/qwen4"] }, "rules": [] } }
   ],
   "invalidPolicies": [
-    { "name": "a rule for no class of parent", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": {}, "rules": [{ "id": "all", "when": { "agent": "scout" }, "use": { "kind": "parent" } }] } },
-    { "name": "a pattern for part of a model's name", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["a/b*"] }, "rules": [] } },
-    { "name": "a pattern for part of a provider's name", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["a*/b"] }, "rules": [] } },
-    { "name": "two classes that can hold one model", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["*/b"], "other": ["a/*"] }, "rules": [] } }
+    { "name": "a rule for no class of parent", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": {}, "targets": {}, "rules": [{ "id": "all", "when": { "agent": "scout" }, "use": { "kind": "parent" } }] } },
+    { "name": "a pattern for part of a model's name", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["a/b*"] }, "targets": {}, "rules": [] } },
+    { "name": "a pattern for part of a provider's name", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["a*/b"] }, "targets": {}, "rules": [] } },
+    { "name": "two classes that can hold one model", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["*/b"], "other": ["a/*"] }, "targets": {}, "rules": [] } }
   ]
 }
