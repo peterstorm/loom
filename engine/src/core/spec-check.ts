@@ -18,6 +18,9 @@ import {
   type WaveSpecCheckDocumentsAuthority,
 } from "../types";
 import { waveSpecCheckDocumentsMatch } from "./wave-review-authority";
+import {
+  SPEC_CHECK_MARKERS, SPEC_CHECK_VERDICT_WORDS, SPEC_FINDING_PREFIXES, SPEC_FINDING_SEVERITIES, type SpecFindingSeverity,
+} from "./spec-check-footer";
 
 export interface ParsedSpecCheckOutput {
   readonly critical: readonly string[];
@@ -45,11 +48,7 @@ export type SpecCheckParseResult =
   | Readonly<{ ok: true; value: SpecCheck }>
   | Readonly<{ ok: false; errors: readonly string[] }>;
 
-const SPEC_FINDING_MARKERS = Object.freeze([
-  Object.freeze({ prefix: "CRITICAL:", target: "critical" as const }),
-  Object.freeze({ prefix: "HIGH:", target: "high" as const }),
-  Object.freeze({ prefix: "MEDIUM:", target: "medium" as const }),
-]);
+const VERDICT_WORD = Object.values(SPEC_CHECK_VERDICT_WORDS).join("|");
 
 function allMatches(input: string, regex: RegExp): readonly RegExpMatchArray[] {
   return [...input.matchAll(regex)];
@@ -64,22 +63,21 @@ type ScalarMarker = Readonly<{
   matches: readonly RegExpMatchArray[];
 }>;
 
-function scalarMarker(input: string, name: string, regex: RegExp): ScalarMarker {
-  return Object.freeze({ name, matches: Object.freeze(allMatches(input, regex)) });
+/** A whole `NAME: value` footer line whose value matches `value`, captured. */
+const markerLine = (name: string, value: string): RegExp => new RegExp(`^${name}:\\s*(${value})\\s*$`, "gm");
+
+function scalarMarker(input: string, name: string, value: string): ScalarMarker {
+  return Object.freeze({ name, matches: Object.freeze(allMatches(input, markerLine(name, value))) });
 }
 
 /** Collect the itemized finding lines from the authoritative footer block. */
-function footerFindings(searchBlock: string): Readonly<{
-  critical: readonly string[];
-  high: readonly string[];
-  medium: readonly string[];
-}> {
-  const findings = { critical: [] as string[], high: [] as string[], medium: [] as string[] };
+function footerFindings(searchBlock: string): Readonly<Record<SpecFindingSeverity, readonly string[]>> {
+  const findings: Record<SpecFindingSeverity, string[]> = { critical: [], high: [], medium: [] };
   for (const line of searchBlock.split("\n")) {
-    const marker = SPEC_FINDING_MARKERS.find(({ prefix }) => line.startsWith(prefix));
-    if (marker === undefined) continue;
-    const claim = line.slice(marker.prefix.length).trim();
-    if (claim !== "" && !isNoFindingSentinel(claim)) findings[marker.target].push(claim);
+    const target = SPEC_FINDING_SEVERITIES.find((severity) => line.startsWith(SPEC_FINDING_PREFIXES[severity]));
+    if (target === undefined) continue;
+    const claim = line.slice(SPEC_FINDING_PREFIXES[target].length).trim();
+    if (claim !== "" && !isNoFindingSentinel(claim)) findings[target].push(claim);
   }
   return findings;
 }
@@ -90,10 +88,14 @@ function footerFindings(searchBlock: string): Readonly<{
  * evidence failure; it never lends an earlier footer's counts or verdict.
  */
 export function parseSpecCheckOutput(output: string): ParsedSpecCheckOutput {
-  const finalWaveMarker = lastMatch(output, /^SPEC_CHECK_WAVE:\s*.*$/gm);
+  const finalWaveMarker = lastMatch(output, markerLine(SPEC_CHECK_MARKERS.wave, ".*"));
   const blockStart = finalWaveMarker?.index ?? 0;
   const footer = output.slice(blockStart);
-  const verdictMarker = /^SPEC_CHECK_VERDICT:\s*(?:PASSED|BLOCKED)\s*$/m.exec(footer);
+  // Verdicts are terminal but contradiction-sensitive: counts/findings after
+  // the first verdict remain trailing prose, while another complete verdict
+  // anywhere in this final Wave footer invalidates the whole footer.
+  const verdict = scalarMarker(footer, SPEC_CHECK_MARKERS.verdict, VERDICT_WORD);
+  const verdictMarker = verdict.matches[0];
   const blockEnd = verdictMarker?.index === undefined
     ? footer.length
     : verdictMarker.index + verdictMarker[0].length;
@@ -101,15 +103,11 @@ export function parseSpecCheckOutput(output: string): ParsedSpecCheckOutput {
 
   const { critical, high, medium } = footerFindings(searchBlock);
 
-  const criticalCount = scalarMarker(searchBlock, "SPEC_CHECK_CRITICAL_COUNT", /^SPEC_CHECK_CRITICAL_COUNT:\s*(\d+)\s*$/gm);
-  const highCount = scalarMarker(searchBlock, "SPEC_CHECK_HIGH_COUNT", /^SPEC_CHECK_HIGH_COUNT:\s*(\d+)\s*$/gm);
-  const mediumCount = scalarMarker(searchBlock, "SPEC_CHECK_MEDIUM_COUNT", /^SPEC_CHECK_MEDIUM_COUNT:\s*(\d+)\s*$/gm);
-  // Verdicts are terminal but contradiction-sensitive: counts/findings after
-  // the first verdict remain trailing prose, while another complete verdict
-  // anywhere in this final Wave footer invalidates the whole footer.
-  const verdict = scalarMarker(footer, "SPEC_CHECK_VERDICT", /^SPEC_CHECK_VERDICT:\s*(PASSED|BLOCKED)\s*$/gm);
-  const wave = scalarMarker(searchBlock, "SPEC_CHECK_WAVE", /^SPEC_CHECK_WAVE:\s*(\d+)\s*$/gm);
-  const override = scalarMarker(searchBlock, "SPEC_CHECK_OVERRIDE", /^SPEC_CHECK_OVERRIDE:\s*(.*)$/gm);
+  const criticalCount = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.criticalCount, "\\d+");
+  const highCount = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.highCount, "\\d+");
+  const mediumCount = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.mediumCount, "\\d+");
+  const wave = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.wave, "\\d+");
+  const override = scalarMarker(searchBlock, SPEC_CHECK_MARKERS.override, ".*");
   const uniqueValue = (marker: ScalarMarker): string | null =>
     marker.matches.length === 1 ? (marker.matches[0]?.[1] ?? null) : null;
   const criticalCountValue = uniqueValue(criticalCount);
@@ -354,33 +352,33 @@ export function reconcileSpecCheck(
     );
   }
   if (parsed.wave === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_WAVE marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.wave} marker not found - re-run /wave-gate`, "transcript");
   }
   if (!Number.isSafeInteger(parsed.wave) || parsed.wave !== wave) {
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_WAVE (${parsed.wave}) does not match protected Wave ${wave} - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.wave} (${parsed.wave}) does not match protected Wave ${wave} - re-run /wave-gate`,
       "transcript",
     );
   }
   if (parsed.criticalCount === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_CRITICAL_COUNT marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.criticalCount} marker not found - re-run /wave-gate`, "transcript");
   }
   if (parsed.highCount === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_HIGH_COUNT marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.highCount} marker not found - re-run /wave-gate`, "transcript");
   }
   if (parsed.mediumCount === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_MEDIUM_COUNT marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.mediumCount} marker not found - re-run /wave-gate`, "transcript");
   }
   if (parsed.verdict === null) {
-    return evidenceFailure(wave, runAt, "SPEC_CHECK_VERDICT marker not found - re-run /wave-gate", "transcript");
+    return evidenceFailure(wave, runAt, `${SPEC_CHECK_MARKERS.verdict} marker not found - re-run /wave-gate`, "transcript");
   }
   if (parsed.criticalCount !== parsed.critical.length) {
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_CRITICAL_COUNT (${parsed.criticalCount}) does not match CRITICAL: findings (${parsed.critical.length}); counts must match the findings - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.criticalCount} (${parsed.criticalCount}) does not match ${SPEC_FINDING_PREFIXES.critical} findings (${parsed.critical.length}); counts must match the findings - re-run /wave-gate`,
       "transcript",
     );
   }
@@ -389,7 +387,7 @@ export function reconcileSpecCheck(
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_HIGH_COUNT (${highCount}) does not match HIGH: findings (${parsed.high.length}); counts must match the findings - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.highCount} (${highCount}) does not match ${SPEC_FINDING_PREFIXES.high} findings (${parsed.high.length}); counts must match the findings - re-run /wave-gate`,
       "transcript",
     );
   }
@@ -397,16 +395,17 @@ export function reconcileSpecCheck(
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_MEDIUM_COUNT (${parsed.mediumCount}) does not match MEDIUM: findings (${parsed.medium.length}); counts must match the findings - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.mediumCount} (${parsed.mediumCount}) does not match ${SPEC_FINDING_PREFIXES.medium} findings (${parsed.medium.length}); counts must match the findings - re-run /wave-gate`,
       "transcript",
     );
   }
-  const expectedVerdict: CapturedSpecCheckVerdict = parsed.criticalCount === 0 ? "PASSED" : "BLOCKED";
+  const expectedVerdict: CapturedSpecCheckVerdict =
+    parsed.criticalCount === 0 ? SPEC_CHECK_VERDICT_WORDS.clean : SPEC_CHECK_VERDICT_WORDS.critical;
   if (parsed.verdict !== expectedVerdict) {
     return evidenceFailure(
       wave,
       runAt,
-      `SPEC_CHECK_VERDICT must be ${expectedVerdict} when SPEC_CHECK_CRITICAL_COUNT is ${parsed.criticalCount} - re-run /wave-gate`,
+      `${SPEC_CHECK_MARKERS.verdict} must be ${expectedVerdict} when ${SPEC_CHECK_MARKERS.criticalCount} is ${parsed.criticalCount} - re-run /wave-gate`,
       "transcript",
     );
   }

@@ -533,8 +533,8 @@ describe("request reservation and transcript capture", () => {
     expect(captured.error.message).toContain("never reserved");
   });
 
-  it("captures exact bytes and reads them back byte-for-byte", async () => {
-    const { handle } = freshRun();
+  it("captures exact bytes and reads them back byte-for-byte, leaving no staged file", async () => {
+    const { directory, handle } = freshRun();
     const request = authority();
     await handle.reserveRequest(request);
     // Deliberately not valid UTF-8: raw harness bytes must survive verbatim.
@@ -549,6 +549,7 @@ describe("request reservation and transcript capture", () => {
     expect(readBack.ok).toBe(true);
     if (!readBack.ok) return;
     expect([...readBack.value]).toEqual(bytes);
+    expect(readdirSync(join(directory, "transcripts", request.slotId)).filter((name) => name.includes(".staged-"))).toEqual([]);
   });
 
   it("reports a staged transcript cleanup failure with its exact path", async () => {
@@ -567,7 +568,9 @@ describe("request reservation and transcript capture", () => {
     if (captured.ok) return;
     expect(captured.error.message).toContain("cannot capture transcript");
     expect(captured.error.message).toContain("staged cleanup failed");
-    expect(captured.error.message).toContain(stagedName);
+    // Both the failed write and the failed removal name the file by its path, never by a descriptor.
+    expect(captured.error.message.split(`'${stagedPath}'`)).toHaveLength(3);
+    expect(captured.error.message).not.toContain("/proc/");
   });
 
   it("refuses a second capture for an attempt that already landed", async () => {

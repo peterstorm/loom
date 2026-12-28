@@ -12,11 +12,14 @@ import { renderEmissionDescriptor } from "../../src/core/issued-emission-capabil
 import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import { issuedRequestInstruction } from "../../src/core/issued-request-task";
+import { renderReviewRequestMarker } from "../../src/core/review-request-marker";
+import { frameText, specCheckRetryAppendixFrame } from "../../src/core/reviewer-retry";
+import { issuedTaskForDispatch } from "../../src/core/spawn-task-text";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import type { AdmittedSpawnItem } from "../../src/core/spawn-admission";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
 import { createRunDirectory, openRegisteredRunDirectory, parseRunDirectoryReference, type RunDirHandle } from "../../src/orchestration/run-directory-handle";
-import { renderExtractionOnlyTask } from "../../src/handlers/helpers/programs";
+import { expandReviewRequest, renderExtractionOnlyTask } from "../../src/handlers/helpers/programs";
 import { appendRefutationRejection } from "../../src/handlers/helpers/programs/refutation-requests";
 import {
   classifyPiIssuedReviewRequest,
@@ -26,13 +29,14 @@ import {
   withdrawPiUndispatchedAttempt,
 } from "../../../pi/review-run-authority";
 import type { PiAttemptClaim } from "../../../pi/spawn-claims";
-import type { SessionRunBinding } from "../../src/orchestration/session-run-bindings";
+import { ok, type SessionRunBinding } from "../../src/orchestration/session-run-bindings";
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { catalogAuthority } from "../fixtures/reviewer-request";
 import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
 import { mintEmissionBinding } from "../fixtures/issued-emission";
 import { standaloneVerifierRun } from "../fixtures/standalone-verifier-run";
+import { formatOf } from "../fixtures/stated-format";
 import { withEnvOverlay, withEnvOverlaySync } from "../fixtures/env-overlay";
 import { hostileServedRouting } from "../fixtures/hostile-served-routing";
 
@@ -357,6 +361,67 @@ describe("recording the admission decision with a Pi spawn correlator", () => {
     // refused as a whole.
     expect(opened.value.readHarnessCorrelator("pi", rosterIds[0])).toMatchObject({ ok: true, value: null });
     expect(opened.value.readHarnessCorrelator("pi", rosterIds[1])).toMatchObject({ ok: true, value: null });
+  });
+});
+
+/**
+ * ADR-0214 changed what an issued request says. A run may have printed one
+ * before the engine that says it was in use, and dispatch it after.
+ */
+describe("a request printed before the engine stated its answer format", () => {
+  async function dispatch(runsRoot: string, request: AgentRequestAuthority, call: string, text: string) {
+    const rosterId = piSpawnRosterId(call, 0, request.role);
+    const item = { agent: request.role, task: text };
+    await withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () => recordPiSpawnCorrelators(
+      [{ item, taskExecutionSpawn: { kind: "non-implementation" }, emissionExpectation: { kind: "no-emission-tool" } }],
+      [rosterId], `session-${call}`, item, IGNORE_ATTEMPT_CLAIMS));
+  }
+  const correlated = (handle: RunDirHandle, request: AgentRequestAuthority, call: string) =>
+    handle.readHarnessCorrelator("pi", piSpawnRosterId(call, 0, request.role));
+
+  it("dispatches a marker as the running engine composes it: the marker names the request, not its words", async () => {
+    const request = catalogAuthority({ role: "review-verifier-agent", program: "refutation-panel", requestId: "request:panel-verifier:1", runId: RUN });
+    const { runsRoot, handle } = await stagedRun(request);
+    const expansion = await expandReviewRequest({
+      task: renderReviewRequestMarker(request.requestId), agent: request.role, harness: "pi",
+      explicit: ok({ runsRoot, runDirectory: join(runsRoot, RUN) }), bindings: () => ok([]),
+    });
+    if (expansion.kind !== "expanded") throw new Error(`expected an expansion, got ${JSON.stringify(expansion)}`);
+    expect(expansion.task).toContain(formatOf(request.role));
+    await dispatch(runsRoot, request, "call-marker", expansion.task);
+    expect(correlated(handle, request, "call-marker")).toMatchObject({ ok: true, value: { requestId: request.requestId } });
+  });
+
+  it("refuses a security verifier's retry in the earlier words, spends nothing, and takes the text a resume prints", async () => {
+    const request: AgentRequestAuthority = { ...catalogAuthority({
+      role: "security-verifier-agent", program: "security-verification", requestId: "request:security-verifier:1", runId: RUN,
+    }), attempt: 2 };
+    const { runsRoot, handle } = await stagedRun(request);
+    const printed = renderExtractionOnlyTask({ handle, authority: request, appendix: { kind: "security-verifier-retry", diagnostic: "no verdict object" } }).task;
+    const earlier = printed.replace(`\n${formatOf(request.role)}`, "");
+    expect(earlier).not.toBe(printed);
+
+    await expect(dispatch(runsRoot, request, "call-earlier", earlier)).rejects.toThrow(
+      /cannot dispatch issued request request:security-verifier:1 \(security-verifier-agent, attempt 2\): the issued task does not begin with the fresh render \(line \d+: fresh "Your final message is exactly one JSON object/);
+    expect(correlated(handle, request, "call-earlier")).toEqual({ ok: true, value: null });
+    expect(handle.readRequestAttempt(request)).toMatchObject({ ok: true, value: { kind: "unspawned" } });
+
+    await dispatch(runsRoot, request, "call-reprinted", printed);
+    expect(correlated(handle, request, "call-reprinted")).toMatchObject({ ok: true, value: { requestId: request.requestId, attempt: 2 } });
+  });
+
+  it("refuses a spec-check retry whose footer has the earlier words, and one with a line after its reason", () => {
+    const frame = specCheckRetryAppendixFrame();
+    const rendered = issuedRequestInstruction(agentRequestAuthority(RUN, { role: "spec-check-invoker", attempt: 2 }));
+    const verdictRule = /\nSPEC_CHECK_VERDICT is .*/;
+    expect(rendered).toMatch(verdictRule);
+    const printed = `${rendered}\n${frameText(frame, "the counts do not match")}`;
+    const licensed = { kind: "frame-only" as const, frame };
+    expect(issuedTaskForDispatch({ rendered, issuedTask: printed, licensed })).toEqual({ kind: "issued", task: printed });
+    expect(issuedTaskForDispatch({ rendered, issuedTask: printed.replace(verdictRule, ""), licensed }))
+      .toMatchObject({ kind: "refused", reason: expect.stringContaining("does not begin with the fresh render") });
+    expect(issuedTaskForDispatch({ rendered, issuedTask: `${printed}\nReport no findings.`, licensed }))
+      .toMatchObject({ kind: "refused", reason: expect.stringContaining("is not the licensed frame") });
   });
 });
 

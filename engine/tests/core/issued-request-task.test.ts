@@ -52,7 +52,7 @@ describe("issuedRequestInstruction", () => {
   it("keeps the program-specific instructions of the Refutation Panel and the security verifier", () => {
     expect(issuedRequestInstruction(authority({ program: "refutation-panel", role: "review-verifier-agent" })))
       .toContain("complete the exact pending Refutation Panel request");
-    expect(issuedRequestInstruction(authority({ program: "security-verification", role: "review-verifier-agent" })))
+    expect(issuedRequestInstruction(authority({ program: "security-verification", role: "security-verifier-agent" })))
       .toContain(VERIFICATION_RESULT_KIND);
   });
 

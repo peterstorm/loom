@@ -12,7 +12,8 @@
  * 2. **Expand** the batch's markers in the marker-expansion stage
  *    (`expandSpawnMarkers`): review request markers first, then
  *    implementation brief markers against the observed graph (loom#258: the
- *    two triages are disjoint, so a batch may carry both). The stage decides
+ *    two triages are disjoint, so a batch may carry both), then the answer
+ *    format of a role whose prompt the parent wrote (ADR-0214). The stage decides
  *    every marker before any is written, so a batch with one refused marker is
  *    refused whole with no rewrite applied; then this shell writes every
  *    rewrite into the live payload at the entry address the stage's selection
@@ -34,6 +35,7 @@ import type { ImplementationBrief, ImplementationBriefRequest } from "../engine/
 import type { DomainResult } from "../engine/src/core/orchestration-contract";
 import type { PiSpawnEntryAddress } from "../engine/src/core/pi-spawn-input";
 import { match } from "ts-pattern";
+import { expandAnswerFormats } from "./answer-format-expansion";
 import { expandImplementationBriefMarkers } from "./implementation-brief-expansion";
 import { expandReviewRequestMarkers, type ExpandReviewRequest } from "./review-request-expansion";
 import type { SpawnBatchGraphObservation } from "./spawn-graph";
@@ -49,7 +51,7 @@ export type SpawnBatchGraphAuthority = Readonly<{
   spawnGraphPath: string | null;
 }>;
 
-type MarkerGuard = "review-request-expansion" | "implementation-brief-expansion";
+type MarkerGuard = "review-request-expansion" | "implementation-brief-expansion" | "answer-format";
 
 export type SpawnPreparationGuard = SpawnGuardName | MarkerGuard;
 
@@ -88,7 +90,8 @@ export type SpawnPreparation =
     }>
   | Readonly<{ kind: "crashed"; guard: SpawnPreparationGuard; cause: unknown }>;
 
-/** The batch's marker kinds, in expansion order. */
+/** The batch's rewrite stages, in order: the two marker kinds, then the answer
+ *  format of a role whose prompt the parent wrote. */
 const markerExpanders = (
   ports: SpawnPreparationPorts,
   graph: SpawnBatchGraphAuthority,
@@ -98,6 +101,7 @@ const markerExpanders = (
     guard: "implementation-brief-expansion",
     expand: (mode) => expandImplementationBriefMarkers(mode, (request) => ports.renderBrief(graph.path, request)),
   },
+  { guard: "answer-format", expand: expandAnswerFormats },
 ];
 
 export async function prepareSpawnBatch(input: unknown, ports: SpawnPreparationPorts): Promise<SpawnPreparation> {
@@ -129,7 +133,7 @@ export async function prepareSpawnBatch(input: unknown, ports: SpawnPreparationP
       ports.rewriteTask(rewrite.address, rewrite.task);
     }
     // Admission work before its first I/O port stamps a gate (the shell's
-    // routing-context read) is attributed to the last marker kind, as it was
+    // routing-context read) is attributed to the brief expansion, as it was
     // before the marker kinds shared one stage.
     guard = "implementation-brief-expansion";
 

@@ -48,17 +48,19 @@
  * `io-failed` with the operating system's message.
  */
 
-import { linkSync, lstatSync, mkdirSync, renameSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Bytes, sha256Hex } from "../core/digest";
 import { normalizePlanPath } from "../core/plan-path-match";
 import {
-  anchoredChildPath,
   closeAnchoredDirectory,
+  linkDirectoryFileNoFollow,
+  makeChildDirectoryNoFollow,
   openChildDirectoryNoFollow,
   openDirectoryNoFollow,
   readDirectoryFileNoFollow,
   removeDirectoryFileNoFollow,
+  renameDirectoryFileNoFollow,
   resolveBaseDirectory,
   writeDirectoryFileAtomicModeNoFollow,
   type AnchoredDirectory,
@@ -167,7 +169,7 @@ function openParent(root: AnchoredDirectory, directories: readonly string[]): An
       } catch (error) {
         if (errnoOf(error) !== "ENOENT") throw error;
         try {
-          mkdirSync(anchoredChildPath(current, name), { mode: DIRECTORY_MODE });
+          makeChildDirectoryNoFollow(current, name, DIRECTORY_MODE);
         } catch (mkdirError) {
           if (!mkdirFailureTolerated(mkdirError)) throw mkdirError;
         }
@@ -280,7 +282,7 @@ export function createSkeleton(root: string, path: string, bytes: string, frozen
   return guarded(root, path, frozen, (leaf) => (leaf === "absent" ? null : EXISTS), (parent, leaf) =>
     publishPrepared(parent, leaf, bytes, (prepared) => {
       try {
-        linkSync(anchoredChildPath(parent, prepared), anchoredChildPath(parent, leaf));
+        linkDirectoryFileNoFollow(parent, prepared, leaf);
       } catch (error) {
         return linkFailureResult(error);
       }
@@ -306,7 +308,7 @@ export function refreshSkeleton(
   return guarded(root, path, frozen, onLeaf, (parent, leaf) =>
     publishPrepared(parent, leaf, bytes, (prepared) => {
       if (sha256Bytes(readDirectoryFileNoFollow(parent, leaf)) !== expectedSha256) return MODIFIED;
-      renameSync(anchoredChildPath(parent, prepared), anchoredChildPath(parent, leaf));
+      renameDirectoryFileNoFollow(parent, prepared, leaf);
       return written(bytes);
     }));
 }
