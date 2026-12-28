@@ -13,10 +13,11 @@
  *     what makes the requirement satisfiable on Pi, which has no Skill tool.
  *     A read issued in the SAME assistant message as the gated call does not
  *     count: the model generated the code without having seen the file.
- *  2. FULL READS ONLY — a read with `limit` covers only [offset, offset+limit).
- *     Coverage across all completed reads must reach end of file.
+ *  2. FULL READS ONLY — a read covers the lines it returned: at most
+ *     [offset, offset+limit), and less when the harness cut it at a size limit
+ *     (#570). All completed reads together must cover the whole file.
  *  3. TARGET FILE KNOWN — an existing target must have been fully read, or
- *     written by this session earlier (search before writing).
+ *     written or edited by this session earlier (search before writing).
  *  4. ADHERENCE STATED — `LOOM: applying <rule|skill> — <how>` naming a required
  *     rule or skill, in assistant text OR in a completed shell command (e.g.
  *     `: 'LOOM: applying …'`). The command form exists because a harness may
@@ -61,7 +62,7 @@ const EXTENSION_TO_RULE: Readonly<Record<string, string>> = {
 /** Skills the orchestrator must have loaded before implementing code. */
 export const REQUIRED_SKILLS: readonly string[] = ["deepen", "distill"];
 
-/** The Read tool truncates output at this many lines. */
+/** A read returns at most this many lines; a harness may cut it earlier by size. */
 export const READ_TOOL_MAX_LINES = 2000;
 
 const ADHERENCE_RE = /\bLOOM:\s*applying\b/i;
@@ -75,12 +76,17 @@ const ADHERENCE_WINDOW = 300;
 
 export type TranscriptEvent =
   | Readonly<{ kind: "read"; callId: string; messageId: string; path: string; offset: number; limit: number }>
+  /** A file the session wrote or edited. An edit proves the file is known as a
+   *  write does: the gate let it through only after a full read. */
   | Readonly<{ kind: "write"; callId: string; messageId: string; path: string }>
   | Readonly<{ kind: "skill"; callId: string; messageId: string; name: string }>
   /** A shell command, verbatim — the second place an adherence marker counts. */
   | Readonly<{ kind: "command"; callId: string; messageId: string; command: string }>
   | Readonly<{ kind: "other-call"; callId: string; messageId: string }>
-  | Readonly<{ kind: "result"; callId: string; ok: boolean }>
+  /** `returnedLines`: how many lines a read returned, when it stopped before the
+   *  end of the file; null when the harness reports no such stop. */
+  | Readonly<{ kind: "result"; callId: string; ok: true; returnedLines: number | null }>
+  | Readonly<{ kind: "result"; callId: string; ok: false }>
   | Readonly<{ kind: "text"; messageId: string; text: string }>
   | Readonly<{ kind: "skill-command"; name: string }>;
 
@@ -100,26 +106,28 @@ export type GatePorts = Readonly<{
 // Evidence
 // ---------------------------------------------------------------------------
 
+/** Lines of a file, 1-based and half-open. */
+export type LineRange = readonly [start: number, endExclusive: number];
+
 export type Evidence = Readonly<{
-  fullyReadPaths: ReadonlySet<string>;
+  /** What the reads of each file left unread; empty once they cover it. A file no read has shown has no entry. */
+  unreadLines: ReadonlyMap<string, readonly LineRange[]>;
   writtenPaths: ReadonlySet<string>;
   loadedSkills: ReadonlySet<string>;
   adherenceStated: boolean;
 }>;
 
-type LineRange = readonly [start: number, endExclusive: number];
-
-/** True when half-open line ranges cover every line 1..lineCount. */
-export function coveredInFull(ranges: readonly LineRange[], lineCount: number): boolean {
-  if (lineCount === Number.POSITIVE_INFINITY) return false;
-  if (lineCount <= 0) return true;
-  const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
-  let nextUncovered = 1;
-  for (const [start, end] of sorted) {
-    if (start > nextUncovered) return false;
-    nextUncovered = Math.max(nextUncovered, end);
+/** The lines of 1..lineCount that no range holds, in order; empty when they are all read. */
+export function unreadLines(read: readonly LineRange[], lineCount: number): readonly LineRange[] {
+  const fileEnd = lineCount + 1;
+  const unread: LineRange[] = [];
+  let next = 1;
+  for (const [start, end] of [...read].sort((a, b) => a[0] - b[0])) {
+    const gapEnd = Math.min(start, fileEnd);
+    if (next < gapEnd) unread.push([next, gapEnd]);
+    next = Math.max(next, end);
   }
-  return nextUncovered > lineCount;
+  return next < fileEnd ? [...unread, [next, fileEnd]] : unread;
 }
 
 const statesAdherence = (text: string): boolean => {
@@ -136,7 +144,7 @@ export function collectEvidence(
   ports: GatePorts,
   pendingMessageId: string | undefined,
 ): Evidence {
-  const completed = new Set(events.flatMap((e) => (e.kind === "result" && e.ok ? [e.callId] : [])));
+  const completed = new Map(events.flatMap((e) => (e.kind === "result" && e.ok ? [[e.callId, e.returnedLines] as const] : [])));
   const counts = (e: { callId: string; messageId: string }): boolean =>
     completed.has(e.callId) && e.messageId !== pendingMessageId;
 
@@ -144,13 +152,11 @@ export function collectEvidence(
   for (const e of events) {
     if (e.kind !== "read" || !counts(e)) continue;
     const path = ports.canonicalPath(e.path);
-    rangesByPath.set(path, [...(rangesByPath.get(path) ?? []), [e.offset, e.offset + e.limit]]);
+    rangesByPath.set(path, [...(rangesByPath.get(path) ?? []), [e.offset, e.offset + Math.min(e.limit, completed.get(e.callId) ?? e.limit)]]);
   }
 
   return {
-    fullyReadPaths: new Set(
-      [...rangesByPath].filter(([path, ranges]) => coveredInFull(ranges, ports.lineCount(path))).map(([path]) => path),
-    ),
+    unreadLines: new Map([...rangesByPath].map(([path, ranges]) => [path, unreadLines(ranges, ports.lineCount(path))])),
     writtenPaths: new Set(
       events.flatMap((e) => (e.kind === "write" && completed.has(e.callId) ? [ports.canonicalPath(e.path)] : [])),
     ),
@@ -242,7 +248,7 @@ export type Requirement =
   /** A skill, loaded by the harness (Skill tool / skill command) or by a full
    *  read of `skillFile` — `null` when the SKILL.md is not on disk. */
   | Readonly<{ kind: "skill"; name: string; skillFile: string | null; why: string }>
-  /** The existing file being changed, read in full or written earlier this session. */
+  /** The existing file being changed, read in full, or written or edited earlier this session. */
   | Readonly<{ kind: "target"; path: string; why: string }>;
 
 export function requirementsFor(targetPath: string, dirs: GateDirs, ports: GatePorts): readonly Requirement[] {
@@ -274,19 +280,26 @@ export function requirementsFor(targetPath: string, dirs: GateDirs, ports: GateP
       : [{
           kind: "target",
           path: target,
-          why: "target file in context — the file being edited must have been read in full (or written earlier this session) before it is changed",
+          why: "target file in context — the file being edited must have been read in full (or written or edited earlier this session) before it is changed",
         } satisfies Requirement]),
   ];
 }
 
+/** What the reads left unread of the file whose full read satisfies the requirement; undefined when no read has shown it. */
+const unreadOf = (r: Requirement, evidence: Evidence): readonly LineRange[] | undefined => {
+  const file = r.kind === "skill" ? r.skillFile : r.path;
+  return file === null ? undefined : evidence.unreadLines.get(file);
+};
+
 const isSatisfied = (r: Requirement, evidence: Evidence): boolean => {
+  const fullyRead = unreadOf(r, evidence)?.length === 0;
   switch (r.kind) {
     case "rule":
-      return evidence.fullyReadPaths.has(r.path);
+      return fullyRead;
     case "skill":
-      return evidence.loadedSkills.has(r.name) || (r.skillFile !== null && evidence.fullyReadPaths.has(r.skillFile));
+      return fullyRead || evidence.loadedSkills.has(r.name);
     case "target":
-      return evidence.writtenPaths.has(r.path) || evidence.fullyReadPaths.has(r.path);
+      return fullyRead || evidence.writtenPaths.has(r.path);
   }
 };
 
@@ -294,9 +307,13 @@ const isSatisfied = (r: Requirement, evidence: Evidence): boolean => {
 // Decision
 // ---------------------------------------------------------------------------
 
+/** A requirement nothing in context satisfies, with the lines a partly read
+ *  file still lacks: none when no read has shown it at all. */
+export type MissingRequirement = Requirement & Readonly<{ unread: readonly LineRange[] }>;
+
 export type GateDecision =
   | Readonly<{ kind: "allow" }>
-  | Readonly<{ kind: "missing-context"; missing: readonly Requirement[] }>
+  | Readonly<{ kind: "missing-context"; missing: readonly MissingRequirement[] }>
   | Readonly<{ kind: "missing-marker" }>;
 
 export type GateQuery = Readonly<{
@@ -326,7 +343,9 @@ export function decideRulesGate(query: GateQuery, ports: GatePorts): GateDecisio
   if (requirements.length === 0) return { kind: "allow" };
 
   const evidence = collectEvidence(query.events, ports, messageIdOfCall(query.events, query.pendingCallId));
-  const missing = requirements.filter((r) => !isSatisfied(r, evidence));
+  const missing = requirements
+    .filter((r) => !isSatisfied(r, evidence))
+    .map((r): MissingRequirement => ({ ...r, unread: unreadOf(r, evidence) ?? [] }));
   if (missing.length > 0) return { kind: "missing-context", missing };
   return evidence.adherenceStated ? { kind: "allow" } : { kind: "missing-marker" };
 }
@@ -365,9 +384,15 @@ const VOCABULARY: Readonly<Record<GateHarness, HarnessVocabulary>> = {
   },
 };
 
-const requirementLine = (vocabulary: HarnessVocabulary) => (r: Requirement, index: number): string => {
+const lineRangeText = ([start, endExclusive]: LineRange): string => {
+  if (endExclusive === Number.POSITIVE_INFINITY) return `line ${start} to the end`;
+  return endExclusive === start + 1 ? `line ${start}` : `lines ${start}-${endExclusive - 1}`;
+};
+
+const requirementLine = (vocabulary: HarnessVocabulary) => (r: MissingRequirement, index: number): string => {
   const subject = r.kind === "skill" ? `skill:${r.name} — ${vocabulary.loadSkill(r.name, r.skillFile)}` : r.path;
-  return `  ${index + 1}. ${subject}   (${r.why})`;
+  const unread = r.unread.length === 0 ? "" : ` — still unread: ${r.unread.map(lineRangeText).join(", ")}`;
+  return `  ${index + 1}. ${subject}${unread}   (${r.why})`;
 };
 
 export function renderGateBlock(
@@ -381,8 +406,8 @@ export function renderGateBlock(
         `Load each of these (rules with ${vocabulary.readTool}; skills as listed), THEN retry the same operation:\n` +
         decision.missing.map(requirementLine(vocabulary)).join("\n") +
         `\nNotes: loads must have completed before this operation (one in the same message does not count). ` +
-        `Partial reads (with a \`limit\`) do NOT count — the file must be covered in full; ` +
-        `use \`offset\` reads for files longer than ${READ_TOOL_MAX_LINES} lines. ` +
+        `The whole file must have been shown: a read counts only for the lines it returned, partial reads add up, and a read may stop early ` +
+        `(at ${READ_TOOL_MAX_LINES} lines, or sooner by size). Read the lines listed as still unread with \`offset\`. ` +
         `If the target file exists and you have not read it fully, read it first. ` +
         `Evidence resets at context compaction.`
     : `BLOCKED by loom-rules-gate: no adherence marker in context for ${action}.\n` +
