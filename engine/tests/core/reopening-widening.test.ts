@@ -39,6 +39,7 @@ import {
   attemptedReopening,
   byId,
   IMPL,
+  observingNothing,
   remediatedEscalation,
   registeredAttempt,
   REOPENED,
@@ -60,7 +61,7 @@ const requestOf = (needs: string, reason = REASON, wave = 1, task = "T1") =>
 const WIDEN = requestOf("implementation");
 
 const rescoped = (state: TaskGraph, request = WIDEN): ReopeningRescope => {
-  const result = rescopePendingReopening(state, request, undefined);
+  const result = rescopePendingReopening(state, observingNothing(request));
   if (!result.ok) throw new Error(`expected a re-scope, got ${result.error.kind}: ${result.error.message}`);
   return result.value;
 };
@@ -75,7 +76,7 @@ const narrowed = (state: TaskGraph): TaskGraph => {
   return outcome.graph;
 };
 const refused = (state: TaskGraph, request = WIDEN): ReopeningRescopeRefusal => {
-  const result = rescopePendingReopening(state, request, undefined);
+  const result = rescopePendingReopening(state, observingNothing(request));
   if (result.ok) throw new Error(`expected a refusal, got ${result.value.kind}`);
   return result.error;
 };

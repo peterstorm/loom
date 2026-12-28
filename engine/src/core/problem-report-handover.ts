@@ -32,7 +32,7 @@ export function repairObstacle(graph: TaskGraph, task: Task, file: string): stri
       (offer.kind === "addable" ? `give it the file first: ${offeredCommand(offer)}` : `and it cannot take the file (${offer.barred.join("; ")})`);
   }
   const scope = task.reopen_scope;
-  if (scope === undefined || (scope.needs === undefined && listsFile(scope.testFiles, file))) return null;
+  if (scope === undefined || (reopenScopeKind(scope) === "tests-only" && listsFile(scope.testFiles, file))) return null;
   const widening = reopeningRescopeCommand({ wave: task.wave, taskId: task.id, needs: "implementation", reason: "<what the repair must change>" });
   return `${task.id} is under a ${reopenScopeKind(scope)} reopening, which does not cover a repair in ${file}; widen it first: ${widening}`;
 }

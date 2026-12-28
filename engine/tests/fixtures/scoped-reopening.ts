@@ -25,6 +25,8 @@ import {
   TRUSTED_LEDGER_ONLY_POLICY,
   type SatisfiedTaskProof,
 } from "../../src/core/proof-obligations";
+import { DISTILL_AGENT } from "../../src/core/model-profiles";
+import { observedRescopeRequest, type ObservedRescopeRequest, type ReopeningRescopeRequest } from "../../src/core/reopening-rescope";
 import {
   parseTaskReopeningArgs,
   reopenImplementedTasks,
@@ -33,7 +35,7 @@ import {
   type TaskReopeningRequest,
 } from "../../src/core/task-reopening";
 import { registerTaskExecutionBaseline } from "../../src/core/validate-task-execution";
-import { parseVerificationPolicy, type StoredVerificationPolicy } from "../../src/core/verification-policy";
+import { DISTILL_VERIFICATION_POLICY, parseVerificationPolicy, serializeVerificationPolicy, type StoredVerificationPolicy } from "../../src/core/verification-policy";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import { parseTaskGraph } from "../../src/state-file-wire";
 import { NEW_TEST_EVIDENCE_NOT_WRITTEN, type Task, type TaskGraph } from "../../src/types";
@@ -137,8 +139,22 @@ export function parseWithStoredTask(state: TaskGraph, id: string, edit: (task: R
   return parseTaskGraph({ ...document, tasks: tasks.map((task) => task.id === id ? edit(task) : task) });
 }
 
+/** `state`'s document with T1's `file_list` edited to `files` and its artifact baseline kept over the same files, parsed as the State File. */
+export const parseWithStoredFileList = (state: TaskGraph, files: readonly string[]) =>
+  parseWithStoredTask(state, "T1", (task) => ({
+    ...task, file_list: files, artifact_baseline: files.map((artifact) => ({ artifact, snapshot: { kind: "missing" } })),
+  }));
+
 /** A stored Task's `reopen_scope`, as its document holds it. */
 export const storedScopeOf = (task: Record<string, unknown>) => task.reopen_scope as Record<string, unknown>;
+
+/** A stored Task's document put in attestation mode, under a policy that mode admits. */
+export const storedAttesting = ({ new_tests_required: _replaced, ...task }: Record<string, unknown>): Record<string, unknown> =>
+  ({ ...task, implementation_attestation: true, verification_policy: NEW_TESTS_WAIVED });
+
+/** A stored Task's document given a Distill Task's agent and the engine-only policy that agent must carry. */
+export const storedDistill = ({ new_tests_required: _replaced, ...task }: Record<string, unknown>): Record<string, unknown> =>
+  ({ ...task, agent: DISTILL_AGENT, verification_policy: serializeVerificationPolicy(DISTILL_VERIFICATION_POLICY) });
 
 // --- One attempt at T1, from registration to settlement ---
 
@@ -223,6 +239,10 @@ export function attemptedReopening(
     observedAttemptBytes(live, before, after),
   ), isApplied);
 }
+
+/** `request` as the re-scope decides it, for one that reads no Review Basis: asking for one fails the test. */
+export const observingNothing = (request: ReopeningRescopeRequest): ObservedRescopeRequest =>
+  observedRescopeRequest(request, () => { throw new Error(`a re-scope to ${request.needs} read a Review Basis`); });
 
 /** `state` with T1's terminal escalation `receiptId` remediated, as `helper orchestration remediate` writes it. */
 export function remediatedEscalation(state: TaskGraph, receiptId: string): TaskGraph {

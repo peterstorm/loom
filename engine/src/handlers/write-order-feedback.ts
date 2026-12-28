@@ -4,17 +4,17 @@
  * attempt's Task owes: I6's red before the first implementation write, or a
  * refactor reopening's green before it (ADR-0151).
  *
- * - `guardRedThenGreenCall` (before a call): the call's pending FileWrite
- *   facts, then its attempt, then the shared decision of the order it owes;
- *   `admit`, `refuse(message)` or `stand-down(reason)`.
- * - `watchRedThenGreenCall` (before a recorded call's facts are appended):
+ * - `guardCallOrder` (before a call): the call's pending FileWrite facts, then
+ *   its attempt, then the shared decision of the order it owes; `admit`,
+ *   `refuse(message)` or `stand-down(reason)`.
+ * - `watchCallOrder` (before a recorded call's facts are appended):
  *   `watching`, whose `noticeAfter` names the notice the appended facts owe,
  *   `none`, or `stand-down(reason)`.
  *
- * Each harness hands in a `RedThenGreenSource`: how it names the attempt a
+ * Each harness hands in an `OrderFeedbackSource`: how it names the attempt a
  * call belongs to (Claude Code from the caller's machine binding and
- * implementation sidecar, `claudeCallerRedThenGreenAttempt`; Pi from the
- * child's write grant) and the ports that read what settlement reads for it
+ * implementation sidecar, `claudeCallerOrderAttempt`; Pi from the child's
+ * write grant) and the ports that read what settlement reads for it
  * (the Task in its TaskGraph, the order it owes and its files, the project
  * root, the test-evidence policy and the attempt's ledger epoch). The harness
  * file only translates the result into its own block, passthrough or note.
@@ -83,7 +83,7 @@ import { testEvidencePolicyAt } from "../utils/test-evidence-policy-at";
 import { ensureRosteredImplementationBinding } from "./implementation-binding";
 
 /** One live implementation attempt: its Task, the TaskGraph naming it, and the ledger epoch its facts are recorded under. */
-export type RedThenGreenAttempt = Readonly<{
+export type OrderAttempt = Readonly<{
   taskGraphPath: string;
   taskId: string;
   ledger: SessionId;
@@ -91,7 +91,7 @@ export type RedThenGreenAttempt = Readonly<{
 }>;
 
 /** What the shell reads, as ports so tests run it over fixtures. */
-export type RedThenGreenFeedbackPorts = Readonly<{
+export type OrderFeedbackPorts = Readonly<{
   /** The TaskGraph at a path; null when none is there. */
   loadGraph: (path: string) => TaskGraph | null;
   /** The code root of the Task's attempt (ADR-0167), or why it cannot be resolved. */
@@ -101,10 +101,10 @@ export type RedThenGreenFeedbackPorts = Readonly<{
 }>;
 
 /** Production ports over the real TaskGraph, project boundary and session ledger. */
-export function productionRedThenGreenFeedbackPorts(
+export function productionOrderFeedbackPorts(
   commands: Pick<LoomCommands, "runTests">,
   ledgers: Pick<SessionRegistry, "readEvidence"> = fsSessionRegistry,
-): RedThenGreenFeedbackPorts {
+): OrderFeedbackPorts {
   return Object.freeze({
     loadGraph: (path) => StateManager.fromPath(path)?.load() ?? null,
     attemptRoot: observeAttemptCodeRoot,
@@ -116,81 +116,117 @@ export function productionRedThenGreenFeedbackPorts(
 // ─── The one contract ─────────────────────────────────────────────────────
 
 /** Why the in-flight feedback could not judge a call: the call proceeds, the harness says why, and stop still judges the order the Task owes. */
-export type RedThenGreenStandDown = Readonly<{ kind: "stand-down"; reason: string }>;
+export type OrderStandDown = Readonly<{ kind: "stand-down"; reason: string }>;
 
-export const redThenGreenStandDown = (reason: string): RedThenGreenStandDown => Object.freeze({ kind: "stand-down", reason });
+export const orderStandDown = (reason: string): OrderStandDown => Object.freeze({ kind: "stand-down", reason });
 
-/** The attempt a call belongs to, none (its caller owes no I6 feedback), or why it cannot be named. */
-export type RedThenGreenAttemptResolution =
-  | Readonly<{ kind: "attempt"; attempt: RedThenGreenAttempt }>
+/** The attempt a call belongs to, none (its caller owes no order feedback), or why it cannot be named. */
+export type OrderAttemptResolution =
+  | Readonly<{ kind: "attempt"; attempt: OrderAttempt }>
   | Readonly<{ kind: "none" }>
-  | RedThenGreenStandDown;
+  | OrderStandDown;
 
 /** Nothing to judge: no attempt, no watch, no notice. One value for every `none` the shell returns. */
 const NONE = Object.freeze({ kind: "none" as const });
 
-export const NO_RED_THEN_GREEN_ATTEMPT: RedThenGreenAttemptResolution = NONE;
+export const NO_ORDER_ATTEMPT: OrderAttemptResolution = NONE;
 
 /** Where a harness's feedback reads a call's attempt and inputs; each is read only when the call needs it. */
-export type RedThenGreenSource = Readonly<{
-  attempt: () => RedThenGreenAttemptResolution;
-  ports: () => RedThenGreenFeedbackPorts;
+export type OrderFeedbackSource = Readonly<{
+  attempt: () => OrderAttemptResolution;
+  ports: () => OrderFeedbackPorts;
 }>;
 
 /** Before a call: admit it, refuse it with the text the Agent reads, or stand down. */
-export type RedThenGreenGuardVerdict =
+export type OrderGuardVerdict =
   | Readonly<{ kind: "admit" }>
   | Readonly<{ kind: "refuse"; message: string }>
-  | RedThenGreenStandDown;
+  | OrderStandDown;
 
 /** After a recorded call: the notice its appended facts owe the Agent, none, or a stand-down. */
-export type RedThenGreenNoticeOutcome =
+export type OrderNoticeOutcome =
   | Readonly<{ kind: "notice"; text: string }>
   | Readonly<{ kind: "none" }>
-  | RedThenGreenStandDown;
+  | OrderStandDown;
 
 /** Handed the facts the recorder appended, the outcome they owe. Never throws. */
-export type RedThenGreenNoticeWatch = (minted: readonly Evidence[]) => RedThenGreenNoticeOutcome;
+export type OrderNoticeWatch = (minted: readonly Evidence[]) => OrderNoticeOutcome;
 
 /** Before a recorded call's facts are appended: watching it, nothing to watch, or a stand-down. */
-export type RedThenGreenWatch =
-  | Readonly<{ kind: "watching"; noticeAfter: RedThenGreenNoticeWatch }>
+export type OrderWatch =
+  | Readonly<{ kind: "watching"; noticeAfter: OrderNoticeWatch }>
   | Readonly<{ kind: "none" }>
-  | RedThenGreenStandDown;
+  | OrderStandDown;
 
 const ADMIT = Object.freeze({ kind: "admit" as const });
 
 /** The one fail-open rule (ADR-0124): a feedback step that throws stands down with its cause. */
-function failingOpen<T>(step: () => T | RedThenGreenStandDown): T | RedThenGreenStandDown {
+function failingOpen<T>(step: () => T | OrderStandDown): T | OrderStandDown {
   try {
     return step();
   } catch (error) {
-    return redThenGreenStandDown(describeCause(error));
+    return orderStandDown(describeCause(error));
   }
 }
 
 // ─── Reading the attempt ──────────────────────────────────────────────────
 
+/** What an order says of an epoch's `events`, in the text the Agent reads. */
+type OrderFeedback = Readonly<{
+  /** The refusal of a call's pending writes, or null when the order admits them. */
+  refusalOf: (events: readonly Evidence[], pending: PendingWrites) => string | null;
+  /** The notice a recorded call's `minted` facts owe, or null. */
+  noticeAfter: (events: readonly Evidence[], minted: readonly Evidence[]) => string | null;
+}>;
+
 /**
- * The order an attempt's Task owes, with the frozen facts its judge reads:
- * I6 (`red-then-green-owed`) or a refactor reopening's green baseline
- * (`green-baseline-owed`, ADR-0151). A Proof owes at most one of them: a
- * refactor Proof that also owes `red-then-green` does not parse.
+ * The order an attempt's Task owes, with the frozen facts its judge reads and
+ * the feedback it gives over them: I6 (`red-then-green-owed`) or a refactor
+ * reopening's green baseline (`green-baseline-owed`, ADR-0151). A Proof owes
+ * at most one of them: a refactor Proof that also owes `red-then-green` does
+ * not parse.
  */
-export type OwedOrder =
+export type OwedOrder = OrderFeedback & (
   | Readonly<{ kind: "red-then-green-owed"; context: RedThenGreenFeedbackContext }>
-  | Readonly<{ kind: "green-baseline-owed"; context: GreenBaselineFeedbackContext }>;
+  | Readonly<{ kind: "green-baseline-owed"; context: GreenBaselineFeedbackContext }>
+);
+
+const redThenGreenOrder = (context: RedThenGreenFeedbackContext): OwedOrder => Object.freeze({
+  kind: "red-then-green-owed",
+  context,
+  refusalOf: (events, pending) => {
+    const decision = decideImplementationWrite(events, pending, context);
+    return decision.kind === "admit" ? null : renderImplementationWriteRefusal(decision, context);
+  },
+  noticeAfter: (events, minted) => {
+    const notice = redThenGreenNoticeAfter(events, minted, context);
+    return notice === null ? null : renderRedThenGreenNotice(notice, context);
+  },
+});
+
+const greenBaselineOrder = (context: GreenBaselineFeedbackContext): OwedOrder => Object.freeze({
+  kind: "green-baseline-owed",
+  context,
+  refusalOf: (events, pending) => {
+    const decision = decideRefactorWrite(events, pending, context);
+    return decision.kind === "admit" ? null : renderRefactorWriteRefusal(decision, context);
+  },
+  noticeAfter: (events, minted) => {
+    const notice = greenBaselineNoticeAfter(events, minted, context);
+    return notice === null ? null : renderGreenBaselineNotice(notice);
+  },
+});
 
 /** Which order a Task's Proof owes, before any file or root is read: the one place that decides it. */
 type OwedDuty =
   | Readonly<{ kind: "red-then-green"; testFiles: FrozenTestFiles }>
   | Readonly<{ kind: "green-baseline"; scope: RefactorProofScope }>
   | Readonly<{ kind: "not-owed" }>
-  | RedThenGreenStandDown;
+  | OrderStandDown;
 
 function owedDutyOf(task: Task, graph: TaskGraph): OwedDuty {
   const duty = redThenGreenDuty(task, graph.verification_manifest);
-  if (duty.kind === "classification-unfrozen") return redThenGreenStandDown(duty.reason);
+  if (duty.kind === "classification-unfrozen") return orderStandDown(duty.reason);
   if (duty.kind === "owed") return Object.freeze({ kind: "red-then-green", testFiles: duty.testFiles });
   const scope = refactorScopeOfProof(task.proof.obligations);
   return scope === null ? Object.freeze({ kind: "not-owed" }) : Object.freeze({ kind: "green-baseline", scope });
@@ -206,37 +242,31 @@ function owedDutyOf(task: Task, graph: TaskGraph): OwedDuty {
  * Task that owes an order.
  */
 export function observeOwedOrder(
-  attempt: RedThenGreenAttempt,
-  ports: RedThenGreenFeedbackPorts,
-): OwedOrder | Readonly<{ kind: "not-owed" }> | RedThenGreenStandDown {
+  attempt: OrderAttempt,
+  ports: OrderFeedbackPorts,
+): OwedOrder | Readonly<{ kind: "not-owed" }> | OrderStandDown {
   const graph = ports.loadGraph(attempt.taskGraphPath);
-  if (graph === null) return redThenGreenStandDown(`no TaskGraph at ${attempt.taskGraphPath}`);
+  if (graph === null) return orderStandDown(`no TaskGraph at ${attempt.taskGraphPath}`);
   const task = graph.tasks.find((candidate) => candidate.id === attempt.taskId);
-  if (task === undefined) return redThenGreenStandDown(`${attempt.taskGraphPath} names no Task ${attempt.taskId}`);
+  if (task === undefined) return orderStandDown(`${attempt.taskGraphPath} names no Task ${attempt.taskId}`);
   const duty = owedDutyOf(task, graph);
   if (duty.kind === "not-owed" || duty.kind === "stand-down") return duty;
   const resolved = ports.attemptRoot(attempt.taskGraphPath, attempt.taskId);
-  if (!resolved.ok) return redThenGreenStandDown(`the project root of ${attempt.taskGraphPath} is unavailable: ${resolved.reason}`);
+  if (!resolved.ok) return orderStandDown(`the project root of ${attempt.taskGraphPath} is unavailable: ${resolved.reason}`);
   const root = resolved.root;
   const trustedRunOver = (testFiles: readonly string[]) =>
     trustedRunOf(testEvidencePolicyAt(graph.test_evidence, root, task), ports.commands.runTests, testFiles);
   return match(duty)
-    .returnType<OwedOrder | RedThenGreenStandDown>()
+    .returnType<OwedOrder | OrderStandDown>()
     .with({ kind: "red-then-green" }, ({ testFiles }) => {
       const files = observeTaskFiles(root, task, testFiles);
-      if (!files.ok) return redThenGreenStandDown(files.error);
+      if (!files.ok) return orderStandDown(files.error);
       const { classification } = files;
-      return Object.freeze({
-        kind: "red-then-green-owed",
-        context: Object.freeze({ classification, repositoryRoot: root, trustedRun: trustedRunOver(classification.testFiles) }),
-      });
+      return redThenGreenOrder(Object.freeze({ classification, repositoryRoot: root, trustedRun: trustedRunOver(classification.testFiles) }));
     })
     .with({ kind: "green-baseline" }, ({ scope }) => {
       const files = Object.freeze({ testFiles: scope.testFiles, implementationFiles: scope.implementationFiles });
-      return Object.freeze({
-        kind: "green-baseline-owed",
-        context: Object.freeze({ files, repositoryRoot: root, trustedRun: trustedRunOver(files.testFiles) }),
-      });
+      return greenBaselineOrder(Object.freeze({ files, repositoryRoot: root, trustedRun: trustedRunOver(files.testFiles) }));
     })
     .exhaustive();
 }
@@ -244,7 +274,7 @@ export function observeOwedOrder(
 type OwedAttempt = Readonly<{ kind: "owed"; order: OwedOrder; events: readonly Evidence[] }>;
 
 /** The call's attempt, the order it owes and its epoch's facts as they stand now; none when nothing is owed. */
-function observeOwed(source: RedThenGreenSource): OwedAttempt | Readonly<{ kind: "none" }> | RedThenGreenStandDown {
+function observeOwed(source: OrderFeedbackSource): OwedAttempt | Readonly<{ kind: "none" }> | OrderStandDown {
   const resolved = source.attempt();
   if (resolved.kind !== "attempt") return resolved;
   const ports = source.ports();
@@ -254,36 +284,6 @@ function observeOwed(source: RedThenGreenSource): OwedAttempt | Readonly<{ kind:
   return Object.freeze({ kind: "owed", order: observed, events: ports.readEpoch(resolved.attempt.ledger, resolved.attempt.epoch) });
 }
 
-/** The refusal text the order's decision gives a call's pending writes, or null when it admits them. */
-function refusalOf(order: OwedOrder, events: readonly Evidence[], pending: PendingWrites): string | null {
-  return match(order)
-    .returnType<string | null>()
-    .with({ kind: "red-then-green-owed" }, ({ context }) => {
-      const decision = decideImplementationWrite(events, pending, context);
-      return decision.kind === "admit" ? null : renderImplementationWriteRefusal(decision, context);
-    })
-    .with({ kind: "green-baseline-owed" }, ({ context }) => {
-      const decision = decideRefactorWrite(events, pending, context);
-      return decision.kind === "admit" ? null : renderRefactorWriteRefusal(decision, context);
-    })
-    .exhaustive();
-}
-
-/** The notice text the order owes a recorded call's `minted` facts, or null. */
-function noticeOf(order: OwedOrder, events: readonly Evidence[], minted: readonly Evidence[]): string | null {
-  return match(order)
-    .returnType<string | null>()
-    .with({ kind: "red-then-green-owed" }, ({ context }) => {
-      const notice = redThenGreenNoticeAfter(events, minted, context);
-      return notice === null ? null : renderRedThenGreenNotice(notice, context);
-    })
-    .with({ kind: "green-baseline-owed" }, ({ context }) => {
-      const notice = greenBaselineNoticeAfter(events, minted, context);
-      return notice === null ? null : renderGreenBaselineNotice(notice);
-    })
-    .exhaustive();
-}
-
 // ─── The two entries ──────────────────────────────────────────────────────
 
 /**
@@ -291,14 +291,14 @@ function noticeOf(order: OwedOrder, events: readonly Evidence[], minted: readonl
  * the minting rule would append (`pendingWriteFacts`); a call with none is
  * admitted without reading anything else.
  */
-export function guardRedThenGreenCall(call: PendingToolCall, source: RedThenGreenSource): RedThenGreenGuardVerdict {
-  return failingOpen<RedThenGreenGuardVerdict>(() => {
+export function guardCallOrder(call: PendingToolCall, source: OrderFeedbackSource): OrderGuardVerdict {
+  return failingOpen<OrderGuardVerdict>(() => {
     const pending = pendingWriteFacts(call);
     if (pending.length === 0) return ADMIT;
     const owed = observeOwed(source);
     if (owed.kind === "none") return ADMIT;
     if (owed.kind === "stand-down") return owed;
-    const message = refusalOf(owed.order, owed.events, pending);
+    const message = owed.order.refusalOf(owed.events, pending);
     return message === null ? ADMIT : Object.freeze({ kind: "refuse", message });
   });
 }
@@ -309,16 +309,16 @@ export function guardRedThenGreenCall(call: PendingToolCall, source: RedThenGree
  * minting rule's own vocabulary) is watched. The watch it returns is pure:
  * handed the facts the recorder appended, it names the notice they owe.
  */
-export function watchRedThenGreenCall(tool: HarnessTool, source: RedThenGreenSource): RedThenGreenWatch {
-  return failingOpen<RedThenGreenWatch>(() => {
+export function watchCallOrder(tool: HarnessTool, source: OrderFeedbackSource): OrderWatch {
+  return failingOpen<OrderWatch>(() => {
     if (!mintsOrderFacts(tool)) return NONE;
     const owed = observeOwed(source);
     if (owed.kind !== "owed") return owed;
     const { order, events } = owed;
     return Object.freeze({
       kind: "watching",
-      noticeAfter: (minted: readonly Evidence[]) => failingOpen<RedThenGreenNoticeOutcome>(() => {
-        const text = noticeOf(order, events, minted);
+      noticeAfter: (minted: readonly Evidence[]) => failingOpen<OrderNoticeOutcome>(() => {
+        const text = order.noticeAfter(events, minted);
         return text === null ? NONE : Object.freeze({ kind: "notice", text });
       }),
     });
@@ -344,7 +344,7 @@ export const PRODUCTION_CLAUDE_ATTEMPT_PORTS: ClaudeAttemptPorts = Object.freeze
  * The attempt a Claude Code caller's machine binding is recording into: its
  * implementation sidecar's Task and TaskGraph, under the binding's epoch (the
  * epoch the recorder appends to and settlement judges). A caller of another
- * agent type owes no I6 feedback.
+ * agent type owes no order feedback: neither I6 nor a refactor's green baseline.
  *
  * - `bind: "ensure"` (PreToolUse): with no sidecar yet, bind the caller as
  *   `block-direct-edits` does, since sibling hooks run in parallel and the
@@ -353,29 +353,29 @@ export const PRODUCTION_CLAUDE_ATTEMPT_PORTS: ClaudeAttemptPorts = Object.freeze
  * - `bind: "observe"` (PostToolUse): read the sidecar only; no sidecar is no
  *   attempt.
  */
-export function claudeRedThenGreenAttempt(
+export function claudeOrderAttempt(
   sessionId: SessionId,
   binding: MachineBinding,
   bind: "ensure" | "observe",
   ports: ClaudeAttemptPorts = PRODUCTION_CLAUDE_ATTEMPT_PORTS,
-): RedThenGreenAttemptResolution {
-  if (!isImplementationAgent(binding.agentType)) return NO_RED_THEN_GREEN_ATTEMPT;
+): OrderAttemptResolution {
+  if (!isImplementationAgent(binding.agentType)) return NO_ORDER_ATTEMPT;
   const observed = observeClaudeAttempt(sessionId, binding, ports);
   if (observed.kind !== "none" || bind === "observe") return observed;
   const outcome = ports.ensureBinding(sessionId, binding.agentId);
   if (outcome === null) {
-    return redThenGreenStandDown(
+    return orderStandDown(
       `${binding.agentId} is bound as ${binding.agentType}, but the session roster lists it in no implementation role, so no attempt can be bound`,
     );
   }
-  if (outcome.kind !== "bound") return redThenGreenStandDown(`the implementation attempt of ${binding.agentId} is not bound yet: ${outcome.reason}`);
+  if (outcome.kind !== "bound") return orderStandDown(`the implementation attempt of ${binding.agentId} is not bound yet: ${outcome.reason}`);
   return observeClaudeAttempt(sessionId, binding, ports);
 }
 
 /** The attempt the caller's published sidecar names; none when no sidecar is published. */
-function observeClaudeAttempt(sessionId: SessionId, binding: MachineBinding, ports: ClaudeAttemptPorts): RedThenGreenAttemptResolution {
+function observeClaudeAttempt(sessionId: SessionId, binding: MachineBinding, ports: ClaudeAttemptPorts): OrderAttemptResolution {
   return match(ports.observeSidecar(sessionId, binding.agentId))
-    .returnType<RedThenGreenAttemptResolution>()
+    .returnType<OrderAttemptResolution>()
     .with({ kind: "authority-observed" }, ({ sidecar }) => Object.freeze({
       kind: "attempt",
       attempt: Object.freeze({
@@ -386,7 +386,7 @@ function observeClaudeAttempt(sessionId: SessionId, binding: MachineBinding, por
       }),
     }))
     .with({ kind: "authority-unavailable" }, ({ failure }) =>
-      failure.kind === "missing-sidecar" ? NO_RED_THEN_GREEN_ATTEMPT : redThenGreenStandDown(failure.message))
+      failure.kind === "missing-sidecar" ? NO_ORDER_ATTEMPT : orderStandDown(failure.message))
     .exhaustive();
 }
 
@@ -397,24 +397,24 @@ function observeClaudeAttempt(sessionId: SessionId, binding: MachineBinding, por
  * id, and a call the recorder would credit to no binding, stand down saying
  * why; an ungated session (nothing ever bound) owes nothing.
  */
-export function claudeCallerRedThenGreenAttempt(
+export function claudeCallerOrderAttempt(
   rawSessionId: unknown,
   rawAgentId: unknown,
   registry: Pick<SessionRegistry, "readBindingAuthority" | "readActiveRoster">,
   ports: ClaudeAttemptPorts = PRODUCTION_CLAUDE_ATTEMPT_PORTS,
-): RedThenGreenAttemptResolution {
+): OrderAttemptResolution {
   const sessionId = typeof rawSessionId === "string" ? parseSessionId(rawSessionId) : null;
-  if (sessionId === null) return redThenGreenStandDown(`invalid session id ${JSON.stringify(rawSessionId ?? null)}`);
+  if (sessionId === null) return orderStandDown(`invalid session id ${JSON.stringify(rawSessionId ?? null)}`);
   const attribution = attributeEvidence(
     parseCallerIdentity(rawAgentId),
     registry.readBindingAuthority(sessionId),
     registry.readActiveRoster(sessionId),
   );
   if (attribution.kind === "caller" || attribution.kind === "sole") {
-    return claudeRedThenGreenAttempt(sessionId, attribution.binding, "ensure", ports);
+    return claudeOrderAttempt(sessionId, attribution.binding, "ensure", ports);
   }
   const reason = unattributedReason(attribution);
-  return reason === null ? NO_RED_THEN_GREEN_ATTEMPT : redThenGreenStandDown(`no epoch to judge the call against: ${reason}`);
+  return reason === null ? NO_ORDER_ATTEMPT : orderStandDown(`no epoch to judge the call against: ${reason}`);
 }
 
 /** Where a harness says why its feedback stood down. */

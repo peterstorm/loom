@@ -168,6 +168,16 @@ describe("rescope-reopening: what it refuses without touching state", () => {
     });
   });
 
+  it("refuses a comments re-scope of a Task the TaskGraph does not hold as unknown, though it has no Review Basis to read", async () => {
+    const statePath = stateFile();
+    const before = readFileSync(statePath, "utf8");
+    const result = await createRescopeReopeningOperation(quiescentActivity)(ARGS.map((arg) => (arg === "T1" ? "T9" : arg)));
+    expect(result).toEqual({
+      kind: "error", message: "rescope-reopening refused without changing state (unknown-task): T9 is not a Task of this TaskGraph",
+    });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
   it("reports a decided refusal by kind, with its remedy, and writes nothing", async () => {
     const statePath = stateFile();
     const before = readFileSync(statePath, "utf8");
