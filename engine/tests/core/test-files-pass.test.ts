@@ -95,7 +95,7 @@ const REQUIRED: VerificationPolicy = { regression: { kind: "required" }, newTest
 const testsOnlyObligations = (policy: VerificationPolicy) => deriveProofObligations({
   verificationPolicy: policy,
   declaredArtifacts: [IMPL, TEST_A, TEST_B],
-  testsOnly: SCOPE,
+  proofScope: { kind: "tests-only", ...SCOPE },
   redThenGreen: "owed-if-new-tests",
 });
 

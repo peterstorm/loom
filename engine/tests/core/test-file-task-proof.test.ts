@@ -250,7 +250,7 @@ describe("the State File and a Test-File Task's Proof", () => {
     const testFileProof = derivePendingTaskProof({
       verificationPolicy: value(parseVerificationPolicy({ regression: { kind: "required" }, new_tests: { kind: "required" } })),
       declaredArtifacts: [IMPL, A_TEST],
-      testFileTask: [A_TEST],
+      proofScope: { kind: "test-file-task", testFiles: [A_TEST] },
       redThenGreen: "owed-if-new-tests",
     });
     const document = JSON.parse(JSON.stringify(graph([i6PlanTask("T1", 1, [IMPL, A_TEST])])));
@@ -546,7 +546,7 @@ function reopenedForTests(): TaskGraph {
       proof: derivePendingTaskProof({
         verificationPolicy: value(parseVerificationPolicy(task.verification_policy)),
         declaredArtifacts: TEST_FILES,
-        testsOnly: reopenScope,
+        proofScope: { kind: "tests-only", ...reopenScope },
         redThenGreen: "owed-if-new-tests",
       }),
     }),

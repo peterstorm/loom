@@ -89,7 +89,7 @@ describe("the Proof of a Task with May-Change Files", () => {
 
   it("ignores the mark where another scope judges the files: a Test-File Task and an attesting one", () => {
     const task = { agent: "code-implementer-agent", may_change_files: ["src/a.test.ts"] };
-    expect(taskArtifactScope(task, ["src/a.test.ts"])).toEqual({ testFileTask: ["src/a.test.ts"] });
+    expect(taskArtifactScope(task, ["src/a.test.ts"])).toEqual({ proofScope: { kind: "test-file-task", testFiles: ["src/a.test.ts"] } });
     expect(taskArtifactScope({ ...task, implementation_attestation: true }, null)).toEqual({ declaredArtifactExpectation: "attested" });
   });
 });

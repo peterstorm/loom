@@ -32,6 +32,7 @@ import {
   evaluateProofObligations,
   evaluateTaskProof,
   isReopenScopedProof,
+  reopenScopeOfProof,
   NO_CONTRACT_TASK_OBSERVATION,
   parseTaskProof,
   redThenGreenScope,
@@ -47,6 +48,7 @@ import {
   type CommentsOnlyScope,
 } from "../../src/core/reopen-scope";
 import {
+  observedRescopeRequest,
   parseReopeningRescopeArgs,
   rescopePendingReopening,
   type ReopeningRescope,
@@ -90,6 +92,7 @@ import { preI6Graph, preI6Implemented } from "../fixtures/pre-i6-graph";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { mutationManifest } from "../fixtures/task-mutation";
 import { value } from "../fixtures/parse-result";
+import { observingNothing, parseWithStoredFileList, storedAttesting, storedDistill } from "../fixtures/scoped-reopening";
 import {
   activeWaveGateFixture,
   distillTaskFixture,
@@ -382,7 +385,7 @@ describe("the comments-only Proof", () => {
   const OBLIGATIONS = deriveProofObligations({
     verificationPolicy: REQUIRED_VERIFICATION_POLICY,
     declaredArtifacts: [IMPL, "lua/helper.lua", TEST],
-    commentsOnly: { implementationFiles: [IMPL, "lua/helper.lua"], testFiles: [TEST], reopening: 0 },
+    proofScope: { kind: "comments-only", implementationFiles: [IMPL, "lua/helper.lua"], testFiles: [TEST], reopening: 0 },
     redThenGreen: "owed-if-new-tests",
   });
   const evaluate = (beyondComments: readonly string[], testResult: "trusted-pass" | "trusted-fail" = "trusted-pass") =>
@@ -393,6 +396,7 @@ describe("the comments-only Proof", () => {
   it("owes completion, regression and comment-only implementation changes, never I6, new-tests or a changed file", () => {
     expect(OBLIGATIONS.map(({ kind }) => kind)).toEqual(["task-completed", "regression-test-pass", "implementation-changes-comment-only"]);
     expect(commentsOnlyScopeOfProof(OBLIGATIONS)).toEqual({ implementationFiles: [IMPL, "lua/helper.lua"], reopening: 0 });
+    expect(reopenScopeOfProof(OBLIGATIONS)).toEqual({ kind: "comments-only", implementationFiles: [IMPL, "lua/helper.lua"], reopening: 0 });
     expect(isReopenScopedProof(OBLIGATIONS)).toBe(true);
   });
 
@@ -588,7 +592,7 @@ describe("a comments-only attempt from reopening to settlement", () => {
   it("widens after a code change, naming the file the attempt left changed (ADR-0189)", () => {
     const { state } = settledAt({ ...REVIEWED, [IMPL]: CODE_EDIT });
     const widening = value(parseReopeningRescopeArgs(["--wave", "1", "--task", "T1", "--needs", "implementation", "--reason", "the total is wrong"]));
-    const outcome = value(rescopePendingReopening(state, widening, undefined));
+    const outcome = value(rescopePendingReopening(state, observingNothing(widening)));
     expect(outcome).toMatchObject({ kind: "widened", ended: "comments-only", start: { kind: "judged", changedFiles: [IMPL] } });
     if (outcome.kind !== "widened") return;
     expect(byId(outcome.graph, "T1").reopen_scope).toBeUndefined();
@@ -739,7 +743,8 @@ describe("the State File proves a comments-only Task", () => {
     }), "before"],
     ["an unknown field", (task) => ({ ...task, reopen_scope: { ...scopeOf(task), extra: 1 } }), "unexpected field"],
     ["other needs", (task) => ({ ...task, reopen_scope: { ...scopeOf(task), needs: "tests" } }), 'needs must be "comments"'],
-    ["attestation mode", (task) => ({ ...task, implementation_attestation: true }), "attestation"],
+    ["attestation mode", storedAttesting, "a comments-only Task cannot be in attestation mode"],
+    ["a Distill Task", storedDistill, "a Distill Task cannot be reopened for comments only"],
     ["the scope's Proof without the scope", (task) => {
       const { reopen_scope: _dropped, ...rest } = task;
       return rest;
@@ -772,6 +777,22 @@ describe("the State File proves a comments-only Task", () => {
       .toMatchObject({ ok: false, error: expect.stringContaining("names no task_reopening_history entry") });
   });
 
+  it("refuses a settled comments-only Proof whose implementation file left the stored file_list", () => {
+    const done = settledAt({ ...REVIEWED, [IMPL]: HEADER_FIX }).state;
+    expect(parseWithStoredFileList(done, [TEST])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("a settled comments-only Proof's implementation files must be file_list entries, in its order"),
+    });
+  });
+
+  it("refuses a settled comments-only Proof whose stored file_list gained an implementation file it does not record", () => {
+    const done = settledAt({ ...REVIEWED, [IMPL]: HEADER_FIX }).state;
+    expect(parseWithStoredFileList(done, [...FILES, "lua/extra.lua"])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("'s implementation and test files are not the frozen Test-File Classification of its file_list"),
+    });
+  });
+
   it("refuses an audit that spells out the default or names an unknown scope", () => {
     const document = raw();
     const history = document.task_reopening_history as Record<string, unknown>[];
@@ -799,12 +820,12 @@ const rescopeRequest = (extra: Partial<Pick<ReopeningRescopeRequest, "wave" | "t
   ...extra,
 });
 const rescoped = (state: TaskGraph, now: Bytes = { ...REVIEWED, [IMPL]: HEADER_FIX }, req = rescopeRequest()): ReopeningRescope => {
-  const result = rescopePendingReopening(state, req, observation(now));
+  const result = rescopePendingReopening(state, observedRescopeRequest(req, () => observation(now)));
   if (!result.ok) throw new Error(`expected a re-scope, got ${result.error.kind}: ${result.error.message}`);
   return result.value;
 };
-const rescopeRefusal = (state: TaskGraph, now: Bytes = REVIEWED, req = rescopeRequest(), seen: CommentScopeObservation | undefined = observation(now)): ReopeningRescopeRefusal => {
-  const result = rescopePendingReopening(state, req, seen);
+const rescopeRefusal = (state: TaskGraph, now: Bytes = REVIEWED, req = rescopeRequest(), seen: CommentScopeObservation = observation(now)): ReopeningRescopeRefusal => {
+  const result = rescopePendingReopening(state, observedRescopeRequest(req, () => seen));
   if (result.ok) throw new Error(`expected a refusal, got ${result.value.kind}`);
   return result.error;
 };
