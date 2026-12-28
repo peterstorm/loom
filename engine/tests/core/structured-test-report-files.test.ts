@@ -16,7 +16,7 @@ import {
   parseReportSource,
   REPORT_SOURCES,
   describeTestRunSummaryRefusal,
-  MAX_STRUCTURED_REPORT_BYTES,
+  MAX_READ_ONCE_REPORT_BYTES,
   junitReportRead,
   parseReportCounts,
   parseReportSummary,
@@ -592,7 +592,7 @@ describe("readTestRunSummary — why a report cannot stand as a TestRun summary"
   const junitXml = '<testsuite tests="1" failures="0"><testcase classname="a" name="x"/></testsuite>';
 
   it.each<[name: string, read: () => TestReportRead, format: StructuredReportFormat, refusal: TestRunSummaryRefusal]>([
-    ["over the byte budget", () => readTestReport(new Uint8Array(MAX_STRUCTURED_REPORT_BYTES + 1)), "junit-xml",
+    ["over the byte budget", () => readTestReport(new Uint8Array(MAX_READ_ONCE_REPORT_BYTES + 1)), "junit-xml",
       { kind: "unreadable", reason: "resource-limit" }],
     ["not UTF-8", () => readTestReport(Uint8Array.from([0xc3, 0x28])), "vitest-json", { kind: "unreadable", reason: "invalid-utf8" }],
     ["neither format", () => readTestReportText("plain output"), "vitest-json", { kind: "unrecognized" }],

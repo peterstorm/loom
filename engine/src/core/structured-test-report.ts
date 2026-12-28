@@ -100,8 +100,18 @@ export type ReportCounts = CountFields & { readonly [REPORT_COUNTS_PARSED]: true
  */
 export type TestReportSummary = CountFields & Readonly<{ files: TestReportFiles }> & { readonly [REPORT_SUMMARY_PARSED]: true };
 
-/** Per-report resource budget, shared by capture, parsing, persistence, and replay. */
-export const MAX_STRUCTURED_REPORT_BYTES = 8 * 1024 * 1024;
+/**
+ * The largest report a run event may store: a remediation check's report is
+ * kept whole, as base64, so its capture, persistence and replay hold it to
+ * this before they copy or decode it. The report parsers do not apply it.
+ */
+export const MAX_STORED_REPORT_BYTES = 8 * 1024 * 1024;
+/**
+ * The largest report any reader parses. Every report but a stored one is read
+ * once, judged and dropped (an affected or acceptance run, a mutation run, an
+ * engine test run, captured test evidence), so this bounds only one parse.
+ */
+export const MAX_READ_ONCE_REPORT_BYTES = 4 * MAX_STORED_REPORT_BYTES;
 export const MAX_STRUCTURED_REPORT_XML_DEPTH = 128;
 
 // --- Per-file results (INV-8 owner) ---
@@ -395,7 +405,7 @@ const MALFORMED_JUNIT: TestReportRead = Object.freeze({
  * UTF-8 is `unreadable`; anything else is read as `readTestReportText` reads it.
  */
 export function readTestReport(bytes: Uint8Array): TestReportRead {
-  if (bytes.byteLength > MAX_STRUCTURED_REPORT_BYTES) return OVER_BUDGET;
+  if (bytes.byteLength > MAX_READ_ONCE_REPORT_BYTES) return OVER_BUDGET;
   let content: string;
   try {
     content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -414,7 +424,7 @@ const VITEST_SUMMARY_FIELDS = ["numTotalTests", "numPassedTests", "numFailedTest
  * the one way it could still look like JUnit.
  */
 export function readTestReportText(content: string): TestReportRead {
-  if (Buffer.byteLength(content, "utf8") > MAX_STRUCTURED_REPORT_BYTES) return OVER_BUDGET;
+  if (Buffer.byteLength(content, "utf8") > MAX_READ_ONCE_REPORT_BYTES) return OVER_BUDGET;
   let json: unknown;
   try {
     json = JSON.parse(content);
@@ -543,7 +553,7 @@ type ReportElement = Readonly<{
  *   (`XmlWellFormednessDefect`). Recognition is implied: a document that is
  *   not well-formed and shows no testsuite(s) tag is `malformed`, unrecognized.
  * - `malformed`: anything else that is not a usable report root and not
- *   provably foreign (a DTD, over budget, too deep, JUnit elements under a
+ *   provably foreign (a DTD, too deep, JUnit elements under a
  *   root that is not testsuite(s), or not well-formed and unrecognized).
  *   `recognized` is the format-recognition fact: a testsuite(s) tag was seen.
  * - `report`: a well-formed testsuite(s) root.
@@ -580,7 +590,6 @@ const JUNIT_ELEMENT_NAMES: ReadonlySet<string> = new Set(["testsuites", "testsui
  * XML entities are decoded by saxes, not by report-specific string rewriting. */
 function parseJunitDocument(content: string): JunitDocument {
   type Builder = { name: string; attributes: Record<string, string>; children: Builder[]; comments: string[]; text: string };
-  if (Buffer.byteLength(content, "utf8") > MAX_STRUCTURED_REPORT_BYTES) return { kind: "malformed", recognized: false };
   const stack: Builder[] = [];
   const roots: Builder[] = [];
   const wellFormedness = checkWellFormedness(content);
@@ -1013,7 +1022,7 @@ function junitFileResults(testcases: readonly ReportTestcase[], unattributedTest
 export function reportCounts(read: TestReportRead): StructuredReportParseResult {
   return match(read)
     .with({ kind: "unreadable", reason: "resource-limit" }, () =>
-      reportFailure("resource-limit", `structured test report exceeds ${MAX_STRUCTURED_REPORT_BYTES} byte limit`))
+      reportFailure("resource-limit", `structured test report exceeds ${MAX_READ_ONCE_REPORT_BYTES} byte limit`))
     .with({ kind: "unreadable", reason: "invalid-utf8" }, () =>
       reportFailure("invalid-utf8", "structured test report is not valid UTF-8"))
     .with({ kind: "foreign-xml" }, { kind: "unrecognized" }, () =>
@@ -1117,7 +1126,7 @@ export function testRunSummary(read: TestReportRead, format: StructuredReportFor
 /** Why a report cannot vouch, worded to follow the report's name in a diagnostic. */
 export const describeTestRunSummaryRefusal = (refusal: TestRunSummaryRefusal): string =>
   match(refusal)
-    .with({ kind: "unreadable", reason: "resource-limit" }, () => `exceeds the ${MAX_STRUCTURED_REPORT_BYTES} byte limit`)
+    .with({ kind: "unreadable", reason: "resource-limit" }, () => `exceeds the ${MAX_READ_ONCE_REPORT_BYTES} byte limit`)
     .with({ kind: "unreadable", reason: "invalid-utf8" }, () => "is not valid UTF-8")
     .with({ kind: "unrecognized" }, () => "is neither Vitest JSON nor JUnit XML")
     .with({ kind: "other-format" }, ({ expected, found }) => `is ${found}, not the ${expected} report it must be`)

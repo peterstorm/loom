@@ -8,14 +8,14 @@ import {
 import type { ArtifactDigest, DomainResult } from "../../../core/orchestration-contract";
 import { sha256Bytes } from "../../../core/digest";
 import { describeMissingReport, parseFoundInstead, type MissingReport } from "../../../core/missing-report";
-import { MAX_STRUCTURED_REPORT_BYTES, readTestReport, reportCounts } from "../../../core/structured-test-report";
+import { MAX_STORED_REPORT_BYTES, readTestReport, reportCounts } from "../../../core/structured-test-report";
 import type {
   RemediationCheckExecution,
   RemediationReportObservation,
 } from "../../../orchestration/completion-check-runner";
 import { parseRunEventResourcePolicy } from "../../../orchestration/run-directory-handle";
 
-export const MAX_REMEDIATION_REPORT_BASE64_LENGTH = 4 * Math.ceil(MAX_STRUCTURED_REPORT_BYTES / 3);
+export const MAX_REMEDIATION_REPORT_BASE64_LENGTH = 4 * Math.ceil(MAX_STORED_REPORT_BYTES / 3);
 
 /** V2 only: 12 MiB admits one 8 MiB base64 report plus envelope; the whole
  * retained journal is limited to 64 MiB / 1024 records, before JSON decoding. */
@@ -95,7 +95,7 @@ function durableReport(report: RemediationReportObservation | null): DurableReme
     return Object.freeze({ kind: "unreadable", path: report.outcome.path, message: report.outcome.message });
   }
   if (!("bytes" in report)) throw new Error("produced remediation report lost its stable bytes");
-  if (report.bytes.byteLength > MAX_STRUCTURED_REPORT_BYTES || report.outcome.byteLength > MAX_STRUCTURED_REPORT_BYTES) {
+  if (report.bytes.byteLength > MAX_STORED_REPORT_BYTES || report.outcome.byteLength > MAX_STORED_REPORT_BYTES) {
     return Object.freeze({ kind: "unreadable", path: report.outcome.path, message: "structured report exceeds byte limit before persistence" });
   }
   const bytes = Uint8Array.from(report.bytes);
@@ -209,14 +209,14 @@ export function replayRemediationCheckObservedEvent(
     return failure("produced remediation report encoding is invalid");
   }
   if (typeof report.value.byteLength !== "number" || !Number.isSafeInteger(report.value.byteLength) ||
-      report.value.byteLength < 0 || report.value.byteLength > MAX_STRUCTURED_REPORT_BYTES ||
+      report.value.byteLength < 0 || report.value.byteLength > MAX_STORED_REPORT_BYTES ||
       report.value.bytes.length > MAX_REMEDIATION_REPORT_BASE64_LENGTH) {
     return failure("produced remediation report exceeds byte limit before base64 decoding");
   }
   // The final base64 quantum can represent up to two bytes beyond the raw
   // limit despite having an allowed encoded length; reject those before decode.
   const padding = report.value.bytes.endsWith("==") ? 2 : Number(report.value.bytes.endsWith("="));
-  if (report.value.bytes.length / 4 * 3 - padding > MAX_STRUCTURED_REPORT_BYTES) {
+  if (report.value.bytes.length / 4 * 3 - padding > MAX_STORED_REPORT_BYTES) {
     return failure("produced remediation report exceeds byte limit before base64 decoding");
   }
   let bytes: Buffer;

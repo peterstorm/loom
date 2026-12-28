@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { legacyStandaloneContext, legacyFixtureReviewerProtocols } from "../fixtures/standalone-reviewer-protocol";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { MAX_STRUCTURED_REPORT_BYTES, parseReportCounts, readTestReport, reportCounts } from "../../src/core/structured-test-report";
+import { MAX_STORED_REPORT_BYTES, parseReportCounts, readTestReport, reportCounts } from "../../src/core/structured-test-report";
 import { describeMissingReport, type MissingReport } from "../../src/core/missing-report";
 import { remediationCheckObservedEvent, replayRemediationCheckObservedEvent } from "../../src/handlers/helpers/programs/remediation-events";
 import {
@@ -668,10 +668,10 @@ describe("report observation resource limits", () => {
       kind: "remediation-check-observed", checkId: check.command.checkId,
       registrationDigest: check.scope.registrationDigest, authorityDigest: check.authorityDigest,
       candidateWitnessDigest: witness.digest, beforeCandidateDigest: witness.digest, afterCandidateDigest: witness.digest,
-      process, report: { ...report, byteLength: MAX_STRUCTURED_REPORT_BYTES },
+      process, report: { ...report, byteLength: MAX_STORED_REPORT_BYTES },
     };
     expect(parseRegisteredRemediationCheckObservation(check, witness, witness, raw).ok).toBe(true);
-    fc.assert(fc.property(fc.integer({ min: MAX_STRUCTURED_REPORT_BYTES + 1, max: MAX_STRUCTURED_REPORT_BYTES * 2 }), (byteLength) => {
+    fc.assert(fc.property(fc.integer({ min: MAX_STORED_REPORT_BYTES + 1, max: MAX_STORED_REPORT_BYTES * 2 }), (byteLength) => {
       expect(parseRegisteredRemediationCheckObservation(check, witness, witness, {
         ...raw, report: { ...raw.report, byteLength },
       }).ok).toBe(false);
@@ -695,14 +695,14 @@ describe("report observation resource limits", () => {
     const event = remediationCheckObservedEvent(execution, witness, witness);
     expect(replayRemediationCheckObservedEvent(event, check, witness)).toMatchObject({ ok: true, value: { kind: "passed" } });
     if (event.report?.kind !== "produced") throw new Error("produced fixture required");
-    const atLimit = Buffer.from('<testsuite tests="1" failures="0"/>'.padEnd(MAX_STRUCTURED_REPORT_BYTES, " "));
+    const atLimit = Buffer.from('<testsuite tests="1" failures="0"/>'.padEnd(MAX_STORED_REPORT_BYTES, " "));
     expect(replayRemediationCheckObservedEvent({ ...event, report: {
       ...event.report, byteLength: atLimit.byteLength, bytes: atLimit.toString("base64"),
       digest: createHash("sha256").update(atLimit).digest("hex"),
     } }, check, witness)).toMatchObject({ ok: true, value: { kind: "passed" } });
-    const overLimit = "A".repeat(4 * Math.ceil(MAX_STRUCTURED_REPORT_BYTES / 3));
+    const overLimit = "A".repeat(4 * Math.ceil(MAX_STORED_REPORT_BYTES / 3));
     for (const report of [
-      { ...event.report, byteLength: MAX_STRUCTURED_REPORT_BYTES + 1, bytes: "!" },
+      { ...event.report, byteLength: MAX_STORED_REPORT_BYTES + 1, bytes: "!" },
       { ...event.report, bytes: overLimit },
       { ...event.report, bytes: overLimit + "!" },
     ]) {
@@ -710,7 +710,7 @@ describe("report observation resource limits", () => {
         ok: false, error: { message: expect.stringContaining("before base64 decoding") },
       });
     }
-    const oversized = new Uint8Array(MAX_STRUCTURED_REPORT_BYTES + 1);
+    const oversized = new Uint8Array(MAX_STORED_REPORT_BYTES + 1);
     let copied = false;
     Object.defineProperty(oversized, Symbol.iterator, { value() { copied = true; throw new Error("must not copy"); } });
     expect(remediationCheckObservedEvent({

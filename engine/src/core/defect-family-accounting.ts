@@ -42,7 +42,7 @@ import {
   parseFrozenVerificationManifest,
   type FrozenVerificationManifest,
 } from "./verification-manifest";
-import { MAX_STRUCTURED_REPORT_BYTES, parseReportCounts, type ReportCounts } from "./structured-test-report";
+import { MAX_STORED_REPORT_BYTES, parseReportCounts, type ReportCounts } from "./structured-test-report";
 
 const REPAIR_GROUP_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$/;
 
@@ -1472,8 +1472,8 @@ export function parseRegisteredRemediationCheckObservation(
     ));
     const byteLength = reportRecord.value.byteLength;
     const mode = reportRecord.value.mode;
-    if (typeof byteLength !== "number" || !Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > MAX_STRUCTURED_REPORT_BYTES) failures.push(problem(
-      "invalid-engine-observation", "observation.report.byteLength", `report byteLength must be positive and within ${MAX_STRUCTURED_REPORT_BYTES} byte limit`,
+    if (typeof byteLength !== "number" || !Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > MAX_STORED_REPORT_BYTES) failures.push(problem(
+      "invalid-engine-observation", "observation.report.byteLength", `report byteLength must be positive and within ${MAX_STORED_REPORT_BYTES} byte limit`,
     ));
     if (typeof mode !== "number" || !Number.isSafeInteger(mode) || mode < 0) failures.push(problem(
       "invalid-engine-observation", "observation.report.mode", "report mode must be a non-negative safe integer",
@@ -1492,7 +1492,7 @@ export function parseRegisteredRemediationCheckObservation(
       "failed-repaired-check", "observation.report.summary", "repaired check requires a parsed structured report with positive total and zero failures",
     ));
     if (reportPath.ok && reportDigest.ok && summary !== null &&
-        typeof byteLength === "number" && Number.isSafeInteger(byteLength) && byteLength > 0 && byteLength <= MAX_STRUCTURED_REPORT_BYTES &&
+        typeof byteLength === "number" && Number.isSafeInteger(byteLength) && byteLength > 0 && byteLength <= MAX_STORED_REPORT_BYTES &&
         typeof mode === "number" && Number.isSafeInteger(mode) && mode >= 0) {
       report = canonicalRecord({
         path: reportPath.value,
