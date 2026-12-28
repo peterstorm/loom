@@ -53,7 +53,7 @@ import {
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { graphObservedAt, startAttempt } from "../fixtures/graph-agents";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
-import { openStopChecksReport, renderOpenStopChecks, undecided } from "../../src/core/open-stop-checks";
+import { NO_HOLDS, openStopChecksReport, renderOpenStopChecks, undecided } from "../../src/core/open-stop-checks";
 import { keepOpenStopChecks, openStopChecksPath } from "../../src/orchestration/open-stop-checks-store";
 import { StateManager } from "../../src/state-manager";
 import { type GraphAgentsObservation } from "../../src/core/reservation-liveness";
@@ -391,7 +391,7 @@ describe("the status document's skeleton report", () => {
 
 describe("the status document's Open Stop Checks (ADR-0171)", () => {
   const COMMANDS = loomCommandsAt("/opt/loom");
-  const open = openStopChecksReport([{ taskId: "T2", reachable: true, kept: { ok: true, value: { open: [{ check: "mutation", standing: undecided("it never ran") }], holds: 0 } } }], COMMANDS);
+  const open = openStopChecksReport([{ taskId: "T2", reachable: true, kept: { ok: true, value: { open: [{ check: "mutation", standing: undecided("it never ran") }], holds: NO_HOLDS } } }], COMMANDS);
 
   it("carries the report in --json and renders it for a reader, and blocks nothing", () => {
     const graph = { ok: true as const, value: GRAPH };
@@ -420,7 +420,7 @@ describe("helper orchestration status --json", () => {
     const repo = skeletonRepo();
     const attempt = await startAttempt(new StateManager(repo.statePath), "T4");
     try {
-      expect(keepOpenStopChecks(attempt, [{ check: "affected", standing: undecided("the affected runner timed out") }])).toBeNull();
+      expect(keepOpenStopChecks(attempt, [{ check: "affected", standing: undecided("the affected runner timed out") }], "went-ahead")).toBeNull();
       const run = orchestrationStatus(repo, false);
       expect(run.stdout, run.stderr).toContain("- openStopChecks (never blocking):\n  - T4 affected tests: undecided, the affected runner timed out — ");
     } finally {

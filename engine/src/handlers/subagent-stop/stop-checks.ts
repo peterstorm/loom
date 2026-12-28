@@ -176,6 +176,13 @@ export type StopChecksInput = Readonly<{
   lint: (root: AttemptRepositoryRoot, task: Task, changedPaths: readonly string[], tasks: readonly Task[]) => DomainResult<ChangedFileLint, string>;
   /** The hook clock's first reading at hook entry; the budget is measured from it. */
   hookStartedAtMs: number;
+  /**
+   * What this harness does with a block: null when it reaches the agent and
+   * holds it, else the note it becomes, for an agent that has ended already.
+   * Asked only when the checks block, and last, so what the stop keeps
+   * says how it really ended. A throw is a note.
+   */
+  undelivered: (blockMessage: string) => Promise<string | null>;
 }>;
 
 /** The two filesystem facts the changed files of an epoch rest on. */
@@ -544,6 +551,16 @@ const notesOf = (results: Results): readonly string[] =>
     return note === null ? [] : [note];
   });
 
+/** Why each check that did not pass lets the stop proceed: it did not decide, or it failed and may not block (`unheld`). */
+const unansweredOf = (results: Results, unheld: readonly string[]): readonly string[] =>
+  Object.freeze([...new Set([
+    ...STOP_CHECK_NAMES.flatMap((name) => {
+      const result = results[name];
+      return result.kind === "undecided" ? [result.reason] : [];
+    }),
+    ...unheld,
+  ])]);
+
 /** How a result leaves its check, or null when it is answered or had nothing to answer. */
 const standingOf = (result: CheckResult): OpenStanding | null =>
   match(result)
@@ -581,7 +598,7 @@ function settledOutcome({ taskId, agentKey }: Stopper, results: Results, issued:
   }, CAPS);
   const notes = [...notesOf(results), ...decision.notes.map((note) => `stop checks for ${taskId}: ${note}`), ...extraNotes];
   if (decision.outcome === "proceed") {
-    if (notes.length > 0) return Object.freeze({ kind: "note", message: notes.join("\n") });
+    if (notes.length > 0) return Object.freeze({ kind: "note", message: notes.join("\n"), unanswered: unansweredOf(results, decision.notes) });
     return STOP_CHECK_NAMES.some((name) => results[name].kind === "passed") ? Object.freeze({ kind: "passed" }) : Object.freeze({ kind: "skip" });
   }
   const { blocking } = decision;
@@ -721,10 +738,13 @@ async function runAdmitted(
 const crashNote = (taskId: string, crash: string): string => `stop checks for ${taskId} crashed and did not decide: ${crash}`;
 
 /** A stop whose checks crashed as a whole: it proceeds, and none of them is answered. */
-const crashed = (taskId: string, cause: unknown, notes: readonly string[]): Decided => Object.freeze({
-  outcome: Object.freeze({ kind: "note", message: [crashNote(taskId, describeCause(cause)), ...notes].join("\n") }),
-  open: [Object.freeze({ check: "all", standing: undecided(`they crashed: ${describeCause(cause)}`) })],
-});
+const crashed = (taskId: string, cause: unknown, notes: readonly string[]): Decided => {
+  const crash = describeCause(cause);
+  return Object.freeze({
+    outcome: Object.freeze({ kind: "note", message: [crashNote(taskId, crash), ...notes].join("\n"), unanswered: [`the checks crashed: ${crash}`] }),
+    open: [Object.freeze({ check: "all", standing: undecided(`they crashed: ${crash}`) })],
+  });
+};
 
 /** An arm once a crash under the lock stopped the runner checks: a runnable one was not answered, and the one crash note says so. */
 const stoppedBy = <Plan>(crash: string, arm: Arm<Plan>): CheckResult =>
@@ -754,14 +774,25 @@ async function runAffectedWithinBudget(
   return countingOtherToolchain(input.taskId, plan, await runAffected(input.taskId, plan, context, root, ports));
 }
 
+/** What was decided, once the harness was asked whether its block reaches the agent: one that does not is a note, over the same open checks. */
+async function delivered({ undelivered }: StopChecksInput, decided: Decided): Promise<Decided> {
+  if (decided.outcome.kind !== "block") return decided;
+  const message = await undelivered(decided.outcome.message);
+  return message === null
+    ? decided
+    : Object.freeze({ ...decided, outcome: Object.freeze({ kind: "note", message, unanswered: ["a check failed, and the agent could not be held"] }) });
+}
+
 /**
- * Decide the stop. Total: every fault becomes a note, and a stop that
- * proceeds clears every one of the agent's block counters. A blocked stop
- * keeps its open checks too: an agent that already handed back settles all
- * the same, and one that works on replaces them at its next stop.
+ * Decide the stop, deliver it, then keep what it left. Total: every fault
+ * becomes a note, and a stop that proceeds clears every one of the agent's
+ * block counters. A `block` outcome is one that holds the agent: it is counted
+ * as a hold, and its open checks are kept until the agent's next stop.
  */
 export async function runStopChecks(input: StopChecksInput, ports: StopCheckShellPorts): Promise<StopChecksOutcome> {
-  const { outcome, open } = await decide(input, ports).catch((cause: unknown) => crashed(input.taskId, cause, []));
+  const { outcome, open } = await decide(input, ports)
+    .then((decided) => delivered(input, decided))
+    .catch((cause: unknown) => crashed(input.taskId, cause, []));
   const keepFault = input.attempt === null ? null : ports.keepOpen(input.attempt, open, outcome.kind === "block" ? "held" : "went-ahead");
   const unkept = keepFault === null ? [] : [`what stays open could not be kept for status: ${keepFault}`];
   if (outcome.kind === "block") return unkept.length === 0 ? outcome : { kind: "block", message: [outcome.message, "", ...unkept].join("\n") };
@@ -776,19 +807,19 @@ export async function runStopChecks(input: StopChecksInput, ports: StopCheckShel
   const notes = [...(faults.length === 0 ? [] : [`a block counter could not be cleared: ${faults.join("; ")}`]), ...unkept];
   if (notes.length === 0) return outcome;
   const said = notes.join("\n");
-  return { kind: "note", message: outcome.kind === "note" ? `${outcome.message}\n${said}` : `stop checks for ${input.taskId}: ${said}` };
+  return outcome.kind === "note"
+    ? { ...outcome, message: `${outcome.message}\n${said}` }
+    : { kind: "note", message: `stop checks for ${input.taskId}: ${said}`, unanswered: [] };
 }
 
+/** The note a block becomes in the Pi parent, which runs the checks only after the agent has ended. */
+export const reportOnlyBlockNote = (taskId: string, blockMessage: string): string =>
+  `stop checks (report-only on Pi; the agent has already ended): ${taskId}\n${blockMessage}`;
+
 /** The operator line a report-only run prints, or null when there is nothing to say. */
-export function stopChecksReportLine(taskId: string, outcome: StopChecksOutcome): string | null {
-  switch (outcome.kind) {
-    case "skip":
-      return null;
-    case "passed":
-      return `stop checks: every acceptance, affected-test, Task mutation, Task owner and lint check that ran for ${taskId} passes`;
-    case "note":
-      return outcome.message;
-    case "block":
-      return `stop checks (report-only on Pi; the agent has already ended): ${taskId}\n${outcome.message}`;
-  }
-}
+export const stopChecksReportLine = (taskId: string, outcome: StopChecksOutcome): string | null =>
+  match(outcome)
+    .with({ kind: "skip" }, () => null)
+    .with({ kind: "passed" }, () => `stop checks: every acceptance, affected-test, Task mutation, Task owner and lint check that ran for ${taskId} passes`)
+    .with({ kind: "note" }, { kind: "block" }, ({ message }) => message)
+    .exhaustive();

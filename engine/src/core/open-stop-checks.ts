@@ -7,6 +7,8 @@
  * The stop leaves them in a runtime record named by the attempt's authority
  * digest, and `helper orchestration status` reads them back. A new attempt, or
  * a new TaskGraph, has another digest, so it can never show an older one's.
+ * The record also counts the attempt's stops that held the agent (ADR-0216),
+ * and stays while that count is above zero, even when no check is open.
  * Nothing here is completion evidence (INV-3): no settlement, Proof, receipt
  * or Wave Gate reads it.
  *
@@ -104,10 +106,22 @@ const RECORD_VERSION = 1;
 /** How a stop ended for its agent: held open to work on, or let through. */
 export type StopEnd = "held" | "went-ahead";
 
-/** What is kept of an attempt's stops: what the last one left open, and how many of them held the agent (ADR-0216). */
-export type KeptStopChecks = Readonly<{ open: readonly OpenStopCheck[]; holds: number }>;
+/** How many stops held an agent: a non-negative safe integer. Made only by `parseHoldCount` and `oneMoreHold`. */
+export type HoldCount = number & { readonly __brand: "HoldCount" };
 
-export const NOTHING_KEPT: KeptStopChecks = Object.freeze({ open: Object.freeze([]), holds: 0 });
+/** `raw` as a hold count, or null when it is none. */
+export const parseHoldCount = (raw: unknown): HoldCount | null =>
+  typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? raw as HoldCount : null;
+
+export const NO_HOLDS = 0 as HoldCount;
+
+/** The count with one more hold. It stops at the largest safe integer, so every count can be read back. */
+export const oneMoreHold = (holds: HoldCount): HoldCount => Math.min(holds + 1, Number.MAX_SAFE_INTEGER) as HoldCount;
+
+/** What is kept of an attempt's stops: what the last one left open, and how many of them held the agent (ADR-0216). */
+export type KeptStopChecks = Readonly<{ open: readonly OpenStopCheck[]; holds: HoldCount }>;
+
+export const NOTHING_KEPT: KeptStopChecks = Object.freeze({ open: Object.freeze([]), holds: NO_HOLDS });
 
 /** The record's bytes. Equal records serialize to equal bytes; a count of no holds is left out. */
 export const openStopChecksJson = (attempt: ImplementationAuthorityDigest, { open, holds }: KeptStopChecks): string =>
@@ -143,8 +157,8 @@ export function parseOpenStopChecks(raw: unknown, attempt: ImplementationAuthori
   if (shape !== null) return failure(shape);
   if (raw.schemaVersion !== RECORD_VERSION || raw.kind !== RECORD_KIND) return failure(`the record must be a version ${RECORD_VERSION} ${RECORD_KIND}`);
   if (raw.attempt !== attempt) return failure("the record is another attempt's");
-  const holds = counted ? raw.holds : 0;
-  if (typeof holds !== "number" || !Number.isSafeInteger(holds) || (counted && holds < 1)) return failure("the record's holds must be a positive integer");
+  const holds = counted ? parseHoldCount(raw.holds) : NO_HOLDS;
+  if (holds === null || (counted && holds === NO_HOLDS)) return failure("the record's holds must be a positive integer");
   const open = parseOpenEntries(raw.open);
   return open.ok ? success(Object.freeze({ open: open.value, holds })) : open;
 }

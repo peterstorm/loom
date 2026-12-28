@@ -32,8 +32,9 @@ message and ask for one more turn, and the event fires again at the end of that 
 A failure keeps it working.** `pi/child-hold.ts` answers `agent_before_settle`.
 
 - **Who is held.** An implementation agent, over the contract stubs and `runStopChecks`, in the order of Claude Code. A phase
-  agent, over `observePhaseEnd` and `decideRefusedPhaseEnd`. Both only while the child's grant is active and names the
-  parent's ledger. Reviewers, panel agents and the decompose agent hold no such grant and are never held; a refused
+  agent, over `observePhaseEnd` and `holdPhaseEnd`, which both harnesses share: a block that cannot be counted is never
+  delivered. Both only while the child's grant is active and names the parent's ledger. Reviewers and the decompose agent
+  hold no such grant, and a panel agent's grant names neither a Task nor a phase it ends, so none of them is held. A refused
   decomposition stays recorded for the re-spawn (ADR-0129).
 - **What is read.** The child's own epoch in the parent's ledger, the TaskGraph its grant names, and for a phase the write
   calls in its session. The attempt is the one the TaskGraph named when the child started, so a late child never writes to
@@ -42,15 +43,18 @@ A failure keeps it working.** `pi/child-hold.ts` answers `agent_before_settle`.
   The child also remembers what it counted and never clears a count. A count that cannot be read or written, or that reads
   lower than the child remembers, means no hold. The parent clears the counts when it settles the child.
 - **When in doubt, let go.** The handler never throws: Pi reports a throw as an extension error, which the interactive
-  launcher treats as a failed child. A fault, a held lock, a spent budget, an aborted run and a termination signal all let
-  the child go, with a line on its stderr. A signal also stops the test run the check started.
+  launcher treats as a failed child. A fault, a held lock, a spent budget and a termination signal all let the child go, with
+  a line on its stderr. A signal also stops the test run the check started. A run that was aborted or failed is not judged at
+  all, nor one that another extension already continues, and these print nothing.
 - **The message** carries the check's own text and asks for a complete final report. A launcher returns only the last
   message, which would otherwise describe the repair alone. Pi shows a launcher the hold as an appended entry. The
   interactive launcher keeps it in the transcript, and never answers with text from before it.
-- **What is told afterwards.** The child leaves a small record that it checked itself, and how often it was held. The parent
-  adds that to its note. A missing record is said as well. The Open Stop Checks record counts the holds of an attempt on
-  both harnesses, and `helper orchestration status` shows them. On Claude Code that count includes the block of an agent
-  that had already handed back, which no block reaches.
+- **What is told afterwards.** The child leaves a small record of how its last check ended and how often it was held: it
+  held the child, it was judged, it did not decide, or it failed, the last two with their reason. The parent adds that to
+  its note, for a phase agent only beside a refusal. A missing record is said as well, with what can cause it. The Open Stop
+  Checks record counts the holds of an attempt on both harnesses, and `helper orchestration status` shows them. The stop
+  shell keeps that record only after it knows whether the block reaches the agent, so a block for an agent that had handed
+  back, or was told to end, is not counted.
 
 ### The parent judges everything again
 What the child decided is never evidence. The parent runs every check once more, over the bytes it settles.
@@ -63,7 +67,13 @@ What the child decided is never evidence. The parent runs every check once more,
 
 ### Older versions
 Pi before 0.87.0 never fires the event, and registering for it does nothing. Such a child ends as before, the parent reports
-as before, and the note adds that the child did not check itself. The declared version range of Loom is unchanged.
+as before, and the note adds that the child left no word that it checked itself. The declared version range of Loom is
+unchanged.
+
+A child on `claude` or `agy` is started through a method of Pi that changed its arguments in 0.86.0 and again in 1.2.0.
+`pi/agent-start-call.ts` knows all three forms. It finds the right one by calling a second runner, which holds only a
+listener, until the listener hears the prompt and the system prompt. The version Pi exports is not used: an environment
+variable can make it name another package than the one that runs. A Pi that takes none of the forms is refused by name.
 
 ### The second step: children on `claude`
 These run Loom's extension in a host process (`pi/cli-child-host.ts`), which already holds the child's grant, but no Pi

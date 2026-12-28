@@ -534,7 +534,7 @@ A stop can proceed although a check did not decide, or although one failed: at i
   - T6: its stops were held 2 time(s), and what is listed above is still open
 ```
 
-- **Holds.** How often the attempt's stops were held, on both harnesses. A Task that was held and left nothing open is still named. On Claude Code the count includes the block of an agent that had already handed back, which no block reaches.
+- **Holds.** How often the attempt's stops were held, on both harnesses. A Task that was held and left nothing open is still named. A block that could not reach its agent is not counted.
 - **Standing.** `undecided` with its reason, or `failed`. A check that had nothing to answer is not listed, nor an owner check whose findings another Task answers, nor lint: the settlement lints the same files. `stop checks` stands for all of them when the stop crashed as a whole.
 - **Kept per attempt.** Each stop replaces what the attempt's last one left, on Claude Code and on Pi. A new attempt starts with none, and a superseded agent that stops late changes only its own. The record is `<LOOM_SUBAGENT_DIR>/open-stop-checks/<attempt digest>.json`.
 - **Answering one.** `helper mutation-check` or `helper owner-check` run after the stop updates its own line, unless attempts are isolated and that attempt was never installed: the helper reads the main tree, which does not hold its files, and the Task's next attempt is checked anew. No later run updates the other lines.
@@ -546,8 +546,14 @@ A stop can proceed although a check did not decide, or although one failed: at i
 A Pi child judges its own stop before it ends, from Pi 0.87.0 ([ADR-0216](adr/ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md)). A failure becomes a message in its session and one more turn, with the text and the caps of Claude Code. The message also asks for a complete final report, because a launcher returns only the last message.
 
 - **Who is held.** An implementation agent by the five stop checks, and a phase agent whose document the later phase refuses. Reviewers, panel agents, the decompose agent and a child without a valid write grant are never held. A child on `claude` or `agy` is not held either: only its parent reports.
-- **When it is let go.** At a cap; when a count was lost or cannot be read or written; when another stop holds the runner lock; when the run was aborted or failed, or the child was told to end; and at any fault of the check. The child's stderr names the cause.
-- **What the parent does.** It judges everything again and only reports, because what a child says of itself is no evidence. That costs one more run of the acceptance and affected runners per child. Its note adds how often the child was held, or that the child did not check itself (an older Pi, or a fault).
+- **When it is let go.** At a cap; when a count was lost or cannot be read or written; when another stop holds the runner lock; when the child was told to end; and at any fault of the check. The child's stderr names the cause. A run that was aborted or failed, or that another extension continues, is not judged and leaves no line.
+- **What the parent does.** It judges everything again and only reports, because what a child says of itself is no evidence. That costs one more run of the acceptance and affected runners per child. Its note adds how the child's last check ended, for a phase agent only beside a refusal:
+  - how often the child was held, when it was;
+  - why its last check did not decide, or how it failed;
+  - that it ended after a hold before it was checked again;
+  - that it left no word, with the possible causes: an older Pi, another program, a run that was aborted, failed or ended first, or a record that could not be written.
+
+  A child that was judged and never held adds nothing.
 
 ### Pi evidence ledger recorder
 

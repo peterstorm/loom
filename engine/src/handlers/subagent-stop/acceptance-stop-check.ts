@@ -222,11 +222,10 @@ export const PRODUCTION_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
 /**
  * The Pi parent settles a batch only after its subagents have ended, so it
  * cannot resume one: there the checks run report-only, whatever the child's
- * own checks said (ADR-0216). No counter is kept and no hold is counted,
- * because nothing is held. What stays open is kept as on Claude Code.
+ * own checks said (ADR-0216). No counter is kept, because nothing is held.
+ * What stays open is kept as on Claude Code.
  */
 export const REPORT_ONLY_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
   ...PRODUCTION_STOP_CHECK_PORTS,
   blocks: UNKEPT_BLOCK_COUNTERS,
-  keepOpen: (attempt: ImplementationAuthorityDigest, open: readonly OpenStopCheck[]) => keepOpenStopChecks(attempt, open),
 });

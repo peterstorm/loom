@@ -60,7 +60,7 @@ import {
   REPORT_ONLY_STOP_CHECK_PORTS,
   type StopCheckShellPorts,
 } from "../engine/src/handlers/subagent-stop/acceptance-stop-check";
-import { epochChangedFiles, runStopChecks, stopChecksReportLine, type StopChecksInput } from "../engine/src/handlers/subagent-stop/stop-checks";
+import { epochChangedFiles, reportOnlyBlockNote, runStopChecks, stopChecksReportLine, type StopChecksInput } from "../engine/src/handlers/subagent-stop/stop-checks";
 import { contractStubStopNote, type ContractStubStore } from "../engine/src/orchestration/contract-stub-materialization";
 import { observeTaskMutation } from "../engine/src/orchestration/task-mutation-record";
 import { observeTaskOwnerCheck } from "../engine/src/orchestration/task-owner-check-record";
@@ -106,7 +106,7 @@ import {
   reservedSlotsAnswered,
   unrecordableMissingEvidenceDiagnostic,
 } from "./reserved-results";
-import { childStopKey, describeChildStop, forgetChildStop, readChildStop } from "./child-stop-record";
+import { childStopKey, describeChildStop, forgetChildStop, readChildStop, type ChildStopKey } from "./child-stop-record";
 import { piGrantedAgentId } from "./write-grant";
 import { piSpawnRosterId } from "./tool-input";
 import type { PiEmissionLaunchBridge } from "./emission-launch-bridge";
@@ -244,6 +244,7 @@ export async function reportImplementationStopChecks(
     taskOwnerCheck,
     lint,
     hookStartedAtMs: ports.now(),
+    undelivered: async (blockMessage) => reportOnlyBlockNote(taskId, blockMessage),
   }, ports);
   const line = stopChecksReportLine(taskId, outcome);
   if (line === null) return null;
@@ -354,7 +355,7 @@ const batchChildLedger = (batch: Pick<PiStopBatch, "resultSessionId" | "grantTok
   piImplementationLedger(batch.resultSessionId, batch.grantTokens.get(index) ?? null, agentType, fsSessionRegistry);
 
 /** The key each spawn slot's child kept its stops under (ADR-0216). A slot without a grant has none. */
-const batchChildStopKeys = ({ owner, grantTokens }: Pick<PiStopBatch, "owner" | "grantTokens">): ReadonlyMap<number, string> =>
+const batchChildStopKeys = ({ owner, grantTokens }: Pick<PiStopBatch, "owner" | "grantTokens">): ReadonlyMap<number, ChildStopKey> =>
   new Map(owner === null ? [] : [...grantTokens].flatMap(([slot, token]) => {
     const agentId = piGrantedAgentId(token);
     return agentId === null ? [] : [[slot, childStopKey(owner.sessionId, agentId)] as const];

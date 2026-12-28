@@ -10,16 +10,20 @@ import { latestAttemptOf } from "../../src/core/attempt-worktree";
 import {
   AFFECTED_NOTE_LEAVES_OPEN,
   findingStanding,
+  NO_HOLDS,
+  oneMoreHold,
   openStopChecksJson,
   openStopChecksNotObserved,
   openStopChecksReport,
   OPENABLE_CHECKS,
+  parseHoldCount,
   parseOpenStopChecks,
   renderOpenStopChecks,
   restated,
   STILL_FAILED,
   tasksWithOpenChecks,
   undecided,
+  type HoldCount,
   type OpenStanding,
   type OpenStopCheck,
   type OpenStopCheckName,
@@ -49,9 +53,23 @@ const openArb: fc.Arbitrary<readonly OpenStopCheck[]> = fc.oneof(
   standingArb.map((standing): readonly OpenStopCheck[] => [{ check: "all", standing }]),
 );
 
+/** `count` holds, counted one by one as the store does. */
+const heldTimes = (count: number): HoldCount => Array.from({ length: count }).reduce<HoldCount>(oneMoreHold, NO_HOLDS);
+
+describe("a hold count", () => {
+  it("counts up from none, and what it counted can always be read back", () => {
+    expect([heldTimes(0), heldTimes(3)]).toEqual([0, 3]);
+    const largest = parseHoldCount(Number.MAX_SAFE_INTEGER);
+    if (largest === null) throw new Error("the largest safe integer is a count");
+    expect(parseHoldCount(oneMoreHold(largest))).toBe(largest);
+  });
+
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN, "1", null])("is not %s", (raw) => expect(parseHoldCount(raw)).toBeNull());
+});
+
 describe("the record", () => {
   it("property: what is written for an attempt is read back for it, and for no other", () => {
-    fc.assert(fc.property(openArb, fc.nat(9), (open, holds) => {
+    fc.assert(fc.property(openArb, fc.nat(9).map(heldTimes), (open, holds) => {
       const raw: unknown = JSON.parse(openStopChecksJson(ATTEMPT, { open, holds }));
       expect(parseOpenStopChecks(raw, ATTEMPT)).toEqual(success({ open, holds }));
       expect(parseOpenStopChecks(raw, attemptDigest("b"))).toEqual(failure("the record is another attempt's"));
@@ -151,7 +169,7 @@ describe("the Tasks whose open checks still matter", () => {
 });
 
 describe("the status report", () => {
-  const left = (open: readonly OpenStopCheck[], holds = 0) => success({ open, holds });
+  const left = (open: readonly OpenStopCheck[], holds = 0) => success({ open, holds: heldTimes(holds) });
 
   it("names each open check with what still answers it, and each record it could not read", () => {
     const report = openStopChecksReport([

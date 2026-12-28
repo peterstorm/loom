@@ -152,7 +152,7 @@ Pi's subagent tool accepts at most eight items per call. Every engine-issued bat
 
 From Pi 0.87.0 a child with a write grant checks itself before it ends, as an agent on Claude Code does. A failing stop check, or a phase document the later phase refuses, keeps it working, at most as often as there. See [Stop checks of a Pi child](verification.md#stop-checks-of-a-pi-child).
 
-On an older Pi the child ends unchecked. The parent then runs the checks and reports them, and its note says that the child did not check itself.
+On an older Pi the child ends unchecked. The parent then runs the checks and reports them, and its note says that the child left no word that it checked itself. For a phase agent it says so only beside a refusal.
 
 A launcher that returns a child's last text must not look for it before a hold. Pi's JSON and RPC output shows a hold as an `entry_appended` event whose entry has the `customType` `loom-stop-check`, not as a `message_end`.
 

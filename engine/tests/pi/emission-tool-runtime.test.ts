@@ -642,7 +642,7 @@ describe("EMISSION_CONSTRAINED_SAMPLING_REQUEST through the real pi-ai resolver 
   });
 
   it("declines — never fails — the frozen schemas the resolved strictifier cannot strictify (AD-2's unconstrained-emission class)", () => {
-    // The repo-resolved pi-ai (1.10.0, as 0.84.2 before) strictifier rejects $defs/$ref/oneOf
+    // The repo-resolved pi-ai strictifier rejects $defs/$ref/oneOf
     // outright, and `reused: "ref"` emitted every frozen schema with $defs —
     // so EVERY cell's preferred request declines to "no strict flag" HERE.
     // The installed 0.83.0 runtime the qualification ran on had no schema

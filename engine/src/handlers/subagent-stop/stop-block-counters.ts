@@ -5,8 +5,11 @@
  * files, never in the TaskGraph.
  *
  * The shells take their counters as a port: `StopCheckBlockCounters` for the
- * stop checks, `PhaseEndBlockCounter` for a phase end. This module holds the
- * file adapter of both, and the one that keeps nothing.
+ * stop checks, `PhaseEndBlockCounter` for a phase end. This module holds three
+ * adapters: the file adapter of both; `selfHeldBlockCounters`, the same files
+ * for a process that holds its own agent, which also remembers what it counted
+ * and never clears; and the one that keeps nothing. `clearAgentBlocks` forgets
+ * every count of an agent that has ended.
  */
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

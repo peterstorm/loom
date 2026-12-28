@@ -14,7 +14,8 @@ import { checkoutMoveBetween, type BatchDispatchRefusal, type RefusedSlots } fro
 import { dirname, join } from "node:path";
 import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
 import { FILE_PHASE_END_BLOCK_COUNTER } from "../../src/handlers/subagent-stop/stop-block-counters";
-import { childStopKey, childStopPath, keepChildStop, readChildStop } from "../../../pi/child-stop-record";
+import { childStopKey, childStopPath, keepChildStop, readChildStop, type KeptChildStop } from "../../../pi/child-stop-record";
+import { NO_HOLDS, oneMoreHold } from "../../src/core/open-stop-checks";
 import { piGrantedAgentId } from "../../../pi/write-grant";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -283,8 +284,10 @@ describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR
   /** What the last settlement printed. */
   let stderr = "";
 
-  /** Settle a specify child that wrote `spec`, after it left `holds` (or no word) and one block count. */
-  const settleSpecify = async (spec: string, holds: number | null) => {
+  const heldOnce = oneMoreHold(NO_HOLDS);
+
+  /** Settle a specify child that wrote `spec`, after it left `stop` (or no word) and one block count. */
+  const settleSpecify = async (spec: string, stop: KeptChildStop | null) => {
     execFileSync("git", ["init", "--quiet"], { cwd: root });
     process.env.CLAUDE_PROJECT_DIR = root;
     process.env.LOOM_STATE_PATH = join(root, ".claude/state/active_task_graph.json");
@@ -295,7 +298,7 @@ describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), text);
     }
-    if (holds !== null) expect(keepChildStop(KEY, holds)).toBeNull();
+    if (stop !== null) expect(keepChildStop(KEY, stop)).toBeNull();
     FILE_PHASE_END_BLOCK_COUNTER.record(KEY, 1);
     const parentSessions = createPiParentSessions();
     parentSessions.runtimeFor(owner).issuedWriteGrants.set(toolCallId, Object.freeze([Object.freeze({ slot: 0, token: TOKEN })]));
@@ -316,11 +319,13 @@ describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR
     }
   };
 
-  it.each<[string, number | null, string]>([
-    ["how often it was held", 3, "specify-agent: this child checked itself and was held open 3 time(s) before it ended"],
-    ["that it did not check itself", null, "specify-agent: this child did not check itself before it ended"],
-  ])("says beside a refusal %s, and forgets the child's counts", async (_label, holds, told) => {
-    const text = await settleSpecify("# spec\n", holds);
+  it.each<[string, KeptChildStop | null, string]>([
+    ["how often it was held", { kind: "judged", holds: heldOnce }, "specify-agent: this child checked itself and was held open 1 time(s) before it ended"],
+    ["why its last check did not decide", { kind: "undecided", holds: heldOnce, reason: "the cap" },
+      "specify-agent: this child was held open 1 time(s), and its last check of itself did not decide: the cap"],
+    ["that it left no word", null, "specify-agent: this child left no word that it checked itself"],
+  ])("says beside a refusal %s, and forgets the child's counts", async (_label, stop, told) => {
+    const text = await settleSpecify("# spec\n", stop);
     expect(text).toContain("is not a canonical specification");
     expect(text).toContain(told);
     expect(readChildStop(KEY)).toEqual({ kind: "unchecked" });
@@ -328,7 +333,7 @@ describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR
   });
 
   it("says nothing of a child whose phase ended", async () => {
-    expect(await settleSpecify(CANONICAL_SPEC, 2)).not.toContain("this child");
+    expect(await settleSpecify(CANONICAL_SPEC, { kind: "judged", holds: heldOnce })).not.toContain("this child");
     expect(readChildStop(KEY)).toEqual({ kind: "unchecked" });
     expect(stderr).not.toContain("could not be removed");
   });

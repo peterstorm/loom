@@ -17,6 +17,11 @@ import { CHILD_HOLD_MESSAGE } from "../../../pi/child-stop-record";
 import { LOOM_INTERACTIVE_SUBAGENT_TOOL } from "../../../pi/interactive-subagent";
 import { childAgentEnvironment } from "../../../pi/subagent-process";
 import { AFFECTED_STOP_CHECK_MAX_BLOCKS } from "../../src/core/affected-stop-check-types";
+import { latestAttemptOf } from "../../src/core/attempt-worktree";
+import type { ImplementationAuthorityDigest } from "../../src/core/implementation-completion";
+import { STILL_FAILED } from "../../src/core/open-stop-checks";
+import { readKeptStopChecks } from "../../src/orchestration/open-stop-checks-store";
+import type { Task } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { NO_PARENT_MODEL_ENV, withEnvOverlay } from "../fixtures/env-overlay";
 import { piProcess } from "../fixtures/fake-pi";
@@ -93,6 +98,12 @@ type Run = Readonly<{
   turns: readonly Turn[];
 }>;
 
+/** The digest of the attempt T1 was settled with, or null when the TaskGraph holds none. */
+function latestAttemptDigest({ tasks }: Readonly<{ tasks: readonly Task[] }>): ImplementationAuthorityDigest | null {
+  const task = tasks.find(({ id }) => id === "T1");
+  return task === undefined ? null : latestAttemptOf({}, task)?.attempt ?? null;
+}
+
 /** Spawn, run and settle one child in its own repository. */
 async function spawnedAndSettled(name: string, { mode, agent, task, files, graph, turns }: Run) {
   const root = join(temp, name);
@@ -123,8 +134,10 @@ async function spawnedAndSettled(name: string, { mode, agent, task, files, graph
         toolName, toolCallId: "call-1", input, content: [], isError: false,
         details: { mode: "single", results: [{ agent, task, exitCode: 0, messages: child.messages }] },
       }, session);
+      const attempt = latestAttemptDigest(JSON.parse(readFileSync(graphPath, "utf8")));
+      const open = attempt === null ? null : readKeptStopChecks(attempt);
       const left = readdirSync(subagents).filter((file) => /(?:pi-child-stop|-stop-check)\.json$/u.test(file));
-      return { root, child, kept, left, settled: JSON.stringify(settled), graph: JSON.parse(readFileSync(graphPath, "utf8")) as Record<string, unknown> };
+      return { root, child, kept, left, open, settled: JSON.stringify(settled), graph: JSON.parse(readFileSync(graphPath, "utf8")) as Record<string, unknown> };
     });
   } finally {
     stderr.mockRestore();
@@ -175,7 +188,9 @@ describe("a held child of the installed Pi", () => {
     expect(run.child.holds, run.child.stderr).toHaveLength(AFFECTED_STOP_CHECK_MAX_BLOCKS);
     expect(lastText(run.child)).toContain(again.text);
     expect(run.settled).toContain(TEST_NAME);
-    expect(run.settled).toContain(`this child checked itself and was held open ${AFFECTED_STOP_CHECK_MAX_BLOCKS} time(s) before it ended`);
+    expect(run.settled).toContain(`this child was held open ${AFFECTED_STOP_CHECK_MAX_BLOCKS} time(s), and its last check of itself did not decide: `);
+    // Counted by the child through the real extension, and not once more by the parent that only reports.
+    expect(run.open).toEqual({ ok: true, value: { open: [{ check: "affected", standing: STILL_FAILED }], holds: AFFECTED_STOP_CHECK_MAX_BLOCKS } });
     expect(run.left).toEqual([]);
   }, 60_000);
 

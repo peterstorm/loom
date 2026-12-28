@@ -33,7 +33,7 @@ import { contract, frozenPaths, surface, task } from "../../fixtures/contract-st
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { committedRepository, git } from "../../fixtures/git-repository";
 import { inMemoryBlockCounters } from "../../fixtures/stop-check-block-counters";
-import { KEEPS_OPEN_NOWHERE, observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../../fixtures/stop-check-runners";
+import { HOLDS_THE_AGENT, KEEPS_OPEN_NOWHERE, observedRun, parsedRun, SPELL_WRITES_AS_GIVEN } from "../../fixtures/stop-check-runners";
 import { TASK_RECORD_CHECK_OFF } from "../../../src/core/task-record";
 
 const SURFACE = surface("payload");
@@ -199,6 +199,7 @@ const input = (taskId: string, overrides: Partial<TaskGraph> = {}) =>
     taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
     lint: () => ({ ok: true as const, value: { kind: "clean" as const } }),
     hookStartedAtMs: Date.now(),
+    undelivered: HOLDS_THE_AGENT,
   });
 
 describe("runStopChecks: the acceptance arm", () => {
@@ -265,6 +266,7 @@ describe("runStopChecks: the acceptance arm", () => {
     expect(await runStopChecks(input("T2"), stuck(junit("passed")).value)).toEqual({
       kind: "note",
       message: "stop checks for T2: the runner lock x.lock could not be released: EACCES",
+      unanswered: [],
     });
     const noted = await runStopChecks(input("T2"), { ...stuck(junit("passed")).value, readReport: () => junit("failed") });
     expect(noted).toMatchObject({ kind: "note", message: expect.stringMatching(/changed after the runner produced it[\s\S]*the runner lock x\.lock could not be released/) });
@@ -290,10 +292,13 @@ describe("runStopChecks: the acceptance arm", () => {
       attemptRoot: () => ({ ok: false, reason: "the protected TaskGraph's repository root is unavailable" }),
     });
     const outcome = await runStopChecks(input("T2", { verification_manifest: elsewhere.value }), fake.value);
+    const refused = `the runner command is invalid for these files: acceptanceRunner.cwd engine does not contain ${SURFACE.acceptance}`;
+    const rootless = "the protected TaskGraph's repository root is unavailable";
     expect(outcome).toEqual({
       kind: "note",
-      message: `acceptance stop check for T2 did not decide (the runner command is invalid for these files: acceptanceRunner.cwd engine does not contain ${SURFACE.acceptance}); the stop proceeds and the Wave Gate judges\n`
-        + "lint stop check for T2 did not decide (the protected TaskGraph's repository root is unavailable); the stop proceeds and the settlement judges",
+      message: `acceptance stop check for T2 did not decide (${refused}); the stop proceeds and the Wave Gate judges\n`
+        + `lint stop check for T2 did not decide (${rootless}); the stop proceeds and the settlement judges`,
+      unanswered: [refused, rootless],
     });
   });
 
@@ -477,8 +482,7 @@ describe("stopChecksReportLine", () => {
   it("prints nothing for a skip and one operator line for every other outcome", () => {
     expect(stopChecksReportLine("T2", { kind: "skip" })).toBeNull();
     expect(stopChecksReportLine("T2", { kind: "passed" })).toBe("stop checks: every acceptance, affected-test, Task mutation, Task owner and lint check that ran for T2 passes");
-    expect(stopChecksReportLine("T2", { kind: "note", message: "did not decide" })).toBe("did not decide");
-    expect(stopChecksReportLine("T2", { kind: "block", message: "still failing" }))
-      .toBe("stop checks (report-only on Pi; the agent has already ended): T2\nstill failing");
+    expect(stopChecksReportLine("T2", { kind: "note", message: "did not decide", unanswered: [] })).toBe("did not decide");
+    expect(stopChecksReportLine("T2", { kind: "block", message: "still failing" })).toBe("still failing");
   });
 });

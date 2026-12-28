@@ -6,26 +6,29 @@
  * its parent-issued write grant names is judged there, by the rules of the
  * other harness: an implementation Task by the contract stubs and the shared
  * stop shell (`runStopChecks`), a phase agent by the judgement its settlement
- * applies (`observePiPhaseEnd`) and `decideRefusedPhaseEnd`. A failure becomes
+ * applies (`observePiPhaseEnd`) and `holdPhaseEnd`. A failure becomes
  * a message and one more turn, after which Pi asks again.
  *
  * Nothing here is evidence: the parent judges everything again once the child
  * has ended. So every doubt lets the child go: a fault, a count that cannot be
- * trusted, a run that was aborted, a signal to end. `beforeSettle` never
- * throws, because Pi reports a throw as an extension error and a launcher
- * reads that as a failed child.
+ * trusted, a signal to end. `beforeSettle` never throws, because Pi reports a
+ * throw as an extension error and a launcher reads that as a failed child. How
+ * each judgement ended is left for the parent (`child-stop-record.ts`).
  *
- * A child without an active grant that names the parent's ledger is never
- * held: the parent session, reviewers, a panel's agents, decompose.
+ * A child is held only when its active grant names the parent's ledger and
+ * either an implementation Task or a phase its agent ends. The parent session,
+ * reviewers and decompose have no grant; a panel agent's grant names neither.
  */
 
 import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult } from "@earendil-works/pi-coding-agent";
+import { match } from "ts-pattern";
 import { observeTaskGraphProjectBoundary } from "../engine/src/config";
 import type { ImplementationAuthorityDigest } from "../engine/src/core/implementation-completion";
-import { decideRefusedPhaseEnd } from "../engine/src/core/phase-end-refusal";
+import { NO_HOLDS, oneMoreHold, type HoldCount } from "../engine/src/core/open-stop-checks";
 import { observeChangedFileLint } from "../engine/src/handlers/helpers/changed-file-lint-observation";
 import { decidePhaseResult, notReadyDiagnostic } from "../engine/src/handlers/helpers/phase-end-judgement";
 import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../engine/src/handlers/subagent-stop/acceptance-stop-check";
+import { holdPhaseEnd } from "../engine/src/handlers/subagent-stop/phase-end-hold";
 import { selfHeldBlockCounters, type PhaseEndBlockCounter } from "../engine/src/handlers/subagent-stop/stop-block-counters";
 import { epochChangedFiles, runStopChecks, type StopChecksInput } from "../engine/src/handlers/subagent-stop/stop-checks";
 import { runCompletionCheck } from "../engine/src/orchestration/completion-check-runner";
@@ -35,8 +38,8 @@ import { observeTaskOwnerCheck } from "../engine/src/orchestration/task-owner-ch
 import { StateManager } from "../engine/src/state-manager";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { LOOM_COMMANDS } from "../engine/src/utils/loom-package-root";
-import { CHILD_HOLD_MESSAGE, childStopKey, keepChildStop } from "./child-stop-record";
-import type { ActiveChildWriteGrant, PiChildWriteGrants } from "./child-write-grant";
+import { CHILD_HOLD_MESSAGE, childStopKey, keepChildStop, type ChildStopKey, type KeptChildStop } from "./child-stop-record";
+import type { ActiveChildWriteGrant, GrantedWork, PiChildWriteGrants } from "./child-write-grant";
 import { piEpochEvidence } from "./evidence-recorder";
 import { observePiPhaseEnd } from "./subagent-result";
 import { parsePiMessages, piTranscriptToolCalls, piWriteTargets } from "./transcript-adapter";
@@ -77,29 +80,35 @@ export const PRODUCTION_CHILD_HOLD_PORTS: PiChildHoldPorts = Object.freeze({
 });
 
 type ActiveGrant = Extract<ActiveChildWriteGrant, { kind: "active" }>;
-type GrantedTask = NonNullable<ActiveGrant["implementationTask"]>;
-type GrantedPhase = NonNullable<ActiveGrant["phaseAgent"]>;
 
 /** A child that is judged before it ends: the key of its counts, what it was granted for, and where a Task's epoch is. */
-type JudgedChild = Readonly<{ key: string }> & (
-  | Readonly<{ kind: "task"; task: GrantedTask; agentId: ActiveGrant["agentId"]; ledger: NonNullable<ActiveGrant["evidenceLedger"]> }>
-  | Readonly<{ kind: "phase"; ending: GrantedPhase }>
-);
+type JudgedChild = Readonly<{
+  key: ChildStopKey;
+  agentId: ActiveGrant["agentId"];
+  ledger: NonNullable<ActiveGrant["evidenceLedger"]>;
+  work: Exclude<GrantedWork, { kind: "none" }>;
+}>;
 
 /** The child a grant binds this session to, or null when it is never held. */
 function judgedChildOf(grant: ActiveChildWriteGrant | undefined): JudgedChild | null {
-  if (grant?.kind !== "active" || grant.evidenceLedger === undefined) return null;
-  const { agentId, implementationTask, phaseAgent, evidenceLedger: ledger } = grant;
-  const key = childStopKey(ledger.sessionId, agentId);
-  if (implementationTask !== undefined) return { kind: "task", key, task: implementationTask, agentId, ledger };
-  return phaseAgent === undefined ? null : { kind: "phase", key, ending: phaseAgent };
+  if (grant?.kind !== "active" || grant.evidenceLedger === undefined || grant.work.kind === "none") return null;
+  const { agentId, work, evidenceLedger: ledger } = grant;
+  return { key: childStopKey(ledger.sessionId, agentId), agentId, ledger, work };
 }
 
-/** What one judgement does with the child. `note` is for the operator. */
-type Verdict = Readonly<{ kind: "hold"; message: string }> | Readonly<{ kind: "let-go"; note: string | null }>;
+/** How one judgement ended. Only `hold` keeps the child; each other says why it lets go, and `note` is for the operator. */
+type Verdict =
+  | Readonly<{ kind: "hold"; message: string }>
+  | Readonly<{ kind: "judged"; note: string | null }>
+  | Readonly<{ kind: "undecided"; reason: string; note: string | null }>
+  | Readonly<{ kind: "faulted"; reason: string }>;
 
-const letGo = (note: string | null): Verdict => Object.freeze({ kind: "let-go", note });
-const hold = (message: string): Verdict => Object.freeze({ kind: "hold", message });
+const hold = (message: string): Verdict => ({ kind: "hold", message });
+const judged = (note: string | null): Verdict => ({ kind: "judged", note });
+/** Undecided for a reason the operator is told as `note` puts it. */
+const undecided = (reason: string, note: string | null = reason): Verdict => ({ kind: "undecided", reason, note });
+
+const TOLD_TO_END = "this child was told to end while it was checked";
 
 function taskGraphAt(path: string): StateManager {
   const graph = StateManager.fromPath(path);
@@ -109,10 +118,12 @@ function taskGraphAt(path: string): StateManager {
 
 /** The stop of an implementation child, in the order of Claude Code's: contract stubs first, so the checks see them. */
 async function judgeTask(
-  { key, task: { taskId, taskGraphPath }, agentId, ledger }: Extract<JudgedChild, { kind: "task" }>,
+  { key, agentId, ledger }: JudgedChild,
+  { taskId, taskGraphPath }: Extract<GrantedWork, { kind: "task" }>,
   attempt: ImplementationAuthorityDigest | null,
   shell: StopCheckShellPorts,
   ports: PiChildHoldPorts,
+  signal: AbortSignal,
 ): Promise<Verdict> {
   const hookStartedAtMs = shell.now();
   const graph = taskGraphAt(taskGraphPath);
@@ -129,28 +140,38 @@ async function judgeTask(
     taskOwnerCheck: ports.taskOwnerCheck,
     lint: ports.lint,
     hookStartedAtMs,
+    undelivered: async () => signal.aborted ? TOLD_TO_END : null,
   }, shell);
-  return outcome.kind === "block" ? hold(outcome.message) : letGo(outcome.kind === "note" ? outcome.message : null);
+  return match(outcome)
+    .with({ kind: "block" }, ({ message }) => hold(message))
+    .with({ kind: "note" }, ({ message, unanswered }) => unanswered.length === 0 ? judged(message) : undecided(unanswered.join("; "), message))
+    .with({ kind: "skip" }, { kind: "passed" }, () => judged(null))
+    .exhaustive();
 }
 
 /** The end of a phase child's phase, over the artifacts its own session wrote. */
 function judgePhase(
-  { key, ending: { phase, agent, taskGraphPath } }: Extract<JudgedChild, { kind: "phase" }>,
+  key: ChildStopKey,
+  { phase, agent, taskGraphPath }: Extract<GrantedWork, { kind: "phase" }>,
   messages: readonly unknown[],
   blocks: PhaseEndBlockCounter,
 ): Verdict {
   const graph = taskGraphAt(taskGraphPath);
   const { root } = observeTaskGraphProjectBoundary(graph.getPath());
   const parsed = parsePiMessages(messages);
-  if (!parsed.ok) return letGo(`the end of ${phase} was not judged: ${parsed.errors.join("; ")}`);
+  if (!parsed.ok) return undecided(`the end of ${phase} was not judged: ${parsed.errors.join("; ")}`);
   const written = piWriteTargets(piTranscriptToolCalls(parsed.value, root));
   const end = observePiPhaseEnd(graph.load(), { completedPhase: phase, phaseArtifactBaseDir: root }, written);
-  const result = end === null ? null : decidePhaseResult(end.transition.resolution);
-  if (result?.kind !== "refuse-artifact") return letGo(null);
-  const decision = decideRefusedPhaseEnd(notReadyDiagnostic(agent, result.reason), blocks.issued(key));
-  if (decision.kind === "settle") return letGo(`${agent} is not held open over its artifact: ${decision.why}`);
-  blocks.record(key, decision.blocks);
-  return hold(decision.message);
+  if (end === null) return undecided(`${phase} is not the current phase`, null);
+  return match(decidePhaseResult(end.transition.resolution))
+    .with({ kind: "advance" }, { kind: "note" }, () => judged(null))
+    // Nothing the agent wrote can be repaired, so its parent refuses it.
+    .with({ kind: "refuse" }, ({ reason }) => undecided(notReadyDiagnostic(agent, reason), null))
+    .with({ kind: "refuse-artifact" }, ({ reason }) => {
+      const held = holdPhaseEnd(key, notReadyDiagnostic(agent, reason), blocks);
+      return held.kind === "hold" ? hold(held.message) : undecided(`${agent} is not held open over its artifact: ${held.why}`);
+    })
+    .exhaustive();
 }
 
 /** The verdict of `judge`; a child that was told to end meanwhile is let go, whatever the verdict. */
@@ -162,13 +183,30 @@ async function unlessToldToEnd(
   const stopListening = onTermination(() => ended.abort());
   try {
     const verdict = await judge(ended.signal);
-    return ended.signal.aborted ? letGo("this child was told to end while it was checked") : verdict;
+    return ended.signal.aborted ? undecided(TOLD_TO_END) : verdict;
+  } catch (cause) {
+    return { kind: "faulted", reason: describeCause(cause) };
   } finally {
     stopListening();
   }
 }
 
-type SessionIdentity =Readonly<{ sessionManager: Readonly<{ getSessionId: () => string | undefined }> }>;
+/** The word a verdict leaves for the parent. `holds` counts this one too. */
+const wordOf = (verdict: Verdict, holds: HoldCount): KeptChildStop =>
+  match(verdict)
+    .returnType<KeptChildStop>()
+    .with({ kind: "hold" }, () => ({ kind: "held", holds }))
+    .with({ kind: "judged" }, () => ({ kind: "judged", holds }))
+    .with({ kind: "undecided" }, { kind: "faulted" }, ({ kind, reason }) => ({ kind, holds, reason }))
+    .exhaustive();
+
+/** What the operator is told of a child that is let go, or null. */
+const noteOf = (verdict: Exclude<Verdict, { kind: "hold" }>): string | null =>
+  verdict.kind === "faulted"
+    ? `this child could not be checked before it ended, so its parent alone judges it: ${verdict.reason}`
+    : verdict.note;
+
+type SessionIdentity = Readonly<{ sessionManager: Readonly<{ getSessionId: () => string | undefined }> }>;
 type SessionContext = SessionIdentity & Readonly<{ sessionManager: Readonly<{ getEntries: () => readonly Readonly<{ type: string }>[] }> }>;
 
 /** The messages of the child's own session, as its parent reads them from the event stream. */
@@ -181,6 +219,9 @@ const oneMoreTurn = (event: AgentBeforeSettleEvent, message: string): AgentBefor
   continue: true,
 });
 
+/** The attempt a child was started for: the first reading stands, also one that failed. */
+type StartingAttempt = Readonly<{ kind: "read"; attempt: ImplementationAuthorityDigest | null }> | Readonly<{ kind: "unreadable" }>;
+
 export type PiChildHold = Readonly<{
   /** Remember the attempt the child was started for (`before_agent_start`, once its grant is activated). */
   observeAgentStart: (ctx: SessionIdentity) => void;
@@ -191,48 +232,50 @@ export type PiChildHold = Readonly<{
 /** The holds of this process over the children its grants name. */
 export function createPiChildHold(grants: PiChildWriteGrants, ports: PiChildHoldPorts = PRODUCTION_CHILD_HOLD_PORTS): PiChildHold {
   const counters = selfHeldBlockCounters();
-  const attempts = new Map<string, ImplementationAuthorityDigest | null>();
-  const holds = new Map<string, number>();
+  const attempts = new Map<ChildStopKey, StartingAttempt>();
+  const holds = new Map<ChildStopKey, HoldCount>();
   const childOf = (ctx: SessionIdentity): JudgedChild | null => judgedChildOf(grants.active.get(ctx.sessionManager.getSessionId() ?? ""));
 
-  const judge = (child: JudgedChild, ctx: SessionContext): Promise<Verdict> => unlessToldToEnd(ports, async (signal) =>
-    child.kind === "task"
-      ? judgeTask(child, attempts.get(child.key) ?? null, { ...ports.stopChecks(signal), blocks: counters.checks }, ports)
-      : judgePhase(child, sessionMessages(ctx), counters.phaseEnd));
+  const judge = (child: JudgedChild, ctx: SessionContext): Promise<Verdict> => unlessToldToEnd(ports, async (signal) => {
+    const { key, work } = child;
+    if (work.kind === "phase") return judgePhase(key, work, sessionMessages(ctx), counters.phaseEnd);
+    const started = attempts.get(key);
+    const attempt = started?.kind === "read" ? started.attempt : null;
+    return judgeTask(child, work, attempt, { ...ports.stopChecks(signal), blocks: counters.checks }, ports, signal);
+  });
 
-  /** Leave the parent word that the child checked itself, and how often it was held. */
+  /** Leave the parent word of how this check ended, and how often the child was held. */
   const leaveWord = ({ key }: JudgedChild, verdict: Verdict): void => {
-    const held = (holds.get(key) ?? 0) + (verdict.kind === "hold" ? 1 : 0);
+    const before = holds.get(key) ?? NO_HOLDS;
+    const held = verdict.kind === "hold" ? oneMoreHold(before) : before;
     holds.set(key, held);
-    const unkept = keepChildStop(key, held);
-    if (unkept !== null) ports.note(`the parent will not learn that this child checked itself: ${unkept}`);
+    const unkept = keepChildStop(key, wordOf(verdict, held));
+    if (unkept !== null) ports.note(`the parent will not learn how this child's check ended: ${unkept}`);
   };
 
   return Object.freeze({
     observeAgentStart: (ctx) => {
       const child = childOf(ctx);
-      if (child?.kind !== "task" || attempts.has(child.key)) return;
-      const { taskId, taskGraphPath } = child.task;
+      if (child?.work.kind !== "task" || attempts.has(child.key)) return;
+      const { taskId, taskGraphPath } = child.work;
       try {
         const task = taskGraphAt(taskGraphPath).load().tasks.find(({ id }) => id === taskId);
-        attempts.set(child.key, task?.active_implementation_attempt?.authorityDigest ?? null);
+        attempts.set(child.key, { kind: "read", attempt: task?.active_implementation_attempt?.authorityDigest ?? null });
       } catch (cause) {
+        attempts.set(child.key, { kind: "unreadable" });
         ports.note(`what the stops of ${taskId} leave open will not be kept, its attempt cannot be read: ${describeCause(cause)}`);
       }
     },
     beforeSettle: async (event, ctx) => {
       // An aborted or failed run is not a finished one, and a run another extension continues is not at its end.
       if (event.outcome !== "completed" || event.continue) return undefined;
-      try {
-        const child = childOf(ctx);
-        if (child === null) return undefined;
-        const verdict = await judge(child, ctx);
-        leaveWord(child, verdict);
-        if (verdict.kind === "hold") return oneMoreTurn(event, verdict.message);
-        if (verdict.note !== null) ports.note(verdict.note);
-      } catch (cause) {
-        ports.note(`this child could not be checked before it ended, so its parent alone judges it: ${describeCause(cause)}`);
-      }
+      const child = childOf(ctx);
+      if (child === null) return undefined;
+      const verdict = await judge(child, ctx);
+      leaveWord(child, verdict);
+      if (verdict.kind === "hold") return oneMoreTurn(event, verdict.message);
+      const note = noteOf(verdict);
+      if (note !== null) ports.note(note);
       return undefined;
     },
   });

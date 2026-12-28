@@ -23,7 +23,8 @@ import { agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
 const agentId = agentIdOf("pi-grant-child-1");
 const pointer = { directory: "/state", pointerName: "p", registryName: "r", target: "/graph.json" } as unknown as SessionTaskGraphPointerBinding;
 const scope = { scopeDirs: [".claude/specs/x/"], grantCwd: fakeResolvedBase("/repo") } as const;
-const active: ActiveChildWriteGrant = { ...scope, kind: "active", agentId, pointerBinding: pointer };
+const active: ActiveChildWriteGrant = { ...scope, kind: "active", agentId, pointerBinding: pointer, work: { kind: "none" } };
+const taskWork = (taskId: string, taskGraphPath: string) => ({ kind: "task", taskId, taskGraphPath }) as const;
 
 /** What `binding` still owes once exactly the named releases succeeded, by the
  *  claims ledger's one remaining-debt rule over its claims. */
@@ -166,11 +167,10 @@ describe("activatePiChildWriteGrant through in-memory registry and pointer ports
     expect(granted?.kind).toBe("active");
     expect(granted?.pointerBinding).toBe(pointer);
     // ADR-0085: an implementation grant keeps the Task and TaskGraph it was bound to.
-    expect(granted?.implementationTask).toEqual({ taskId: "T1", taskGraphPath: graph });
+    expect(granted).toMatchObject({ work: taskWork("T1", graph) });
     expect(fake.roster.size).toBe(1);
     expect(grants.rejectedSessions.size).toBe(0);
     expect(fake.stderr).toEqual(["loom(pi): activated child write grant for T1/child-session\n"]);
-    expect(granted?.phaseAgent).toBeUndefined();
   });
 
   it.each([
@@ -185,10 +185,8 @@ describe("activatePiChildWriteGrant through in-memory registry and pointer ports
       prompt: injectPiWriteGrant("write the document", grant),
       systemPrompt: `<!-- LOOM_PI_AGENT_ID:${agent} -->`,
     }, ctx(), grants, fakePorts().ports);
-    const granted = grants.active.get("child-session");
-    expect(granted?.kind).toBe("active");
-    expect(granted?.phaseAgent).toEqual(ends === null ? undefined : { ...ends, taskGraphPath: graph });
-    expect(granted?.implementationTask).toBeUndefined();
+    expect(grants.active.get("child-session"))
+      .toMatchObject({ kind: "active", work: ends === null ? { kind: "none" } : { kind: "phase", ...ends, taskGraphPath: graph } });
   });
 
   it("rolls back the partial roster entry when the pointer bind fails, owing nothing", async () => {
@@ -246,14 +244,14 @@ describe("grantCallerWriteMode (ADR-0085)", () => {
   }) as unknown as Parameters<typeof grantCallerWriteMode>[1];
 
   it("reads the mode of an active implementation grant's Task from the TaskGraph it names", () => {
-    const implementation: ActiveChildWriteGrant = { ...active, implementationTask: { taskId: "T3", taskGraphPath: "/graph.json" } };
+    const implementation: ActiveChildWriteGrant = { ...active, work: taskWork("T3", "/graph.json") };
     expect(grantCallerWriteMode(implementation, modeOf)).toEqual({ taskId: "T3", mode: { kind: "attesting" } });
     expect(asked).toEqual(["T3:write grant T3"]);
   });
 
   it("names no tree a child may write in once the TaskGraph of its Task is gone", () => {
     const taskGraphPath = "/no/such/active_task_graph.json";
-    expect(grantAttemptTree({ ...active, implementationTask: { taskId: "T3", taskGraphPath } }))
+    expect(grantAttemptTree({ ...active, work: taskWork("T3", taskGraphPath) }))
       .toEqual({ kind: "unresolved", reason: `the TaskGraph ${taskGraphPath} is gone` });
   });
 

@@ -243,7 +243,7 @@ describe("helper mutation-check: the stop's Open Stop Checks (ADR-0171)", () => 
   async function stopped(open: readonly OpenStopCheck[]) {
     const at = workspace();
     const attempt = await startAttempt(new StateManager(at.statePath), "T1");
-    expect(keepOpenStopChecks(attempt, open)).toBeNull();
+    expect(keepOpenStopChecks(attempt, open, "went-ahead")).toBeNull();
     return { at, attempt };
   }
   afterEach(() => rmSync(PERSISTENT_SUBAGENT_STORES.openStopChecks.dir(), { recursive: true, force: true }));

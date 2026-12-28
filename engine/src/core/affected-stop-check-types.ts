@@ -328,8 +328,9 @@ export type StopChecksOutcome =
   | Readonly<{ kind: "passed" }>
   /** The same agent keeps working; one combined message, with a heading per contributing check. */
   | Readonly<{ kind: "block"; message: string }>
-  /** The stop proceeds, and the operator is told what each check noted. */
-  | Readonly<{ kind: "note"; message: string }>;
+  /** The stop proceeds, and the operator is told what each check noted. `unanswered` says why each check that did not
+   *  pass could not hold the agent; it is empty when the notes only inform. */
+  | Readonly<{ kind: "note"; message: string; unanswered: readonly string[] }>;
 
 /** Every stop check, in the order a stop decides them. The one list of check
  *  names: `StopCheckName` is derived from it, so the two cannot drift.

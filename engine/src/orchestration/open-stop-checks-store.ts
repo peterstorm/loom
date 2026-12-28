@@ -15,7 +15,9 @@ import type { ImplementationAuthorityDigest } from "../core/implementation-compl
 import { latestAttemptOf } from "../core/attempt-worktree";
 import {
   findingStanding,
+  NO_HOLDS,
   NOTHING_KEPT,
+  oneMoreHold,
   openStopChecksJson,
   parseOpenStopChecks,
   restated,
@@ -53,10 +55,11 @@ export function readOpenStopChecks(attempt: ImplementationAuthorityDigest): Doma
  * record that cannot be read is replaced, its count begun again: the count is
  * for a reader and caps nothing.
  */
-export function keepOpenStopChecks(attempt: ImplementationAuthorityDigest, open: readonly OpenStopCheck[], end: StopEnd = "went-ahead"): string | null {
+export function keepOpenStopChecks(attempt: ImplementationAuthorityDigest, open: readonly OpenStopCheck[], end: StopEnd): string | null {
   const path = openStopChecksPath(attempt);
   const before = readKeptStopChecks(attempt);
-  const holds = (before.ok ? before.value.holds : 0) + (end === "held" ? 1 : 0);
+  const earlier = before.ok ? before.value.holds : NO_HOLDS;
+  const holds = end === "held" ? oneMoreHold(earlier) : earlier;
   if (open.length > 0 || holds > 0) {
     const written = writeTaskRecordFile(path, openStopChecksJson(attempt, { open, holds }), STORE.dir());
     return written.ok ? null : written.error;
@@ -95,6 +98,6 @@ function restate(graph: TaskGraph, taskId: string, check: "mutation" | "owner", 
   if (!open.ok) return open.error;
   if (!open.value.some((entry) => entry.check === check)) return null;
   return reachable
-    ? keepOpenStopChecks(attempt, restated(open.value, check, standing))
+    ? keepOpenStopChecks(attempt, restated(open.value, check, standing), "went-ahead")
     : `this run read the main tree, and the files of ${taskId}'s last attempt were never installed there`;
 }
