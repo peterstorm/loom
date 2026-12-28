@@ -313,24 +313,29 @@ export function parseHistoricalAssessment(raw: unknown): JudgedPriorFindingAsses
 }
 
 /**
- * Which ingress wrote a stored ledger. A current (protocol v2/v4/v5) run's
- * ledger holds exact wire assessments, and, when an engine before ADR-0128
- * wrote it, `not_assessed` records. A cited (protocol v6) run's holds verdicts
- * with their citations. A historical (protocol v1) run's holds judged entries
- * read leniently.
+ * What a stored ledger holds, by the ingress that wrote it. A current (protocol
+ * v2/v4/v5) run's ledger holds exact wire assessments, and, when an engine
+ * before ADR-0128 wrote it, `not_assessed` records. A cited (protocol v6) run's
+ * holds verdicts with their citations. A historical (protocol v1) run's holds
+ * judged entries read leniently.
  */
-export type StoredLedgerProtocol = "cited" | "current" | "historical";
+type StoredEntries = Readonly<{
+  cited: CitedPriorFindingAssessment; current: EngineCompletedAssessment; historical: JudgedPriorFindingAssessment;
+}>;
+export type StoredLedgerProtocol = keyof StoredEntries;
 
-const STORED_ENTRY_PARSERS: Readonly<Record<StoredLedgerProtocol, (raw: unknown) => PriorFindingAssessment | null>> = Object.freeze({
+/**
+ * Each protocol beside the parser of what its ingress wrote; the type ties each
+ * parser's result to its protocol. The historical parser is lenient and also
+ * takes judged entries of the other two, so the caller must take the protocol
+ * from the run, never from which parse succeeds.
+ */
+const STORED_ENTRY_PARSERS: { readonly [P in StoredLedgerProtocol]: (raw: unknown) => StoredEntries[P] | null } = Object.freeze({
   cited: parseCitedAssessment, current: parseCompletedLedgerEntry, historical: parseHistoricalAssessment,
 });
 
 /** A stored ledger's entries, or null when any entry is not one its ingress could have written. */
-export function parseStoredPriorAssessments(raw: unknown, protocol: "cited"): readonly CitedPriorFindingAssessment[] | null;
-export function parseStoredPriorAssessments(raw: unknown, protocol: "current"): readonly EngineCompletedAssessment[] | null;
-export function parseStoredPriorAssessments(raw: unknown, protocol: "historical"): readonly JudgedPriorFindingAssessment[] | null;
-export function parseStoredPriorAssessments(raw: unknown, protocol: StoredLedgerProtocol): readonly PriorFindingAssessment[] | null;
-export function parseStoredPriorAssessments(raw: unknown, protocol: StoredLedgerProtocol): readonly PriorFindingAssessment[] | null {
+export function parseStoredPriorAssessments<P extends StoredLedgerProtocol>(raw: unknown, protocol: P): readonly StoredEntries[P][] | null {
   if (!Array.isArray(raw)) return null;
   const entries: unknown[] = raw;
   if (protocol !== "historical" && entries.length > REVIEWER_PAYLOAD_LIMITS.priorFindings) return null;

@@ -10,7 +10,6 @@
  * hands over its own issued route, so nothing here re-derives the route from
  * rendered prose.
  */
-import { match } from "ts-pattern";
 import { canonicalRecord, type DomainResult } from "./orchestration-contract";
 import type { PersistentRefutationPanelEvent } from "./persistent-panel";
 import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "./issued-emission-capability";
@@ -97,6 +96,11 @@ const lineFrame = (
 /** The Reviewer Protocol versions a standalone review can be registered under; 1 is a registration without a descriptor. */
 export type StandaloneRetryProtocolVersion = 1 | 2 | 3 | 6;
 
+/** The rule each current version's retry adds to the shared two, or null. A new version has to say which. */
+const VERSION_RETRY_RULE: Readonly<Record<Exclude<StandaloneRetryProtocolVersion, 1>, string | null>> = Object.freeze({
+  2: null, 3: SUCCESSOR_STANDALONE_RETRY_RULE, 6: CITED_STANDALONE_RETRY_RULE,
+});
+
 /**
  * The standalone retry appendix: a current attempt states the rules the
  *  admission enforces, an archived v1 one restates the Machine Summary and
@@ -134,17 +138,16 @@ export function standaloneRetryAppendixFrame(
 
 /** The admission rules a standalone reviewer's result is refused by, as its protocol version states them. */
 function standaloneAdmissionRules(protocolVersion: StandaloneRetryProtocolVersion): readonly string[] {
-  return match(protocolVersion)
-    .with(1, () => [
+  if (protocolVersion === 1) {
+    return [
       "Re-emit the exact required reviewer result. It must satisfy BOTH admission rules:",
       "1. End with a `### Machine Summary` block carrying literal `CRITICAL_COUNT:` and",
       "   `ADVISORY_COUNT:` lines and a fenced ```findings``` block — even when both counts are 0.",
       "2. Every structured finding must name a path strictly inside the frozen scope.",
-    ])
-    .with(2, () => [CURRENT_STANDALONE_RETRY_RULES])
-    .with(3, () => [CURRENT_STANDALONE_RETRY_RULES, "", SUCCESSOR_STANDALONE_RETRY_RULE])
-    .with(6, () => [CURRENT_STANDALONE_RETRY_RULES, "", CITED_STANDALONE_RETRY_RULE])
-    .exhaustive();
+    ];
+  }
+  const added = VERSION_RETRY_RULE[protocolVersion];
+  return [CURRENT_STANDALONE_RETRY_RULES, ...(added === null ? [] : ["", added])];
 }
 
 /**

@@ -71,14 +71,17 @@ export const WAVE_V6_ENVELOPE_HINT = keyedWaveEnvelopeHint(6);
 export const STANDALONE_V6_ENVELOPE_HINT =
   'A standalone payload is one object with exactly "schemaVersion": 6, "kind": "standalone-review" and "findings".';
 
-/** The issued contracts a payload can be refused under, with what a top-level refusal of each adds. */
-const ENVELOPE_HINTS = Object.freeze({
-  "v2": null, "standalone v3": STANDALONE_V3_ENVELOPE_HINT, "Wave v4": WAVE_V4_ENVELOPE_HINT, "Wave v5": WAVE_V5_ENVELOPE_HINT,
-  "standalone v6": STANDALONE_V6_ENVELOPE_HINT, "Wave v6": WAVE_V6_ENVELOPE_HINT,
-  "v6": `${STANDALONE_V6_ENVELOPE_HINT} ${WAVE_V6_ENVELOPE_HINT}`,
+/** The issued contracts a payload can be refused under: what a top-level refusal of each adds, and whether its references are citations. */
+const ISSUED_CONTRACTS = Object.freeze({
+  "v2": { envelope: null, isCited: false },
+  "standalone v3": { envelope: STANDALONE_V3_ENVELOPE_HINT, isCited: false },
+  "Wave v4": { envelope: WAVE_V4_ENVELOPE_HINT, isCited: false },
+  "Wave v5": { envelope: WAVE_V5_ENVELOPE_HINT, isCited: false },
+  "standalone v6": { envelope: STANDALONE_V6_ENVELOPE_HINT, isCited: true },
+  "Wave v6": { envelope: WAVE_V6_ENVELOPE_HINT, isCited: true },
+  "v6": { envelope: `${STANDALONE_V6_ENVELOPE_HINT} ${WAVE_V6_ENVELOPE_HINT}`, isCited: true },
 });
-type IssuedContract = keyof typeof ENVELOPE_HINTS;
-const CITING_CONTRACTS: ReadonlySet<IssuedContract> = new Set<IssuedContract>(["standalone v6", "Wave v6", "v6"]);
+type IssuedContract = keyof typeof ISSUED_CONTRACTS;
 
 /** The v6 payload fields that hold citations: exactly the ones {@link CITATION_FORMS} has forms for. */
 export const CITING_FIELDS = Object.keys(CITATION_FORMS) as readonly CitingField[];
@@ -94,11 +97,22 @@ export function citationFormsText(field: CitingField): string {
   return `${inVerdict ? "a non-empty list of" : "one of"} ${forms.join(" or ")}`;
 }
 
-/** What a v6 refusal inside a citing field adds: the forms that field admits. */
-function citationHint(contract: IssuedContract, at: string): string {
-  const field = CITING_CONTRACTS.has(contract)
-    ? CITING_FIELDS.find((name) => `${at}/`.includes(`/${name.replace(".", "/")}/`)) : undefined;
+/**
+ * What a v6 refusal inside a citing field adds: the forms that field admits.
+ * The field is read from its place, `/prior_findings/<ID>/<field>` or
+ * `/findings/<index>/basis/<field>`, because a Finding ID can spell a field's name.
+ */
+function citationHint([list, , ...inside]: readonly PropertyKey[]): string {
+  const name = (list === "prior_findings" ? inside.slice(0, 1) : inside.slice(1, 3)).map(String).join(".");
+  const field = CITING_FIELDS.find((candidate) => candidate === name);
   return field === undefined ? "" : ` "${field}" takes ${citationFormsText(field)}.`;
+}
+
+/** What a refusal at `path` adds: the whole envelope at the top level, else the forms of the citing field it stands in. */
+function refusalHint(contract: IssuedContract, path: readonly PropertyKey[]): string {
+  const { envelope, isCited } = ISSUED_CONTRACTS[contract];
+  if (envelope !== null && path.length <= 1) return ` ${envelope}`;
+  return isCited ? citationHint(path) : "";
 }
 
 type SchemaIssue = Readonly<{ path: readonly PropertyKey[]; message: string }>;
@@ -106,13 +120,10 @@ type SchemaIssue = Readonly<{ path: readonly PropertyKey[]; message: string }>;
 /** The ONE wording of a schema refusal: WHERE (pointer), WHY (the defect) and, where it helps, the envelope or citation forms. */
 function schemaRefusal(contract: IssuedContract, issue: SchemaIssue | undefined): DomainResult<never, ReviewerProtocolFailure> {
   const path = issue?.path ?? [];
-  const at = pointer(path);
-  const envelope = ENVELOPE_HINTS[contract];
-  const hint = envelope !== null && path.length <= 1 ? ` ${envelope}` : citationHint(contract, at);
   return rejected(
     "invalid-payload",
-    `Reviewer payload does not conform to the issued ${contract} schema: ${violationReason(issue?.message ?? "no violation reported")}${hint}`,
-    at,
+    `Reviewer payload does not conform to the issued ${contract} schema: ${violationReason(issue?.message ?? "no violation reported")}${refusalHint(contract, path)}`,
+    pointer(path),
   );
 }
 
@@ -534,9 +545,10 @@ const CITATION_WIRE_SECTION = [
   "## Citations (schemaVersion 6)",
   CITATION_RULE,
   [
-    "- Verified: `line`, `absent-file`, `removed-code` (only that the file no longer has the text, line endings ignored: copy it from the old source yourself), " +
-      "a scoped `document` (an ATX `#` heading outside code blocks), and `requirement` when the packet has a `citable-requirements` section.",
-    "- By form only: `outside-scope` (never a file the frozen source has), any other `document`, `unanchored`, and `requirement` without that section.",
+    "- Verified: `line`, `absent-file` (the frozen source must list the file as absent; a path without an entry is refused), " +
+      "`removed-code` (only that the file no longer has the text, line endings and a leading byte order mark ignored: copy it from the old source yourself), " +
+      "a scoped `document` (a .md, .mdx or .markdown file that is text, with that ATX `#` heading outside code blocks), and `requirement` when the packet has a `citable-requirements` section.",
+    "- By form only: `outside-scope` (never a path in the frozen scope, but for the exception of a verdict below), any other `document`, `unanchored`, and `requirement` without that section.",
   ].join("\n"),
   [
     `- \`fixedAt\`, required with \`resolved_by_remediation\`: ${citationFormsText("fixedAt")}.`,

@@ -15,7 +15,7 @@ import { sha256Hex } from "../../src/core/digest";
 import {
   parseContextDigest, parseRequestId,
 } from "../../src/core/orchestration-contract/identity";
-import { REGISTRY_CELLS } from "../fixtures/issued-emission";
+import { REGISTRY_BINDINGS } from "../fixtures/issued-emission";
 import { compactSchemaOf, describeCompactSchemaError } from "../support/compact-schema";
 import { markdown } from "../../src/linter/markdown";
 import { orFail } from "../support/or-fail";
@@ -62,7 +62,7 @@ const mustMint = (issued: {
 
 describe("newly issued emission-enabled wire instructions (FR-020/AS-012)", () => {
   it("names the exact tool as the primary final action, forbids same-spawn re-emission, and names extraction as the fallback — every supported kind/version", () => {
-    for (const binding of REGISTRY_CELLS) {
+    for (const binding of REGISTRY_BINDINGS) {
       // The route is derived from the actual route machinery, never a literal.
       const decision = decideRequestEmissionRoute(claimOf(binding), providedEmissionCapability(binding.schemaDigest));
       expect(decision.kind, `${binding.kind.kind}/${binding.version}`).toBe("emission");
@@ -82,7 +82,7 @@ describe("newly issued emission-enabled wire instructions (FR-020/AS-012)", () =
   });
 
   it("composes with the caller's instruction exactly as the production task-text projection does", () => {
-    const binding = REGISTRY_CELLS[0]!;
+    const binding = REGISTRY_BINDINGS[0]!;
     const decision = decideRequestEmissionRoute(claimOf(binding), providedEmissionCapability(binding.schemaDigest));
     expect(decision.kind).toBe("emission");
     if (decision.kind !== "emission") return;
@@ -97,7 +97,7 @@ describe("newly issued emission-enabled wire instructions (FR-020/AS-012)", () =
 
 describe("explicit extraction-only routes retain final-message instructions (FR-020/AS-012)", () => {
   it("a not-provided extraction surface (e.g. Claude Code) renders the retained contract verbatim and stamps no descriptor", () => {
-    const binding = REGISTRY_CELLS[0]!;
+    const binding = REGISTRY_BINDINGS[0]!;
     const decision = decideRequestEmissionRoute(
       claimOf(binding),
       notProvidedEmissionCapability("the parent harness is not Pi: no Loom extension seam", "extraction"),
@@ -113,7 +113,7 @@ describe("explicit extraction-only routes retain final-message instructions (FR-
   });
 
   it("an unqualified Pi route renders the retained contract verbatim (capability flags never upgrade issuance)", () => {
-    const binding = REGISTRY_CELLS[0]!;
+    const binding = REGISTRY_BINDINGS[0]!;
     const decision = decideRequestEmissionRoute(
       claimOf(binding),
       notProvidedEmissionCapability(
@@ -152,7 +152,7 @@ describe("archived issued contracts are not rewritten (FR-020/AS-012)", () => {
     expect(claim.version).toBe("v1");
     const decision = decideRequestEmissionRoute(
       claim,
-      providedEmissionCapability(REGISTRY_CELLS[0]!.schemaDigest),
+      providedEmissionCapability(REGISTRY_BINDINGS[0]!.schemaDigest),
     );
     expect(decision.kind).toBe("extraction-only");
     if (decision.kind !== "extraction-only") return;

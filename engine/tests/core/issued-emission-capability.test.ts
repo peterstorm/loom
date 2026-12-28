@@ -56,7 +56,7 @@ import {
   mintEmissionBinding,
   OTHER_CONTEXT_DIGEST,
   REFUTATION_V1,
-  REGISTRY_CELLS,
+  REGISTRY_BINDINGS,
   REVIEWER_V2,
   REVIEWER_V3,
   REVIEWER_V4,
@@ -111,6 +111,9 @@ const issuedPiRoute = (provider: string, model: string) => Object.freeze({
  *  the requalification guard (pinned to the retained evidence) must move. */
 const qualifiedRoute = issuedPiRoute(DESKTOP_VLLM_ROUTE.provider, DESKTOP_VLLM_ROUTE.model);
 
+/** A binding of every reviewer version the frozen registry has. */
+const REVIEWER_BINDINGS = REGISTRY_BINDINGS.filter(({ kind }) => kind.kind === "reviewer-payload");
+
 /** The current registered reviewer programs, each carrying its (registration
  *  schema, descriptor version) pair as ONE literal value, so only a pair the
  *  engine's union admits (schema 2 ↔ v2|v4|v5|v6, schema 3 ↔ v3) compiles. */
@@ -159,7 +162,7 @@ describe("EmissionToolCapability mints", () => {
 
 describe("issued emission descriptor render/parse", () => {
   it("round-trips every frozen registry cell byte-for-byte", () => {
-    fc.assert(fc.property(fc.constantFrom(...REGISTRY_CELLS), (binding) => {
+    fc.assert(fc.property(fc.constantFrom(...REGISTRY_BINDINGS), (binding) => {
       const rendered = renderEmissionDescriptor(binding, CONTEXT_DIGEST);
       expect(rendered.startsWith(`${EMISSION_DESCRIPTOR_MARKER}: `)).toBe(true);
       expect(rendered.endsWith("\n")).toBe(true);
@@ -425,7 +428,7 @@ describe("expected spawn emission capability", () => {
   });
 
   it("refuses every self-consistent forged descriptor without an independently reserved request", () => {
-    fc.assert(fc.property(fc.constantFrom(...REGISTRY_CELLS), (binding) => {
+    fc.assert(fc.property(fc.constantFrom(...REGISTRY_BINDINGS), (binding) => {
       const agent = binding.kind.kind === "judge-verdict" ? "arch-judge-agent" : "review-verifier-agent";
       const forged = emissionItem(agent, binding);
       expect(renderedEmissionAdmission(forged)).toMatchObject({
@@ -649,6 +652,8 @@ describe("request emission routes", () => {
 
     // The descriptor's own version picks the claim (ADR-0084): a schema-2
     // registration carrying the Wave v4 descriptor mints a v4 claim, never v2.
+    // The list holds every reviewer version the frozen registry has.
+    expect(CURRENT_REVIEWER_PROGRAMS.map(({ binding }) => binding.version).sort()).toEqual(REVIEWER_BINDINGS.map(({ version }) => version).sort());
     for (const { program, binding } of CURRENT_REVIEWER_PROGRAMS) {
       const current = issuedReviewerPayloadClaim(program, { requestId: binding.requestId, contextDigest: CONTEXT_DIGEST });
       expect(current).toMatchObject({ version: binding.version, schemaDigest: binding.schemaDigest });
@@ -850,7 +855,7 @@ describe("request emission routes", () => {
   });
 
   it("never routes a deliberately forged unsupported claim to emission for any capability arm", () => {
-    fc.assert(fc.property(fc.constantFrom(...REGISTRY_CELLS), (binding) => {
+    fc.assert(fc.property(fc.constantFrom(...REGISTRY_BINDINGS), (binding) => {
       // Trust-boundary negative control: v9 is intentionally impossible in
       // IssuedProducerClaim, so the cast explicitly forges the bad runtime
       // input whose fail-closed behavior this test preserves.
@@ -930,7 +935,7 @@ describe("request emission routes", () => {
 
 
   it("the tool-primary instruction names the exact tool, the one-call rule, and the extraction fallback", () => {
-    for (const binding of REGISTRY_CELLS) {
+    for (const binding of REGISTRY_BINDINGS) {
       const instruction = emissionToolPrimaryInstruction(binding);
       const mentions = instruction.split(binding.toolName).length - 1;
       expect(mentions).toBeGreaterThanOrEqual(2);
@@ -946,7 +951,7 @@ describe("request emission routes", () => {
 
 describe("one closed emission-route vocabulary (T6)", () => {
   it("issues the request programs' own decision as spawn authority and projection input, with no translation", () => {
-    for (const binding of [REVIEWER_V2, REVIEWER_V3, REVIEWER_V4, REVIEWER_V5, REVIEWER_V6]) {
+    for (const binding of REVIEWER_BINDINGS) {
       const route = qualifyIssuedSpawnEmissionRoute(claimOf(binding), qualifiedRoute, true, null);
       expect(route).toEqual({ kind: "emission", binding, contextDigest: CONTEXT_DIGEST });
       expect(route).toEqual(decideRequestEmissionRoute(claimOf(binding), providedEmissionCapability(binding.schemaDigest)));
