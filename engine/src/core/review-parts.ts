@@ -3,22 +3,34 @@
  * within the read-coverage budget (loom#295, ADR-0217). A defect in how one
  * file uses another shows only to a reviewer who has both.
  *
- * The cut starts from path order, filled part by part, and then takes the one
- * move or trade of files that most lowers the weight of the imports crossing
- * between parts, until none does or `CUT_STEP_LIMIT` is reached. So it never
- * crosses more weight than path order does, nor makes more parts, wherever it
- * stops. Among equal changes the first in path order is taken: the same
- * change is always cut the same way.
+ * The cut starts from the order the files are given in, filled part by part
+ * (the branch plan gives the changed files, then the others it owes). It then
+ * takes the one move or trade of files that most lowers the weight of the
+ * imports crossing between parts, until none does or `CUT_STEP_LIMIT` is
+ * reached, and says which. So it never crosses more weight than the given
+ * order does, nor makes more parts, wherever it stops. Among equal changes the
+ * first in that order is taken: the same files in the same order are always
+ * cut the same way.
  *
  * Pure: the shell measures the files, and `change-imports.ts` reads the imports.
  */
 import type { FileImport } from "./change-imports";
 import type { NonEmpty } from "./orchestration-contract/identity";
 import { READ_COVERAGE_SCOPE_BUDGET_UNITS } from "./standalone-read-coverage";
-import { DEFAULT_TEST_FILE_SUFFIXES, JAVA_TEST_SOURCE_ROOT, testFileClassOf, type FrozenTestFiles } from "./test-file-classification";
+import { ENGINE_DEFAULT_TEST_FILES, JAVA_TEST_SOURCE_ROOT, testFileClassOf, type FrozenTestFiles } from "./test-file-classification";
 
-/** A file and what it adds to the reading of a review, in UTF-16 units: at most the budget, or no part could hold it. */
-export type SizedFile = Readonly<{ path: string; units: number }>;
+/** A file and what it adds to the reading of a review, in UTF-16 units: no more than the budget, so some part can hold it. */
+export type SizedFile = Readonly<{ path: string; units: number }> & Readonly<{ __brand: "SizedFile" }>;
+
+/** The file as one a part can hold, or null when it is over the budget by itself. */
+export const sizedFile = (path: string, units: number): SizedFile | null =>
+  units <= READ_COVERAGE_SCOPE_BUDGET_UNITS ? ({ path, units } as SizedFile) : null;
+
+/**
+ * The parts of a change, and how the cut ended: `settled` when no move or trade
+ * was left that brings more imports together, `step-limit` when one was.
+ */
+export type ReviewParts = Readonly<{ parts: readonly NonEmpty<string>[]; ended: "settled" | "step-limit" }>;
 
 /** The most moves and trades one cut makes. Each compares every pair of files, so a very large change needs an end. */
 export const CUT_STEP_LIMIT = 200;
@@ -26,11 +38,16 @@ export const CUT_STEP_LIMIT = 200;
 /** What an import between two sources weighs against one that a test is an end of: a test names what it tests anyway. */
 const SOURCE_IMPORT_WEIGHT = 10;
 
-const TESTS: FrozenTestFiles = Object.freeze({ source: "engine-default", suffixes: DEFAULT_TEST_FILE_SUFFIXES, supportRoots: [JAVA_TEST_SOURCE_ROOT] as const });
+/** The tests of every language the cut reads imports of. A suffix only a project's own manifest declares is not among them. */
+const TESTS: FrozenTestFiles = Object.freeze({
+  ...ENGINE_DEFAULT_TEST_FILES,
+  suffixes: [...ENGINE_DEFAULT_TEST_FILES.suffixes, ...["mts", "cts", "js", "jsx", "mjs", "cjs"].flatMap((extension) => [`.test.${extension}`, `.spec.${extension}`])] as const,
+  supportRoots: [JAVA_TEST_SOURCE_ROOT] as const,
+});
 const isSource = (path: string): boolean => testFileClassOf(path, TESTS) === "implementation";
 
-/** Files are their place in the list, and parts theirs: the part each file is in, and the units each part holds. */
-type Cut = Readonly<{ partOf: readonly number[]; load: readonly number[] }>;
+/** The part each file is in. Files are their place in the list, and parts are numbered from 0. */
+type Cut = readonly number[];
 /** Files that change parts together, and the weight that no longer crosses once they have. */
 type Change = Readonly<{ gain: number; moves: readonly Readonly<{ file: number; to: number }>[] }>;
 /** For each file, the weight that ties it to each other one. */
@@ -39,16 +56,17 @@ type Ties = readonly ReadonlyMap<number, number>[];
 const NO_CHANGE: Change = Object.freeze({ gain: 0, moves: [] });
 
 /** `files` in order, a new part begun wherever the next one would not fit. */
-function inPathOrder(files: readonly SizedFile[]): Cut {
-  const partOf: number[] = [];
-  const load: number[] = [];
-  for (const { units } of files) {
-    const last = load.at(-1);
-    if (last !== undefined && last + units <= READ_COVERAGE_SCOPE_BUDGET_UNITS) load[load.length - 1] = last + units;
-    else load.push(units);
-    partOf.push(load.length - 1);
-  }
-  return { partOf, load };
+function inGivenOrder(files: readonly SizedFile[]): Cut {
+  let part = 0;
+  let load = 0;
+  return files.map(({ units }) => {
+    if (load + units > READ_COVERAGE_SCOPE_BUDGET_UNITS) {
+      part += 1;
+      load = 0;
+    }
+    load += units;
+    return part;
+  });
 }
 
 function tiesOf(files: readonly SizedFile[], imports: readonly FileImport[]): Ties {
@@ -65,23 +83,31 @@ function tiesOf(files: readonly SizedFile[], imports: readonly FileImport[]): Ti
   return ties;
 }
 
+/** The units each part of the cut holds. */
+function loadsOf(files: readonly SizedFile[], cut: Cut): readonly number[] {
+  const loads = Array.from({ length: Math.max(-1, ...cut) + 1 }, () => 0);
+  for (const [file, { units }] of files.entries()) loads[cut[file]] += units;
+  return loads;
+}
+
 /** The move or trade that lowers the crossing weight most and leaves both parts within the budget. */
-function bestChange(files: readonly SizedFile[], ties: Ties, { partOf, load }: Cut): Change {
+function bestChange(files: readonly SizedFile[], ties: Ties, cut: Cut): Change {
+  const loads = loadsOf(files, cut);
   const pulls = ties.map((tied) => {
-    const pull = load.map(() => 0);
-    for (const [other, weight] of tied) pull[partOf[other]] += weight;
+    const pull = loads.map(() => 0);
+    for (const [other, weight] of tied) pull[cut[other]] += weight;
     return pull;
   });
-  const gainOf = (file: number, to: number): number => pulls[file][to] - pulls[file][partOf[file]];
-  const fits = (part: number, added: number): boolean => load[part] + added <= READ_COVERAGE_SCOPE_BUDGET_UNITS;
+  const gainOf = (file: number, to: number): number => pulls[file][to] - pulls[file][cut[file]];
+  const fits = (part: number, added: number): boolean => loads[part] + added <= READ_COVERAGE_SCOPE_BUDGET_UNITS;
   let best = NO_CHANGE;
   for (const [file, { units }] of files.entries()) {
-    for (const to of load.keys()) {
+    for (const to of loads.keys()) {
       const gain = gainOf(file, to);
       if (gain > best.gain && fits(to, units)) best = { gain, moves: [{ file, to }] };
     }
     for (let other = file + 1; other < files.length; other += 1) {
-      const [here, there] = [partOf[file], partOf[other]];
+      const [here, there] = [cut[file], cut[other]];
       // Trading places leaves the two as far apart as they were, so their own tie is no gain.
       const gain = gainOf(file, there) + gainOf(other, here) - 2 * (ties[file].get(other) ?? 0);
       const grown = files[other].units - units;
@@ -91,35 +117,26 @@ function bestChange(files: readonly SizedFile[], ties: Ties, { partOf, load }: C
   return best;
 }
 
-function changed(files: readonly SizedFile[], cut: Cut, { moves }: Change): Cut {
-  const partOf = [...cut.partOf];
-  const load = [...cut.load];
-  for (const { file, to } of moves) {
-    load[partOf[file]] -= files[file].units;
-    load[to] += files[file].units;
-    partOf[file] = to;
-  }
-  return { partOf, load };
-}
+const changed = (cut: Cut, { moves }: Change): Cut => moves.reduce((parts, { file, to }) => parts.with(file, to), cut);
 
 /** The files of each part that holds any, in the files' order, as are the parts by the first file of each. */
-function partsOf(files: readonly SizedFile[], { partOf }: Cut): readonly NonEmpty<string>[] {
+function partsOf(files: readonly SizedFile[], cut: Cut): readonly NonEmpty<string>[] {
   const parts = new Map<number, NonEmpty<string>>();
   for (const [index, { path }] of files.entries()) {
-    const held = parts.get(partOf[index]);
-    parts.set(partOf[index], held === undefined ? [path] : [...held, path]);
+    const held = parts.get(cut[index]);
+    parts.set(cut[index], held === undefined ? [path] : [...held, path]);
   }
   return [...parts.values()];
 }
 
-/** The parts to read `files` in; without `imports`, path order's own. */
-export function reviewParts(files: readonly SizedFile[], imports: readonly FileImport[], stepLimit = CUT_STEP_LIMIT): readonly NonEmpty<string>[] {
+/** The parts to read `files` in; without `imports`, those of the order they are given in. */
+export function reviewParts(files: readonly SizedFile[], imports: readonly FileImport[], stepLimit = CUT_STEP_LIMIT): ReviewParts {
   const ties = tiesOf(files, imports);
-  let cut = inPathOrder(files);
-  for (let step = 0; step < stepLimit; step += 1) {
+  let cut = inGivenOrder(files);
+  for (let step = 0; ; step += 1) {
     const change = bestChange(files, ties, cut);
-    if (change.gain === 0) break;
-    cut = changed(files, cut, change);
+    if (change.gain === 0) return { parts: partsOf(files, cut), ended: "settled" };
+    if (step === stepLimit) return { parts: partsOf(files, cut), ended: "step-limit" };
+    cut = changed(cut, change);
   }
-  return partsOf(files, cut);
 }

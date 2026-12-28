@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { describePlan, fullReviewOf, planFixReview, planFullReview, type BranchFiles, type FileSize, type FixReviewOwed } from "../../src/core/branch-review-plan";
 import type { ChangeImports } from "../../src/core/change-imports";
 import { sha256Hex } from "../../src/core/digest";
+import { CUT_STEP_LIMIT } from "../../src/core/review-parts";
 import { READ_COVERAGE_SCOPE_BUDGET_UNITS as BUDGET } from "../../src/core/standalone-read-coverage";
 import { parseStandaloneStartInput } from "../../src/handlers/helpers/programs/registration";
 
@@ -49,7 +50,7 @@ describe("planFixReview", () => {
   it("splits that full review too when it is too large", () => {
     const files = sizes({ a: BUDGET, b: 1 });
     expect(planFixReview(fixOf(files), { kind: "refused", reason: "nobody read b" }, holding(files)))
-      .toEqual({ kind: "split", slices: [["a"], ["b"]], unknownImports: [], unreadable: [], noFixReview: "nobody read b" });
+      .toEqual({ kind: "split", parts: [["a"], ["b"]], ended: "settled", unknownImports: [], unreadable: [], noFixReview: "nobody read b" });
   });
 });
 
@@ -67,7 +68,14 @@ describe("planFullReview", () => {
   it("splits a change one review cannot read into the owed files alone, in order", () => {
     const files = sizes({ a: BUDGET - 10, b: 10, c: 1, d: BUDGET, read: 5 });
     expect(planOf(files, ["a", "b", "c", "d"]))
-      .toEqual({ kind: "split", slices: [["a", "b"], ["c"], ["d"]], unknownImports: [], unreadable: [], noFixReview: null });
+      .toEqual({ kind: "split", parts: [["a", "b"], ["c"], ["d"]], ended: "settled", unknownImports: [], unreadable: [], noFixReview: null });
+  });
+
+  it("keeps that the cut stopped at its limit", () => {
+    // Each pair needs a move of its own: a z file is too large to trade for an a file.
+    const pairs = Array.from({ length: CUT_STEP_LIMIT + 1 }, (_, index) => ({ from: `z${index}`, to: `a${index}` }));
+    const files = [...pairs.map(({ to }) => readable(to, 1)), readable("filler", BUDGET - pairs.length), ...pairs.map(({ from }) => readable(from, 1_000))];
+    expect(planFullReview(fullReviewOf(pathsOf(files), pathsOf(files)), holding(files, { between: pairs, unknown: [] }))).toMatchObject({ kind: "split", ended: "step-limit" });
   });
 
   it("cuts that change along the imports of the owed files some review can read, and keeps what is unknown of them", () => {
@@ -78,15 +86,15 @@ describe("planFullReview", () => {
       measure: () => files,
       importsAmong: (paths) => { asked.push(paths); return { between: [{ from: "c", to: "b" }], unknown }; },
     });
-    expect(plan).toEqual({ kind: "split", slices: [["a"], ["b", "c"]], unknownImports: unknown, unreadable: [LINK], noFixReview: null });
+    expect(plan).toEqual({ kind: "split", parts: [["a"], ["b", "c"]], ended: "settled", unknownImports: unknown, unreadable: [LINK], noFixReview: null });
     expect(asked).toEqual([["a", "b", "c"]]);
   });
 
   it("names a file no review can read, and still plans the others", () => {
     const files = [readable("a", 1), readable("golden", BUDGET + 1), LINK];
     const golden = { kind: "unreadable", path: "golden", why: `its own diff is ${BUDGET + 1} units` };
-    expect(planOf(files)).toEqual({ kind: "split", slices: [["a"]], unknownImports: [], unreadable: [golden, LINK], noFixReview: null });
-    expect(planOf(files, ["golden"])).toEqual({ kind: "split", slices: [], unknownImports: [], unreadable: [golden], noFixReview: null });
+    expect(planOf(files)).toEqual({ kind: "split", parts: [["a"]], ended: "settled", unknownImports: [], unreadable: [golden, LINK], noFixReview: null });
+    expect(planOf(files, ["golden"])).toEqual({ kind: "split", parts: [], ended: "settled", unknownImports: [], unreadable: [golden], noFixReview: null });
   });
 
   it("covers every owed file once, in reviews that each fit, for any sizes", () => {
@@ -100,9 +108,9 @@ describe("planFullReview", () => {
         expect(total(pathsOf(files))).toBeLessThanOrEqual(BUDGET);
         return;
       }
-      for (const slice of plan.slices) expect(total(slice)).toBeLessThanOrEqual(BUDGET);
+      for (const part of plan.parts) expect(total(part)).toBeLessThanOrEqual(BUDGET);
       for (const { path } of plan.unreadable) expect(total([path])).toBeGreaterThan(BUDGET);
-      expect([...plan.slices.flat(), ...plan.unreadable.map(({ path }) => path)].sort()).toEqual([...owed].sort());
+      expect([...plan.parts.flat(), ...plan.unreadable.map(({ path }) => path)].sort()).toEqual([...owed].sort());
     }));
   });
 });
@@ -119,20 +127,27 @@ describe("describePlan", () => {
     const beside = describePlan({ kind: "full-review", changed: ["a"], alsoRead: ["caller"], noFixReview: null });
     expect(beside).toContain("the owed files it does not change, caller:");
     expect(printedInputs(beside)).toEqual([all(["a", "caller"])]);
-    expect(printedInputs(describePlan({ kind: "split", slices: [["a", "b"], ["c"]], unknownImports: [], unreadable: [], noFixReview: null }))).toEqual([all(["a", "b"]), all(["c"])]);
+    expect(printedInputs(describePlan({ kind: "split", parts: [["a", "b"], ["c"]], ended: "settled", unknownImports: [], unreadable: [], noFixReview: null }))).toEqual([all(["a", "b"]), all(["c"])]);
   });
 
-  it("says that parts are cut along imports, and of how many files those are unknown", () => {
-    const parts = { kind: "split", slices: [["a.ts", "b.md"], ["c.md", "d.ts"]], unreadable: [], noFixReview: null } as const;
-    const known = describePlan({ ...parts, unknownImports: [] });
-    expect(known).toContain("Files that import each other share a part where the budget allows. The imports of all 4 files are known.");
+  const TWO_PARTS = { kind: "split", parts: [["a.ts", "b.md"], ["c.md", "d.ts"]], ended: "settled", unknownImports: [], unreadable: [], noFixReview: null } as const;
+
+  it("says that parts are cut along imports, and of how many files those may not all be known", () => {
+    expect(describePlan(TWO_PARTS)).toContain("Files that import each other share a part where the budget allows. Loom could place every import it found in the 4 files.\n");
     const none = { kind: "no-reader", path: "b.md" } as const;
     const unread = { kind: "not-read", path: "d.ts", why: "it does not parse: 1:7 Expression expected." } as const;
-    const some = describePlan({ ...parts, unknownImports: [none, { ...none, path: "c.md" }, unread] });
-    expect(some).toContain("The imports of 3 of the 4 files are unknown: 2 in a language Loom reads no imports of, and d.ts (it does not parse: 1:7 Expression expected.).");
+    const some = describePlan({ ...TWO_PARTS, unknownImports: [none, { ...none, path: "c.md" }, unread] });
+    expect(some).toContain("Of 3 of the 4 files Loom may not know every import: 2 of a kind it reads no imports of, and d.ts (it does not parse: 1:7 Expression expected.).\n");
     expect(printedInputs(some)).toEqual([all(["a.ts", "b.md"]), all(["c.md", "d.ts"])]);
-    expect(describePlan({ ...parts, unknownImports: [none] })).toContain("The imports of 1 of the 4 files are unknown: 1 in a language Loom reads no imports of.");
-    expect(describePlan({ ...parts, unknownImports: [unread] })).toContain("The imports of 1 of the 4 files are unknown: d.ts (it does not parse:");
+    expect(describePlan({ ...TWO_PARTS, unknownImports: [none] })).toContain("Of 1 of the 4 files Loom may not know every import: 1 of a kind it reads no imports of.\n");
+    expect(describePlan({ ...TWO_PARTS, unknownImports: [unread] })).toContain("Of 1 of the 4 files Loom may not know every import: d.ts (it does not parse:");
+  });
+
+  it("does not say that files share a part where the budget allows when the cut stopped at its limit", () => {
+    const stopped = describePlan({ ...TWO_PARTS, ended: "step-limit" });
+    expect(stopped).toContain(`The cut stopped after ${CUT_STEP_LIMIT} steps, so files that import each other may be apart although one part could hold them. Loom could place`);
+    expect(stopped).not.toContain("where the budget allows");
+    expect(printedInputs(stopped)).toEqual(printedInputs(describePlan(TWO_PARTS)));
   });
 
   it("says why no Fix Review will do, before the review in its place", () => {
@@ -142,12 +157,12 @@ describe("describePlan", () => {
 
   it("says why no review can read a file, and what is left to do about it", () => {
     const golden = { kind: "unreadable", path: "golden", why: "its own diff is 9 units" } as const;
-    const alone = describePlan({ kind: "split", slices: [], unknownImports: [], unreadable: [golden], noFixReview: null });
+    const alone = describePlan({ kind: "split", parts: [], ended: "settled", unknownImports: [], unreadable: [golden], noFixReview: null });
     expect(alone).toContain("No review can read golden (its own diff is 9 units), so the branch cannot read as reviewed while it changes it this way.");
     expect(alone).toContain("the operator's decision");
     expect(alone).not.toContain("in a run of its own");
     // The small part beside them is asked for without a word of the change being too large, or of a cut that was not made.
-    const both = describePlan({ kind: "split", slices: [["a"]], unknownImports: [{ kind: "no-reader", path: "a" }], unreadable: [golden, LINK], noFixReview: null });
+    const both = describePlan({ kind: "split", parts: [["a"]], ended: "settled", unknownImports: [{ kind: "no-reader", path: "a" }], unreadable: [golden, LINK], noFixReview: null });
     expect(both).not.toContain("import");
     expect(both).toContain("while it changes them this way");
     expect(both).toContain(`in a run of its own; one review reads at most ${BUDGET} units:`);

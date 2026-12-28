@@ -37,16 +37,22 @@ the imports crossing between them.**
 - **Never worse.** Each step takes the one move or trade that lowers the weight most and keeps both parts within the
   budget; the first in path order among equals. So the cut crosses no more weight than path order, makes no more parts,
   and is the same for the same change. It ends when no step helps, or after `CUT_STEP_LIMIT` steps, 200: each compares
-  every pair of files. The longest cut measured, of 664 files, took 135.
+  every pair of files. The longest cut measured, of 664 files, took 135. A cut that stops at the limit says so. The
+  owed files the branch does not change come after the changed ones in that order.
 - **Weight.** An import between two sources weighs ten times one that a test is an end of. With equal weights, the cut
-  joined tests to their sources and parted more sources than path order did in some changes.
+  joined tests to their sources and parted more sources than path order did in some changes. A test is a file named
+  `.test` or `.spec` before a TypeScript or JavaScript extension, or one under a Java test source root. The suffixes a
+  project declares in its Verification Manifest are not read: they would only change how good the cut is.
 - **The imports** (`core/change-imports.ts`) come from the readers the engine has: the module edges of TypeScript and
-  JavaScript, resolved with the nearest tsconfig's `paths`, and Java's rule for which classes a file names. A type-only
-  import counts. Only an import straight from one owed file to another does.
-- **Unknown is said.** A file in another language, one that does not parse and one whose import aliases cannot be
-  resolved may import more than the engine knows. The answer counts them, and names each that a reader should have read.
-- **The operator's instructions** for a refused start point to `helper branch-review`. Only a scope that is not the
-  branch's change is still cut by hand.
+  JavaScript, resolved with the `paths` and `baseUrl` of the nearest tsconfig.json or jsconfig.json, and Java's rule for
+  which classes a file names. A type-only import counts. Only an import straight from one owed file to another does.
+- **Unknown is said.** A file of a kind the engine reads no imports of, one that does not parse and one whose import
+  aliases cannot be resolved may import more than the engine knows. So may one with a non-relative import that names no
+  file of the repository and is not shown to come from outside it, by the runtime's own names or by a `package.json`
+  above the file. The answer counts them all, and names each that a reader should have read. It never says that all
+  imports are known, only that Loom could place every one it found.
+- **The operator's instructions** for a refused start, and the refusal itself, point to `helper branch-review`. Only a
+  scope that is not the branch's change is still cut by hand.
 - **What no cut can show is asked for in the lenses.** `architecture-tech-lead` looks for a cached answer nothing clears,
   shell state a pure decision takes as fact, a lock held across a call with no time limit, and a close that waits for
   one. `type-design-analyzer` does not let a comment excuse an unchecked result. A Fix Review asks whether the repairs
@@ -72,10 +78,15 @@ taken whole, before any merge to the main branch.
 **Positive:**
 - In 10 of the 14 split changes here, no import between two sources crosses parts any more.
 - Every harness gets the same cut: it is the engine's answer, and no other copy of it exists.
+- The Change Gate's direct tests ([ADR-0208](ADR-0208-a-mutant-meets-the-tests-that-import-its-file-before-the-whole-affected-run.md))
+  share the alias lookup, so they now follow `baseUrl` and jsconfig.json too. A test that imports a mutated file that way
+  is found, where before it was not.
 
 **Negative:**
 - A shared part makes a defect visible, not found. A value handed on through a third file, or through a barrel the
   branch did not change, ties nothing together.
+- An npm workspace declares a package of the repository by a plain version, so an import of it passes for one from
+  outside. A package that is imported but not declared is named as unknown although it is outside.
 - A change of twenty parts keeps more than half of its crossing imports. That is where option 3 is needed.
 - An edit to an import can move files between parts, so a plan printed earlier may differ from the next. Recorded reviews
   stand, because they are per file.

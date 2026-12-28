@@ -407,13 +407,23 @@ of its own. It starts from path order, then moves or trades files between parts 
 that brings more files together with the files they import and every part still fits
 ([ADR-0217](adr/ADR-0217-parts-of-a-split-review-are-cut-along-imports.md)). The cut
 never makes more parts than path order, and the same change is always cut the same
-way. An import between two sources counts ten times one that a test is an end of.
+way. An import between two sources counts ten times one that a test is an end of: a
+`.test` or `.spec` file of TypeScript or JavaScript, or a file under src/test/java.
+Test suffixes a project declares itself are not taken into account. The cut makes at
+most 200 moves and trades; the answer says when it stopped there.
 
-It knows the imports of TypeScript, JavaScript, and Java under a Maven source root
-(src/main/java or src/test/java). The answer says of how many files the imports are unknown: those in
-another language are counted, and one that does not parse, or whose tsconfig does
-not resolve, is named with the reason. Such a file is still read in full; it may only
-be parted from what it imports.
+It reads the imports of TypeScript, JavaScript, and Java under a Maven source root
+(src/main/java or src/test/java). The answer says of how many files Loom may not know
+every import. Files Loom reads no imports of (another language, a `.d.ts` file, or
+Java outside a source root) are counted. A file is named with the reason when it does
+not parse, when its tsconfig.json or jsconfig.json does not resolve, or when it
+imports a name Loom cannot place: one that resolves to no file of the repository
+through `paths` or `baseUrl`, and that no `package.json` above the file declares.
+Such a file is still read in full; it may only be parted from what it imports.
+
+A declared package is taken for one from outside the repository, unless its version
+starts with `workspace:`, `file:`, `link:` or `portal:`. An npm workspace declares its
+own packages by a plain version, so Loom does not see those imports, and does not say so.
 
 An import that does not fit in one part still crosses two, and the answer does not
 list it. In a very large change many do.

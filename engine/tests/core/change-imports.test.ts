@@ -11,8 +11,8 @@ const reading = (texts: Readonly<Record<string, string | null>>): ReadModule => 
     ? { kind: "unreadable", failure: { kind: "repository-file-unreadable", detail: `${path} cannot be read: EACCES` } }
     : { kind: "text", text };
 };
-/** The imports among every file of `texts` but its configs, each as `from > to`. */
-const among = (texts: Readonly<Record<string, string | null>>, paths = Object.keys(texts).filter((path) => !path.endsWith("tsconfig.json"))) => {
+/** The imports among every file of `texts` but its configs and manifests, each as `from > to`. */
+const among = (texts: Readonly<Record<string, string | null>>, paths = Object.keys(texts).filter((path) => !/(?:config|package)\.json$/.test(path))) => {
   const { between, unknown } = importsAmong(paths, reading(texts));
   return { between: between.map(({ from, to }) => `${from} > ${to}`), unknown };
 };
@@ -28,7 +28,7 @@ describe("importsAmong TypeScript and JavaScript files", () => {
   });
 
   it("leaves out what is outside the change, and a file's import of itself", () => {
-    expect(among({ "a.ts": 'import "./a";\nimport "./unchanged";\nimport "vitest";\n', "unchanged.ts": "" }, ["a.ts"])).toEqual({ between: [], unknown: [] });
+    expect(among({ "a.ts": 'import "./a";\nimport "./unchanged";\nimport "node:fs";\n', "unchanged.ts": "" }, ["a.ts"])).toEqual({ between: [], unknown: [] });
   });
 
   it("follows the path aliases of the nearest config", () => {
@@ -37,6 +37,54 @@ describe("importsAmong TypeScript and JavaScript files", () => {
       "web/app/page.tsx": 'import { pay } from "@/pay";\n',
       "web/src/pay.ts": "export const pay = 1;\n",
     })).toEqual({ between: ["web/app/page.tsx > web/src/pay.ts"], unknown: [] });
+  });
+
+  it.each(["tsconfig.json", "jsconfig.json"])("follows the baseUrl of a %s, and its aliases before that", (config) => {
+    expect(among({
+      [`web/${config}`]: '{ "compilerOptions": { "baseUrl": "src", "paths": { "@/*": ["*"] } } }',
+      "web/app/page.js": 'import "@/pay";\nimport "ledger/book";\n',
+      "web/src/pay.js": "",
+      "web/src/ledger/book.js": "",
+    })).toEqual({ between: ["web/app/page.js > web/src/pay.js", "web/app/page.js > web/src/ledger/book.js"], unknown: [] });
+  });
+
+  it("knows an import that names a file the change leaves alone", () => {
+    expect(among({
+      "tsconfig.json": '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } } }',
+      "a.ts": 'import "@/unchanged";\nimport "src/unreadable";\n', "src/unchanged.ts": "", "src/unreadable.ts": null,
+    }, ["a.ts"])).toEqual({ between: [], unknown: [] });
+  });
+
+  it("does not know what an import names that is neither in the repository nor from outside it", () => {
+    // A solution's tsconfig.json leaves the aliases to the configs it refers to.
+    expect(among({
+      "tsconfig.json": '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }',
+      "package.json": '{ "dependencies": { "react": "19" } }',
+      "a.ts": 'import "./b";\nimport "react";\nimport "@/b";\nimport "@/c";\nimport "pay/ledger";\n',
+      "b.ts": 'import "@/a";\n',
+      "c.ts": 'import "react/jsx-runtime";\n',
+    })).toEqual({
+      between: ["a.ts > b.ts"],
+      unknown: [
+        { kind: "not-read", path: "a.ts", why: 'Loom cannot tell what it imports as "@/b" and 2 more names' },
+        { kind: "not-read", path: "b.ts", why: 'Loom cannot tell what it imports as "@/a"' },
+      ],
+    });
+    // An alias that matches says where the file would be, and it is not there.
+    expect(among({ "tsconfig.json": '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }', "a.ts": 'import "@/generated";\n' }).unknown)
+      .toEqual([{ kind: "not-read", path: "a.ts", why: 'Loom cannot tell what it imports as "@/generated"' }]);
+    expect(among({ "a.ts": 'import "x";\nimport "y";\n' }).unknown).toEqual([{ kind: "not-read", path: "a.ts", why: 'Loom cannot tell what it imports as "x" and 1 more name' }]);
+  });
+
+  it("names the package.json that would have told", () => {
+    expect(among({ "web/package.json": "{", "package.json": null, "web/a.ts": 'import "react";\n' }).unknown).toEqual([{
+      kind: "not-read", path: "web/a.ts",
+      why: expect.stringMatching(/^Loom cannot tell what it imports as "react": web\/package\.json does not parse: .+, package\.json cannot be read: EACCES$/),
+    }]);
+  });
+
+  it("needs no config or manifest where every import is relative", () => {
+    expect(among({ "tsconfig.json": "{", "package.json": "{", "a.ts": 'import "./b";\n', "b.ts": "" })).toEqual({ between: ["a.ts > b.ts"], unknown: [] });
   });
 
   it("keeps the relative imports where the aliases are unknown, and says that the rest is", () => {

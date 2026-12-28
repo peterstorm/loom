@@ -8,8 +8,10 @@
 import { parse as parseJsonc, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { describe, expect, it } from "vitest";
 import { failure, success } from "../../src/core/orchestration-contract/identity";
+import { resolveSpecifier } from "../../src/core/owner-verification/specifier-resolution";
 import {
   extendedConfig,
+  importAliasesIn,
   moduleMappingOf,
   nearestTsconfig,
   pathAliasesOf,
@@ -133,5 +135,29 @@ describe("moduleMappingOf (ADR-0143)", () => {
   it("is null when no config governs the file, and refused when the governing chain does not resolve", () => {
     expect(mappingOver("src/main.ts", {})).toEqual(success(null));
     expect(mappingOver("src/main.ts", { "tsconfig.json": '{ "extends": "./missing.json" }' })).toMatchObject({ ok: false, error: { kind: "unresolvable" } });
+  });
+});
+
+describe("importAliasesIn", () => {
+  const importAliases = (directory: string, files: Readonly<Record<string, string>>) => importAliasesIn(directory, readerOf(files), jsonc);
+  const config = (compilerOptions: unknown) => JSON.stringify({ compilerOptions });
+
+  it("puts baseUrl after the aliases, for the specifiers none of them matches", () => {
+    const found = importAliases("web/src", { "web/jsconfig.json": config({ baseUrl: "src", paths: { "@/*": ["lib/*"] } }) });
+    expect(found).toEqual(success([{ pattern: "@/*", targets: ["web/src/lib/*"] }, { pattern: "*", targets: ["web/src/*"] }]));
+    const files = new Set(["web/src/pay.ts", "web/src/@/pay.ts"]);
+    expect(resolveSpecifier("web/src/a.ts", "pay", found.ok ? found.value : [], files)).toBe("web/src/pay.ts");
+    expect(resolveSpecifier("web/src/a.ts", "@/pay", found.ok ? found.value : [], files)).toBeNull();
+  });
+
+  it("resolves from the repository root where baseUrl names it", () => {
+    const found = importAliases("", { "tsconfig.json": config({ baseUrl: "." }) });
+    expect(resolveSpecifier("a.ts", "src/pay", found.ok ? found.value : [], new Set(["src/pay.ts"]))).toBe("src/pay.ts");
+  });
+
+  it("is empty without a config, or with one that maps nothing, and refused when the config does not resolve", () => {
+    expect(importAliases("web", {})).toEqual(success([]));
+    expect(importAliases("web", { "tsconfig.json": "{}" })).toEqual(success([]));
+    expect(importAliases("web", { "tsconfig.json": "{" })).toMatchObject({ ok: false, error: { kind: "unresolvable" } });
   });
 });
