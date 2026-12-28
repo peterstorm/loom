@@ -762,7 +762,7 @@ async function runAffectedWithinBudget(
  */
 export async function runStopChecks(input: StopChecksInput, ports: StopCheckShellPorts): Promise<StopChecksOutcome> {
   const { outcome, open } = await decide(input, ports).catch((cause: unknown) => crashed(input.taskId, cause, []));
-  const keepFault = input.attempt === null ? null : ports.keepOpen(input.attempt, open);
+  const keepFault = input.attempt === null ? null : ports.keepOpen(input.attempt, open, outcome.kind === "block" ? "held" : "went-ahead");
   const unkept = keepFault === null ? [] : [`what stays open could not be kept for status: ${keepFault}`];
   if (outcome.kind === "block") return unkept.length === 0 ? outcome : { kind: "block", message: [outcome.message, "", ...unkept].join("\n") };
   const faults: string[] = [];

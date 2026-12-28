@@ -170,6 +170,25 @@ describe("activatePiChildWriteGrant through in-memory registry and pointer ports
     expect(fake.roster.size).toBe(1);
     expect(grants.rejectedSessions.size).toBe(0);
     expect(fake.stderr).toEqual(["loom(pi): activated child write grant for T1/child-session\n"]);
+    expect(granted?.phaseAgent).toBeUndefined();
+  });
+
+  it.each([
+    ["specify-agent", { phase: "specify", agent: "specify-agent" }],
+    ["architecture-agent", { phase: "architecture", agent: "architecture-agent" }],
+    // A panel's agent writes for a phase that another agent ends.
+    ["arch-designer-agent", null],
+  ])("remembers the phase %s ends, or that it ends none (ADR-0216)", async (agent, ends) => {
+    const grants = createPiChildWriteGrants();
+    const grant = issuePiWriteGrant({ agent, taskId: "phase:architecture", cwd, taskGraphPath: graph });
+    await activatePiChildWriteGrant({
+      prompt: injectPiWriteGrant("write the document", grant),
+      systemPrompt: `<!-- LOOM_PI_AGENT_ID:${agent} -->`,
+    }, ctx(), grants, fakePorts().ports);
+    const granted = grants.active.get("child-session");
+    expect(granted?.kind).toBe("active");
+    expect(granted?.phaseAgent).toEqual(ends === null ? undefined : { ...ends, taskGraphPath: graph });
+    expect(granted?.implementationTask).toBeUndefined();
   });
 
   it("rolls back the partial roster entry when the pointer bind fails, owing nothing", async () => {

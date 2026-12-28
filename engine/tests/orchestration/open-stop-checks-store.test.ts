@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, wri
 import { dirname } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { STILL_FAILED, undecided, type OpenStopCheck } from "../../src/core/open-stop-checks";
-import { keepOpenStopChecks, openStopChecksPath, readOpenStopChecks, restateOpenStopCheck } from "../../src/orchestration/open-stop-checks-store";
+import { keepOpenStopChecks, openStopChecksPath, readKeptStopChecks, readOpenStopChecks, restateOpenStopCheck } from "../../src/orchestration/open-stop-checks-store";
 import { attemptDigest } from "../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { task } from "../fixtures/contract-status-fixtures";
@@ -43,6 +43,22 @@ describe("the Open Stop Checks store", () => {
     expect(readOpenStopChecks(attemptDigest("b"))).toEqual({ ok: true, value: [] });
     expect(keepOpenStopChecks(ATTEMPT, [])).toBeNull();
     expect(existsSync(openStopChecksPath(ATTEMPT))).toBe(false);
+  });
+
+  it("counts each stop that held the agent, and keeps the count once nothing is open", () => {
+    expect(keepOpenStopChecks(ATTEMPT, OPEN, "held")).toBeNull();
+    expect(keepOpenStopChecks(ATTEMPT, OPEN, "held")).toBeNull();
+    expect(readKeptStopChecks(ATTEMPT)).toEqual({ ok: true, value: { open: OPEN, holds: 2 } });
+    expect(keepOpenStopChecks(ATTEMPT, [])).toBeNull();
+    expect(readKeptStopChecks(ATTEMPT)).toEqual({ ok: true, value: { open: [], holds: 2 } });
+    expect(readKeptStopChecks(attemptDigest("b"))).toEqual({ ok: true, value: { open: [], holds: 0 } });
+  });
+
+  it("replaces a damaged record with what the stop left, its count begun again", () => {
+    keepOpenStopChecks(ATTEMPT, OPEN, "held");
+    writeFileSync(openStopChecksPath(ATTEMPT), "{");
+    expect(keepOpenStopChecks(ATTEMPT, OPEN, "held")).toBeNull();
+    expect(readKeptStopChecks(ATTEMPT)).toEqual({ ok: true, value: { open: OPEN, holds: 1 } });
   });
 
   it("returns an unreadable, damaged or foreign record as a failure naming its file, never as nothing open", () => {

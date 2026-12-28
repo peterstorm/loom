@@ -5,6 +5,9 @@ Accepted (2026-12-27). Implements loom#329 (B5, B6, B10, B12). Builds on
 [ADR-0129](ADR-0129-a-decomposition-is-admitted-only-when-every-obligation-is-answered.md), which does the same for the
 decompose agent's answer.
 
+Amended by [ADR-0216](ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md) (2026-12-28): a phase agent that runs as a
+Pi child is held open over its artifact before it ends, as on Claude Code.
+
 ## Context
 A phase ended when its document was on disk. What the document said was parsed one or two phases later:
 

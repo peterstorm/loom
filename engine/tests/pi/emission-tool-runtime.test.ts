@@ -223,13 +223,12 @@ describe("real pi validateToolArguments against the exact frozen registry bytes"
 
   it("reproduces the recorded per-branch fragments for the string-typed v2 violation class", () => {
     const message = malformedRefusalMessage(REVIEWER_V2_CELL);
-    // The exact branches the qualification recordings show pi reporting — the
-    // string-typed schemaVersion is NOT coerced to the const number and the
-    // JSON-encoded findings is NOT coerced to the array; the discriminator's
-    // second (wave-review) branch is reported too, so the union shape parses.
-    expect(message).toContain("schemaVersion: must be number");
-    expect(message).toContain("findings: must be array");
-    expect(message).toContain("packetId: must have required properties packetId, generation, prior_findings");
+    // The string-typed schemaVersion is NOT coerced to the const number and the
+    // JSON-encoded findings is NOT coerced to the array. Pi 1.10 reports only
+    // the branch the `kind` discriminator picks, not the wave-review one too.
+    expect(message).toContain("schemaVersion: expected number, got string");
+    expect(message).toContain("findings: expected array, got string");
+    expect(message).not.toContain("packetId");
   });
 
   it("admits no malformed judge score or refutation verdict enum through the real validator", () => {
@@ -377,8 +376,8 @@ describe("real pi agent loop — terminating execute and the in-child validation
     const result = toolResultMessages(messages)[0]!;
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toContain(`Validation failed for tool "${registryCell.spec.toolName}"`);
-    expect(result.content[0]!.text).toContain("schemaVersion: must be number");
-    expect(result.content[0]!.text).toContain("findings: must be array");
+    expect(result.content[0]!.text).toContain("schemaVersion: expected number, got string");
+    expect(result.content[0]!.text).toContain("findings: expected array, got string");
     const errorEnd = events.find(
       (event): event is Extract<AgentEvent, { type: "tool_execution_end" }> => event.type === "tool_execution_end",
     );
@@ -572,14 +571,13 @@ describe("real pi agent loop — terminating execute and the in-child validation
     expect(events[events.length - 1]!.type).toBe("agent_end");
   });
 
-  it("cancellation mid-batch: the cancelled sibling's error result keeps the batch non-terminating and the abort suppresses the follow-up turn (AD-3)", async () => {
+  it("cancellation mid-batch: every call ends as an error result, the batch stays non-terminating and the abort suppresses the follow-up turn (AD-3)", async () => {
     const registryCell = JUDGE_V1_CELL;
     const observed: unknown[] = [];
     const controller = new AbortController();
     // The cancel arrives while the plain sibling is being prepared: pi
-    // finalizes it as its own "Operation aborted" error result (execute never
-    // runs); the emission — already prepared — still executes to its
-    // terminating acknowledgment.
+    // finalizes both calls as "Operation aborted" error results. The emission
+    // was prepared already, and since Pi 1.x that no longer lets it run.
     const script = scriptTurns([
       assistantToolCallMessage([
         { type: "toolCall", id: "call-emit", name: registryCell.spec.toolName, arguments: canonicalArguments(registryCell) },
@@ -592,39 +590,29 @@ describe("real pi agent loop — terminating execute and the in-child validation
       { signal: controller.signal, beforeToolCall: abortPlainToolPreparation(controller) },
     );
 
-    // The emission executed and observed the validated arguments.
-    expect(observed).toHaveLength(1);
-    expect(observed[0]).toEqual(canonicalArguments(registryCell));
-    // Two finalized results: the cancelled sibling's abort error and the
-    // emission's success (emission end after the sibling's, in parallel mode).
+    expect(observed).toHaveLength(0);
+    // Two finalized results, both the abort's.
     const ends = events.filter(
       (event): event is Extract<AgentEvent, { type: "tool_execution_end" }> => event.type === "tool_execution_end",
     );
     expect(ends).toHaveLength(2);
-    expect(ends.map((end) => end.isError).sort()).toEqual([false, true]);
-    // The terminating emission acknowledgment does NOT resurrect the loop
-    // into a settled follow-up: the batch is non-terminating (the cancelled
-    // sibling's error IS a finalized result), so the loop attempted exactly
+    expect(ends.map((end) => end.isError)).toEqual([true, true]);
+    // An error result never terminates a batch, so the loop attempted exactly
     // one follow-up transport call, which the abort turned into an aborted
     // turn — never a settled re-prompt, never a third model request.
     expect(script.callCount()).toBe(2);
-    // The follow-up context carried BOTH tool results — observation
-    // completeness: the emission's terminating ack and the abort error are
-    // both on the transcript the capture seam reads.
+    // The follow-up context carried BOTH tool results: no call is left
+    // without one on the transcript the capture seam reads.
     const followUpContext = script.contexts[1]!;
     const toolResults = followUpContext.filter((message) => message.role === "toolResult");
     expect(toolResults).toHaveLength(2);
-    expect(toolResults.some((message) => message.isError === true)).toBe(true);
     // The agent ended on the aborted follow-up turn.
     expect(events[events.length - 1]!.type).toBe("agent_end");
-    // The emission's tool result itself was a success carrying the
-    // acknowledgment (not an error-labeled refusal).
+    // The emission says so too, and never as an acknowledgment.
     const emissionResult = toolResultMessages(messages).find(
       (result) => result.toolName === registryCell.spec.toolName,
     );
-    expect(emissionResult).toBeDefined();
-    expect(emissionResult!.isError).toBe(false);
-    expect(emissionResult!.content[0]!.text).toContain("payload acknowledged");
+    expect(emissionResult?.content[0]?.text).toContain("Operation aborted");
   });
 });
 
@@ -654,7 +642,7 @@ describe("EMISSION_CONSTRAINED_SAMPLING_REQUEST through the real pi-ai resolver 
   });
 
   it("declines — never fails — the frozen schemas the resolved strictifier cannot strictify (AD-2's unconstrained-emission class)", () => {
-    // The repo-resolved pi-ai (0.84.2) strictifier rejects $defs/$ref/oneOf
+    // The repo-resolved pi-ai (1.10.0, as 0.84.2 before) strictifier rejects $defs/$ref/oneOf
     // outright, and `reused: "ref"` emitted every frozen schema with $defs —
     // so EVERY cell's preferred request declines to "no strict flag" HERE.
     // The installed 0.83.0 runtime the qualification ran on had no schema

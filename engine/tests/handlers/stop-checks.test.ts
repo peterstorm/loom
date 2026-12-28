@@ -846,6 +846,14 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
     expect(calls).toEqual([[{ check: "affected", standing: STILL_FAILED }]]);
   });
 
+  it("says how the stop ended for its agent: held over a failing check, or let through (ADR-0216)", async () => {
+    const ends: string[] = [];
+    const keepsEnd = (ports: StopCheckShellPorts): StopCheckShellPorts => ({ ...ports, keepOpen: (_attempt, _open, end) => { ends.push(end); return null; } });
+    await kept({ ...PASSES, affected: { kind: "report", cases: [failing("src/payload.test.ts", "payload > parses")] } }, {}, keepsEnd);
+    await kept({ ...PASSES, affected: { kind: "killed" } }, {}, keepsEnd);
+    expect(ends).toEqual(["held", "went-ahead"]);
+  });
+
   it("keeps each check that did not decide, with its reason and none of its note's framing", async () => {
     const { calls } = await kept({ acceptance: { kind: "no-report", exitCode: 0 }, affected: { kind: "killed" } });
     const missing = describeMissingReport({ kind: "missing", path: ACCEPTANCE_REPORT }, { exitCode: 0, signal: null });

@@ -42,7 +42,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0025](ADR-0025-the-i6-era-marker-is-the-frozen-test-file-classification.md) | The I6-era marker is the frozen test-file classification | Accepted | — |
 | [ADR-0026](ADR-0026-i6-enters-proof-as-one-obligation-one-failure-variant-and-one-evidence-variant.md) | I6 enters proof as one obligation, one failure variant and one evidence variant | Accepted (2026-10-17) | — |
 | [ADR-0027](ADR-0027-pi-ledger-capture-through-one-shared-minting-rule.md) | Pi ledger capture through one shared minting rule | Accepted (2026-10-17) | — |
-| [ADR-0028](ADR-0028-one-stop-shell-runs-both-checks-sequence-lock-budget-and-counters.md) | One stop shell runs both checks: sequence, lock, budget and counters | Accepted (2026-10-17) | amended by ADR-0111, ADR-0171 |
+| [ADR-0028](ADR-0028-one-stop-shell-runs-both-checks-sequence-lock-budget-and-counters.md) | One stop shell runs both checks: sequence, lock, budget and counters | Accepted (2026-10-17) | amended by ADR-0111, ADR-0171, ADR-0216 |
 | [ADR-0029](ADR-0029-program-durability-is-the-run-directory-journal.md) | Program durability is the Run Directory journal; Fugue leaves the engine | Accepted (2026-10-18) | amends ADR-0004, ADR-0005; amended by ADR-0096 |
 | [ADR-0030](ADR-0030-the-architecture-panel-has-one-durable-form.md) | The architecture panel has one durable form: the registered driver's journal | Accepted (2026-10-18) | resolves ADR-0029; premise superseded by ADR-0096 |
 | [ADR-0031](ADR-0031-owner-verification-is-an-engine-reserved-completion-suite-check.md) | Owner verification is an engine-reserved completion-suite check (approach B) | Accepted (2026-10-23) | — |
@@ -184,7 +184,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0168](ADR-0168-a-reshaped-type-travels-with-the-files-that-depend-on-its-shape.md) | A reshaped type travels with the files that depend on its shape | Accepted (2026-12-24) | loom#375; amends ADR-0129 |
 | [ADR-0169](ADR-0169-a-settled-types-file-replaces-the-plans-sketch-of-it.md) | A settled types file replaces the plan's sketch of it | Accepted (2026-12-24) | plan-drift half of loom#250; extends ADR-0044 |
 | [ADR-0170](ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md) | A contract is reviewed before its Wave Gate | Accepted (2026-12-24) | loom#250; extends ADR-0069 |
-| [ADR-0171](ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md) | What a stop lets through unanswered stays visible | Accepted (2026-12-24) | undecided-state part of loom#279; amends ADR-0028 |
+| [ADR-0171](ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md) | What a stop lets through unanswered stays visible | Accepted (2026-12-24) | undecided-state part of loom#279; amends ADR-0028; amended by ADR-0216 |
 | [ADR-0172](ADR-0172-a-mutants-time-limit-is-measured-from-its-unmutated-tests.md) | A mutant's time limit is measured from its unmutated tests | Accepted (2026-12-24) | budget part of loom#279; amends ADR-0036, ADR-0071, ADR-0092 |
 | [ADR-0173](ADR-0173-a-later-fix-round-keeps-its-change-small.md) | A later Fix Round keeps its change small | Accepted (2026-12-24) | second part of loom#425; amends ADR-0157, ADR-0160, ADR-0161 |
 | [ADR-0174](ADR-0174-a-declared-file-may-stay-unchanged.md) | A declared file may stay unchanged | Accepted (2026-12-24) | closes loom#366; amends ADR-0104, ADR-0129, ADR-0137 |
@@ -215,7 +215,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0199](ADR-0199-the-guards-read-brace-expansion-one-word-at-a-time.md) | The guards read brace expansion one word at a time | Accepted (2026-12-26) | — |
 | [ADR-0200](ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md) | A check that ran out of time decided nothing | Accepted (2026-12-27) | part of loom#257; extends ADR-0111 |
 | [ADR-0201](ADR-0201-one-engine-call-works-on-a-run-at-a-time.md) | One engine call works on a run at a time | Accepted (2026-12-27) | closes loom#539; follows ADR-0123, ADR-0155 |
-| [ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md) | A phase ends only when the later phase's parser accepts its artifact | Accepted (2026-12-27) | part of loom#329; follows ADR-0129 |
+| [ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md) | A phase ends only when the later phase's parser accepts its artifact | Accepted (2026-12-27) | part of loom#329; follows ADR-0129; amended by ADR-0216 |
 | [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066 |
 | [ADR-0204](ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md) | An exhausted standalone review is restarted in its own run | Accepted (2026-12-27) | closes loom#350; exception to ADR-0089 |
 | [ADR-0206](ADR-0206-a-packet-the-engine-cannot-read-costs-the-reviewer-no-attempt.md) | A packet the engine cannot read costs the reviewer no attempt | Accepted (2026-12-27) | part of loom#489; amends ADR-0182 |
@@ -226,3 +226,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md) | An outage may be of one model, and the launcher keeps them all | Accepted (2026-12-28) | amends ADR-0180, ADR-0184, ADR-0198 |
 | [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) | Refutation verifiers answer through the emission tool, and capture alone selects | Accepted (2026-12-28) | amends ADR-0018; completes ADR-0016 |
 | [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md) | The architecture panel's judges are an issued program | Accepted (2026-12-28) | amends ADR-0096; completes ADR-0016; follows ADR-0067, ADR-0212 |
+| [ADR-0216](ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md) | A Pi child is held open by the same stop checks | Accepted (2026-12-28) | implements loom#571; amends ADR-0028, ADR-0171, ADR-0202 |

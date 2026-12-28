@@ -34,6 +34,8 @@ import { holdsWriteGrant } from "../engine/src/core/pi-write-grant-marker";
 import { callerWriteModeOf } from "../engine/src/handlers/attestation-mode";
 import { observeAttemptWriteTree } from "../engine/src/orchestration/attempt-code-root";
 import { StateManager } from "../engine/src/state-manager";
+import { PHASE_AGENT_MAP } from "../engine/src/core/agent-catalog-projections";
+import type { Phase } from "../engine/src/types";
 import type { ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 import { cleanupFailureSuffix, runPiCleanupActions } from "./cleanup-actions";
 import type { DurableSpawnClaims, RosterClaim } from "./spawn-claims";
@@ -46,6 +48,9 @@ type ActiveChildWriteGrantScope = Readonly<{
    *  TaskGraph it names: the edit guard reads that Task's attestation mode there
    *  (ADR-0085). Absent exactly for a phase grant, which names no Task. */
   implementationTask?: Readonly<{ taskId: string; taskGraphPath: string }>;
+  /** The phase the granted agent ends (ADR-0216). Absent for an implementation
+   *  grant, and for a phase grant of an agent that ends no phase, a panel's. */
+  phaseAgent?: Readonly<{ phase: Phase; agent: string; taskGraphPath: string }>;
   /** The parent ledger address the consumed grant carried (AD-8): where this
    *  child's evidence recorder appends. Absent when the parent issued none. */
   evidenceLedger?: PiEvidenceLedgerAddress;
@@ -142,6 +147,15 @@ export function rejectedChildWriteGrantDebt(
     : null;
 }
 
+/** What a consumed grant was given for: its Task, or the phase its agent ends. */
+function grantedWork(
+  { agent, taskId, taskGraphPath }: Readonly<{ agent: string; taskId: string; taskGraphPath: string }>,
+): Pick<ActiveChildWriteGrantScope, "implementationTask" | "phaseAgent"> {
+  if (!isPhaseGrantTaskId(taskId)) return { implementationTask: { taskId, taskGraphPath } };
+  const phase = PHASE_AGENT_MAP[agent];
+  return phase === undefined ? {} : { phaseAgent: { phase, agent, taskGraphPath } };
+}
+
 /**
  * Consume the write grant injected into this child's task and bind the child
  * session to it. A rejected grant marks the session rejected, removes any
@@ -175,7 +189,7 @@ export async function activatePiChildWriteGrant(
       pointerBinding,
       scopeDirs: grant.scopeDirs,
       grantCwd: grant.cwd,
-      ...(isPhaseGrantTaskId(grant.taskId) ? {} : { implementationTask: { taskId: grant.taskId, taskGraphPath: grant.taskGraphPath } }),
+      ...grantedWork(grant),
       ...(grant.evidenceLedger === null ? {} : { evidenceLedger: grant.evidenceLedger }),
     });
     partialBinding = null;

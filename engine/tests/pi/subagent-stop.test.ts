@@ -11,7 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { engineRevisionOf } from "../../src/core/engine-revision-pin";
 import { checkoutMoveBetween, type BatchDispatchRefusal, type RefusedSlots } from "../../src/core/checkout-move";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
+import { FILE_PHASE_END_BLOCK_COUNTER } from "../../src/handlers/subagent-stop/stop-block-counters";
+import { childStopKey, keepChildStop, readChildStop } from "../../../pi/child-stop-record";
+import { piGrantedAgentId } from "../../../pi/write-grant";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -267,6 +271,62 @@ describe("dispatchPiSubagentStop — a batch its dispatch guard refused (loom#22
     // The refused slot is neither reconciled as missing nor rejected.
     expect(text).not.toContain("absent or unusable");
     expect(text).not.toContain("missing or mismatched");
+  });
+});
+
+describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR-0216)", () => {
+  const SPEC = ".claude/specs/2026-12-28-run/spec.md";
+  const TOKEN = "d".repeat(64);
+  const agentId = piGrantedAgentId(TOKEN);
+  if (agentId === null) throw new Error("the fixture token is a grant's");
+  const KEY = childStopKey(owner, agentId);
+
+  /** Settle a specify child that wrote `spec`, after it left `holds` (or no word) and one block count. */
+  const settleSpecify = async (spec: string, holds: number | null) => {
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    process.env.CLAUDE_PROJECT_DIR = root;
+    process.env.LOOM_STATE_PATH = join(root, ".claude/state/active_task_graph.json");
+    for (const [path, text] of [[SPEC, spec], [".claude/state/active_task_graph.json", JSON.stringify({
+      current_phase: "specify", phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null,
+      spec_dir: dirname(SPEC), tasks: [], wave_gates: {},
+    })]] as const) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    if (holds !== null) expect(keepChildStop(KEY, holds)).toBeNull();
+    FILE_PHASE_END_BLOCK_COUNTER.record(KEY, 1);
+    const parentSessions = createPiParentSessions();
+    parentSessions.runtimeFor(owner).issuedWriteGrants.set(toolCallId, Object.freeze([Object.freeze({ slot: 0, token: TOKEN })]));
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      return JSON.stringify(await dispatchPiSubagentStop({
+        toolName: "subagent", toolCallId, input: {}, content: [], isError: false,
+        details: { mode: "single", results: [{ agent: "specify-agent", task: "Specify.", exitCode: 0, messages: [
+          { role: "assistant", content: [{ type: "toolCall", id: "w1", name: "write", arguments: { path: join(root, SPEC) } }] },
+        ] }] },
+      } as unknown as ToolResultEvent, { sessionManager: { getSessionId: () => owner } }, {
+        parentSessions, emissionLaunchBridge: inertEmissionLaunchBridge,
+        reviewWitnesses: createTrustedReviewWitnesses(), durableClaimReleases: piDurableClaimReleasePorts,
+      }) ?? null);
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  it.each<[string, number | null, string]>([
+    ["how often it was held", 3, "specify-agent: this child checked itself and was held open 3 time(s) before it ended"],
+    ["that it did not check itself", null, "specify-agent: this child did not check itself before it ended"],
+  ])("says beside a refusal %s, and forgets the child's counts", async (_label, holds, told) => {
+    const text = await settleSpecify("# spec\n", holds);
+    expect(text).toContain("is not a canonical specification");
+    expect(text).toContain(told);
+    expect(readChildStop(KEY)).toEqual({ kind: "unchecked" });
+    expect(FILE_PHASE_END_BLOCK_COUNTER.issued(KEY)).toEqual({ kind: "count", blocks: 0 });
+  });
+
+  it("says nothing of a child whose phase ended", async () => {
+    expect(await settleSpecify(CANONICAL_SPEC, 2)).not.toContain("this child");
+    expect(readChildStop(KEY)).toEqual({ kind: "unchecked" });
   });
 });
 

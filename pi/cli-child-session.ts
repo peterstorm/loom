@@ -61,8 +61,9 @@ export async function openCliChildSession({ cwd, prompt, systemPrompt }: Started
   const runner = await loadRunner(cwd, extension);
   runner.onError(({ event, error }) => process.stderr.write(`loom(cli child): the ${event} handler failed: ${error}\n`));
   await runner.emit({ type: "session_start", reason: "startup" });
-  const started = await runner.emitBeforeAgentStart(prompt, undefined, systemPrompt, { cwd });
-  const rejected = started?.messages?.find(({ customType }) => customType === WRITE_GRANT_ERROR);
+  // Forced, not appended: the extension reads the Agent's identity from exactly these words.
+  const { messages } = await runner.emitBeforeAgentStart({ messageType: "user", prompt }, { cwd, forceSystemPrompt: systemPrompt });
+  const rejected = messages.find(({ customType }) => customType === WRITE_GRANT_ERROR);
   if (rejected !== undefined) {
     // It could edit nothing, and would cost the plan a whole run to find out.
     await runner.emit({ type: "session_shutdown", reason: "quit" });
@@ -70,7 +71,7 @@ export async function openCliChildSession({ cwd, prompt, systemPrompt }: Started
   }
   return Object.freeze({
     judge: judgeOf(runner),
-    notes: Object.freeze((started?.messages ?? []).map(({ content }) => textOfContent(content))),
+    notes: Object.freeze(messages.map(({ content }) => textOfContent(content))),
     close: async () => { await runner.emit({ type: "session_shutdown", reason: "quit" }); },
   });
 }
