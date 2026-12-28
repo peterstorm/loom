@@ -9,10 +9,10 @@
  * the order, so settlement would refuse the attempt; refusing the write first
  * costs the Agent one test run instead.
  *
- * The sequence is the shared shell's (`guardRedThenGreenCall`): the call's
+ * The sequence is the shared shell's (`guardCallOrder`): the call's
  * pending FileWrite facts as the recorder would mint them, the caller's
  * attempt by the recorder's own attribution and implementation sidecar
- * (`claudeCallerRedThenGreenAttempt`), and the shared decision. This handler
+ * (`claudeCallerOrderAttempt`), and the shared decision. This handler
  * only translates the verdict: a refusal is a block, a stand-down is a
  * passthrough whose `systemMessage` (and stderr line) names why the call went
  * unjudged. It fails OPEN: stop is the authority for the order, and a guard that
@@ -28,19 +28,19 @@ import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
 import { enteredLoomCommands } from "../../utils/loom-package-root";
 import { ensureReadyImplementationBinding } from "../implementation-binding";
 import {
-  claudeCallerRedThenGreenAttempt,
-  guardRedThenGreenCall,
-  productionRedThenGreenFeedbackPorts,
-  redThenGreenStandDown,
-  type RedThenGreenAttemptResolution,
-  type RedThenGreenFeedbackPorts,
+  claudeCallerOrderAttempt,
+  guardCallOrder,
+  productionOrderFeedbackPorts,
+  orderStandDown,
+  type OrderAttemptResolution,
+  type OrderFeedbackPorts,
 } from "../write-order-feedback";
 import { parsePreToolUseInput } from "./pre-tool-use-input";
 
 export type GuardRedThenGreenDeps = Readonly<{
   /** The caller's attempt from the payload's raw session and agent ids, and the directory it runs in. */
-  attemptOf: (rawSessionId: unknown, rawAgentId: unknown, directory: string) => RedThenGreenAttemptResolution;
-  ports: () => RedThenGreenFeedbackPorts;
+  attemptOf: (rawSessionId: unknown, rawAgentId: unknown, directory: string) => OrderAttemptResolution;
+  ports: () => OrderFeedbackPorts;
 }>;
 
 /**
@@ -51,17 +51,17 @@ export type GuardRedThenGreenDeps = Readonly<{
  * session's, which works in no attempt's worktree.
  */
 const readyAttemptOf: GuardRedThenGreenDeps["attemptOf"] = (rawSessionId, rawAgentId, directory) => {
-  const resolved = claudeCallerRedThenGreenAttempt(rawSessionId, rawAgentId, fsSessionRegistry);
+  const resolved = claudeCallerOrderAttempt(rawSessionId, rawAgentId, fsSessionRegistry);
   const agentId = typeof rawAgentId === "string" ? parseAgentId(rawAgentId) : null;
   if (resolved.kind !== "attempt" || agentId === null) return resolved;
   const sessionId = resolved.attempt.ledger;
   const binding = ensureReadyImplementationBinding({ sessionId, agentId, roster: readActiveAgentRoles(sessionId), directory });
-  return binding === null || binding.kind === "bound" ? resolved : redThenGreenStandDown(binding.reason);
+  return binding === null || binding.kind === "bound" ? resolved : orderStandDown(binding.reason);
 };
 
 const PRODUCTION: GuardRedThenGreenDeps = Object.freeze({
   attemptOf: readyAttemptOf,
-  ports: () => productionRedThenGreenFeedbackPorts(enteredLoomCommands(), fsSessionRegistry),
+  ports: () => productionOrderFeedbackPorts(enteredLoomCommands(), fsSessionRegistry),
 });
 
 const standDown = (reason: string): HookResult =>
@@ -72,7 +72,7 @@ export function runGuardRedThenGreen(stdin: string, deps: GuardRedThenGreenDeps 
   if (input instanceof Error) return standDown(`malformed hook input: ${input.message}`);
   const directory = input.cwd ?? process.cwd();
   const call = claudePendingToolCall(input.tool_name, input.tool_input, directory);
-  return match(guardRedThenGreenCall(call, { attempt: () => deps.attemptOf(input.session_id, input.agent_id, directory), ports: deps.ports }))
+  return match(guardCallOrder(call, { attempt: () => deps.attemptOf(input.session_id, input.agent_id, directory), ports: deps.ports }))
     .returnType<HookResult>()
     .with({ kind: "admit" }, () => passthroughResult())
     .with({ kind: "refuse" }, ({ message }) => blockResult(message))

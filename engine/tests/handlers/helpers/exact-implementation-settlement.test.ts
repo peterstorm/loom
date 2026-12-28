@@ -28,6 +28,7 @@ import { preI6DefaultVerificationManifest } from "../../../src/core/verification
 import { changedFileLintOf, lintFindingOf } from "../../../src/core/changed-file-lint";
 import { deriveImplementationRetryDisposition } from "../../../src/core/implementation-retry";
 import { environmentFault } from "../../../src/core/attempt-fault";
+import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
 
 // The settlement root the fake repository ports answer; nothing reads it.
 const ROOT = attemptRootAt("/fixture");
@@ -251,6 +252,30 @@ describe("shared exact implementation settlement shell", () => {
       expect(environmentBlockDetail(application)).toBe(`${transport} evidence ledger unreadable for T1: ledger torn`);
     }
     expect(settledUnder(undefined)).toMatchObject({ kind: "applied", transition: { kind: "implemented" } });
+  });
+
+  it.each(TRANSPORTS)("judges red-then-green over a %s attempt's ledger, and blocks on a TaskGraph that freezes no classification to judge it by", (transport) => {
+    const attempt = authority(`red-then-green-${transport}`);
+    const initial = graph(attempt, true);
+    const proof = derivePendingTaskProof({
+      declaredArtifactExpectation: "changed", newTestsRequired: true, declaredArtifacts: [], redThenGreen: "owed-if-new-tests",
+    });
+    const owing: TaskGraph = { ...initial, tasks: initial.tasks.map((task) => taskFixture({ ...task, file_list: ["src/a.ts", "src/a.test.ts"], proof })) };
+    const write = { kind: "FileWrite" as const, path: "/fixture/src/a.ts", via: "tool" as const };
+    const settled = (state: TaskGraph) => settleExactImplementation(
+      state, { ...facts(transport, attempt), ledger: { kind: "read", events: [write] } }, ports(parseNewTestEvidence(true, "a new test")),
+    ).application;
+
+    const unfrozen = settled(owing);
+    expect(unfrozen).toMatchObject({ kind: "applied", transition: { kind: "infrastructure-blocked" } });
+    expect(environmentBlockDetail(unfrozen)).toBe("T1 owes red-then-green but its TaskGraph freezes no test-file classification");
+
+    const judged = settled({ ...owing, verification_manifest: i6RunnerManifest() });
+    expect(judged).toMatchObject({ kind: "applied", transition: { kind: "retry-required" } });
+    if (judged.kind !== "applied") return;
+    expect(judged.state.tasks[0]?.proof).toMatchObject({
+      state: "failed", failures: [{ kind: "red-then-green-unproven", gap: { kind: "red-missing" } }],
+    });
   });
 
   it.each(TRANSPORTS)("settles accepted %s facts through the same operation", (transport) => {

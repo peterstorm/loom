@@ -119,9 +119,9 @@ import {
 } from "./child-write-grant";
 import { shutdownPiSession } from "./session-shutdown";
 import { createPiEvidenceRecorder } from "./evidence-recorder";
-import { createPiRedThenGreenFeedback, withRedThenGreenNotice } from "./write-order-feedback";
+import { createPiOrderFeedback, withOrderNotice } from "./write-order-feedback";
 import { loomCommands } from "../engine/src/core/loom-cli-command";
-import { productionRedThenGreenFeedbackPorts } from "../engine/src/handlers/write-order-feedback";
+import { productionOrderFeedbackPorts } from "../engine/src/handlers/write-order-feedback";
 import {
   registerPiEmissionReadiness,
   type PiEmissionReadinessHost,
@@ -284,11 +284,12 @@ export default function (
   const parentSessions = createPiParentSessions();
   const childWriteGrants = createPiChildWriteGrants();
   const evidenceRecorder = createPiEvidenceRecorder(childWriteGrants);
-  // In-flight I6 feedback (ADR-0124) for the attempt a child's grant names, read
-  // through the shell Claude Code's guard and recorder share.
-  const redThenGreenFeedback = createPiRedThenGreenFeedback(
+  // In-flight order feedback (ADR-0124; I6, or a refactor's green baseline,
+  // ADR-0151) for the attempt a child's grant names, read through the shell
+  // Claude Code's guard and recorder share.
+  const orderFeedback = createPiOrderFeedback(
     childWriteGrants,
-    productionRedThenGreenFeedbackPorts(loomCommands(PACKAGE_ROOT)),
+    productionOrderFeedbackPorts(loomCommands(PACKAGE_ROOT)),
   );
 
   // ─── Evidence Recorder (tool_result, AD-8) ────────────────────────────
@@ -296,13 +297,13 @@ export default function (
   // ledger through the minting shell it shares with Claude Code's PostToolUse
   // recorder. Registered BEFORE every other tool_result handler: Pi chains
   // handler rewrites of `content`/`isError`, and the facts must come from the
-  // tool's own result (FR-033). Its one rewrite appends the red-then-green
-  // notice the appended facts owe (ADR-0124): the attempt is read before the
-  // append, so the notice compares the epoch before and after this call.
+  // tool's own result (FR-033). Its one rewrite appends the order notice the
+  // appended facts owe (ADR-0124): the attempt is read before the append, so
+  // the notice compares the epoch before and after this call.
   pi.on("tool_result", async (event, ctx) => {
-    const watch = redThenGreenFeedback.watch(event, ctx);
+    const watch = orderFeedback.watch(event, ctx);
     const minted = evidenceRecorder.recordToolResult(event, ctx);
-    const content = withRedThenGreenNotice(event.content, watch, minted);
+    const content = withOrderNotice(event.content, watch, minted);
     return content === null ? undefined : { content };
   });
   const reviewWitnesses = createTrustedReviewWitnesses();
@@ -482,13 +483,15 @@ export default function (
         if (attested !== undefined) return attested;
       }
 
-      // Red-then-green order (ADR-0124), the twin of Claude Code's
+      // The order a Task owes (ADR-0124), the twin of Claude Code's
       // guard-red-then-green hook: refuse the write that would be a granted
-      // implementation child's first implementation write before any red. It
-      // fails OPEN on its own faults (stop judges I6), so it never throws here.
+      // implementation child's first implementation write before any red (I6),
+      // or before the green baseline of a refactor reopening (ADR-0151). It
+      // fails OPEN on its own faults (stop judges the order), so it never
+      // throws here.
       currentGuard = "red-then-green";
-      const redThenGreen = redThenGreenFeedback.guardToolCall(event, ctx);
-      if (redThenGreen !== undefined) return redThenGreen;
+      const outOfOrder = orderFeedback.guardToolCall(event, ctx);
+      if (outOfOrder !== undefined) return outOfOrder;
 
       // Subagent tool → `prepareSpawnBatch` owns the ordered observe → expand →
       // admit pipeline, with the pure Spawn Admission core deciding at its

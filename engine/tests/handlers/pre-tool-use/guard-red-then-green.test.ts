@@ -11,23 +11,27 @@
  */
 
 import { attemptRootAt } from "../../fixtures/attempt-code-root";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { FAIL_CLOSED_ROUTES, KNOWN_HANDLERS } from "../../../src/handler-routes";
 import { runGuardRedThenGreen, type GuardRedThenGreenDeps } from "../../../src/handlers/pre-tool-use/guard-red-then-green";
 import {
   PRODUCTION_CLAUDE_ATTEMPT_PORTS,
-  claudeCallerRedThenGreenAttempt,
-  claudeRedThenGreenAttempt,
-  productionRedThenGreenFeedbackPorts,
-  redThenGreenStandDown,
+  claudeCallerOrderAttempt,
+  claudeOrderAttempt,
+  productionOrderFeedbackPorts,
+  orderStandDown,
   type ClaudeAttemptPorts,
-  type RedThenGreenAttempt,
-  type RedThenGreenAttemptResolution,
-  type RedThenGreenFeedbackPorts,
+  type OrderAttempt,
+  type OrderAttemptResolution,
+  type OrderFeedbackPorts,
 } from "../../../src/handlers/write-order-feedback";
 import { publishImplementationAttemptSidecar } from "../../../src/implementation-attempt-sidecar";
-import { epochOf, type SessionRegistry } from "../../../src/machine";
+import { SUBAGENT_DIR } from "../../../src/config";
+import type { FrozenVerificationManifest } from "../../../src/core/verification-manifest";
+import { epochOf, fsSessionRegistry, type SessionRegistry } from "../../../src/machine";
+import { frozenDocument } from "../../fixtures/manifest-documents";
 import { AGENT_COMMAND_ORIGIN } from "../../../src/machine/types";
 import type { HookResult, TaskGraph } from "../../../src/types";
 import { armedClaudeImplementation, type ArmedClaudeImplementation } from "../../fixtures/claude-implementation-attempt";
@@ -42,7 +46,7 @@ const COMMANDS = loomCommandsAt("/loom");
 
 const session = sessionIdOf("guard-red-then-green");
 const agent = agentIdOf("guard-rtg-implementer");
-const ATTEMPT: RedThenGreenAttempt = {
+const ATTEMPT: OrderAttempt = {
   taskGraphPath: "/repo/.claude/state/active_task_graph.json",
   taskId: "T1",
   ledger: session,
@@ -52,8 +56,8 @@ const ATTEMPT: RedThenGreenAttempt = {
 const GRAPH = i6Graph([requiredTask("T1", OWED_ERA)]);
 
 /** Ports over the fixture graph and the registry's own ledger. */
-const fixturePorts = (registry: SessionRegistry): RedThenGreenFeedbackPorts => ({
-  ...productionRedThenGreenFeedbackPorts(COMMANDS, registry),
+const fixturePorts = (registry: SessionRegistry): OrderFeedbackPorts => ({
+  ...productionOrderFeedbackPorts(COMMANDS, registry),
   loadGraph: () => GRAPH,
   attemptRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
 });
@@ -66,14 +70,14 @@ async function boundRegistry(steps: readonly Step[] = []): Promise<SessionRegist
   return registry;
 }
 
-const deps = (registry: SessionRegistry, attempt: RedThenGreenAttemptResolution = { kind: "attempt", attempt: ATTEMPT }): GuardRedThenGreenDeps => ({
+const deps = (registry: SessionRegistry, attempt: OrderAttemptResolution = { kind: "attempt", attempt: ATTEMPT }): GuardRedThenGreenDeps => ({
   attemptOf: () => attempt,
   ports: () => fixturePorts(registry),
 });
 
 /** The production resolution over `registry`, its sidecar read through `claudePorts`. */
 const attributed = (registry: SessionRegistry, claudePorts: ClaudeAttemptPorts): GuardRedThenGreenDeps => ({
-  attemptOf: (rawSessionId, rawAgentId) => claudeCallerRedThenGreenAttempt(rawSessionId, rawAgentId, registry, claudePorts),
+  attemptOf: (rawSessionId, rawAgentId) => claudeCallerOrderAttempt(rawSessionId, rawAgentId, registry, claudePorts),
   ports: () => fixturePorts(registry),
 });
 
@@ -108,7 +112,7 @@ describe("guard-red-then-green", () => {
 
   it("a call with no write target never resolves an attempt", async () => {
     const registry = await boundRegistry();
-    const unreachable = (): RedThenGreenAttemptResolution => { throw new Error("must not resolve"); };
+    const unreachable = (): OrderAttemptResolution => { throw new Error("must not resolve"); };
     expect(runGuardRedThenGreen(payload("Bash", { command: "npx vitest run" }), { ...deps(registry), attemptOf: unreachable }))
       .toEqual({ kind: "passthrough" });
   });
@@ -133,7 +137,7 @@ describe("guard-red-then-green", () => {
 
   it("fails open with the reason when it cannot judge", async () => {
     const registry = await boundRegistry();
-    expect(runGuardRedThenGreen(WRITE_IMPL, deps(registry, redThenGreenStandDown("not bound yet"))))
+    expect(runGuardRedThenGreen(WRITE_IMPL, deps(registry, orderStandDown("not bound yet"))))
       .toMatchObject({ kind: "passthrough", systemMessage: expect.stringContaining("not bound yet") });
     const torn = runGuardRedThenGreen(WRITE_IMPL, { ...deps(registry), ports: () => ({ ...fixturePorts(registry), loadGraph: () => null }) });
     expect(torn).toMatchObject({ kind: "passthrough", systemMessage: expect.stringContaining("no TaskGraph") });
@@ -149,23 +153,32 @@ describe("guard-red-then-green", () => {
 describe("guard-red-then-green over a registered attempt", () => {
   const TEST_FILE = "tests/artifact.test.ts";
   let armed: ArmedClaudeImplementation | null = null;
-  afterEach(() => {
-    armed?.dispose();
+  const disarm = (): void => {
+    if (armed === null) return;
+    rmSync(join(SUBAGENT_DIR, `${armed.sessionId}.active`), { force: true });
+    armed.dispose();
     armed = null;
-  });
+  };
+  afterEach(disarm);
 
   /** T1 changes `src/artifact.ts` under `tests/artifact.test.ts` and owes I6. */
-  const arm = async (publishSidecar: boolean): Promise<ArmedClaudeImplementation> => armedClaudeImplementation({
+  const arm = async (publishSidecar: boolean, manifest: FrozenVerificationManifest = I6_MANIFEST): Promise<ArmedClaudeImplementation> => armedClaudeImplementation({
     label: "rtg-guard",
     verificationPolicy: { regression: { kind: "required" }, newTests: { kind: "required" } },
     fileList: ["src/artifact.ts", TEST_FILE],
-    seed: (graph) => ({ ...withRedThenGreen({ ...graph }, "T1"), verification_manifest: I6_MANIFEST }) as unknown as TaskGraph,
+    seed: (graph) => ({ ...withRedThenGreen({ ...graph }, "T1"), verification_manifest: manifest }) as unknown as TaskGraph,
     publishSidecar,
+  });
+
+  /** The attempt's first implementation write, as its hook payload. */
+  const firstWrite = (attempt: ArmedClaudeImplementation): string => JSON.stringify({
+    session_id: attempt.sessionId, agent_id: attempt.agentId, tool_name: "Edit", cwd: attempt.root,
+    tool_input: { file_path: join(attempt.root, "src/artifact.ts"), old_string: "1", new_string: "2" },
   });
 
   const bindingOf = (attempt: ArmedClaudeImplementation) =>
     ({ agentId: attempt.agentId, agentType: IMPLEMENTER_TYPE, epoch: epochOf(attempt.agentId, IMPLEMENTER_TYPE) });
-  const expectedAttempt = (attempt: ArmedClaudeImplementation): RedThenGreenAttemptResolution => ({
+  const expectedAttempt = (attempt: ArmedClaudeImplementation): OrderAttemptResolution => ({
     kind: "attempt",
     attempt: { taskGraphPath: attempt.statePath, taskId: "T1", ledger: attempt.sessionId, epoch: bindingOf(attempt).epoch },
   });
@@ -176,13 +189,10 @@ describe("guard-red-then-green over a registered attempt", () => {
     await registry.markActive(armed.sessionId, armed.agentId);
     await registry.bind(armed.sessionId, IMPLEMENTER_TYPE, armed.agentId);
     const live: GuardRedThenGreenDeps = {
-      attemptOf: (rawSessionId, rawAgentId) => claudeCallerRedThenGreenAttempt(rawSessionId, rawAgentId, registry),
-      ports: () => productionRedThenGreenFeedbackPorts(COMMANDS, registry),
+      attemptOf: (rawSessionId, rawAgentId) => claudeCallerOrderAttempt(rawSessionId, rawAgentId, registry),
+      ports: () => productionOrderFeedbackPorts(COMMANDS, registry),
     };
-    const write = JSON.stringify({
-      session_id: armed.sessionId, agent_id: armed.agentId, tool_name: "Edit", cwd: armed.root,
-      tool_input: { file_path: join(armed.root, "src/artifact.ts"), old_string: "1", new_string: "2" },
-    });
+    const write = firstWrite(armed);
 
     const refusal = blocked(runGuardRedThenGreen(write, live));
     expect(refusal).toContain("src/artifact.ts");
@@ -195,18 +205,32 @@ describe("guard-red-then-green over a registered attempt", () => {
     expect(runGuardRedThenGreen(write, live)).toEqual({ kind: "passthrough" });
   });
 
+  it("as the hook runs it, judges an attempt that is ready, and stands down on the reason of one whose worktree is not", async () => {
+    const asHook = async (manifest?: FrozenVerificationManifest): Promise<HookResult> => {
+      const attempt = await arm(true, manifest);
+      armed = attempt;
+      writeFileSync(join(SUBAGENT_DIR, `${attempt.sessionId}.active`), `${attempt.agentId}\t${IMPLEMENTER_TYPE}\n`);
+      await fsSessionRegistry.bind(attempt.sessionId, IMPLEMENTER_TYPE, attempt.agentId);
+      return runGuardRedThenGreen(firstWrite(attempt));
+    };
+    expect(blocked(await asHook())).toContain("proof:red-then-green-unproven:red-missing");
+    disarm();
+    expect(await asHook(frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] } })))
+      .toMatchObject({ kind: "passthrough", systemMessage: expect.stringContaining("the worktree of its attempt is not ready") });
+  });
+
   it("names the attempt the published sidecar binds, under the recorder's epoch, in either mode", async () => {
     armed = await arm(true);
     const binding = bindingOf(armed);
-    expect(claudeRedThenGreenAttempt(armed.sessionId, binding, "observe")).toEqual(expectedAttempt(armed));
-    expect(claudeRedThenGreenAttempt(armed.sessionId, binding, "ensure")).toEqual(expectedAttempt(armed));
-    expect(claudeRedThenGreenAttempt(armed.sessionId, { ...binding, agentId: agentIdOf("unpublished") }, "observe")).toEqual({ kind: "none" });
+    expect(claudeOrderAttempt(armed.sessionId, binding, "observe")).toEqual(expectedAttempt(armed));
+    expect(claudeOrderAttempt(armed.sessionId, binding, "ensure")).toEqual(expectedAttempt(armed));
+    expect(claudeOrderAttempt(armed.sessionId, { ...binding, agentId: agentIdOf("unpublished") }, "observe")).toEqual({ kind: "none" });
   });
 
   it("ensure with no sidecar yet binds the Agent, then names the attempt it published", async () => {
     armed = await arm(false);
     const attempt = armed;
-    expect(claudeRedThenGreenAttempt(attempt.sessionId, bindingOf(attempt), "observe")).toEqual({ kind: "none" });
+    expect(claudeOrderAttempt(attempt.sessionId, bindingOf(attempt), "observe")).toEqual({ kind: "none" });
     const binding: ClaudeAttemptPorts = {
       ...PRODUCTION_CLAUDE_ATTEMPT_PORTS,
       ensureBinding: (sessionId, agentId) => {
@@ -214,12 +238,12 @@ describe("guard-red-then-green over a registered attempt", () => {
         return { kind: "bound", authority: attempt.authority };
       },
     };
-    expect(claudeRedThenGreenAttempt(attempt.sessionId, bindingOf(attempt), "ensure", binding)).toEqual(expectedAttempt(attempt));
+    expect(claudeOrderAttempt(attempt.sessionId, bindingOf(attempt), "ensure", binding)).toEqual(expectedAttempt(attempt));
   });
 
   it("ensure with no sidecar for an Agent the session roster does not list stands down, saying so", async () => {
     armed = await arm(false);
-    expect(claudeRedThenGreenAttempt(armed.sessionId, bindingOf(armed), "ensure"))
+    expect(claudeOrderAttempt(armed.sessionId, bindingOf(armed), "ensure"))
       .toEqual({ kind: "stand-down", reason: expect.stringContaining("lists it in no implementation role") });
   });
 });

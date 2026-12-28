@@ -11,10 +11,10 @@
  * grant, a grant with no ledger address and cleanup debt name no attempt; a
  * rejected grant stands down, saying so.
  *
- * - `guardToolCall` (`tool_call`): the shared shell's `guardRedThenGreenCall`,
+ * - `guardToolCall` (`tool_call`): the shared shell's `guardCallOrder`,
  *   translated to Pi's block, or to a stderr note when it stands down.
  * - `watch` (`tool_result`, before the recorder appends) and
- *   `withRedThenGreenNotice` (after it): the shared `watchRedThenGreenCall`,
+ *   `withOrderNotice` (after it): the shared `watchCallOrder`,
  *   its notice appended to the result the model reads, its stand-downs noted
  *   on stderr.
  *
@@ -27,15 +27,15 @@
 import { match } from "ts-pattern";
 import { piPendingToolCall } from "../engine/src/core/harness-tool-call";
 import {
-  guardRedThenGreenCall,
-  NO_RED_THEN_GREEN_ATTEMPT,
-  redThenGreenStandDown,
+  guardCallOrder,
+  NO_ORDER_ATTEMPT,
+  orderStandDown,
   stderrNote,
-  watchRedThenGreenCall,
-  type RedThenGreenAttemptResolution,
-  type RedThenGreenFeedbackPorts,
-  type RedThenGreenSource,
-  type RedThenGreenWatch,
+  watchCallOrder,
+  type OrderAttemptResolution,
+  type OrderFeedbackPorts,
+  type OrderFeedbackSource,
+  type OrderWatch,
   type StandDownNote,
 } from "../engine/src/handlers/write-order-feedback";
 import { epochOf } from "../engine/src/machine";
@@ -43,11 +43,11 @@ import type { Evidence } from "../engine/src/machine/types";
 import type { ActiveChildWriteGrant, PiChildWriteGrants } from "./child-write-grant";
 
 /** The attempt a child's grant binds it to: none when the grant names none, a stand-down when the grant was rejected. */
-export function piRedThenGreenAttempt(grant: ActiveChildWriteGrant | undefined, rejected: boolean): RedThenGreenAttemptResolution {
-  if (rejected) return redThenGreenStandDown("the child's write grant was rejected, so it names no attempt epoch");
-  if (grant === undefined || grant.kind !== "active") return NO_RED_THEN_GREEN_ATTEMPT;
+export function piOrderAttempt(grant: ActiveChildWriteGrant | undefined, rejected: boolean): OrderAttemptResolution {
+  if (rejected) return orderStandDown("the child's write grant was rejected, so it names no attempt epoch");
+  if (grant === undefined || grant.kind !== "active") return NO_ORDER_ATTEMPT;
   const { implementationTask, evidenceLedger } = grant;
-  if (implementationTask === undefined || evidenceLedger === undefined) return NO_RED_THEN_GREEN_ATTEMPT;
+  if (implementationTask === undefined || evidenceLedger === undefined) return NO_ORDER_ATTEMPT;
   return Object.freeze({
     kind: "attempt",
     attempt: Object.freeze({
@@ -65,29 +65,29 @@ type PiTextBlock = Readonly<{ type: "text"; text: string }>;
 /** Pi's `tool_call` refusal. */
 type PiBlock = Readonly<{ block: true; reason: string }>;
 
-export type PiRedThenGreenFeedback = Readonly<{
+export type PiOrderFeedback = Readonly<{
   /** The `tool_call` decision: a block with the refusal text, or undefined to admit (noting a stand-down). */
   guardToolCall: (event: PiToolEvent, ctx: PiSessionContext) => PiBlock | undefined;
-  /** Read before the recorder appends; handed to `withRedThenGreenNotice` after it. */
-  watch: (event: PiToolEvent, ctx: PiSessionContext) => RedThenGreenWatch;
+  /** Read before the recorder appends; handed to `withOrderNotice` after it. */
+  watch: (event: PiToolEvent, ctx: PiSessionContext) => OrderWatch;
 }>;
 
-export function createPiRedThenGreenFeedback(
+export function createPiOrderFeedback(
   grants: PiChildWriteGrants,
-  ports: RedThenGreenFeedbackPorts,
+  ports: OrderFeedbackPorts,
   note: StandDownNote = stderrNote,
-): PiRedThenGreenFeedback {
-  const sourceOf = (ctx: PiSessionContext): RedThenGreenSource => Object.freeze({
+): PiOrderFeedback {
+  const sourceOf = (ctx: PiSessionContext): OrderFeedbackSource => Object.freeze({
     attempt: () => {
       const session = ctx.sessionManager.getSessionId() ?? "";
-      return piRedThenGreenAttempt(grants.active.get(session), grants.rejectedSessions.has(session));
+      return piOrderAttempt(grants.active.get(session), grants.rejectedSessions.has(session));
     },
     ports: () => ports,
   });
   return Object.freeze({
     guardToolCall: (event, ctx) => {
       const call = piPendingToolCall(event.toolName, event.input, ctx.cwd);
-      return match(guardRedThenGreenCall(call, sourceOf(ctx)))
+      return match(guardCallOrder(call, sourceOf(ctx)))
         .returnType<PiBlock | undefined>()
         .with({ kind: "admit" }, () => undefined)
         .with({ kind: "refuse" }, ({ message }) => Object.freeze({ block: true as const, reason: message }))
@@ -97,7 +97,7 @@ export function createPiRedThenGreenFeedback(
         })
         .exhaustive();
     },
-    watch: (event, ctx) => watchRedThenGreenCall(piPendingToolCall(event.toolName, event.input, ctx.cwd).tool, sourceOf(ctx)),
+    watch: (event, ctx) => watchCallOrder(piPendingToolCall(event.toolName, event.input, ctx.cwd).tool, sourceOf(ctx)),
   });
 }
 
@@ -106,9 +106,9 @@ export function createPiRedThenGreenFeedback(
  * null when they owe none. A watch or a notice that stood down is noted on
  * stderr, and the result stays the tool's own.
  */
-export function withRedThenGreenNotice<Block>(
+export function withOrderNotice<Block>(
   content: readonly Block[],
-  watch: RedThenGreenWatch,
+  watch: OrderWatch,
   minted: readonly Evidence[],
   note: StandDownNote = stderrNote,
 ): Array<Block | PiTextBlock> | null {

@@ -1489,10 +1489,6 @@ export function owedTestFilesPass(obligations: readonly ProofObligation[]): Test
   return obligations.find((obligation): obligation is TestFilesPassObligation => obligation.kind === "test-files-pass") ?? null;
 }
 
-/** Whether a Proof was derived under a tests-only scope (ADR-0093). */
-export const isTestsOnlyProof = (obligations: readonly ProofObligation[]): boolean =>
-  testsOnlyScopeOfProof(obligations) !== null;
-
 /**
  * The comments-only scope a Proof was derived under (ADR-0149), read back from
  * its `implementation-changes-comment-only` obligation, or null. The test

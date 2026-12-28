@@ -32,7 +32,6 @@ import {
 import {
   deriveProofObligations,
   evaluateProofObligations,
-  isTestsOnlyProof,
   NO_CONTRACT_TASK_OBSERVATION,
   parseTaskProof,
   redThenGreenScope,
@@ -82,6 +81,7 @@ import {
   IMPL,
   implemented,
   NEW_TESTS_WAIVED,
+  parseWithStoredFileList,
   parseWithStoredTask,
   reopeningGraph,
   reopeningOperations,
@@ -89,6 +89,8 @@ import {
   roundTrip,
   satisfiedUnder,
   stateDocument,
+  storedAttesting,
+  storedDistill,
   storedScopeOf,
   TEST,
 } from "../fixtures/scoped-reopening";
@@ -275,7 +277,7 @@ describe("reopenImplementedTasks --needs tests", () => {
       const next = committed(state, request("tests", chosen));
       for (const id of ids) {
         expect(byId(next, id).reopen_scope === undefined).toBe(!chosen.includes(id));
-        if (chosen.includes(id)) expect(isTestsOnlyProof(byId(next, id).proof!.obligations)).toBe(true);
+        if (chosen.includes(id)) expect(reopenScopeOfProof(byId(next, id).proof!.obligations)?.kind).toBe("tests-only");
       }
       expect(next.task_reopening_history?.at(-1)).toMatchObject({ needs: "tests" });
       expect(roundTrip(next).ok).toBe(true);
@@ -376,7 +378,8 @@ describe("the State File proves a tests-only Task", () => {
       const { reopen_scope: _dropped, ...rest } = task;
       return { ...rest, reopen_baseline: ATTEMPT_BASELINE };
     }, "cannot stand without one"],
-    ["attestation mode", (task) => ({ ...task, implementation_attestation: true }), "attestation"],
+    ["attestation mode", storedAttesting, "a tests-only Task cannot be in attestation mode"],
+    ["a Distill Task", storedDistill, "a Distill Task cannot be reopened for tests only"],
     ["a regression-run Proof under a waived regression (ADR-0106 owes test-files-pass)", (task) => ({
       ...task, verification_policy: { regression: { kind: "waived", reason: "documentation-only" }, new_tests: { kind: "required" } },
     }), "proof obligations do not exactly match"],
@@ -589,6 +592,18 @@ describe("a tests-only attempt from reopening to settlement", () => {
     expect(roundTrip(orphaned)).toMatchObject({ ok: false, error: expect.stringContaining("names no task_reopening_history entry") });
   });
 
+  it.each([
+    ["gained a file", [...FILES, "src/order-extra.ts"]],
+    ["lost its test file", [IMPL]],
+  ])("refuses a settled tests-only Proof whose stored file_list %s", (_name, fileList) => {
+    const first = authority(1, REOPENED);
+    const { state } = settled(registered(committed(graph()), first, snapshot(REOPENED)), first, REOPENED, { ...REOPENED, [TEST]: "3" });
+    expect(parseWithStoredFileList(state, fileList)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("a settled tests-only Proof's test and implementation files must partition file_list"),
+    });
+  });
+
   it("fails a production write, keeps the scope for the retry, and measures the retry from the same reopen baseline", () => {
     const first = authority(1, REOPENED);
     const cosmetic = { [IMPL]: "4", [TEST]: "3" };
@@ -634,7 +649,7 @@ describe("a tests-only attempt from reopening to settlement", () => {
     const again = returnToRevalidation(byId(done.state, "T1"), redThenGreenScope(done.state.verification_manifest, []));
     expect(again.reopen_scope).toBeUndefined();
     expect(kinds(again)).toContain("red-then-green");
-    expect(isTestsOnlyProof(again.proof!.obligations)).toBe(false);
+    expect(reopenScopeOfProof(again.proof!.obligations)).toBeNull();
   });
 });
 

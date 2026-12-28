@@ -269,7 +269,7 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   (`helper run-tests` over the Task's test files in an engine-run graph). The pending facts are the
   minting rule's own (`pendingWriteFacts`, the only producer of `PendingWrites`), so a Bash redirect or
   `tee` is guarded like a file tool; the epoch is the caller's binding by the recorder's attribution
-  and the Task its sidecar names. The sequence is one shell entry, `guardRedThenGreenCall`, which both
+  and the Task its sidecar names. The sequence is one shell entry, `guardCallOrder`, which both
   harnesses run: the Pi child's `tool_call` guard runs it for the Task its write grant names. It fails
   **open** through one rule: every unreadable input and fault is a `stand-down` naming why (a
   `systemMessage` on Claude Code, stderr on Pi), an unattributable caller and an unparseable session

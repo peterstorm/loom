@@ -135,9 +135,10 @@ describe("handProblemReport", () => {
 });
 
 describe("what is shown of a handed report", () => {
-  const graph = handed(GRAPH, to("T2"));
+  const handedToT2 = () => handed(GRAPH, to("T2"));
 
   it("names the Task at the gate it holds and in status, and nothing for one that is handed to none", () => {
+    const graph = handedToT2();
     const note = "(handed to T2 of Wave 2: its Wave owns the file)";
     expect(openProblemReportsReason(graph, 1)).not.toContain(RECORD.id);
     expect(openProblemReportsReason(graph, 1)).not.toContain("handed to");
@@ -150,18 +151,20 @@ describe("what is shown of a handed report", () => {
   });
 
   it("leaves the repair to the Task's brief while it is pending, and names the repair once it is not", () => {
+    const graph = handedToT2();
     expect(problemReportRecovery(graph, RECORD)).toBe("T2's brief carries it; answer it once T2 is implemented");
     const implemented = { ...graph, current_wave: 2, tasks: [task("T2", 2, [FILE], { status: "implemented" })] };
     expect(problemReportRecovery(implemented, RECORD)).toContain("reopen-task --wave 2 --task T2");
   });
 
   it("names the command that gives the file back to a pending Task that lost it since", () => {
-    const lost = { ...graph, tasks: [task("T1", 1, ["src/other.ts"]), task("T2", 2, ["src/else.ts"])] };
+    const lost = { ...handedToT2(),tasks: [task("T1", 1, ["src/other.ts"]), task("T2", 2, ["src/else.ts"])] };
     expect(problemReportRecovery(lost, RECORD)).toBe(
       `T2 does not list ${FILE}, so it may not change it; give it the file first: helper orchestration rescope-task --task T2 --add-file '${FILE}' --reason '<why>'`);
   });
 
   it("is in the Task's brief while it is open, after what else is routed there", () => {
+    const graph = handedToT2();
     const line = `- ${RECORD.id} (T1, Wave 1) at src/ledger.ts:12: ${BUG.statement}\n  Handed on because: its Wave owns the file`;
     const brief = (of: TaskGraph, id: string) => renderTaskAdvisories(taskAdvisoryObligations(of, taskOf(of, id)));
     expect(brief(graph, "T2")).toBe(`Problem Reports of other agents, handed to this Task to repair:\n${line}`);
@@ -171,6 +174,7 @@ describe("what is shown of a handed report", () => {
   });
 
   it("is in the packets of the Task's reviewers until it is handed on, dismissed or filed", () => {
+    const graph = handedToT2();
     const packet = renderDecidedAdvisories(graph, taskOf(graph, "T2"));
     expect(packet).toContain("Judge whether this Task repaired each; if it did not, raise it as a Finding.");
     expect(packet).toContain(`${RECORD.id} (T1, Wave 1) at src/ledger.ts:12`);
@@ -183,7 +187,7 @@ describe("what is shown of a handed report", () => {
   });
 
   it("is in a packet once, with the latest reason, when it was handed to the Task twice", () => {
-    expect(reportsToJudge(handed(graph, to("T2", "the design changed")), "T2")).toEqual([{ record: RECORD, reason: "the design changed" }]);
+    expect(reportsToJudge(handed(handedToT2(), to("T2", "the design changed")), "T2")).toEqual([{ record: RECORD, reason: "the design changed" }]);
   });
 });
 

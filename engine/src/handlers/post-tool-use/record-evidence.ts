@@ -25,12 +25,13 @@
  * so a broken recorder surfaces downstream instead of silently passing.
  *
  * Tells the model one thing (ADR-0124): when the facts a PostToolUse call
- * appended put an implementation attempt's red-then-green order at risk (a
- * green after the red with no implementation write, or the first
- * implementation write before any red), the notice rides back as the call's
- * `additionalContext`. The attempt is read before the append and the notice
- * after it, both through the shared shell's never-throwing watch
- * (`watchRedThenGreenCall`), so a fault there never costs the evidence.
+ * appended put the order an implementation attempt owes at risk, the notice
+ * rides back as the call's `additionalContext`. For I6 that is a green after
+ * the red with no implementation write, or the first implementation write
+ * before any red; for a refactor reopening (ADR-0151), an implementation write
+ * before the green baseline. The attempt is read before the append and the
+ * notice after it, both through the shared shell's never-throwing watch
+ * (`watchCallOrder`), so a fault there never costs the evidence.
  */
 
 import { readFileSync, statSync } from "node:fs";
@@ -62,11 +63,11 @@ import type { Evidence } from "../../machine/types";
 import { isEngineCliScript } from "../../utils/engine-cli-path";
 import { enteredLoomCommands } from "../../utils/loom-package-root";
 import {
-  claudeRedThenGreenAttempt,
-  productionRedThenGreenFeedbackPorts,
+  claudeOrderAttempt,
+  productionOrderFeedbackPorts,
   stderrNote,
-  watchRedThenGreenCall,
-  type RedThenGreenWatch,
+  watchCallOrder,
+  type OrderWatch,
 } from "../write-order-feedback";
 import { passthroughDiagnostic } from "../../utils/hook-diagnostic";
 
@@ -162,21 +163,22 @@ export function restoreSpilledOutput(payload: ClaudeToolPayload, read: ReadPersi
 }
 
 /**
- * The in-flight I6 watch over one recorded call (ADR-0124): read before the
- * append, handed the appended facts after. Only this recorder knows which
- * facts a call appended: sibling PostToolUse hooks run in parallel with it.
+ * The in-flight order watch over one recorded call (ADR-0124; I6, or a
+ * refactor reopening's green baseline, ADR-0151): read before the append,
+ * handed the appended facts after. Only this recorder knows which facts a
+ * call appended: sibling PostToolUse hooks run in parallel with it.
  */
-export type RedThenGreenWatchFn = (
+export type OrderWatchFn = (
   tool: HarnessTool,
   sessionId: SessionId,
   binding: MachineBinding,
   registry: SessionRegistry,
-) => RedThenGreenWatch;
+) => OrderWatch;
 
-export const claudeRedThenGreenWatch: RedThenGreenWatchFn = (tool, sessionId, binding, registry) =>
-  watchRedThenGreenCall(tool, {
-    attempt: () => claudeRedThenGreenAttempt(sessionId, binding, "observe"),
-    ports: () => productionRedThenGreenFeedbackPorts(enteredLoomCommands(), registry),
+export const claudeOrderWatch: OrderWatchFn = (tool, sessionId, binding, registry) =>
+  watchCallOrder(tool, {
+    attempt: () => claudeOrderAttempt(sessionId, binding, "observe"),
+    ports: () => productionOrderFeedbackPorts(enteredLoomCommands(), registry),
   });
 
 /**
@@ -185,7 +187,7 @@ export const claudeRedThenGreenWatch: RedThenGreenWatchFn = (tool, sessionId, bi
  * 0, so it always arrives as PostToolUse; the write a failed Bash call mints
  * was already judged by `guard-red-then-green` before it ran.
  */
-const UNWATCHED: RedThenGreenWatch = Object.freeze({ kind: "none" });
+const UNWATCHED: OrderWatch = Object.freeze({ kind: "none" });
 
 /**
  * The model's PostToolUse context: the notice the recorded facts owe. The
@@ -193,7 +195,7 @@ const UNWATCHED: RedThenGreenWatch = Object.freeze({ kind: "none" });
  * stood down before the append is noted on stderr, and a notice that stood
  * down after it is surfaced as a diagnostic.
  */
-function noticeResult(watch: RedThenGreenWatch, minted: readonly Evidence[], binding: MachineBinding): HookResult {
+function noticeResult(watch: OrderWatch, minted: readonly Evidence[], binding: MachineBinding): HookResult {
   return match(watch)
     .returnType<HookResult>()
     .with({ kind: "none" }, () => passthroughResult())
@@ -215,7 +217,7 @@ export const runRecordEvidence = async (
   stdin: string,
   registry: SessionRegistry = fsSessionRegistry,
   readPersistedOutput: ReadPersistedOutput = readPersistedOutputFile,
-  watchRedThenGreen: RedThenGreenWatchFn = claudeRedThenGreenWatch,
+  watchOrder: OrderWatchFn = claudeOrderWatch,
 ) => {
   try {
     if (!stdin || stdin.trim() === "") return passthroughResult();
@@ -264,7 +266,7 @@ export const runRecordEvidence = async (
     // Read before the append: the notice compares the epoch before this
     // call's facts with the epoch after them (ADR-0124).
     const call = claudeToolCall(payload);
-    const watch = input.hook_event_name === "PostToolUse" ? watchRedThenGreen(call.tool, sessionId, binding, registry) : UNWATCHED;
+    const watch = input.hook_event_name === "PostToolUse" ? watchOrder(call.tool, sessionId, binding, registry) : UNWATCHED;
     const minted = recordToolEvidence(
       { kind: "record", ledger: sessionId, epoch: binding.epoch, stamps: sessionId },
       call,

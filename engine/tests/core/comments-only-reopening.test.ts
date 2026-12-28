@@ -92,7 +92,7 @@ import { preI6Graph, preI6Implemented } from "../fixtures/pre-i6-graph";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { mutationManifest } from "../fixtures/task-mutation";
 import { value } from "../fixtures/parse-result";
-import { observingNothing } from "../fixtures/scoped-reopening";
+import { observingNothing, parseWithStoredFileList, storedAttesting, storedDistill } from "../fixtures/scoped-reopening";
 import {
   activeWaveGateFixture,
   distillTaskFixture,
@@ -735,7 +735,8 @@ describe("the State File proves a comments-only Task", () => {
     }), "before"],
     ["an unknown field", (task) => ({ ...task, reopen_scope: { ...scopeOf(task), extra: 1 } }), "unexpected field"],
     ["other needs", (task) => ({ ...task, reopen_scope: { ...scopeOf(task), needs: "tests" } }), 'needs must be "comments"'],
-    ["attestation mode", (task) => ({ ...task, implementation_attestation: true }), "attestation"],
+    ["attestation mode", storedAttesting, "a comments-only Task cannot be in attestation mode"],
+    ["a Distill Task", storedDistill, "a Distill Task cannot be reopened for comments only"],
     ["the scope's Proof without the scope", (task) => {
       const { reopen_scope: _dropped, ...rest } = task;
       return rest;
@@ -766,6 +767,22 @@ describe("the State File proves a comments-only Task", () => {
     const done = settledAt({ ...REVIEWED, [IMPL]: HEADER_FIX }).state;
     expect(roundTrip({ ...done, task_reopening_history: undefined }))
       .toMatchObject({ ok: false, error: expect.stringContaining("names no task_reopening_history entry") });
+  });
+
+  it("refuses a settled comments-only Proof whose implementation file left the stored file_list", () => {
+    const done = settledAt({ ...REVIEWED, [IMPL]: HEADER_FIX }).state;
+    expect(parseWithStoredFileList(done, [TEST])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("a settled comments-only Proof's implementation files must be file_list entries, in its order"),
+    });
+  });
+
+  it("refuses a settled comments-only Proof whose stored file_list gained an implementation file it does not record", () => {
+    const done = settledAt({ ...REVIEWED, [IMPL]: HEADER_FIX }).state;
+    expect(parseWithStoredFileList(done, [...FILES, "lua/extra.lua"])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("'s implementation and test files are not the frozen Test-File Classification of its file_list"),
+    });
   });
 
   it("refuses an audit that spells out the default or names an unknown scope", () => {

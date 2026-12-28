@@ -121,7 +121,7 @@ export function proofArtifactChanges<Path extends string>(
   scope: ArtifactScopeInput,
   changes: ObservedArtifactChanges<Path>,
 ): readonly Path[] {
-  const judgedBy = scope.proofScope?.kind ?? scope.declaredArtifactExpectation;
+  const judgedBy = scope.proofScope === undefined ? scope.declaredArtifactExpectation : scope.proofScope.kind;
   switch (judgedBy) {
     case "tests-only":
     case "refactor":

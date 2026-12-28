@@ -100,6 +100,7 @@ import {
   reopenScopeOfProof,
   frozenRedThenGreenEra,
   type ArtifactScopeInput,
+  type RecordedReopenScope,
   type ReopenProofScope,
   writtenContract,
   type RedThenGreenScope,
@@ -2962,12 +2963,14 @@ function reopenScopeLinkError(
   return null;
 }
 
+/** A scope a parsed Task claims: the live one it carries, or the one its settled Proof records, which names no comments-only test files. */
+type ClaimedReopenScope = ReopenProofScope | RecordedReopenScope;
+
 /** The scope a parsed Task carries, or its settled Proof records. */
-function claimedReopenScope(parsed: ParsedTask): ReopenProofScope | null {
+function claimedReopenScope(parsed: ParsedTask): ClaimedReopenScope | null {
   if (parsed.reopen_scope !== undefined) return reopenProofScope(parsed.reopen_scope);
   if ((parsed.status !== "implemented" && parsed.status !== "completed") || parsed.proof === undefined) return null;
-  const recorded = reopenScopeOfProof(parsed.proof.obligations);
-  return recorded?.kind === "comments-only" ? { ...recorded, testFiles: [] } : recorded;
+  return reopenScopeOfProof(parsed.proof.obligations);
 }
 
 /** The needs a reopening, or a re-scope of it, must have granted to back each scope kind, and the refusal when none did. */
@@ -2984,7 +2987,7 @@ const SCOPE_BACKING: Readonly<Record<ReopenScopeKind, Readonly<{ needs: Recorded
  */
 function scopeLinkError(
   parsed: ParsedTask,
-  claimed: ReopenProofScope,
+  claimed: ClaimedReopenScope,
   audit: TaskReopeningAudit,
   rescopes: readonly PendingReopeningRescopeAudit[],
   manifest: FrozenVerificationManifest | undefined,
@@ -3006,19 +3009,19 @@ function scopeLinkError(
 /**
  * Why a comments-only scope's file lists are not the frozen classification's,
  * as a suffix of its label, or null. A settled Proof records only its
- * implementation files, so only a live scope's test files are compared.
+ * implementation files, so test files are compared only where the claim names
+ * them, as a live scope does.
  */
 function commentsOnlySplitError(
   parsed: ParsedTask,
-  claimed: Extract<ReopenProofScope, { kind: "comments-only" }>,
+  claimed: Extract<ClaimedReopenScope, { kind: "comments-only" }>,
   manifest: FrozenVerificationManifest | undefined,
 ): string | null {
   const era = frozenRedThenGreenEra(manifest);
   if (era.kind === "not-owed") return " names no frozen Test-File Classification to split its file_list";
   const frozen = classifyTaskFiles(parsed.file_list ?? [], era.testFiles, undefined, declaredAsGone(parsed));
-  const live = parsed.reopen_scope !== undefined;
   return canonicalStructuralEquals(frozen.implementationFiles, claimed.implementationFiles) &&
-      (!live || canonicalStructuralEquals(frozen.testFiles, claimed.testFiles))
+      (!("testFiles" in claimed) || canonicalStructuralEquals(frozen.testFiles, claimed.testFiles))
     ? null
     : "'s implementation and test files are not the frozen Test-File Classification of its file_list";
 }

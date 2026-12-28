@@ -100,19 +100,8 @@ export type ReopenScope = TestsOnlyScope | CommentsOnlyScope | RefactorScope;
 /** Which scope a reopen scope is, as operators and the brief name it. */
 export type ReopenScopeKind = ReopenProofScope["kind"];
 
-/** The kind of a stored `scope`: a tests-only scope is the one that records no needs. */
-export function reopenScopeKind(scope: ReopenScope): ReopenScopeKind {
-  switch (scope.needs) {
-    case undefined:
-      return "tests-only";
-    case "comments":
-      return "comments-only";
-    case "refactor":
-      return "refactor";
-    default:
-      return assertNever(scope);
-  }
-}
+/** The kind of a stored `scope`, as `reopenProofScope` tags it. */
+export const reopenScopeKind = (scope: ReopenScope): ReopenScopeKind => reopenProofScope(scope).kind;
 
 /** Whether `scope` is a comments-only one, measured from its Review Basis. */
 export const isCommentsOnlyScope = (scope: ReopenScope): scope is CommentsOnlyScope => scope.needs === "comments";
@@ -122,8 +111,9 @@ export const measuredFromReopenBaseline = (scope: ReopenScope): boolean => !isCo
 
 /**
  * What a stored Reopen Scope's Proof is derived from: its two file lists and
- * its reopening, tagged with its kind. A comments-only scope's fingerprints
- * stay behind: its Proof names the paths alone.
+ * its reopening, tagged with its kind: a tests-only scope is the one that
+ * records no needs. A comments-only scope's fingerprints stay behind: its
+ * Proof names the paths alone.
  */
 export function reopenProofScope(scope: ReopenScope): ReopenProofScope {
   const { reopening } = scope;

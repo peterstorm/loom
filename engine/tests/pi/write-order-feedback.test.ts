@@ -9,15 +9,15 @@ import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  createPiRedThenGreenFeedback,
-  piRedThenGreenAttempt,
-  withRedThenGreenNotice,
+  createPiOrderFeedback,
+  piOrderAttempt,
+  withOrderNotice,
 } from "../../../pi/write-order-feedback";
 import { createPiChildWriteGrants, type ActiveChildWriteGrant, type PiChildWriteGrants } from "../../../pi/child-write-grant";
 import { createPiEvidenceRecorder } from "../../../pi/evidence-recorder";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
-import type { RedThenGreenFeedbackPorts, RedThenGreenWatch } from "../../src/handlers/write-order-feedback";
-import { productionRedThenGreenFeedbackPorts } from "../../src/handlers/write-order-feedback";
+import type { OrderFeedbackPorts, OrderWatch } from "../../src/handlers/write-order-feedback";
+import { productionOrderFeedbackPorts } from "../../src/handlers/write-order-feedback";
 import { epochOf, type SessionRegistry, type SessionTaskGraphPointerBinding } from "../../src/machine";
 import type { PiEvidenceLedgerAddress } from "../../src/machine/harness-tool-call-types";
 import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
@@ -48,8 +48,8 @@ const grantsWith = (grant: ActiveChildWriteGrant): PiChildWriteGrants => {
   return grants;
 };
 
-const fixturePorts = (registry: SessionRegistry, overrides: Partial<RedThenGreenFeedbackPorts> = {}): RedThenGreenFeedbackPorts => ({
-  ...productionRedThenGreenFeedbackPorts(COMMANDS, registry),
+const fixturePorts = (registry: SessionRegistry, overrides: Partial<OrderFeedbackPorts> = {}): OrderFeedbackPorts => ({
+  ...productionOrderFeedbackPorts(COMMANDS, registry),
   loadGraph: () => GRAPH,
   attemptRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
   ...overrides,
@@ -64,26 +64,26 @@ const ledgerWith = (steps: readonly Step[]): SessionRegistry => {
 const writeImpl = { toolName: "write", input: { path: IMPL, content: "x" } };
 const redirectImpl = { toolName: "bash", input: { command: `printf x > ${IMPL}` } };
 
-describe("piRedThenGreenAttempt", () => {
+describe("piOrderAttempt", () => {
   it("is the grant's Task under the epoch the evidence recorder appends to", () => {
-    expect(piRedThenGreenAttempt(implementationGrant, false))
+    expect(piOrderAttempt(implementationGrant, false))
       .toEqual({ kind: "attempt", attempt: { taskGraphPath: GRAPH_PATH, taskId: "T1", ledger: parent, epoch } });
   });
 
   it("is none for a phase grant, an unaddressed grant or cleanup debt, and a stand-down for a rejected grant", () => {
     const { implementationTask: _task, ...phase } = implementationGrant;
     const { evidenceLedger: _ledger, ...unaddressed } = implementationGrant;
-    expect(piRedThenGreenAttempt(phase, false)).toEqual({ kind: "none" });
-    expect(piRedThenGreenAttempt(unaddressed, false)).toEqual({ kind: "none" });
-    expect(piRedThenGreenAttempt({ ...implementationGrant, kind: "roster-cleanup-pending", pointerBinding: null }, false)).toEqual({ kind: "none" });
-    expect(piRedThenGreenAttempt(undefined, false)).toEqual({ kind: "none" });
-    expect(piRedThenGreenAttempt(implementationGrant, true)).toEqual({ kind: "stand-down", reason: expect.stringContaining("rejected") });
+    expect(piOrderAttempt(phase, false)).toEqual({ kind: "none" });
+    expect(piOrderAttempt(unaddressed, false)).toEqual({ kind: "none" });
+    expect(piOrderAttempt({ ...implementationGrant, kind: "roster-cleanup-pending", pointerBinding: null }, false)).toEqual({ kind: "none" });
+    expect(piOrderAttempt(undefined, false)).toEqual({ kind: "none" });
+    expect(piOrderAttempt(implementationGrant, true)).toEqual({ kind: "stand-down", reason: expect.stringContaining("rejected") });
   });
 });
 
 describe("guardToolCall", () => {
   it("blocks the first implementation write before any red, by write tool or shell redirect", () => {
-    const feedback = createPiRedThenGreenFeedback(grantsWith(implementationGrant), fixturePorts(ledgerWith(["write-test"])));
+    const feedback = createPiOrderFeedback(grantsWith(implementationGrant), fixturePorts(ledgerWith(["write-test"])));
     for (const event of [writeImpl, redirectImpl]) {
       const block = feedback.guardToolCall(event, ctx);
       expect(block?.block).toBe(true);
@@ -93,18 +93,18 @@ describe("guardToolCall", () => {
   });
 
   it("admits the write after a recorded red, and a test-file write before it", () => {
-    expect(createPiRedThenGreenFeedback(grantsWith(implementationGrant), fixturePorts(ledgerWith(["red"]))).guardToolCall(writeImpl, ctx))
+    expect(createPiOrderFeedback(grantsWith(implementationGrant), fixturePorts(ledgerWith(["red"]))).guardToolCall(writeImpl, ctx))
       .toBeUndefined();
-    expect(createPiRedThenGreenFeedback(grantsWith(implementationGrant), fixturePorts(ledgerWith([])))
+    expect(createPiOrderFeedback(grantsWith(implementationGrant), fixturePorts(ledgerWith([])))
       .guardToolCall({ toolName: "edit", input: { path: TEST_A } }, ctx)).toBeUndefined();
   });
 
   it("admits a call with no write, or a child with no implementation grant, without reading", () => {
     const unreadable = fixturePorts(ledgerWith([]), { loadGraph: () => { throw new Error("must not read"); } });
     const notes: string[] = [];
-    expect(createPiRedThenGreenFeedback(grantsWith(implementationGrant), unreadable, (line) => notes.push(line))
+    expect(createPiOrderFeedback(grantsWith(implementationGrant), unreadable, (line) => notes.push(line))
       .guardToolCall({ toolName: "bash", input: { command: "npx vitest run" } }, ctx)).toBeUndefined();
-    expect(createPiRedThenGreenFeedback(createPiChildWriteGrants(), unreadable, (line) => notes.push(line)).guardToolCall(writeImpl, ctx))
+    expect(createPiOrderFeedback(createPiChildWriteGrants(), unreadable, (line) => notes.push(line)).guardToolCall(writeImpl, ctx))
       .toBeUndefined();
     expect(notes).toEqual([]);
   });
@@ -112,7 +112,7 @@ describe("guardToolCall", () => {
   it("fails open, noting why, when it cannot judge", () => {
     const notes: string[] = [];
     const torn = fixturePorts(ledgerWith([]), { readEpoch: () => { throw new Error("ledger torn"); } });
-    expect(createPiRedThenGreenFeedback(grantsWith(implementationGrant), torn, (line) => notes.push(line)).guardToolCall(writeImpl, ctx))
+    expect(createPiOrderFeedback(grantsWith(implementationGrant), torn, (line) => notes.push(line)).guardToolCall(writeImpl, ctx))
       .toBeUndefined();
     expect(notes.join("")).toContain("ledger torn");
   });
@@ -122,7 +122,7 @@ describe("the tool_result notice", () => {
   it("appends to the result the notice the recorder's own appended facts owe", () => {
     const registry = ledgerWith(["red"]);
     const grants = grantsWith(implementationGrant);
-    const feedback = createPiRedThenGreenFeedback(grants, fixturePorts(registry));
+    const feedback = createPiOrderFeedback(grants, fixturePorts(registry));
     const recorder = createPiEvidenceRecorder(grants, { registry, nowMs: () => 0, isEngineCli: () => false, writeStderr: () => undefined });
     const event = {
       type: "tool_result", toolName: "write", toolCallId: "w1", input: { path: join(ROOT, TEST_A), content: "x" },
@@ -131,22 +131,22 @@ describe("the tool_result notice", () => {
     const watch = feedback.watch(event, ctx);
     const minted = recorder.recordToolResult(event, ctx);
     // A test-file write after the red owes nothing.
-    expect(withRedThenGreenNotice(event.content, watch, minted)).toBeNull();
+    expect(withOrderNotice(event.content, watch, minted)).toBeNull();
 
     // A green after the red with no implementation write is told at once.
     const greenWatch = feedback.watch({ toolName: "bash", input: {} }, ctx);
-    const green = withRedThenGreenNotice([{ type: "text", text: "ok" }], greenWatch, [render("green", 2)]);
+    const green = withOrderNotice([{ type: "text", text: "ok" }], greenWatch, [render("green", 2)]);
     expect(green?.[0]).toEqual({ type: "text", text: "ok" });
     expect(green?.[1]).toMatchObject({ type: "text", text: expect.stringContaining("proof:red-then-green-unproven:implementation-write-missing") });
   });
 
   it("watches no read, and notes a watch or a notice that stands down", () => {
-    const feedback = createPiRedThenGreenFeedback(grantsWith(implementationGrant), fixturePorts(ledgerWith([])));
+    const feedback = createPiOrderFeedback(grantsWith(implementationGrant), fixturePorts(ledgerWith([])));
     expect(feedback.watch({ toolName: "read", input: { path: IMPL } }, ctx)).toEqual({ kind: "none" });
     const notes: string[] = [];
-    const noticeFails: RedThenGreenWatch = { kind: "watching", noticeAfter: () => ({ kind: "stand-down", reason: "notice broke" }) };
-    expect(withRedThenGreenNotice([], noticeFails, [], (line) => notes.push(line))).toBeNull();
-    expect(withRedThenGreenNotice([], { kind: "stand-down", reason: "ledger torn" }, [], (line) => notes.push(line))).toBeNull();
+    const noticeFails: OrderWatch = { kind: "watching", noticeAfter: () => ({ kind: "stand-down", reason: "notice broke" }) };
+    expect(withOrderNotice([], noticeFails, [], (line) => notes.push(line))).toBeNull();
+    expect(withOrderNotice([], { kind: "stand-down", reason: "ledger torn" }, [], (line) => notes.push(line))).toBeNull();
     expect(notes.join("")).toContain("notice broke");
     expect(notes.join("")).toContain("ledger torn");
   });

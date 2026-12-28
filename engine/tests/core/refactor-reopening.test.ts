@@ -96,6 +96,7 @@ import {
   NEW_TESTS_WAIVED,
   observedAttemptBytes as observedBytes,
   observingNothing,
+  parseWithStoredFileList,
   parseWithStoredTask,
   registeredAttempt as registered,
   remediatedEscalation as remediated,
@@ -107,6 +108,8 @@ import {
   satisfiedUnder,
   snapshotOf as snapshot,
   stateDocument,
+  storedAttesting,
+  storedDistill,
   storedScopeOf,
   TEST,
   type Bytes,
@@ -393,7 +396,8 @@ describe("the State File proves a refactor Task", () => {
     ["lists that do not partition file_list", (task) => ({ ...task, reopen_scope: { ...scopeOf(task), testFiles: [TEST, IMPL] } }), "must partition file_list"],
     ["an unknown field", (task) => ({ ...task, reopen_scope: { ...scopeOf(task), extra: 1 } }), "unexpected field"],
     ["a registered attempt still awaiting its reopen baseline", (task) => ({ ...task, attempt_artifact_baseline: ATTEMPT_BASELINE }), "requires its captured reopen_baseline"],
-    ["attestation mode", (task) => ({ ...task, implementation_attestation: true }), "attestation"],
+    ["attestation mode", storedAttesting, "a refactor Task cannot be in attestation mode"],
+    ["a Distill Task", storedDistill, "a Distill Task cannot be reopened for a refactor"],
     ["the scope's Proof without the scope", (task) => {
       const { reopen_scope: _dropped, ...rest } = task;
       return rest;
@@ -502,6 +506,17 @@ describe("a refactor attempt from reopening to settlement", () => {
     const done = attempted(committed(graph()), 1, REOPENED, REFACTORED, SHOWN).state;
     expect(roundTrip({ ...done, task_reopening_history: undefined }))
       .toMatchObject({ ok: false, error: expect.stringContaining("names no task_reopening_history entry") });
+  });
+
+  it.each([
+    ["gained a file", [...FILES, "src/order-extra.ts"]],
+    ["lost its test file", [IMPL]],
+  ])("refuses a settled refactor Proof whose stored file_list %s", (_name, fileList) => {
+    const done = attempted(committed(graph()), 1, REOPENED, REFACTORED, SHOWN).state;
+    expect(parseWithStoredFileList(done, fileList)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("a settled refactor Proof's test and implementation files must partition file_list"),
+    });
   });
 
   it("fails a write before the green, keeps the scope for the retry, and measures the retry from the same reopen baseline", () => {

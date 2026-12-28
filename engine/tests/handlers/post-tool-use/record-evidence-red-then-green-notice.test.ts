@@ -10,12 +10,12 @@
 import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { claudeRedThenGreenWatch, runRecordEvidence, type RedThenGreenWatchFn } from "../../../src/handlers/post-tool-use/record-evidence";
+import { claudeOrderWatch, runRecordEvidence, type OrderWatchFn } from "../../../src/handlers/post-tool-use/record-evidence";
 import {
-  productionRedThenGreenFeedbackPorts,
-  watchRedThenGreenCall,
-  type RedThenGreenAttempt,
-  type RedThenGreenFeedbackPorts,
+  productionOrderFeedbackPorts,
+  watchCallOrder,
+  type OrderAttempt,
+  type OrderFeedbackPorts,
 } from "../../../src/handlers/write-order-feedback";
 import { epochOf, eventsForEpoch, type SessionRegistry } from "../../../src/machine";
 import { AGENT_COMMAND_ORIGIN, type Evidence } from "../../../src/machine/types";
@@ -33,15 +33,15 @@ const COMMANDS = loomCommandsAt("/loom");
 const session = sessionIdOf("record-evidence-rtg-notice");
 const agent = agentIdOf("rtg-notice-implementer");
 const epoch = epochOf(agent, IMPLEMENTER_TYPE);
-const ATTEMPT: RedThenGreenAttempt = { taskGraphPath: "/repo/.claude/state/active_task_graph.json", taskId: "T1", ledger: session, epoch };
+const ATTEMPT: OrderAttempt = { taskGraphPath: "/repo/.claude/state/active_task_graph.json", taskId: "T1", ledger: session, epoch };
 const GRAPH = i6Graph([requiredTask("T1", OWED_ERA)]);
 
 /** The shared watch over the fixture graph and root, reading the recorder's own registry. */
-const fixtureWatch = (overrides: Partial<RedThenGreenFeedbackPorts> = {}): RedThenGreenWatchFn => (tool, _session, _binding, registry) =>
-  watchRedThenGreenCall(tool, {
+const fixtureWatch = (overrides: Partial<OrderFeedbackPorts> = {}): OrderWatchFn => (tool, _session, _binding, registry) =>
+  watchCallOrder(tool, {
     attempt: () => ({ kind: "attempt", attempt: ATTEMPT }),
     ports: () => ({
-      ...productionRedThenGreenFeedbackPorts(COMMANDS, registry),
+      ...productionOrderFeedbackPorts(COMMANDS, registry),
       loadGraph: () => GRAPH,
       attemptRoot: () => ({ ok: true, root: attemptRootAt(ROOT) }),
       ...overrides,
@@ -79,7 +79,7 @@ describe("record-evidence's red-then-green notice", () => {
   });
 
   it("never watches a PostToolUseFailure, and reads nothing to watch a Read", async () => {
-    const unreachable: RedThenGreenWatchFn = () => { throw new Error("must not watch"); };
+    const unreachable: OrderWatchFn = () => { throw new Error("must not watch"); };
     const registry = await boundRegistry([]);
     const failed = JSON.stringify({
       session_id: session, agent_id: agent, hook_event_name: "PostToolUseFailure", cwd: ROOT, tool_use_id: "b1",
@@ -103,7 +103,7 @@ describe("record-evidence's red-then-green notice", () => {
     expect(eventsForEpoch(before.readEvidence(session), epoch)).toHaveLength(1);
 
     const after = await boundRegistry([]);
-    const noticeFails: RedThenGreenWatchFn = () => ({ kind: "watching", noticeAfter: () => ({ kind: "stand-down", reason: "notice broke" }) });
+    const noticeFails: OrderWatchFn = () => ({ kind: "watching", noticeAfter: () => ({ kind: "stand-down", reason: "notice broke" }) });
     expect(await runRecordEvidence(writeImpl(), after, undefined, noticeFails))
       .toMatchObject({ kind: "passthrough", systemMessage: expect.stringContaining("notice broke") });
     expect(eventsForEpoch(after.readEvidence(session), epoch)).toHaveLength(1);
@@ -136,7 +136,7 @@ describe("record-evidence's notice over a registered attempt", () => {
     });
     registry.appendEvidence(armed.sessionId, armedEpoch, [run(true)]);
     // The watch reads the epoch with the red; the call appends a green, as a passing run would mint it.
-    const production = claudeRedThenGreenWatch("Bash", armed.sessionId, { agentId: armed.agentId, agentType: IMPLEMENTER_TYPE, epoch: armedEpoch }, registry);
+    const production = claudeOrderWatch("Bash", armed.sessionId, { agentId: armed.agentId, agentType: IMPLEMENTER_TYPE, epoch: armedEpoch }, registry);
     expect(production.kind).toBe("watching");
     if (production.kind !== "watching") return;
     const outcome = production.noticeAfter([run(false)]);

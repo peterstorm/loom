@@ -81,9 +81,9 @@ export type ExactImplementationTransportFacts = Readonly<{
    * session ledger folded into the agent's epoch, or the parent ledger read
    * back under a Pi child's grant epoch. New-test observation reads it for
    * the runs of created test files (ADR-0112), and an `unreadable` one leaves
-   * it to source text. I6 and test-files-pass consult it only for a Task
-   * that owes them; for such a Task an `unreadable` observation settles as
-   * infrastructure and never as a semantic retry.
+   * it to source text. Each ledger judgment (`LEDGER_JUDGMENTS`) consults it
+   * only for a Task that owes it; for such a Task an `unreadable` observation
+   * settles as infrastructure and never as a semantic retry.
    */
   ledger: LedgerObservation;
 }>;
@@ -191,12 +191,20 @@ function unavailable(
 /** The judgments of the attempt epoch's ledger, each present exactly when the Task owes it. */
 type LedgerJudgments = Pick<IncomingImplementationEvidence, "redThenGreen" | "testFilesPass" | "greenBaseline" | "distillBaseline">;
 
-/** One judgment's outcome: what it adds (nothing for a Task that does not owe it), or the environment fault that kept the ledger from being judged. */
-type LedgerJudgment = DomainResult<LedgerJudgments, EnvironmentFault>;
+/**
+ * The outcome of the judgment `Name`: that key and no other (none for a Task
+ * that does not owe it), or the environment fault that kept the ledger from
+ * being judged.
+ */
+type LedgerJudgment<Name extends keyof LedgerJudgments> = DomainResult<
+  Pick<LedgerJudgments, Name> & Readonly<{ [Other in Exclude<keyof LedgerJudgments, Name>]?: never }>,
+  EnvironmentFault
+>;
 
-const NOT_OWED: LedgerJudgment = Object.freeze({ ok: true, value: Object.freeze({}) });
-const judged = (judgments: LedgerJudgments): LedgerJudgment => ({ ok: true, value: judgments });
-const unjudgeable = (kind: EnvironmentFaultKind, reason: string): LedgerJudgment => ({ ok: false, error: environmentFault(kind, reason) });
+const NOT_OWED: LedgerJudgment<never> = Object.freeze({ ok: true, value: Object.freeze({}) });
+const judged = <Judgment extends LedgerJudgments>(judgment: Judgment): DomainResult<Judgment, never> => ({ ok: true, value: judgment });
+const unjudgeable = (kind: EnvironmentFaultKind, reason: string): DomainResult<never, EnvironmentFault> =>
+  ({ ok: false, error: environmentFault(kind, reason) });
 
 /** The attempt epoch as every judge reads it. */
 type JudgedEpoch = Readonly<{
@@ -212,11 +220,11 @@ type JudgedEpoch = Readonly<{
  * semantic failure, when the ledger it owes a judgment of is unreadable; else
  * `judge` over the epoch this attempt's transport observed.
  */
-function judgeOwed<Owed>(
+function judgeOwed<Owed, Judgment>(
   { state, task, facts, ports }: SettlementContext,
   owed: Owed | null,
-  judge: (owed: Owed, epoch: JudgedEpoch) => LedgerJudgment,
-): LedgerJudgment {
+  judge: (owed: Owed, epoch: JudgedEpoch) => Judgment,
+): Judgment | LedgerJudgment<never> {
   if (owed === null) return NOT_OWED;
   const { ledger, transport } = facts;
   if (ledger.kind === "unreadable") {
@@ -243,7 +251,7 @@ const piStructuredTestResult = (facts: ExactImplementationTransportFacts): boole
  * same function, so it judges the files settlement will. A deletion whose
  * absence cannot be observed is infrastructure, never a semantic failure.
  */
-function judgeAttemptRedThenGreen(context: SettlementContext): LedgerJudgment {
+function judgeAttemptRedThenGreen(context: SettlementContext): LedgerJudgment<"redThenGreen"> {
   const { task, duty, facts } = context;
   if (duty.kind === "classification-unfrozen") return unjudgeable("red-then-green-classification-unfrozen", duty.reason);
   return judgeOwed(context, duty.kind === "not-owed" ? null : duty, ({ testFiles }, { events, root, piStructured, policy }) => {
@@ -255,21 +263,21 @@ function judgeAttemptRedThenGreen(context: SettlementContext): LedgerJudgment {
 }
 
 /**
- * Every ledger judgment a settlement makes, in the order their faults are
- * reported: I6; test-files-pass over its obligation's own test files
- * (ADR-0106); the green baseline over a refactor scope's own files
+ * The one judge of each ledger judgment a settlement makes, in the order their
+ * faults are reported: I6; test-files-pass over its obligation's own test
+ * files (ADR-0106); the green baseline over a refactor scope's own files
  * (ADR-0151); and a Distill Task's baseline over its scope and its Wave's
  * files (ADR-0177).
  */
-const LEDGER_JUDGMENTS: readonly ((context: SettlementContext) => LedgerJudgment)[] = Object.freeze([
-  judgeAttemptRedThenGreen,
-  (context) => judgeOwed(context, owedTestFilesPass(context.task.proof.obligations), ({ testFiles }, { events, root, piStructured, policy }) =>
+const LEDGER_JUDGMENTS: Readonly<{ [Name in keyof LedgerJudgments]-?: (context: SettlementContext) => LedgerJudgment<Name> }> = Object.freeze({
+  redThenGreen: judgeAttemptRedThenGreen,
+  testFilesPass: (context) => judgeOwed(context, owedTestFilesPass(context.task.proof.obligations), ({ testFiles }, { events, root, piStructured, policy }) =>
     judged({ testFilesPass: judgeTestFilesPass(events, testFiles, root, piStructured, policy) })),
-  (context) => judgeOwed(context, refactorScopeOfProof(context.task.proof.obligations), (scope, { events, root, piStructured, policy }) =>
+  greenBaseline: (context) => judgeOwed(context, refactorScopeOfProof(context.task.proof.obligations), (scope, { events, root, piStructured, policy }) =>
     judged({ greenBaseline: judgeGreenBaseline(events, scope, root, piStructured, policy) })),
-  (context) => judgeOwed(context, isDistillTask(context.task) ? context.task : null, (task, { events, root, policy }) =>
+  distillBaseline: (context) => judgeOwed(context, isDistillTask(context.task) ? context.task : null, (task, { events, root, policy }) =>
     judged({ distillBaseline: judgeDistillBaseline(events, distillBaselineQuestion(context.state, task), root, policy) })),
-]);
+});
 
 /** One live attempt, proven current and owed a settlement: what every observation below reads. */
 type SettlementContext = Readonly<{
@@ -338,7 +346,7 @@ function observeAttemptBytes(context: SettlementContext): Observed<TaskLocalByte
 /** Every judgment the Task owes, or the infrastructure settlement of the first the environment withheld. */
 function judgeAttemptLedger(context: SettlementContext, bytes: TaskLocalByteObservation): Observed<LedgerJudgments> {
   let judgments: LedgerJudgments = {};
-  for (const judge of LEDGER_JUDGMENTS) {
+  for (const judge of Object.values(LEDGER_JUDGMENTS)) {
     const judgment = judge(context);
     if (!judgment.ok) return withheld(unavailable(context.state, context.facts, judgment.error, bytes));
     judgments = { ...judgments, ...judgment.value };
