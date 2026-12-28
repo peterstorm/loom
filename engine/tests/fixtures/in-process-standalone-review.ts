@@ -8,10 +8,14 @@
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { afterAll, expect } from "vitest";
+import { encodeByteSection, type ByteSection } from "../../src/core/context-packets";
 import { sha256Bytes } from "../../src/core/digest";
 import { captureKey } from "../../src/core/harness-capture";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import { REVIEWER_PAYLOAD_EXAMPLE_V2, REVIEWER_PROTOCOL_V6 } from "../../src/core/reviewer-contract";
+import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../src/core/standalone-frozen-source";
+import { reduceStandaloneReviewMachine, startStandaloneReviewMachine } from "../../src/core/standalone-review";
+import { serializeStandaloneReviewMachineState } from "../../src/core/standalone-review-checkpoint";
 import { requestInput } from "../../src/handlers/helpers/programs/durable-requests";
 import type { FacadeDriveResult } from "../../src/handlers/helpers/programs/program-result";
 import type { RegisteredStandaloneProgram } from "../../src/handlers/helpers/programs/registration";
@@ -95,16 +99,42 @@ export function restoring<S extends Readonly<{ of: InProcessReview }>>(reached: 
   };
 }
 
-/** The review, registered and its reviewer asked; `name` is its run. */
-export async function issuedReview(name = "review-1"): Promise<InProcessReview> {
-  const { packets, registration, authority } = issuedStandaloneReview(REVIEWER_PROTOCOL_V6, name);
+/** The review, registered and its packets stored, each over `sections` when given; `name` is its run. */
+async function registeredReview(name: string, sections?: readonly ByteSection[]) {
+  const { packets, registration, authority } = issuedStandaloneReview(REVIEWER_PROTOCOL_V6, name, sections);
   const handle = value(createRunDirectory(newRunsRoot(), name));
   value(await handle.registerProgram(registration));
   for (const packet of packets) value(await handle.publishContext(packet));
+  return { packets, handle, registration, authority };
+}
+
+/** The review, registered and its reviewer asked; `name` is its run. */
+export async function issuedReview(name = "review-1"): Promise<InProcessReview> {
+  const { packets, handle, registration, authority } = await registeredReview(name);
   const [reviewer] = authority.roster.orderedSlots[0].attempts;
   const published = await publishReviewInitialBatch(handle, [requestInput(reviewer)], [packets[0]], "standalone-review", registration);
   if (!published.ok) throw new Error(published.message);
   return { handle, registration, reviewer };
+}
+
+/**
+ * A review whose reviewer is exhausted over packets with an unreadable frozen
+ * source: how an engine before ADR-0206 left one, having taken its own failure
+ * to read them for two refused answers.
+ */
+export async function exhaustedOverUnreadableSource(): Promise<Readonly<{ of: InProcessReview; slot: AgentRequestAuthority }>> {
+  const { packets, handle, registration, authority } = await registeredReview("review-1", [value(encodeByteSection(STANDALONE_FROZEN_SOURCE_SECTION, "{}"))]);
+  const { attempts, slotId } = authority.roster.orderedSlots[0];
+  let state = value(reduceStandaloneReviewMachine(startStandaloneReviewMachine(authority), { kind: "review-batch-published", runId: handle.runId }));
+  for (const [index, label] of ["standalone-review", `standalone-review-retry:${slotId}`].entries()) {
+    const request = attempts[index];
+    // The batch is stored before its task text is rendered, and only the rendering refuses.
+    await expect(publishReviewInitialBatch(handle, [requestInput(request)], [packets[index]], label, registration)).rejects.toThrow("no readable frozen source");
+    state = value(reduceStandaloneReviewMachine(state, {
+      kind: "result-rejected", request: { runId: handle.runId, slotId, requestId: request.requestId, attempt: request.attempt }, message: "refused" }));
+  }
+  await handle.writeCheckpoint(serializeStandaloneReviewMachineState(state));
+  return { of: { handle, registration, reviewer: attempts[0] }, slot: attempts[0] };
 }
 
 export const answer = async ({ handle }: Held, request: AgentRequestAuthority, payload: string): Promise<void> => {

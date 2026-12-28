@@ -3,7 +3,7 @@
  * resume or an inspection of what the run stores. Each in process over one
  * real Run Directory; the integration suites cover the same through the helper.
  */
-import { rmSync, writeFileSync } from "node:fs";
+import { readdirSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseEffectId, type AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import { reduceStandaloneReviewMachine, startStandaloneReviewMachine } from "../../../../src/core/standalone-review";
@@ -13,7 +13,7 @@ import { standaloneAuthorityInForce } from "../../../../src/handlers/helpers/pro
 import { storedRequestPacket } from "../../../../src/handlers/helpers/programs/slot-restart-requests";
 import type { RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import {
-  actionOf, answer, artifacts, CLEAN, DISK_FULL, inspect, issuedReview, pathIn, read, restart, restarted, restoring, resume, stopAtReviewer, stopAtVerifier, useInProcessReviews, withPorts, type InProcessReview,
+  actionOf, answer, artifacts, CLEAN, DISK_FULL, exhaustedOverUnreadableSource, inspect, issuedReview, pathIn, read, restart, restarted, restoring, resume, stopAtReviewer, stopAtVerifier, useInProcessReviews, withPorts, type InProcessReview,
 } from "../../../fixtures/in-process-standalone-review";
 import { present, value } from "../../../fixtures/parse-result";
 import { restartedOver } from "../../../fixtures/slot-restart";
@@ -61,6 +61,18 @@ describe("a restart that is refused", () => {
     rmSync(pathIn(of, askedWith(of, slot, wanted)));
     expect(await restart(of)).toEqual({ ok: false, message: expect.stringMatching(new RegExp(`^slot ${slot.slotId} was not restarted: .*context`, "u")) });
     expect(artifacts(of, "slot-restarts")).toEqual([]);
+  });
+
+  it("is one of a reviewer whose citations could not be checked against its packet, and spends no restart (ADR-0206)", async () => {
+    const { of, slot } = await exhaustedOverUnreadableSource();
+    const packets = () => readdirSync(pathIn(of, "contexts"));
+    const [before, checkpoint] = [packets(), read(of, "checkpoint.json")];
+    expect(actionOf(await resume(of))).toMatchObject({ kind: "blocked", diagnostic: { kind: "terminal-blocked" } });
+    expect(await restart(of)).toEqual({ ok: false, message: `slot ${slot.slotId} was not restarted: the reviewer packet carries no readable frozen source to check citations against: ` +
+      `standalone-frozen-source has an invalid schema (request ${slot.requestId}, role ${slot.role}, Context Packet ${slot.contextDigest})` });
+    expect(artifacts(of, "slot-restarts")).toEqual([]);
+    expect(packets()).toEqual(before);
+    expect(read(of, "checkpoint.json")).toBe(checkpoint);
   });
 
   it("is one whose fresh packets, or whose record, cannot be kept", async () => {

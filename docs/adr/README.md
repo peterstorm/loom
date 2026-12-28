@@ -195,7 +195,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0179](ADR-0179-a-command-is-judged-as-written-and-in-its-plain-spelling.md) | A command is judged as written and in its plain spelling | Accepted (2026-12-27) | extends ADR-0147 |
 | [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md) | A routing target may list backends to try in order | Accepted (2026-12-25) | amends ADR-0023 |
 | [ADR-0181](ADR-0181-what-changed-while-a-batch-was-out-is-named.md) | What changed while a batch was out is named | Accepted (2026-12-25) | closes loom#481 |
-| [ADR-0182](ADR-0182-a-reviewers-citation-is-typed-and-checked-at-admission.md) | A reviewer's citation is typed, and checked at admission | Accepted (2026-12-25) | part of loom#331 (A4, A10); amends ADR-0009, ADR-0128 |
+| [ADR-0182](ADR-0182-a-reviewers-citation-is-typed-and-checked-at-admission.md) | A reviewer's citation is typed, and checked at admission | Accepted (2026-12-25) | part of loom#331 (A4, A10); amends ADR-0009, ADR-0128; amended by ADR-0206 |
 | [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md) | `agy` and `claude` run read-only subagents | Accepted (2026-12-25) | amends ADR-0180 |
 | [ADR-0184](ADR-0184-claude-runs-implementers.md) | `claude` runs implementers | Accepted (2026-12-26) | amends ADR-0183 |
 | [ADR-0185](ADR-0185-a-contract-revision-records-only-tests-that-load.md) | A Contract Revision records only tests that load | Accepted (2026-12-26) | closes loom#376; adds to ADR-0057 |
@@ -218,3 +218,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md) | A phase ends only when the later phase's parser accepts its artifact | Accepted (2026-12-27) | part of loom#329; follows ADR-0129 |
 | [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066 |
 | [ADR-0204](ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md) | An exhausted standalone review is restarted in its own run | Accepted (2026-12-27) | closes loom#350; exception to ADR-0089 |
+| [ADR-0206](ADR-0206-a-packet-the-engine-cannot-read-costs-the-reviewer-no-attempt.md) | A packet the engine cannot read costs the reviewer no attempt | Accepted (2026-12-27) | part of loom#489; amends ADR-0182 |

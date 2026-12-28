@@ -8,7 +8,7 @@ import { parseBoundedReviewerJson } from "../../../core/reviewer-protocol";
 import { canonicalStructuralEquals, parseRequestId, parseOrchestrationRunId, AGENT_REQUIRED_SKILLS } from "../../../core/orchestration-contract";
 import { STANDALONE_LINEAGE_LIMITS, standaloneSuccessorSelectionSchema, type StandaloneSnapshot } from "../../../core/standalone-lineage-contract";
 import type { PreparedStandaloneSuccessor } from "../../../core/standalone-review-model";
-import { renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION, type SuccessorFrozenFile } from "../../../core/standalone-frozen-source";
+import { parseStandaloneFrozenSource, renderSuccessorFrozenSource, STANDALONE_FROZEN_SOURCE_SECTION, type SuccessorFrozenFile } from "../../../core/standalone-frozen-source";
 import { buildStandaloneSuccessorReviewerContext } from "../../../core/standalone-successor-reviewer";
 import type { ProgramParse } from "./program-result";
 import type { RunDirHandle } from "../../../orchestration/run-directory-handle";
@@ -147,33 +147,29 @@ export function observeStandaloneSuccessorSource(scope: readonly string[], readH
   return observed.ok ? { ok: true, value: observed.value.source } : observed;
 }
 
-/** The snapshot a successor's frozen source proves. Its own read, not `parseStandaloneFrozenSource`: it refuses a file over the byte budget before decoding it. */
+/**
+ * The snapshot a successor's frozen source proves. `parseStandaloneFrozenSource`
+ * proves the files. What only a successor asks stands here: an exact head
+ * revision, the selected paths in order and the byte budgets observation keeps.
+ * The section's own bound comes first, so no more than that is ever decoded.
+ */
 export function successorSourceSnapshot(section: ByteSection, scope: readonly string[]): ProgramParse<StandaloneSnapshot> {
   if (section.label !== STANDALONE_FROZEN_SOURCE_SECTION || section.byteLength !== section.bytes.byteLength || hash(Uint8Array.from(section.bytes)) !== section.digest) {
     return fail("frozen successor source section identity differs from its exact bytes");
   }
   const decoded = parseBoundedReviewerJson(Uint8Array.from(section.bytes), SUCCESSOR_CONTEXT_PAYLOAD_BYTES);
   if (!decoded.ok) return fail(decoded.error.message);
-  const raw = decoded.value;
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw) || !("files" in raw) || !("headRevision" in raw) ||
-      !("schemaVersion" in raw) || raw.schemaVersion !== 2 || Object.keys(raw).length !== 3 ||
-      typeof raw.headRevision !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(raw.headRevision) ||
-      !Array.isArray(raw.files) || raw.files.length !== scope.length) return fail("frozen successor source is malformed");
-  const snapshot: unknown[] = [];
-  let remaining = SUCCESSOR_SOURCE_BYTES;
-  for (const [index, entry] of raw.files.entries()) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry) || entry.path !== scope[index]) return fail("frozen successor source scope differs");
-    if (entry.kind === "absent" && Object.keys(entry).length === 4 && entry.digest === null && entry.byteLength === 0) {
-      snapshot.push({ kind: "absent", path: entry.path }); continue;
-    }
-    if (entry.kind !== "binary" || Object.keys(entry).length !== 6 || typeof entry.contentBase64 !== "string" ||
-        entry.contentBase64.length > Math.ceil(remaining / 3) * 4 || !Number.isSafeInteger(entry.byteLength) ||
-        entry.byteLength < 0 || entry.byteLength > Math.min(remaining, SUCCESSOR_SOURCE_FILE_BYTES) || (entry.mode !== "100644" && entry.mode !== "100755")) return fail("frozen successor source exceeds budget or has invalid byte/mode facts");
-    const bytes = Buffer.from(entry.contentBase64, "base64");
-    if (bytes.toString("base64") !== entry.contentBase64 || bytes.length !== entry.byteLength || hash(bytes) !== entry.digest) return fail("frozen successor source bytes differ from digest/length");
-    remaining -= bytes.length;
-    snapshot.push({ kind: "present", path: entry.path, digest: entry.digest, mode: entry.mode });
+  const source = parseStandaloneFrozenSource(decoded.value);
+  if (!source.ok) return fail(source.error);
+  if (source.value.schemaVersion !== 2 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(source.value.headRevision)) {
+    return fail("frozen successor source is not a successor's: version 2 with an exact head revision");
   }
+  const { files } = source.value;
+  if (!canonicalStructuralEquals(files.map(({ path }) => path), scope)) return fail("frozen successor source scope differs");
+  if (files.some(({ byteLength }) => byteLength > SUCCESSOR_SOURCE_FILE_BYTES) ||
+      files.reduce((sum, { byteLength }) => sum + byteLength, 0) > SUCCESSOR_SOURCE_BYTES) return fail("frozen successor source exceeds its byte budget");
+  const snapshot = files.map((file) => file.kind === "absent"
+    ? { kind: "absent", path: file.path } : { kind: "present", path: file.path, digest: file.digest, mode: file.mode });
   const parsed = standaloneSuccessorSelectionSchema.safeParse({ runId: "source-observation", snapshot, reviewers: ["code-reviewer"] });
   return parsed.success ? { ok: true, value: parsed.data.snapshot } : fail("frozen successor source has invalid paths");
 }

@@ -328,4 +328,11 @@ describe("parseStoredPriorAssessments", () => {
     expect(parseStoredPriorAssessments([{ ...judged("a-1"), verdict: "maybe" }], "current")).toBeNull();
     expect(parseStoredPriorAssessments([{ ...storedNotAssessed("a-1"), agent: "x" }], "current")).toBeNull();
   });
+
+  it("reads a current or cited ledger strictly: neither takes a judged entry only the historical read admits", () => {
+    const loose = [{ ...judged("a-1"), agent: "x" }];
+    expect(parseStoredPriorAssessments(loose, "historical")).toEqual([judged("a-1")]);
+    expect(parseStoredPriorAssessments(loose, "current")).toBeNull();
+    expect(parseStoredPriorAssessments(loose, "cited")).toBeNull();
+  });
 });

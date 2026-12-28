@@ -12,6 +12,7 @@ import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { readSlotRestarts, recordSlotRestart } from '../../../orchestration/slot-restart-store';
 import { failed, type FacadeDriveResult, type ProgramParse } from './program-result';
 import type { RegisteredStandaloneProgram } from './registration';
+import { reviewerProtocolResolver } from './reviewer-protocol-resolution';
 import { storedRequestPacket } from './slot-restart-requests';
 import { resumeStandaloneFacade } from './standalone';
 
@@ -32,6 +33,21 @@ function issuedSlot(handle: RunDirHandle, slotId: string): ProgramParse<AgentRos
   return slot.ok ? slot : { ok: false, message: `exhausted slot ${slotId} is not on record: ${rosterSlotErrorMessages(slot.error).join("; ")}` };
 }
 
+/**
+ * Why a reviewer's answers cannot be judged over the packets of `slot`, which a
+ * fresh slot would be asked with again (ADR-0206), or null. A verifier's packet
+ * and a successor's hold nothing that citations are checked against.
+ */
+function unjudgeable(handle: RunDirHandle, registration: RegisteredStandaloneProgram, { attempts }: AgentRosterSlot): string | null {
+  if (registration.schemaVersion === 3 || attempts[0].program !== "standalone-review") return null;
+  const protocolOf = reviewerProtocolResolver(handle, registration);
+  for (const request of attempts) {
+    const protocol = protocolOf(request);
+    if (!protocol.ok) return protocol.error.message;
+  }
+  return null;
+}
+
 /** Give `slotId` a fresh slot, asked what it was asked, and record it; the problem when that cannot be done, else null. */
 async function restartSlot(handle: RunDirHandle, registration: RegisteredStandaloneProgram, slotId: string): Promise<string | null> {
   const slot = issuedSlot(handle, slotId);
@@ -45,6 +61,8 @@ async function restartSlot(handle: RunDirHandle, registration: RegisteredStandal
   if (!recorded.ok) return recorded.error;
   const restarted = restartOfSlot(slot.value, [askedFirst.value, askedRetry.value], recorded.value);
   if (!restarted.ok) return restarted.error;
+  const problem = unjudgeable(handle, registration, slot.value);
+  if (problem !== null) return problem;
   for (const packet of restarted.value.packets) {
     const published = await handle.publishContext(packet);
     if (!published.ok) return published.error.message;
