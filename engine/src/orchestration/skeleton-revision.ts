@@ -29,6 +29,7 @@ import type { LeftPreparedName, SkeletonProblem } from "../core/skeleton/problem
 import { planRecordRefresh, type RecordRefreshAction } from "../core/skeleton/refresh-plan";
 import type { TaskGraph } from "../types";
 import { typedContract } from "./frozen-surface-observation";
+import { readRepositoryLeafNoFollow } from "./repository-leaf";
 import { observeSkeletonPaths } from "./skeleton-observation";
 import { canonicalContractSkeletons, frozenSkeletonPaths, leftPreparedNameAt, writeFailure, writePlanned } from "./skeleton-refresh";
 
@@ -40,13 +41,25 @@ type Settled =
 
 const STALE: SkeletonSettlement = Object.freeze({ kind: "stale" });
 
-/** Carry out one action through the writer, and settle its path. */
-function settle(root: string, action: RecordRefreshAction, frozen: ReadonlySet<string>): Settled {
+/** One file that was replaced: the text it held before, and the digest of what it holds since. */
+export type ReplacedFile = Readonly<{ path: string; before: string; sha256: string }>;
+
+/** The text a refresh is about to replace, or null when nothing is replaced or it cannot be read. */
+function replacedText(root: string, action: RecordRefreshAction): string | null {
+  if (action.kind !== "refresh") return null;
+  const leaf = readRepositoryLeafNoFollow(root, action.candidate.skeleton.path);
+  return leaf.ok && leaf.value.kind === "file" ? leaf.value.bytes.toString("utf8") : null;
+}
+
+/** Carry out one action through the writer, and settle its path; `replaced` hears of a file it wrote over. */
+function settle(root: string, action: RecordRefreshAction, frozen: ReadonlySet<string>, replaced: (file: ReplacedFile) => void): Settled {
   if (action.kind === "stale") return { kind: "settled", path: action.record.path, settlement: STALE, leftover: null };
   const { path } = action.candidate.skeleton;
+  const before = replacedText(root, action);
   const written = writePlanned(root, action, "revision", frozen);
   if (written.kind === "recorded") {
     const { contract, language, engineSha256, typesSha256 } = written.record;
+    if (before !== null) replaced({ path, before, sha256: engineSha256 });
     const skeleton = Object.freeze({ contract, language, engineSha256, typesSha256 });
     return { kind: "settled", path, settlement: Object.freeze({ kind: "refreshed", skeleton }), leftover: written.leftover };
   }
@@ -61,8 +74,15 @@ function settle(root: string, action: RecordRefreshAction, frozen: ReadonlySet<s
  * it is on disk now, and settle its modified ones and name every binding
  * problem. Writes through the writer; commits nothing (the handler does,
  * with the revision). Nothing for an unknown contract or one with no types file.
+ * `replaced` hears of each file as it is written over, for a caller that may
+ * have to put it back.
  */
-export function refreshRevisedSkeletons(root: string, graph: TaskGraph, contractId: string): DomainResult<SkeletonRevision, string> {
+export function refreshRevisedSkeletons(
+  root: string,
+  graph: TaskGraph,
+  contractId: string,
+  replaced: (file: ReplacedFile) => void = () => undefined,
+): DomainResult<SkeletonRevision, string> {
   const found = (graph.acceptance_contracts ?? []).find(({ id }) => id === contractId);
   const contract = found === undefined ? null : typedContract(found);
   if (contract === null) return { ok: true, value: NO_SKELETON_REVISION };
@@ -78,7 +98,7 @@ export function refreshRevisedSkeletons(root: string, graph: TaskGraph, contract
   if (!observed.ok) return observed;
   const frozen = frozenSkeletonPaths(graph);
   const settled = planRecordRefresh(records, observed.value.observations, candidates)
-    .map((action) => settle(root, action, frozen));
+    .map((action) => settle(root, action, frozen, replaced));
   return {
     ok: true,
     value: skeletonRevisionOf(

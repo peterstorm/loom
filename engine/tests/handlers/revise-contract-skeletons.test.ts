@@ -2,7 +2,7 @@
  * Contract Revision refreshes untouched skeletons and flags modified ones
  * stale (plan AD-10, FR-033, ADR-0057), through the `revise-contract`
  * handler, its refresh step `refreshRevisedSkeletons`, and the pure
- * `reviseAcceptanceContract` that commits the result. The record-driven
+ * `withSkeletonRevision` that adds the result to the revision. The record-driven
  * planner itself is matrixed in `tests/core/skeleton-outcomes.matrix.test.ts`.
  */
 
@@ -14,6 +14,7 @@ import {
   reviseAcceptanceContract,
   revisionOutcomeMessage,
   skeletonRevisionOf,
+  withSkeletonRevision,
 } from "../../src/core/contract-revision";
 import { frozenPathsToObserve } from "../../src/core/acceptance-contract";
 import reviseContract from "../../src/handlers/helpers/revise-contract";
@@ -24,6 +25,7 @@ import { unifiedDiff } from "../../src/core/unified-diff";
 import { StateManager } from "../../src/state-manager";
 import type { TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
+import { value } from "../fixtures/parse-result";
 import {
   canonicalJavaSkeleton,
   canonicalSkeletonOf,
@@ -330,7 +332,7 @@ describe("skeletonRevisionOf", () => {
   });
 });
 
-describe("reviseAcceptanceContract commits the skeleton revision (pure)", () => {
+describe("withSkeletonRevision adds the skeleton revision to a judged revision (pure)", () => {
   const revisedRecord = (path: string): SkeletonRecord => ({
     ...seededRecord(path, canonicalSkeletonOf(path)), origin: "revision", typesSha256: sha256(TS_TYPES_WITH_REFUND),
   });
@@ -349,19 +351,17 @@ describe("reviseAcceptanceContract commits the skeleton revision (pure)", () => 
       [{ kind: "missing-alias", alias: "RefundFn", path: PATHS.tsQuotes, typesFile: TS_CONTRACT.types }],
     );
 
-    const revised = reviseAcceptanceContract(graph, { contract: "CT-1", reason: "why" }, observations, skeletons);
+    const revised = withSkeletonRevision(value(reviseAcceptanceContract(graph, { contract: "CT-1", reason: "why" }, observations)), skeletons);
 
-    expect(revised.ok).toBe(true);
-    if (!revised.ok) return;
-    const records = revised.value.graph.skeletons ?? [];
+    const records = revised.graph.skeletons ?? [];
     expect(records).toEqual([
       { ...seededRecord(PATHS.tsPricing, canonicalSkeletonOf(PATHS.tsPricing)), stale: { revision: 1 } },
       revisedRecord(PATHS.tsQuotes),
     ]);
-    expect(revised.value.refreshed).toEqual([PATHS.tsQuotes]);
-    expect(revised.value.staleSkeletons).toEqual([PATHS.tsPricing]);
-    expect(revised.value.bindingProblems).toEqual(skeletons.bindingProblems);
-    expect(revised.value.leftovers).toEqual([]);
+    expect(revised.refreshed).toEqual([PATHS.tsQuotes]);
+    expect(revised.staleSkeletons).toEqual([PATHS.tsPricing]);
+    expect(revised.bindingProblems).toEqual(skeletons.bindingProblems);
+    expect(revised.leftovers).toEqual([]);
   });
 
   it("reports the prepared names the refresh left behind, committing nothing for them", () => {
@@ -370,11 +370,13 @@ describe("reviseAcceptanceContract commits the skeleton revision (pure)", () => 
     const graph = graphOf(repo);
     const leftovers = [{ path: PATHS.tsQuotes, name: ".quotes.ts.loom-skeleton-1", message: "EBUSY" }];
 
-    const revised = reviseAcceptanceContract(graph, { contract: "CT-1", reason: "why" }, frozenObservations(repo, graph),
-      skeletonRevisionOf([], [], leftovers));
+    const revised = withSkeletonRevision(
+      value(reviseAcceptanceContract(graph, { contract: "CT-1", reason: "why" }, frozenObservations(repo, graph))),
+      skeletonRevisionOf([], [], leftovers),
+    );
 
-    expect(revised.ok && revised.value.leftovers).toEqual(leftovers);
-    expect(revised.ok && revised.value.graph.skeletons).toEqual(graph.skeletons);
+    expect(revised.leftovers).toEqual(leftovers);
+    expect(revised.graph.skeletons).toEqual(graph.skeletons);
   });
 
   it("reports as stale only the paths whose record it flags: a stale settlement with no record is neither flagged nor named", () => {
@@ -383,14 +385,13 @@ describe("reviseAcceptanceContract commits the skeleton revision (pure)", () => 
     const graph = graphOf(repo);
     const skeletons = skeletonRevisionOf([["src/never-recorded.ts", { kind: "stale" }], [PATHS.tsPricing, { kind: "stale" }]], []);
 
-    const revised = reviseAcceptanceContract(graph, { contract: "CT-1", reason: "why" }, frozenObservations(repo, graph), skeletons);
+    const revised = withSkeletonRevision(
+      value(reviseAcceptanceContract(graph, { contract: "CT-1", reason: "why" }, frozenObservations(repo, graph))), skeletons);
 
-    expect(revised.ok).toBe(true);
-    if (!revised.ok) return;
-    const flagged = (revised.value.graph.skeletons ?? []).filter(({ stale }) => stale !== null).map(({ path }) => path);
+    const flagged = (revised.graph.skeletons ?? []).filter(({ stale }) => stale !== null).map(({ path }) => path);
     expect(flagged).toEqual([PATHS.tsPricing]);
-    expect(revised.value.staleSkeletons).toEqual(flagged);
-    expect(revisionOutcomeMessage(revised.value)).not.toContain("never-recorded");
+    expect(revised.staleSkeletons).toEqual(flagged);
+    expect(revisionOutcomeMessage(revised)).not.toContain("never-recorded");
   });
 
   it("leaves the skeletons untouched with no skeleton revision", () => {

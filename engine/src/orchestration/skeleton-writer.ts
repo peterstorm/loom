@@ -1,20 +1,22 @@
 /**
- * The one no-clobber skeleton writer (AD-12, INV-3 owner). Every engine byte
- * that reaches a repository source file — a spawn skeleton, a contract stub,
- * a refreshed skeleton — goes through `createSkeleton` or `refreshSkeleton`;
- * no other module calls `writeFileSync`, `renameSync` or `linkSync` on a
- * skeleton path.
+ * The one no-clobber writer of repository source files (AD-12, INV-3 owner).
+ * Every engine byte that reaches one goes through it: a spawn skeleton or a
+ * contract stub through `createSkeleton`, a refreshed skeleton through
+ * `refreshSkeleton`, a contract file a Contract Revision patches or puts back
+ * through `replaceRevisedFile` (ADR-0215). No other module calls
+ * `writeFileSync`, `renameSync` or `linkSync` on such a path.
  *
- * Both refuse, as values:
+ * All refuse, as values:
  * - a path that is not canonical and repository-relative (`not-repo-relative`);
- * - a path an Acceptance Freeze covers (`frozen-path`, NFR-010/NFR-011);
+ * - a path an Acceptance Freeze covers (`frozen-path`, NFR-010/NFR-011), except
+ *   through `replaceRevisedFile`;
  * - a path with any symlinked ancestor below the repository root
  *   (`symlinked-ancestor`): an `lstat` walk that follows no component, then
  *   every directory is opened through the anchored no-follow primitives, so a
  *   component swapped after the walk fails the write instead of redirecting it.
  *
- * Both first write the bytes, complete and with the skeleton mode, to a
- * prepared name beside the target, then publish them under the target name
+ * All first write the bytes, complete and with the file's mode, to a prepared
+ * name beside the target, then publish them under the target name
  * with one syscall, and remove the prepared name whatever happened.
  *
  * `createSkeleton` never replaces anything (FR-011): an existing leaf of any
@@ -37,8 +39,8 @@
  * (`renameat2(RENAME_EXCHANGE)`) and a verified swap back, which Node does
  * not expose.
  *
- * `replaceRevisedFile` is that same replacement for the files of a contract a
- * Contract Revision patches (ADR-0215): the one writer a frozen path admits.
+ * `replaceRevisedFile` is that same replacement, for the one operation a frozen
+ * path admits: only `revision-writes.ts` imports it.
  *
  * Each file is complete or absent (NFR-021): bytes only ever appear under the
  * target name through one link or one rename. A prepared name that cannot be

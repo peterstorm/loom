@@ -11,13 +11,15 @@
  * back under the lock, unless the revision turns out to be recorded. A process
  * that dies in between leaves patched files and no revision, which the Wave
  * Gate reports as drift; the same command recognises those files and records.
+ * The same command after a recorded revision is a repeat: it writes nothing and
+ * names that revision (`repeatedRevision`).
  *
  * A revision also settles the contract's engine-written skeletons (AD-10,
  * FR-033): once the revision is known to be admissible, the skeleton refresh
  * (`refreshRevisedSkeletons`, `orchestration/skeleton-revision.ts`) rewrites
  * every untouched skeleton from the revised types and settles every modified
  * one stale, and the locked update commits those settlements with the
- * revision (`reviseAcceptanceContract`). Status shows a stale one as
+ * revision (`withSkeletonRevision`). Status shows a stale one as
  * `stale against revised contract`. Every binding problem the revised types
  * raise (a vanished or retyped alias) is named in the outcome; the next
  * spawn's stage two re-resolves the stamped types and blocks on it (AS-051).
@@ -43,18 +45,20 @@ import { StateManager } from "../../state-manager";
 import { attestationExitNote } from "../../core/attestation-mode";
 import { parseContractPatch, patchedTexts, planContractPatch, type PatchedFile } from "../../core/contract-patch";
 import {
+  holdsItsFreeze,
   parseContractRevisionArgs,
+  repeatedRevision,
   reviseAcceptanceContract,
   revisableContract,
   revisionOutcomeMessage,
+  withSkeletonRevision,
   type ContractRevisionCommand,
-  type ContractRevisionRequest,
   type RevisedContract,
 } from "../../core/contract-revision";
-import { frozenPathDrift, type FrozenPathObservations } from "../../core/acceptance-contract";
+import { frozenPathsToObserve, type FrozenPathObservations } from "../../core/acceptance-contract";
 import { artifactDigestOfBytes } from "../../core/digest";
 import { settledConformanceProblem } from "../../core/settled-claimants";
-import { canonicalStructuralEquals, type DomainResult } from "../../core/orchestration-contract";
+import { canonicalStructuralEquals, type ArtifactDigest, type DomainResult } from "../../core/orchestration-contract";
 import { observeAcceptanceContracts, observeFrozenDigests } from "../../orchestration/frozen-path-observation";
 import { probeRevision, type ProbeRevision, type RevisionProbe } from "../../orchestration/revision-collection-probe";
 import { openRevisionWrites, type RevisionWrites } from "../../orchestration/revision-writes";
@@ -65,23 +69,46 @@ import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from 
 
 const OPERATION = "Contract Revision";
 
-/** What one call is to record, and the text of the patch it applies, or null when the files were edited first. */
-type RevisionOrder = Readonly<{ request: ContractRevisionRequest; patch: string | null }>;
+/** A patch file as it was read: its text, and the digest a revision that applies it records. */
+type PatchFile = Readonly<{ text: string; sha256: ArtifactDigest }>;
+
+/** What one call is to record, and the patch it applies, or null when the files were edited first. */
+type RevisionOrder = Readonly<{ contract: string; reason: string; patch: PatchFile | null }>;
 
 /** The order a command gives: its patch file is read once, so the digest recorded is of the text applied. */
 function readOrder({ contract, reason, apply }: ContractRevisionCommand): DomainResult<RevisionOrder, string> {
-  if (apply === undefined) return { ok: true, value: { request: { contract, reason }, patch: null } };
+  if (apply === undefined) return { ok: true, value: { contract, reason, patch: null } };
   try {
     const bytes = readFileSync(apply);
-    const patch = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return { ok: true, value: { request: { contract, reason, patchSha256: artifactDigestOfBytes(bytes) }, patch } };
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return { ok: true, value: { contract, reason, patch: { text, sha256: artifactDigestOfBytes(bytes) } } };
   } catch (error) {
     return { ok: false, error: `Contract Revision cannot read the patch ${apply}: ${describeCause(error)}` };
   }
 }
 
-/** A revision that may be recorded: the bytes it would stamp, and the files a patch writes to get there. */
-type JudgedRevision = Readonly<{ observations: FrozenPathObservations; files: readonly PatchedFile[] }>;
+/** What a repeat of the contract's latest revision is told, or null when the order is a new revision. */
+function repeatNotice(root: CanonicalRepositoryRoot, graph: TaskGraph, { contract, patch }: RevisionOrder): string | null {
+  if (patch === null) return null;
+  const frozen = frozenPathsToObserve((graph.acceptance_contracts ?? []).filter(({ id }) => id === contract));
+  const repeated = repeatedRevision(graph, contract, patch.sha256, observeFrozenDigests(root, frozen));
+  return repeated === null ? null : `${contract}: this patch is already recorded as revision ${repeated.revision}, and the frozen files hold it. Nothing is written.\n`;
+}
+
+/** A revision that may be recorded, the bytes it stamps, and the files a patch writes to get there. */
+type JudgedRevision = Readonly<{ revised: RevisedContract; observations: FrozenPathObservations; files: readonly PatchedFile[] }>;
+
+/** Why a revision may not be recorded, and the files of its patch when that was planned. */
+type RefusedRevision = Readonly<{ message: string; files: readonly PatchedFile[] }>;
+
+/** A note, ending in `rest`, on the files an earlier run patched and never recorded; none when there are none. */
+function alreadyPatched(files: readonly PatchedFile[], rest: string): readonly string[] {
+  const held = files.filter(({ holds }) => holds === "patched").map(({ path }) => path);
+  return held.length === 0 ? [] : [`${held.join(", ")} already held the patched bytes${rest}`];
+}
+
+/** That note for a failure, which leaves those files as they are. */
+const stillPatched = (files: readonly PatchedFile[]): readonly string[] => alreadyPatched(files, " before this run, and still does");
 
 /** The files the patch changes in the order's contract, as they are and as they are to be. */
 function plannedFiles(root: CanonicalRepositoryRoot, graph: TaskGraph, contract: string, text: string): DomainResult<readonly PatchedFile[], string> {
@@ -99,12 +126,15 @@ function plannedFiles(root: CanonicalRepositoryRoot, graph: TaskGraph, contract:
  * patch's bytes in place of those on disk. The support modules beside the
  * frozen paths answer the runtime-seam check (ADR-0109).
  */
-function judgeRevision(root: CanonicalRepositoryRoot, graph: TaskGraph, { request, patch }: RevisionOrder): DomainResult<JudgedRevision, string> {
-  const files = patch === null ? { ok: true as const, value: [] } : plannedFiles(root, graph, request.contract, patch);
-  if (!files.ok) return files;
-  const observations = observeAcceptanceContracts(root, graph.acceptance_contracts ?? [], patchedTexts(files.value));
-  const admissible = reviseAcceptanceContract(graph, request, observations);
-  return admissible.ok ? { ok: true, value: { observations, files: files.value } } : { ok: false, error: admissible.error.message };
+function judgeRevision(root: CanonicalRepositoryRoot, graph: TaskGraph, { contract, reason, patch }: RevisionOrder): DomainResult<JudgedRevision, RefusedRevision> {
+  const planned = patch === null ? { ok: true as const, value: [] } : plannedFiles(root, graph, contract, patch.text);
+  if (!planned.ok) return { ok: false, error: { message: planned.error, files: [] } };
+  const files = planned.value;
+  const observations = observeAcceptanceContracts(root, graph.acceptance_contracts ?? [], patchedTexts(files));
+  const revised = reviseAcceptanceContract(graph, { contract, reason, ...(patch === null ? {} : { patchSha256: patch.sha256 }) }, observations);
+  return revised.ok
+    ? { ok: true, value: { revised: revised.value, observations, files } }
+    : { ok: false, error: { message: revised.error.message, files } };
 }
 
 /** The digests a revision would stamp, compared around the run that tried those bytes. */
@@ -126,33 +156,29 @@ function reviseLocked(
   { manager, root, subagentActive }: CommitPorts,
   writes: RevisionWrites,
 ): Readonly<{ state: TaskGraph; value: Committed }> {
-  const { contract } = order.request;
+  const { contract } = order;
   assertQuiescentUnderLock(subagentActive, manager.getPath(), OPERATION);
   const judged = judgeRevision(root, locked, order);
-  if (!judged.ok) throw new Error(judged.error);
-  const { observations, files } = judged.value;
+  if (!judged.ok) throw new Error(judged.error.message);
+  const { revised, observations, files } = judged.value;
   if (!canonicalStructuralEquals(digestsOf(tried.observations), digestsOf(observations))) {
     throw new Error(`Contract Revision refused: ${contract}'s files changed while its tests were tried; run it again`);
   }
-  const leftovers = writes.patch(files);
+  writes.patch(files);
+  // The outcome names what the skeleton refresh leaves behind.
+  const leftBehind = writes.leftBehind();
   const skeletons = writes.refreshSkeletons(locked, contract);
   if (!skeletons.ok) throw new Error(`Contract Revision cannot refresh ${contract}'s skeletons: ${skeletons.error}`);
-  const revised = reviseAcceptanceContract(locked, order.request, observations, skeletons.value);
-  if (!revised.ok) throw new Error(revised.error.message);
-  const held = files.filter(({ holds }) => holds === "patched").map(({ path }) => path);
-  const notes = [
-    ...(held.length === 0 ? [] : [`${held.join(", ")} already held the patched bytes, from a run that recorded nothing`]),
-    ...leftovers,
-  ].map((note) => `${note}\n`).join("");
-  return { state: revised.value.graph, value: { outcome: revised.value, notes: notes + attestationExitNote(locked.tasks, revised.value.graph.tasks) } };
+  const outcome = withSkeletonRevision(revised, skeletons.value);
+  const notes = [...alreadyPatched(files, ", from a run that recorded nothing"), ...leftBehind].map((note) => `${note}\n`).join("");
+  return { state: outcome.graph, value: { outcome, notes: notes + attestationExitNote(locked.tasks, outcome.graph.tasks) } };
 }
 
 /** What became of the files a failed revision wrote: put back under the lock, unless the revision is recorded after all. */
 async function putBackUnrecorded(manager: StateManager, contract: string, { observations }: JudgedRevision, writes: RevisionWrites): Promise<string> {
   try {
     return await manager.updateAndReturn((current) => {
-      const now = (current.acceptance_contracts ?? []).filter(({ id }) => id === contract);
-      if (now.length > 0 && frozenPathDrift(now, observations).length === 0) {
+      if (holdsItsFreeze(current, contract, observations)) {
         return { state: current, value: "the revision is recorded all the same, and its files stay" };
       }
       const kept = writes.putBack();
@@ -166,16 +192,20 @@ async function putBackUnrecorded(manager: StateManager, contract: string, { obse
   }
 }
 
-/** Write and record the revision under one lock; a failure leaves the files as this run found them. */
+/**
+ * Write and record the revision under one lock. When a revision with a patch
+ * fails unrecorded, put back what this run wrote, as far as it can be. Without
+ * a patch the refreshed skeletons stay, as do the files the operator edited.
+ */
 async function commitRevision(order: RevisionOrder, tried: JudgedRevision, ports: CommitPorts): Promise<Committed> {
   const writes = openRevisionWrites(ports.root);
   try {
     return await ports.manager.updateAndReturn((locked) => reviseLocked(locked, order, tried, ports, writes));
   } catch (error) {
-    // Files the operator edited stay as they are, and so do the skeletons that follow them.
-    if (order.patch === null || !writes.pending()) throw error;
-    const files = await putBackUnrecorded(ports.manager, order.request.contract, tried, writes);
-    throw new Error(`${describeCause(error)}; ${files}`, { cause: error });
+    const undone = order.patch !== null && writes.pending()
+      ? [await putBackUnrecorded(ports.manager, order.contract, tried, writes)]
+      : [];
+    throw new Error([describeCause(error), ...undone, ...writes.leftBehind()].join("; "), { cause: error });
   }
 }
 
@@ -188,6 +218,20 @@ const collectionNotice = (contract: string, { collection }: RevisionProbe): stri
 function settledNotice(root: CanonicalRepositoryRoot, graph: TaskGraph): string {
   const problem = settledConformanceProblem(observeSettledConformance(root, graph));
   return problem === null ? "" : `The next Wave Gate cannot start yet: ${problem}\n`;
+}
+
+/** Try the judged revision's tests, then write and record it; what it prints, or the error that says what became of the files. */
+async function tryAndRecord(graph: TaskGraph, order: RevisionOrder, tried: JudgedRevision, probe: ProbeRevision, ports: CommitPorts): Promise<string> {
+  const { contract } = order;
+  try {
+    const seen = await probe(ports.root, graph, contract, patchedTexts(tried.files));
+    if (seen.leftover !== null) process.stderr.write(`${seen.leftover}. Remove it yourself.\n`);
+    if (seen.collection.kind === "broken") throw new Error(brokenTests(contract, seen.collection.faults));
+    const { outcome, notes } = await commitRevision(order, tried, ports);
+    return revisionOutcomeMessage(outcome) + notes + collectionNotice(contract, seen) + settledNotice(ports.root, outcome.graph);
+  } catch (error) {
+    throw new Error([describeCause(error), ...stillPatched(tried.files)].join("; "), { cause: error });
+  }
 }
 
 export function createReviseContractHandler(
@@ -207,21 +251,22 @@ export function createReviseContractHandler(
       return { kind: "error", message: `Contract Revision needs the TaskGraph's Git repository: ${reason}` };
     }
     const root = repository.value;
-    const { contract } = command.value;
 
     try {
-      const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
-      if (refusal !== null) return { kind: "error", message: refusal };
       const order = readOrder(command.value);
       if (!order.ok) return { kind: "error", message: order.error };
       const graph = manager.load();
+      // A repeat writes nothing, so it is answered whatever the TaskGraph is doing now.
+      const repeat = repeatNotice(root, graph, order.value);
+      if (repeat !== null) {
+        process.stderr.write(repeat);
+        return { kind: "passthrough" };
+      }
+      const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
+      if (refusal !== null) return { kind: "error", message: refusal };
       const tried = judgeRevision(root, graph, order.value);
-      if (!tried.ok) return { kind: "error", message: tried.error };
-      const seen = await probe(root, graph, contract, patchedTexts(tried.value.files));
-      if (seen.leftover !== null) process.stderr.write(`${seen.leftover}. Remove it yourself.\n`);
-      if (seen.collection.kind === "broken") return { kind: "error", message: brokenTests(contract, seen.collection.faults) };
-      const { outcome, notes } = await commitRevision(order.value, tried.value, { manager, root, subagentActive });
-      process.stderr.write(revisionOutcomeMessage(outcome) + notes + collectionNotice(contract, seen) + settledNotice(root, outcome.graph));
+      if (!tried.ok) return { kind: "error", message: [tried.error.message, ...stillPatched(tried.error.files)].join("; ") };
+      process.stderr.write(await tryAndRecord(graph, order.value, tried.value, probe, { manager, root, subagentActive }));
       return { kind: "passthrough" };
     } catch (error) {
       return { kind: "error", message: describeCause(error) };

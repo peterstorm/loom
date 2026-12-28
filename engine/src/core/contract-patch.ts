@@ -9,13 +9,18 @@
  * them.
  *
  * Nothing is guessed: a hunk fits at the line it names or the patch is refused.
+ * `diff` cuts a hunk's context short only where the file ends, so a side with
+ * less context than the other, or with none, must lie at that end of the file.
+ *
  * Every file is measured against its frozen digest. A file that holds the
- * frozen bytes is to be written; one the patch turns back into the frozen
- * bytes was written by an earlier run that stopped before it recorded the
- * revision, and is left as it is. Any other bytes are refused, as is a frozen
- * path the patch does not name and that no longer holds its frozen bytes. So
- * a revision with a patch records that patch and nothing else, and the same
- * command finishes what an interrupted one began.
+ * frozen bytes is to be written, unless it already reads as the patch leaves
+ * it: then the patch was applied before, or its place is not certain, and it is
+ * refused. So no patch fits its own result. A file the patch turns back into
+ * the frozen bytes was written by an earlier run that stopped before it
+ * recorded the revision, and is left as it is. Any other bytes are refused, as
+ * is a frozen path the patch does not name and that no longer holds its frozen
+ * bytes. So a revision with a patch records that patch and nothing else, and
+ * the same command finishes what an interrupted one began.
  *
  * Pure: the shell reads the patch and the files, and writes the result.
  */
@@ -25,14 +30,20 @@ import { sha256Hex } from "./digest";
 import { nonEmpty, type DomainResult, type NonEmpty } from "./orchestration-contract";
 import { normalizePlanPath } from "./plan-path-match";
 
-export type ContractPatchRefusalKind = "patch-malformed" | "patch-outside-contract" | "patch-does-not-fit" | "frozen-bytes-differ";
+export type ContractPatchRefusalKind =
+  | "patch-malformed"
+  | "patch-outside-contract"
+  | "patch-does-not-fit"
+  | "patch-already-in-place"
+  | "frozen-bytes-differ";
 export type ContractPatchRefusal = Readonly<{ kind: ContractPatchRefusalKind; message: string }>;
 
 type Patched<T> = DomainResult<T, ContractPatchRefusal>;
 
 /** One side of a hunk: the lines before it, and its own lines, each with its newline when it has one. */
 type HunkSide = Readonly<{ preceding: number; lines: readonly string[] }>;
-type Hunk = Readonly<{ base: HunkSide; head: HunkSide }>;
+/** `atStart` and `atEnd`: its context says the change lies at that end of the file. */
+type Hunk = Readonly<{ base: HunkSide; head: HunkSide; atStart: boolean; atEnd: boolean }>;
 
 /** The edits of one frozen path, spelled as the contract spells it. */
 type FilePatch = Readonly<{ path: string; hunks: NonEmpty<Hunk> }>;
@@ -73,12 +84,20 @@ const SIDES: ReadonlyMap<string, Readonly<{ base: boolean; head: boolean }>> = n
 /** A side's lines before the hunk: an empty side names the line it follows, any other its own first line. */
 const precedingOf = (start: number, count: number): number => (count === 0 ? start : start - 1);
 
+/** Whether the context around a hunk's changes was cut short by an end of the file, given each line's first character. */
+function anchorsOf(markers: string): Pick<Hunk, "atStart" | "atEnd"> {
+  const leading = markers.length - markers.trimStart().length;
+  const trailing = markers.length - markers.trimEnd().length;
+  return { atStart: leading === 0 || leading < trailing, atEnd: trailing === 0 || trailing < leading };
+}
+
 function parseHunk(lines: readonly string[], at: number): Step<Hunk> {
   const header = HUNK_HEADER.exec(lines[at] ?? "");
   if (header === null) return malformed(at, "expected a hunk header '@@ -<line>,<count> +<line>,<count> @@'");
   const [baseStart, baseCount, headStart, headCount] = [header[1], header[2] ?? "1", header[3], header[4] ?? "1"].map(Number);
   const base: string[] = [];
   const head: string[] = [];
+  let markers = "";
   let next = at + 1;
   while (base.length < baseCount || head.length < headCount) {
     const line = lines[next] ?? "";
@@ -88,12 +107,14 @@ function parseHunk(lines: readonly string[], at: number): Step<Hunk> {
     const text = `${line.slice(1)}${lacksNewline ? "" : "\n"}`;
     if (sides.base) base.push(text);
     if (sides.head) head.push(text);
+    markers += line.charAt(0);
     next += lacksNewline ? 2 : 1;
   }
   if (base.length !== baseCount || head.length !== headCount) return malformed(at, "the hunk's lines do not add up to the counts in its header");
   const hunk: Hunk = {
     base: { preceding: precedingOf(baseStart, baseCount), lines: base },
     head: { preceding: precedingOf(headStart, headCount), lines: head },
+    ...anchorsOf(markers),
   };
   return ok({ value: hunk, next });
 }
@@ -174,6 +195,7 @@ function replaceSides(text: string, hunks: readonly Hunk[], from: "base" | "head
     const replacement = hunk[OTHER_SIDE[from]];
     const end = expected.preceding + expected.lines.length;
     const fits = expected.preceding >= cursor && end <= lines.length &&
+      (!hunk.atStart || expected.preceding === 0) && (!hunk.atEnd || end === lines.length) &&
       expected.lines.every((line, offset) => lines[expected.preceding + offset] === line) &&
       out.length + expected.preceding - cursor === replacement.preceding;
     if (!fits) return { ok: false, error: index + 1 };
@@ -187,13 +209,18 @@ function replaceSides(text: string, hunks: readonly Hunk[], from: "base" | "head
 
 /** What `file` makes of the bytes on disk, judged by the digest they were frozen under. */
 function patchFile({ path, hunks }: FilePatch, frozenSha256: string, text: string): Patched<PatchedFile> {
+  const restored = replaceSides(text, hunks, "head");
   if (sha256Hex(text) === frozenSha256) {
+    if (restored.ok) {
+      return refuse("patch-already-in-place", `'${path}' already reads as this patch leaves it, at the lines the patch names; ` +
+        "if the patch was not applied before, the text there repeats, so make it again with more context lines");
+    }
     const patched = replaceSides(text, hunks, "base");
     return patched.ok
       ? ok({ path, frozen: text, patched: patched.value, holds: "frozen" })
-      : refuse("patch-does-not-fit", `hunk ${patched.error} of '${path}' does not fit the frozen bytes at the line it names`);
+      : refuse("patch-does-not-fit", `hunk ${patched.error} of '${path}' does not fit the frozen bytes at the line it names; ` +
+        "make the patch from the files as they are, with context lines");
   }
-  const restored = replaceSides(text, hunks, "head");
   return restored.ok && sha256Hex(restored.value) === frozenSha256
     ? ok({ path, frozen: restored.value, patched: text, holds: "patched" })
     : refuse("frozen-bytes-differ", `'${path}' holds neither its frozen bytes nor what this patch makes of them (or is not UTF-8 text); restore the frozen bytes first`);
@@ -201,13 +228,16 @@ function patchFile({ path, hunks }: FilePatch, frozenSha256: string, text: strin
 
 /**
  * The files `patch` changes, measured against the freeze: `paths` with their
- * frozen digests, `observations` of what they hold now.
+ * frozen digests, `observations` of what they hold now. An edit of a path that
+ * is not among `paths` is refused, never dropped.
  */
 export function planContractPatch(
   patch: ContractPatch,
   paths: readonly FrozenPathDigest[],
   observations: FrozenPathObservations,
 ): Patched<readonly PatchedFile[]> {
+  const stray = patch.find((edits) => !paths.some(({ path }) => path === edits.path));
+  if (stray !== undefined) return refuse("patch-outside-contract", `the patch changes '${stray.path}', which is not among the frozen paths it is applied to`);
   const planned: PatchedFile[] = [];
   for (const { path, sha256 } of paths) {
     const seen = observations.get(path);

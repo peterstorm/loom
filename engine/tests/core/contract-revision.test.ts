@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  holdsItsFreeze,
   parseContractRevisionArgs,
+  repeatedRevision,
   reviseAcceptanceContract,
   revisionOutcomeMessage,
   type ContractRevisionRefusal,
@@ -166,6 +168,32 @@ describe("reviseAcceptanceContract", () => {
     const edited = revised(populated());
     expect(edited.revision).not.toHaveProperty("patchSha256");
     expect(revisionOutcomeMessage(edited)).not.toContain("patch");
+  });
+
+  it("knows a repeat by the latest revision's patch over the bytes it froze, and by nothing less (ADR-0215)", () => {
+    const [patch, reverse] = [contentDigest("the patch"), contentDigest("its reverse")];
+    const FROZEN = observed(seen(digest("a")), seen(digest("b")));
+    expect(repeatedRevision(populated(), "CT-1", patch, FROZEN)).toBeNull();
+
+    const once = revised(populated(), REVISED, { ...REQUEST, patchSha256: patch });
+    expect(repeatedRevision(once.graph, "CT-1", patch, REVISED)).toEqual(once.revision);
+    expect(repeatedRevision(once.graph, "CT-1", reverse, REVISED)).toBeNull();
+    expect(repeatedRevision(once.graph, "CT-1", patch, FROZEN)).toBeNull();
+    expect(repeatedRevision(once.graph, "CT-9", patch, REVISED)).toBeNull();
+
+    // Taken back since: the first patch is a new revision again, not a repeat of revision 1.
+    const back = revised(once.graph, FROZEN, { ...REQUEST, patchSha256: reverse });
+    expect(repeatedRevision(back.graph, "CT-1", patch, FROZEN)).toBeNull();
+    expect(repeatedRevision(back.graph, "CT-1", reverse, FROZEN)).toEqual(back.revision);
+  });
+
+  it("knows whether the files hold what the contract froze", () => {
+    const FROZEN = observed(seen(digest("a")), seen(digest("b")));
+    const awaiting = populated({ acceptance_contracts: [{ ...CONTRACT, freeze: { state: "awaiting-red" } }] });
+    expect(holdsItsFreeze(populated(), "CT-1", FROZEN)).toBe(true);
+    expect(holdsItsFreeze(populated(), "CT-1", REVISED)).toBe(false);
+    expect(holdsItsFreeze(populated(), "CT-9", FROZEN)).toBe(false);
+    expect(holdsItsFreeze(awaiting, "CT-1", FROZEN)).toBe(false);
   });
 
   it("numbers a second revision after the first and chains its previous bytes", () => {

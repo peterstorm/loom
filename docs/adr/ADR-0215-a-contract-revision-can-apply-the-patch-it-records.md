@@ -32,7 +32,8 @@ The issue asked for the same for the plan file: operators synchronised its type 
 - **The patch.** `--apply` names a unified diff in Git's form, its paths from the repository root. It may change only the
   text of files the named contract freezes, each once. Any other path, a created, deleted, renamed or copied file, a mode
   change and a binary change are refused while it is parsed (`contract-patch.ts`). A hunk fits at the line it names, or the
-  patch is refused.
+  patch is refused. A hunk with less context after its change than before it must end where the file ends, and one with less
+  before it must begin where the file begins, as `git apply` has it. A hunk without context must do both.
 - **The base is the freeze.** Every frozen path of the contract must hold its frozen bytes. A revision with a patch then
   records that patch and nothing else.
 - **Checks before writes.** The checks of a revision run on the patched bytes while they are only in memory. The run of the
@@ -40,8 +41,15 @@ The issue asked for the same for the plan file: operators synchronised its type 
 - **One lock.** Under the TaskGraph lock the revision is admitted once more, the files are written, the skeletons are
   refreshed and the revision is committed. A file is replaced only while it holds the bytes the check read, never through a
   symbolic link, and it keeps its mode. The revision without a patch now refreshes skeletons under the lock too.
-- **A step that fails** puts back every file this run wrote, skeletons included, under the lock. First it reads the
-  TaskGraph: when the revision is recorded after all, nothing is put back.
+- **A repeat writes nothing.** The digest of the patch is what makes a repeat recognisable. When the contract's latest
+  revision applied the same patch and the frozen files still hold what it froze, the command answers "already recorded as
+  revision N" and succeeds, also with another `--reason`. The digest of an earlier revision is no repeat: a patch, its
+  reverse and the patch again are three revisions, because the bytes changed in between. Such a patch is judged like any
+  other. A file that already reads as the patch leaves it is refused, so no patch is applied to its own result.
+- **A step that fails** in a revision with a patch puts back every file this run wrote, skeletons included, under the lock.
+  First it reads the TaskGraph: when the revision is recorded after all, nothing is put back. The failure names what stays:
+  a file that could not be put back, a file an earlier run had already patched, and a prepared file nobody could remove.
+  Without a patch, refreshed skeletons stay beside the files the operator edited.
 - **A process that dies** between the first write and the commit leaves frozen files with patched bytes and no revision. A
   Wave Gate reports that as drift. The same command finishes it: a file that the patch, read backwards, turns into its frozen
   bytes counts as written. There is no separate record to clean up.
@@ -64,6 +72,11 @@ The issue asked for the same for the plan file: operators synchronised its type 
 - A patch made against other bytes is refused, where `patch` would search for a place that fits. Make it from the files as
   they are.
 - Editing the files first and running the helper without `--apply` still works, for someone who edits outside the harness.
-- After a crash the only commands that end the drift are the same command, or restoring the frozen bytes.
+- After a crash three things end the drift: the same command, restoring the frozen bytes, or the command without `--apply`,
+  which records the files as they are. After a crash between two files that is half a patch, and the revision carries no
+  digest of it.
+- Some patches `diff` can make are refused: one without context lines (`-U0`) unless it covers the whole file, one whose
+  context is uneven for another reason (`git diff -W`), and one whose place is not certain because the text around it
+  repeats. The last needs more context lines.
 - An engine from before this decision cannot read a TaskGraph that holds a `patchSha256`.
 - Plan text about behaviour that a revision made wrong still binds, and has no audited edit.

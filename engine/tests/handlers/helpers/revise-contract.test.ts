@@ -119,6 +119,8 @@ describe("revise-contract registration", () => {
 });
 
 describe("revise-contract helper", () => {
+  const LOADS: RevisionProbe = { collection: { kind: "loads" }, leftover: null };
+
   it("stamps the edited bytes and returns the claimant to revalidation through StateManager", async () => {
     const { root, statePath } = fixture();
     const edited = "it('AS-001: one call wins', () => expect(wins()).toEqual({ kind: 'won' }));\n";
@@ -178,7 +180,6 @@ describe("revise-contract helper", () => {
 
   describe("asks whether the revised tests load before it writes (ADR-0185)", () => {
     const edited = "it('AS-001: one call wins', () => expect(wins()).toEqual({ kind: 'won' }));\n";
-    const LOADS: RevisionProbe = { collection: { kind: "loads" }, leftover: null };
 
     it("refuses broken tests with the runner's words, and records nothing", async () => {
       const { root, statePath } = fixture();
@@ -284,7 +285,6 @@ describe("revise-contract helper", () => {
     const NEW_TYPES = "export type Payload = { readonly id: number };\n";
     const NEW_ACCEPTANCE = "it('AS-001: one call wins', () => expect(wins()).toEqual({ kind: 'won' }));\n";
     const BOTH = unifiedDiff(TYPES, FROZEN_TYPES, NEW_TYPES) + unifiedDiff(ACCEPTANCE, FROZEN_ACCEPTANCE, NEW_ACCEPTANCE);
-    const LOADS: RevisionProbe = { collection: { kind: "loads" }, leftover: null };
     const quiet = createReviseContractHandler(undefined, async () => LOADS);
 
     /** The arguments that apply `patch`, kept in a file outside the repository. */
@@ -450,12 +450,74 @@ describe("revise-contract helper", () => {
       write(at.root, TYPES, NEW_TYPES);
       const before = treeOf(at);
       firstUpdate((transform, update) => update(() => { transform(); throw new Error("disk full"); }));
-      expect(messageOf(await quiet("", applying(BOTH)))).toContain("every file it had written is put back");
+      const held = `${TYPES} already held the patched bytes before this run, and still does`;
+      expect(messageOf(await quiet("", applying(BOTH)))).toBe(`disk full; every file it had written is put back; ${held}`);
+      expect(treeOf(at)).toEqual(before);
+
+      // Every other way to fail names it too: tests that cannot load, and a revision that is not admissible.
+      const broken = createReviseContractHandler(undefined, async () => ({ collection: { kind: "broken", faults: ["'a' does not load"] }, leftover: null }));
+      expect(messageOf(await broken("", applying(BOTH)))).toMatch(new RegExp(`'a' does not load.*; ${held}$`, "s"));
+      const unparsable = unifiedDiff(TYPES, FROZEN_TYPES, NEW_TYPES) + unifiedDiff(ACCEPTANCE, FROZEN_ACCEPTANCE, "it('AS-001: one call wins', () => {\n");
+      expect(messageOf(await quiet("", applying(unparsable)))).toMatch(new RegExp(`does not parse.*; ${held}$`, "s"));
       expect(treeOf(at)).toEqual(before);
 
       const printed = await said(() => quiet("", applying(BOTH)));
       expect(printed).toContain(`${TYPES} already held the patched bytes`);
       expect(treeOf(at)).toMatchObject({ types: NEW_TYPES, acceptance: NEW_ACCEPTANCE });
+    });
+
+    describe("is safe to repeat", () => {
+      const APPENDED = `${FROZEN_TYPES}export type Receipt = { readonly paid: boolean };\n`;
+      const APPEND = unifiedDiff(TYPES, FROZEN_TYPES, APPENDED);
+      const revisionsIn = ({ statePath }: Fixture) => new StateManager(statePath).load().acceptance_contracts?.[0]?.revisions;
+
+      it("run twice, records one revision and applies an append once, whatever its reason and whoever is active", async () => {
+        const at = fixture();
+        const args = applying(APPEND);
+        await said(() => quiet("", args));
+        const after = treeOf(at);
+        expect(after.types).toBe(APPENDED);
+
+        const subagents = join(at.root, "subagents");
+        writeFileSync(join(subagents, "session.active"), "agent-1\tcode-implementer-agent\n");
+        writeFileSync(join(subagents, "session.task_graph"), at.statePath);
+        const unasked = createReviseContractHandler(undefined, () => Promise.reject(new Error("asked")));
+        for (const again of [args, args.map((each) => each === ARGS[3] ? "said another way" : each)]) {
+          expect(await said(() => unasked("", again))).toBe("CT-1: this patch is already recorded as revision 1, and the frozen files hold it. Nothing is written.\n");
+        }
+        expect(treeOf(at)).toEqual(after);
+        expect(revisionsIn(at)).toHaveLength(1);
+      });
+
+      it("applies a patch again once its reverse was recorded, as a revision of its own", async () => {
+        const at = fixture();
+        const patch = applying(APPEND);
+        const reverse = applying(unifiedDiff(TYPES, APPENDED, FROZEN_TYPES));
+        for (const args of [patch, reverse, patch]) await said(() => quiet("", args));
+        expect(treeOf(at).types).toBe(APPENDED);
+        expect(revisionsIn(at)?.map(({ patchSha256 }) => patchSha256)).toEqual([sha(APPEND), sha(unifiedDiff(TYPES, APPENDED, FROZEN_TYPES)), sha(APPEND)]);
+      });
+
+      it("is refused under the lock when the same command recorded it meanwhile", async () => {
+        const at = fixture();
+        const args = applying(APPEND);
+        firstUpdate(async (transform, update) => {
+          await said(() => quiet("", args));
+          return update(transform);
+        });
+        expect(messageOf(await quiet("", args))).toContain(`'${TYPES}' already reads as this patch leaves it`);
+        expect(treeOf(at).types).toBe(APPENDED);
+        expect(revisionsIn(at)).toHaveLength(1);
+      });
+
+      it("is no repeat once a frozen file changed: that is refused as before", async () => {
+        const at = fixture();
+        const args = applying(APPEND);
+        await said(() => quiet("", args));
+        write(at.root, TYPES, "// theirs\n");
+        expect(messageOf(await quiet("", args))).toContain(`'${TYPES}' holds neither its frozen bytes nor what this patch makes of them`);
+        expect(treeOf(at).types).toBe("// theirs\n");
+      });
     });
 
     it("refuses under the lock, before any write, when a subagent became active", async () => {

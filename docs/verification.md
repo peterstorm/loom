@@ -835,12 +835,15 @@ The helper checks the patched bytes before it writes any of them. Under the Task
 
 - it changes a path the contract does not freeze, or creates, deletes, renames or copies a file, changes a mode, or is binary;
 - it is not a unified diff whose headers name paths from the repository root, with Git's prefixes as in the example, or it changes one file twice;
-- a hunk does not fit at the line it names. The helper does not search for another place: make the patch from the files as they are;
+- a hunk does not fit at the line it names. The helper does not search for another place: make the patch from the files as they are. Use plain `diff -u` or `git diff`: a hunk without context lines (`-U0`), or with fewer on one side (`git diff -W`), is taken to lie at that end of the file;
+- a frozen file already reads as the patch leaves it. Either the patch was applied before, or the lines around the change repeat; in that case make it again with more context, for example `diff -U 10`;
 - a frozen file of the contract holds neither its frozen bytes nor what this patch makes of them. Restore the frozen bytes first.
 
-**When a step fails**, the helper puts back every file it wrote, skeletons included, and says so. A file someone changed in the meantime is left alone and named. When the revision turns out to be recorded all the same, nothing is put back.
+**Running the same command again** after it recorded the revision writes nothing. It answers `already recorded as revision N` and succeeds. That holds for the contract's latest revision while its files hold what it froze. The patch of an earlier revision is a new revision: a patch, its reverse and the patch again are three.
 
-**When the process dies** between the first write and the commit, the frozen files hold patched bytes and no revision is recorded. The next Wave Gate reports that as drift. Run the same command with the same patch again: it recognises the files that are already patched, writes the rest and records the revision. To give the revision up instead, restore the frozen bytes, for example with `patch -R`, and delete an untouched skeleton the run had already refreshed: the next spawn writes it again. A file named `.<name>.loom-skeleton-…` beside a frozen file is a leftover of that run: delete it.
+**When a step fails**, the helper puts back every file it wrote, skeletons included, and says so. A file someone changed in the meantime is left alone and named. So is a file that an earlier run had already patched, and a prepared file that could not be removed. When the revision turns out to be recorded all the same, nothing is put back.
+
+**When the process dies** between the first write and the commit, the frozen files hold patched bytes and no revision is recorded. The next Wave Gate reports that as drift. Run the same command with the same patch again: it recognises the files that are already patched, writes the rest and records the revision. To give the revision up instead, restore the frozen bytes of each file that was already patched (from Git, or with `patch -R -p1` when every file of the patch was), and delete an untouched skeleton the run had already refreshed: the next spawn writes it again. A file named `.<name>.loom-skeleton-…` beside a frozen file is a leftover of that run: delete it.
 
 **The plan needs no such edit.** Once the types file is frozen it replaces the plan's sketch of it, in every brief and every review ([ADR-0169](adr/ADR-0169-a-settled-types-file-replaces-the-plans-sketch-of-it.md)). An edit of the plan file makes the next Wave Gate review every Task again, so leave the plan as it is.
 

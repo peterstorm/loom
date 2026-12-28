@@ -42,6 +42,7 @@ import {
   contractWave,
   decideRuntimeSeams,
   frozenPathDigests,
+  frozenPathDrift,
   renderFrozenPathProblems,
   renderRuntimeSeamGaps,
   type AcceptanceContract,
@@ -275,17 +276,37 @@ export function revisableContract(graph: TaskGraph, id: string): DomainResult<Re
   return freeze({ ok: true as const, value: freeze({ contract: freeze({ ...contract, freeze: settled }), reopenable: reopenable.value }) });
 }
 
+/** Whether the contract `id` has stamped bytes and its files hold exactly those. */
+export function holdsItsFreeze(graph: TaskGraph, id: string, observations: FrozenPathObservations): boolean {
+  const contract = graph.acceptance_contracts?.find((candidate) => candidate.id === id);
+  return contract !== undefined && contract.freeze.state !== "awaiting-red" && frozenPathDrift([contract], observations).length === 0;
+}
+
+/**
+ * The revision a command repeats, or null when it is a new one (ADR-0215): the
+ * contract's latest revision applied the same patch, and the files still hold
+ * what it froze. An earlier revision with that patch is no repeat: between the
+ * two the bytes changed again, so the patch is judged like any other.
+ */
+export function repeatedRevision(
+  graph: TaskGraph,
+  id: string,
+  patchSha256: ArtifactDigest,
+  observations: FrozenPathObservations,
+): ContractRevision | null {
+  const latest = graph.acceptance_contracts?.find((candidate) => candidate.id === id)?.revisions.at(-1);
+  return latest?.patchSha256 === patchSha256 && holdsItsFreeze(graph, id, observations) ? latest : null;
+}
+
 /**
  * Record an operator Contract Revision against the observed frozen bytes, or
- * refuse with the exact precondition that failed. `skeletons` is what the
- * shell already did to the contract's skeletons; it is committed with the
- * revision.
+ * refuse with the exact precondition that failed. It settles no skeleton:
+ * `withSkeletonRevision` adds what the shell did to them.
  */
 export function reviseAcceptanceContract(
   graph: TaskGraph,
   request: ContractRevisionRequest,
   observations: FrozenPathObservations,
-  skeletons: SkeletonRevision = NO_SKELETON_REVISION,
 ): DomainResult<RevisedContract, ContractRevisionRefusal> {
   const revisable = revisableContract(graph, request.contract);
   if (!revisable.ok) return revisable;
@@ -345,7 +366,6 @@ export function reviseAcceptanceContract(
   const revisedGraph: TaskGraph = {
     ...revalidated.graph,
     acceptance_contracts: graph.acceptance_contracts?.map((entry) => entry.id === contract.id ? revisedContract : entry),
-    ...(skeletons.settlements.size > 0 ? { skeletons: revisedSkeletonRecords(graph.skeletons ?? [], skeletons, revision.revision) } : {}),
   };
   return freeze({
     ok: true as const,
@@ -354,11 +374,26 @@ export function reviseAcceptanceContract(
       contract: contract.id,
       revision,
       settledClaimantIds: Object.freeze(contractClaimants(contract, settledTasks(graph)).map(({ id }) => id)),
-      refreshed: settledPaths(skeletons, "refreshed"),
-      staleSkeletons: flaggedStalePaths(graph.skeletons ?? [], skeletons),
-      bindingProblems: skeletons.bindingProblems,
-      leftovers: skeletons.leftovers,
+      refreshed: [],
+      staleSkeletons: [],
+      bindingProblems: [],
+      leftovers: [],
     }),
+  });
+}
+
+/** A judged revision with what the shell did to the contract's skeletons, to be committed as one. */
+export function withSkeletonRevision(revised: RevisedContract, skeletons: SkeletonRevision): RevisedContract {
+  const records = revised.graph.skeletons ?? [];
+  return freeze({
+    ...revised,
+    graph: skeletons.settlements.size === 0
+      ? revised.graph
+      : { ...revised.graph, skeletons: revisedSkeletonRecords(records, skeletons, revised.revision.revision) },
+    refreshed: settledPaths(skeletons, "refreshed"),
+    staleSkeletons: flaggedStalePaths(records, skeletons),
+    bindingProblems: skeletons.bindingProblems,
+    leftovers: skeletons.leftovers,
   });
 }
 
