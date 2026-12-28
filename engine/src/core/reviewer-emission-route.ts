@@ -23,10 +23,13 @@ import {
   type DomainResult,
 } from "./orchestration-contract";
 import type { IssuedEmissionBindingOf } from "./emission-tool";
+import type { ModelRef } from "./model-reference";
 import {
+  admittedSpawnEmissionRoute,
   issuedReviewerPayloadClaim,
   qualifyIssuedSpawnEmissionRoute,
   type ChildLaunchRoute,
+  type EmissionRouteDecision,
 } from "./issued-emission-capability";
 
 /** The registered review program's protocol projection the claim mint reads:
@@ -102,16 +105,33 @@ export function issuedReviewerEmissionRoute(
   piParentExists: boolean,
   childRoute: ChildLaunchRoute,
 ): ReviewerEmissionRoute {
-  const route = qualifyIssuedSpawnEmissionRoute(
+  return reviewerRoute(qualifyIssuedSpawnEmissionRoute(
     issuedReviewerPayloadClaim(protocol, request),
     request,
     piParentExists,
     childRoute,
-  );
-  // The claim's producer kind is `reviewer-payload` by construction (the
-  // claim mint takes only the reviewer protocol projection), so the minted
-  // binding's path refinement is a fact of this composition — the one place
-  // the refinement is stated.
+  ));
+}
+
+/**
+ * The route of one eligible reviewer request whose Pi child spawn admission
+ * recorded as dispatched with the emission tool on `admittedRoute`
+ * (`admittedSpawnEmissionRoute`): the capture side's reading of a decision
+ * already made, never a second qualification.
+ */
+export function admittedReviewerEmissionRoute(
+  protocol: IssuedReviewerProtocol,
+  request: AgentRequestAuthority,
+  admittedRoute: ModelRef,
+): ReviewerEmissionRoute {
+  return reviewerRoute(admittedSpawnEmissionRoute(issuedReviewerPayloadClaim(protocol, request), request, admittedRoute));
+}
+
+/** The claim's producer kind is `reviewer-payload` by construction (the claim
+ *  mint takes only the reviewer protocol projection), so the minted binding's
+ *  path refinement is a fact of both compositions above — the one place it is
+ *  stated. */
+function reviewerRoute(route: EmissionRouteDecision): ReviewerEmissionRoute {
   return route.kind === "emission"
     ? canonicalRecord({ ...route, binding: route.binding as IssuedEmissionBindingOf<"reviewer-payload"> })
     : route;

@@ -3,13 +3,13 @@
  * FR-002 qualification probe — driver.
  *
  * Qualifies the LIVE route (desktop-vllm, served model, frozen schema digest)
- * for each of the five emission schemas, per AS-023/AD-2:
+ * for every emission schema of the frozen registry, per AS-023/AD-2:
  *
  *   1. A recording proxy sits between the probe child and the real upstream
  *      server, capturing the exact wire request (tool serialization: strict
  *      flag, parameters bytes) and the raw streamed response (tool-call
  *      argument deltas) for every model request.
- *   2. The child registers the five REAL emission tools (frozen registry
+ *   2. The child registers the REAL emission tools (frozen registry
  *      bytes, production constrainedSampling shape `strict: "prefer"`).
  *   3. Per schema: an acceptance call (emit the canonical fixture) and a
  *      violation-temptation call (one schema-forbidden shape). Observed:

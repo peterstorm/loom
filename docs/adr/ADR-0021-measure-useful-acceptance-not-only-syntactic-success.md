@@ -3,6 +3,8 @@
 ## Status
 Accepted
 
+Amended (2026-12-28): the only qualified live route is now `desktop-vllm` / `deepseek-v4.1-flash-1214-duo-tp2` ([ADR-0012](ADR-0012-preferred-strict-sampling-with-exact-route-qualification.md)), unconstrained like the `glm-5.3-flash-spark-tp2-v14` route the Context names. Nothing has been measured on it.
+
 ## Context
 Grammar-constrained decoding (tool-based structured emission for `reviewer-payload`
 v2/v3, `judge-verdict` v1 and `refutation-verdict` v1) is meant to cut structural

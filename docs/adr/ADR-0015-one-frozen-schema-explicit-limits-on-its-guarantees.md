@@ -3,6 +3,8 @@
 ## Status
 Accepted
 
+Amended (2026-12-28): the route qualification recorded under Decision is history. The live local route is now `desktop-vllm` / `deepseek-v4.1-flash-1214-duo-tp2`, qualified over every schema of the registry ([ADR-0012](ADR-0012-preferred-strict-sampling-with-exact-route-qualification.md)). The 2026-09-19 recordings for `glm-5.3-flash-spark-tp2-v14` are in Git at `7af64a23`.
+
 ## Context
 Grammar-constrained decoding gives each Loom producer Agent (reviewer v2, standalone-successor reviewer v3, judge v1, refutation v1) a per-kind emission tool whose `parameters` a provider may use to constrain sampling. Those payload contracts already exist as frozen, zod-generated schema bytes. The issued reviewer protocol records their digests, and the engine parsers re-validate every payload at ingestion. Adding a tool surface creates a second place a schema can live. If the tool parameters drift from the issued bytes, the provider constrains against one contract while the engine admits against another. Archived requests and issued protocol identity (ADR-0009) would also stop describing what the model actually saw.
 

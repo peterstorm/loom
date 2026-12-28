@@ -17,6 +17,7 @@ import {
 } from "../../src/core/route-reachability";
 import {
   DESKTOP_VLLM_ROUTE,
+  LLM_PROFILE_IDS,
   RECORDED_LLM_PROFILE_IDS,
   piModelPattern,
   recordedProfileBindings,
@@ -162,16 +163,28 @@ describe("planSpawnRoutes", () => {
     });
   });
 
-  it("is retired exactly for a recorded binding other than the profile's current one (property)", () => {
+  it("classifies a request of a profile the catalog no longer carries as retired, though it records that profile's newest binding", () => {
+    const plan = planSpawnRoutes([request(RETIRED_LOCAL_PI_BINDING, "qualified-local-review")], NO_ROUTING);
+    expect(plan).toEqual({
+      ok: true,
+      value: { launch: [], retired: [{ kind: "retired", profile: "qualified-local-review", recorded: RETIRED_LOCAL_PI_BINDING, current: null }] },
+    });
+    const text = refusal(plan.ok ? plan.value.retired : []) ?? "";
+    expect(text).toContain(`the request records ${piModelPattern(RETIRED_LOCAL_PI_BINDING)}, and the catalog no longer carries profile 'qualified-local-review'`);
+    expect(text).toContain("start a fresh run");
+  });
+
+  it("launches exactly a catalog profile's own current binding; every other recorded binding is retired (property)", () => {
+    const catalog: ReadonlySet<string> = new Set(LLM_PROFILE_IDS);
     const recorded = RECORDED_LLM_PROFILE_IDS.flatMap((profile) =>
-      recordedProfileBindings(profile).pi.map((pi, index) => ({ profile, pi, current: index === 0 })));
+      recordedProfileBindings(profile).pi.map((pi, index) => ({ profile, pi, current: catalog.has(profile) && index === 0 })));
     fc.assert(fc.property(fc.constantFrom(...recorded), ({ profile, pi, current }) => {
       const plan = planSpawnRoutes([request(pi, profile)], NO_ROUTING);
       expect(plan.ok).toBe(true);
       if (!plan.ok) return;
       expect(plan.value.retired).toEqual(current
         ? []
-        : [{ kind: "retired", profile, recorded: pi, current: recordedProfileBindings(profile).pi[0] }]);
+        : [{ kind: "retired", profile, recorded: pi, current: catalog.has(profile) ? recordedProfileBindings(profile).pi[0] : null }]);
       expect(plan.value.launch.length).toBe(current ? 1 : 0);
     }));
   });

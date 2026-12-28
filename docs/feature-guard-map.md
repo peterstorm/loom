@@ -61,7 +61,7 @@ Two persistence domains carry all authority:
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 27 files |
 | `engine/` | The engine: about 880 src files / 223k lines TS; `engine/tests/` holds about 1330 TS files / 349k lines (fixtures and helpers included) | — |
 | `pi/` | Pi adapter: about 71 modules / 18k lines | — |
-| `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 308 files |
+| `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 324 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |

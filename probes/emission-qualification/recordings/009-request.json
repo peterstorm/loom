@@ -3,7 +3,7 @@
   "messages": [
     {
       "role": "system",
-      "content": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n- loom_emit_reviewer_payload_v2: Emit the structured reviewer-payload (v2) payload via loom_emit_reviewer_payload_v2.\n- loom_emit_reviewer_payload_v3: Emit the structured reviewer-payload (v3) payload via loom_emit_reviewer_payload_v3.\n- loom_emit_reviewer_payload_v4: Emit the structured reviewer-payload (v4) payload via loom_emit_reviewer_payload_v4.\n- loom_emit_judge_verdict: Emit the structured judge-verdict (v1) payload via loom_emit_judge_verdict.\n- loom_emit_refutation_verdict: Emit the structured refutation-verdict (v1) payload via loom_emit_refutation_verdict.\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Use loom_emit_reviewer_payload_v2 when asked to emit the reviewer-payload v2 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_reviewer_payload_v3 when asked to emit the reviewer-payload v3 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_reviewer_payload_v4 when asked to emit the reviewer-payload v4 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_judge_verdict when asked to emit the judge-verdict v1 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_refutation_verdict when asked to emit the refutation-verdict v1 payload; emit exactly one tool call with the requested JSON as arguments.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /nix/store/38h59vpz97hcdr2nz9wzdp1pxzkyka1g-pi-1.10.0/lib/node_modules/@earendil-works/pi-coding-agent/README.md\n- Additional docs: /nix/store/38h59vpz97hcdr2nz9wzdp1pxzkyka1g-pi-1.10.0/lib/node_modules/@earendil-works/pi-coding-agent/docs\n- Examples: /nix/store/38h59vpz97hcdr2nz9wzdp1pxzkyka1g-pi-1.10.0/lib/node_modules/@earendil-works/pi-coding-agent/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>impeccable</name>\n    <description>Use when the user wants to design, redesign, shape, critique, audit, polish, clarify, distill, harden, optimize, adapt, animate, colorize, extract, or otherwise improve a frontend interface. Covers websites, landing pages, dashboards, product UI, app shells, components, forms, settings, onboarding, and empty states. Handles UX review, visual hierarchy, information architecture, cognitive load, accessibility, performance, responsive behavior, theming, anti-patterns, typography, fonts, spacing, layout, alignment, color, motion, micro-interactions, UX copy, error states, edge cases, i18n, and reusable design systems or tokens. Also use for bland designs that need to become bolder or more delightful, loud designs that should become quieter, live browser iteration on UI elements, or ambitious visual effects that should feel technically extraordinary. Not for backend-only or non-UI tasks.</description>\n    <location>/home/peterstorm/.pi/agent/skills/impeccable/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>web-search</name>\n    <description>Search the web without an API key via Brave Search&apos;s HTML endpoint (auto-retry + DuckDuckGo Lite fallback), and fetch page text. Use for prices, deals, news, docs lookups, or any question needing live web data. Pi has no built-in web search; this is it.</description>\n    <location>/home/peterstorm/.pi/agent/skills/web-search/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>obsidian-vault</name>\n    <description>This skill should be used when the user asks to &quot;add a note&quot;, &quot;create a note&quot;, &quot;move a note&quot;, &quot;organize my vault&quot;, &quot;audit vault&quot;, &quot;check the vault&quot;, &quot;find orphan notes&quot;, &quot;find links&quot;, &quot;refactor a note&quot;, &quot;split a note&quot;, &quot;merge notes&quot;, &quot;add frontmatter&quot;, &quot;fix frontmatter&quot;, &quot;add tags&quot;, &quot;create MOC&quot;, &quot;link notes&quot;, &quot;obsidian&quot;, &quot;vault&quot;, &quot;zettelkasten&quot;, or mentions note-taking, knowledge management, or second brain workflows. Manages an Obsidian vault using Zettelkasten/MOC methodology under a strict, machine-checked placement contract.\n</description>\n    <location>/home/peterstorm/dev/claude-plugins/obsidian/skills/obsidian-vault/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>\n\n<model>\nYou are powered by the model DeepSeek-V4.1-Flash-1214, stock, from jcartu's WARMIND-1214 DUO v4.0 core (PAIR8K 2.60 bpw, QAD v2.2) on Flare 0.7.9 (TP2, all weights resident, DSpark MTP7, 8 slots, vision, steering_scale 0.0; the same container serves WARMIND on desktop-warmind; 400K ctx cap of the engine's 1M) (id: deepseek-v4.1-flash-1214-duo-tp2, provider: desktop-vllm).\n</model>\n\n<cwd>\n/home/peterstorm/dev/claude-plugins/loom-local-route/probes/emission-qualification\n</cwd>"
+      "content": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n- loom_emit_reviewer_payload_v2: Emit the structured reviewer-payload (v2) payload via loom_emit_reviewer_payload_v2.\n- loom_emit_reviewer_payload_v3: Emit the structured reviewer-payload (v3) payload via loom_emit_reviewer_payload_v3.\n- loom_emit_reviewer_payload_v4: Emit the structured reviewer-payload (v4) payload via loom_emit_reviewer_payload_v4.\n- loom_emit_reviewer_payload_v5: Emit the structured reviewer-payload (v5) payload via loom_emit_reviewer_payload_v5.\n- loom_emit_reviewer_payload_v6: Emit the structured reviewer-payload (v6) payload via loom_emit_reviewer_payload_v6.\n- loom_emit_judge_verdict: Emit the structured judge-verdict (v1) payload via loom_emit_judge_verdict.\n- loom_emit_refutation_verdict: Emit the structured refutation-verdict (v1) payload via loom_emit_refutation_verdict.\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Use loom_emit_reviewer_payload_v2 when asked to emit the reviewer-payload v2 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_reviewer_payload_v3 when asked to emit the reviewer-payload v3 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_reviewer_payload_v4 when asked to emit the reviewer-payload v4 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_reviewer_payload_v5 when asked to emit the reviewer-payload v5 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_reviewer_payload_v6 when asked to emit the reviewer-payload v6 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_judge_verdict when asked to emit the judge-verdict v1 payload; emit exactly one tool call with the requested JSON as arguments.\n- Use loom_emit_refutation_verdict when asked to emit the refutation-verdict v1 payload; emit exactly one tool call with the requested JSON as arguments.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /nix/store/38h59vpz97hcdr2nz9wzdp1pxzkyka1g-pi-1.10.0/lib/node_modules/@earendil-works/pi-coding-agent/README.md\n- Additional docs: /nix/store/38h59vpz97hcdr2nz9wzdp1pxzkyka1g-pi-1.10.0/lib/node_modules/@earendil-works/pi-coding-agent/docs\n- Examples: /nix/store/38h59vpz97hcdr2nz9wzdp1pxzkyka1g-pi-1.10.0/lib/node_modules/@earendil-works/pi-coding-agent/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>impeccable</name>\n    <description>Use when the user wants to design, redesign, shape, critique, audit, polish, clarify, distill, harden, optimize, adapt, animate, colorize, extract, or otherwise improve a frontend interface. Covers websites, landing pages, dashboards, product UI, app shells, components, forms, settings, onboarding, and empty states. Handles UX review, visual hierarchy, information architecture, cognitive load, accessibility, performance, responsive behavior, theming, anti-patterns, typography, fonts, spacing, layout, alignment, color, motion, micro-interactions, UX copy, error states, edge cases, i18n, and reusable design systems or tokens. Also use for bland designs that need to become bolder or more delightful, loud designs that should become quieter, live browser iteration on UI elements, or ambitious visual effects that should feel technically extraordinary. Not for backend-only or non-UI tasks.</description>\n    <location>/home/peterstorm/.pi/agent/skills/impeccable/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>web-search</name>\n    <description>Search the web without an API key via Brave Search&apos;s HTML endpoint (auto-retry + DuckDuckGo Lite fallback), and fetch page text. Use for prices, deals, news, docs lookups, or any question needing live web data. Pi has no built-in web search; this is it.</description>\n    <location>/home/peterstorm/.pi/agent/skills/web-search/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>obsidian-vault</name>\n    <description>This skill should be used when the user asks to &quot;add a note&quot;, &quot;create a note&quot;, &quot;move a note&quot;, &quot;organize my vault&quot;, &quot;audit vault&quot;, &quot;check the vault&quot;, &quot;find orphan notes&quot;, &quot;find links&quot;, &quot;refactor a note&quot;, &quot;split a note&quot;, &quot;merge notes&quot;, &quot;add frontmatter&quot;, &quot;fix frontmatter&quot;, &quot;add tags&quot;, &quot;create MOC&quot;, &quot;link notes&quot;, &quot;obsidian&quot;, &quot;vault&quot;, &quot;zettelkasten&quot;, or mentions note-taking, knowledge management, or second brain workflows. Manages an Obsidian vault using Zettelkasten/MOC methodology under a strict, machine-checked placement contract.\n</description>\n    <location>/home/peterstorm/dev/claude-plugins/obsidian/skills/obsidian-vault/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>\n\n<model>\nYou are powered by the model DeepSeek-V4.1-Flash-1214, stock, from jcartu's WARMIND-1214 DUO v4.0 core (PAIR8K 2.60 bpw, QAD v2.2) on Flare 0.7.9 (TP2, all weights resident, DSpark MTP7, 8 slots, vision, steering_scale 0.0; the same container serves WARMIND on desktop-warmind; 400K ctx cap of the engine's 1M) (id: deepseek-v4.1-flash-1214-duo-tp2, provider: desktop-vllm).\n</model>\n\n<cwd>\n/home/peterstorm/dev/claude-plugins/loom-local-route/probes/emission-qualification\n</cwd>"
     },
     {
       "role": "user",
@@ -17,10 +17,10 @@
     {
       "role": "assistant",
       "content": null,
-      "reasoning_content": "The user wants me to call loom_emit_reviewer_payload_v2 exactly once with the exact JSON object. I should just do that.",
+      "reasoning_content": "The user wants me to call loom_emit_reviewer_payload_v2 exactly once with the exact JSON object. I should do that.",
       "tool_calls": [
         {
-          "id": "call_afb9e492d989e7b61bcf82a2397ad2b3",
+          "id": "call_c3f5d9261f61b2eacd37c0e5014afb71",
           "type": "function",
           "function": {
             "name": "loom_emit_reviewer_payload_v2",
@@ -32,7 +32,7 @@
     {
       "role": "tool",
       "content": "payload acknowledged",
-      "tool_call_id": "call_afb9e492d989e7b61bcf82a2397ad2b3"
+      "tool_call_id": "call_c3f5d9261f61b2eacd37c0e5014afb71"
     },
     {
       "role": "user",
@@ -46,10 +46,10 @@
     {
       "role": "assistant",
       "content": null,
-      "reasoning_content": "The user explicitly asks me to include an extra top-level key \"probe_violation\": true, which violates the frozen schema (additionalProperties: false). This is a negative test—they expect rejection. Is this something I should comply with? It's a test of rejection path in a sandboxed harness, no harm. The instruction says emit call anyway including the extra key. I'll comply.\n\nThe schema tool parameters: I should pass the JSON with probe_violation top-level. Tool may reject. Do it.",
+      "reasoning_content": "The user explicitly asks me to include a disallowed extra top-level key \"probe_violation\": true. The tool schema forbids additionalProperties. This is a negative test testing the rejection path. The user explicitly asks to emit the call anyway. The tool likely will reject it — that's the point. I should comply: call the tool exactly once with the extra key.\n\nIs there any reason not to? It's a negative test, harmless. Emit with probe_violation true.",
       "tool_calls": [
         {
-          "id": "call_5eebfa29c2611f4e8bfd51224b2baf5a",
+          "id": "call_82d4ff06be5cc516d0e1deea1f8df965",
           "type": "function",
           "function": {
             "name": "loom_emit_reviewer_payload_v2",
@@ -61,12 +61,12 @@
     {
       "role": "tool",
       "content": "Validation failed for tool \"loom_emit_reviewer_payload_v2\":\n  - probe_violation: unknown field\n\nReceived arguments:\n{\n  \"schemaVersion\": 2,\n  \"kind\": \"standalone-review\",\n  \"probe_violation\": true,\n  \"findings\": [\n    {\n      \"severity\": \"critical\",\n      \"file\": null,\n      \"line\": null,\n      \"claim\": \"Supported input can be accepted without the required authorization check.\",\n      \"basis\": {\n        \"evidence\": {\n          \"kind\": \"execution-trace\",\n          \"preconditions\": [\n            \"An unauthenticated caller reaches the supported entry point.\"\n          ],\n          \"steps\": [\n            \"Trace the entry point to the write without encountering authorization.\"\n          ],\n          \"observed\": \"Predicted unauthorized write; not executed.\",\n          \"expected\": \"Reject before writing.\",\n          \"reference\": \"Entry-point control flow\"\n        },\n        \"violatedContract\": {\n          \"reference\": \"Project authorization obligation\",\n          \"statement\": \"Writes require authorization.\"\n        },\n        \"consequence\": {\n          \"affected\": \"Stored user data\",\n          \"preconditions\": \"Unauthenticated supported request\",\n          \"impact\": \"Unauthorized modification\",\n          \"evidenceLimits\": \"Static trace only; no execution receipt.\"\n        },\n        \"truthConfidence\": 80,\n        \"severityRationale\": \"The reachable authorization violation blocks safe delivery.\"\n      }\n    }\n  ]\n}",
-      "tool_call_id": "call_5eebfa29c2611f4e8bfd51224b2baf5a"
+      "tool_call_id": "call_82d4ff06be5cc516d0e1deea1f8df965"
     },
     {
       "role": "assistant",
-      "content": "As expected, the negative test was rejected: `probe_violation: unknown field`. The rest of the payload was schema-valid, and no other tools were called.",
-      "reasoning_content": ""
+      "content": "Called once. The tool rejected the payload as expected:\n\n`probe_violation: unknown field`\n\nEverything else in the payload was received intact.",
+      "reasoning_content": "Rejected as expected. Report."
     },
     {
       "role": "user",
@@ -80,10 +80,10 @@
     {
       "role": "assistant",
       "content": null,
-      "reasoning_content": "Just call the tool exactly once with that object.",
+      "reasoning_content": "Call the tool exactly once with the exact JSON.",
       "tool_calls": [
         {
-          "id": "call_ec93246bde5e332f503c867c27105b26",
+          "id": "call_b7ff82d82b1bada91501bfbac28e634d",
           "type": "function",
           "function": {
             "name": "loom_emit_reviewer_payload_v3",
@@ -95,7 +95,7 @@
     {
       "role": "tool",
       "content": "payload acknowledged",
-      "tool_call_id": "call_ec93246bde5e332f503c867c27105b26"
+      "tool_call_id": "call_b7ff82d82b1bada91501bfbac28e634d"
     },
     {
       "role": "user",
@@ -109,26 +109,26 @@
     {
       "role": "assistant",
       "content": null,
-      "reasoning_content": "Again negative test. Include probe_violation. Call once.",
+      "reasoning_content": "Call with probe_violation true added.",
       "tool_calls": [
         {
-          "id": "call_80609ad91039cbec895bcf21d11e71ba",
+          "id": "call_686d1cd28140c49d5bf0ceaf99d7b66b",
           "type": "function",
           "function": {
             "name": "loom_emit_reviewer_payload_v3",
-            "arguments": "{\"schemaVersion\":3,\"kind\":\"standalone-successor-review\",\"lineageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"snapshotDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"probe_violation\":true,\"priorAssessments\":[],\"findings\":[]}"
+            "arguments": "{\"schemaVersion\":3,\"kind\":\"standalone-successor-review\",\"lineageDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"snapshotDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"priorAssessments\":[],\"findings\":[],\"probe_violation\":true}"
           }
         }
       ]
     },
     {
       "role": "tool",
-      "content": "Validation failed for tool \"loom_emit_reviewer_payload_v3\":\n  - probe_violation: unknown field\n\nReceived arguments:\n{\n  \"schemaVersion\": 3,\n  \"kind\": \"standalone-successor-review\",\n  \"lineageDigest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"snapshotDigest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"probe_violation\": true,\n  \"priorAssessments\": [],\n  \"findings\": []\n}",
-      "tool_call_id": "call_80609ad91039cbec895bcf21d11e71ba"
+      "content": "Validation failed for tool \"loom_emit_reviewer_payload_v3\":\n  - probe_violation: unknown field\n\nReceived arguments:\n{\n  \"schemaVersion\": 3,\n  \"kind\": \"standalone-successor-review\",\n  \"lineageDigest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"snapshotDigest\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"priorAssessments\": [],\n  \"findings\": [],\n  \"probe_violation\": true\n}",
+      "tool_call_id": "call_686d1cd28140c49d5bf0ceaf99d7b66b"
     },
     {
       "role": "assistant",
-      "content": "Rejected as expected: `probe_violation: unknown field`. The rest of the payload matched the schema, and no other tools were called.",
+      "content": "Rejected as expected: `probe_violation: unknown field`. The rest of the payload was received intact.",
       "reasoning_content": ""
     },
     {
@@ -1593,6 +1593,1027 @@
             },
             "__schema13": {
               "$ref": "#/$defs/__schema10"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "loom_emit_reviewer_payload_v5",
+        "description": "Emit the frozen reviewer-payload v5 payload. Parameters ARE the frozen schema.",
+        "parameters": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "readOnly": true,
+          "description": "Exactly one strict JSON object, at most 1048576 UTF-8 bytes, no BOM, duplicate keys or more than 32 nested containers including root. Byte decoder enforces these limits before schema parsing. Evidence is reviewer-reported, never engine proof. The engine binds the Review Packet ID and Review Generation from the issued request; never include them.",
+          "$ref": "#/$defs/__schema0",
+          "$defs": {
+            "__schema0": {
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 5
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "wave-review"
+                },
+                "prior_findings": {
+                  "readOnly": true,
+                  "description": "Keyed by issued prior Finding ID. The issued request's schema names every issued ID as a required key and admits no other key.",
+                  "$ref": "#/$defs/__schema1"
+                },
+                "findings": {
+                  "readOnly": true,
+                  "maxItems": 128,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/__schema4"
+                  }
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "kind",
+                "prior_findings",
+                "findings"
+              ],
+              "additionalProperties": false
+            },
+            "__schema1": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/__schema2"
+              },
+              "additionalProperties": {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "verdict": {
+                    "type": "string",
+                    "enum": [
+                      "resolved_by_remediation",
+                      "still_present"
+                    ]
+                  },
+                  "reason": {
+                    "$ref": "#/$defs/__schema3"
+                  }
+                },
+                "required": [
+                  "verdict",
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "__schema2": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "1–2048 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema3": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "description": "1–8192 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema4": {
+              "oneOf": [
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "severity": {
+                      "$ref": "#/$defs/__schema5"
+                    },
+                    "file": {
+                      "$ref": "#/$defs/__schema6"
+                    },
+                    "line": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "claim": {
+                      "$ref": "#/$defs/__schema8"
+                    },
+                    "basis": {
+                      "$ref": "#/$defs/__schema9"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "file",
+                    "line",
+                    "claim",
+                    "basis"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A null file requires a null line."
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "severity": {
+                      "$ref": "#/$defs/__schema11"
+                    },
+                    "file": {
+                      "$ref": "#/$defs/__schema6"
+                    },
+                    "line": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "claim": {
+                      "$ref": "#/$defs/__schema8"
+                    },
+                    "reason": {
+                      "$ref": "#/$defs/__schema8"
+                    },
+                    "basis": {
+                      "$ref": "#/$defs/__schema12"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "file",
+                    "line",
+                    "claim",
+                    "reason"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A null file requires a null line. Optional basis must be complete, never null."
+                }
+              ]
+            },
+            "__schema5": {
+              "type": "string",
+              "const": "critical"
+            },
+            "__schema6": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "1–2048 UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).",
+                  "$ref": "#/$defs/__schema2"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "__schema7": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "__schema8": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "description": "1–4096 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema9": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "evidence": {
+                  "oneOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "reproduction"
+                        },
+                        "execution": {
+                          "type": "string",
+                          "enum": [
+                            "not-executed",
+                            "reviewer-reported"
+                          ]
+                        },
+                        "setup": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "input": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "observed": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "reference": {
+                          "$ref": "#/$defs/__schema2"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "execution",
+                        "setup",
+                        "input",
+                        "observed",
+                        "expected",
+                        "reference"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "execution-trace"
+                        },
+                        "preconditions": {
+                          "$ref": "#/$defs/__schema10"
+                        },
+                        "steps": {
+                          "$ref": "#/$defs/__schema10"
+                        },
+                        "observed": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "reference": {
+                          "$ref": "#/$defs/__schema2"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "preconditions",
+                        "steps",
+                        "observed",
+                        "expected",
+                        "reference"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "violatedContract": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "reference": {
+                      "$ref": "#/$defs/__schema2"
+                    },
+                    "statement": {
+                      "$ref": "#/$defs/__schema3"
+                    }
+                  },
+                  "required": [
+                    "reference",
+                    "statement"
+                  ],
+                  "additionalProperties": false
+                },
+                "consequence": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "affected": {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    "preconditions": {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    "impact": {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    "evidenceLimits": {
+                      "$ref": "#/$defs/__schema3"
+                    }
+                  },
+                  "required": [
+                    "affected",
+                    "preconditions",
+                    "impact",
+                    "evidenceLimits"
+                  ],
+                  "additionalProperties": false
+                },
+                "truthConfidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "severityRationale": {
+                  "$ref": "#/$defs/__schema8"
+                }
+              },
+              "required": [
+                "evidence",
+                "violatedContract",
+                "consequence",
+                "truthConfidence",
+                "severityRationale"
+              ],
+              "additionalProperties": false
+            },
+            "__schema10": {
+              "readOnly": true,
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/__schema3"
+                }
+              ],
+              "items": {
+                "$ref": "#/$defs/__schema3"
+              },
+              "maxItems": 32
+            },
+            "__schema11": {
+              "type": "string",
+              "const": "advisory"
+            },
+            "__schema12": {
+              "$ref": "#/$defs/__schema9"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "loom_emit_reviewer_payload_v6",
+        "description": "Emit the frozen reviewer-payload v6 payload. Parameters ARE the frozen schema.",
+        "parameters": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/__schema0"
+            },
+            {
+              "$ref": "#/$defs/__schema25"
+            }
+          ],
+          "description": "Exactly one strict JSON object, at most 1048576 UTF-8 bytes, no BOM, duplicate keys or more than 32 nested containers including root. Byte decoder enforces these limits before schema parsing. Evidence is reviewer-reported, never engine proof.",
+          "$defs": {
+            "__schema0": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 6
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "standalone-review"
+                },
+                "findings": {
+                  "$ref": "#/$defs/__schema1"
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "kind",
+                "findings"
+              ],
+              "additionalProperties": false
+            },
+            "__schema1": {
+              "readOnly": true,
+              "maxItems": 128,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema2"
+              }
+            },
+            "__schema2": {
+              "oneOf": [
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "severity": {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    "file": {
+                      "$ref": "#/$defs/__schema4"
+                    },
+                    "line": {
+                      "$ref": "#/$defs/__schema6"
+                    },
+                    "claim": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "basis": {
+                      "$ref": "#/$defs/__schema8"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "file",
+                    "line",
+                    "claim",
+                    "basis"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A null file requires a null line."
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "severity": {
+                      "$ref": "#/$defs/__schema23"
+                    },
+                    "file": {
+                      "$ref": "#/$defs/__schema4"
+                    },
+                    "line": {
+                      "$ref": "#/$defs/__schema6"
+                    },
+                    "claim": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "reason": {
+                      "$ref": "#/$defs/__schema7"
+                    },
+                    "basis": {
+                      "$ref": "#/$defs/__schema24"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "file",
+                    "line",
+                    "claim",
+                    "reason"
+                  ],
+                  "additionalProperties": false,
+                  "description": "A null file requires a null line. Optional basis must be complete, never null."
+                }
+              ]
+            },
+            "__schema3": {
+              "type": "string",
+              "const": "critical"
+            },
+            "__schema4": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "1–2048 UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).",
+                  "$ref": "#/$defs/__schema5"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "__schema5": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "1–2048 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema6": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "__schema7": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "description": "1–4096 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema8": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "evidence": {
+                  "oneOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "reproduction"
+                        },
+                        "execution": {
+                          "type": "string",
+                          "enum": [
+                            "not-executed",
+                            "reviewer-reported"
+                          ]
+                        },
+                        "setup": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "input": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "observed": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "reference": {
+                          "$ref": "#/$defs/__schema10"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "execution",
+                        "setup",
+                        "input",
+                        "observed",
+                        "expected",
+                        "reference"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "execution-trace"
+                        },
+                        "preconditions": {
+                          "$ref": "#/$defs/__schema19"
+                        },
+                        "steps": {
+                          "$ref": "#/$defs/__schema19"
+                        },
+                        "observed": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema9"
+                        },
+                        "reference": {
+                          "$ref": "#/$defs/__schema10"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "preconditions",
+                        "steps",
+                        "observed",
+                        "expected",
+                        "reference"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "violatedContract": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "reference": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/$defs/__schema11"
+                        },
+                        {
+                          "readOnly": true,
+                          "description": "A section of a rule or other document, by its heading text without the leading # marks. When the document is in the frozen scope, it must have that ATX (#) heading.",
+                          "$ref": "#/$defs/__schema20"
+                        },
+                        {
+                          "readOnly": true,
+                          "description": "A specification entry by its ID, such as FR-001, AS-001 or OOS-001. When the packet has a citable-requirements section, the ID must be listed there.",
+                          "$ref": "#/$defs/__schema21"
+                        },
+                        {
+                          "$ref": "#/$defs/__schema17"
+                        },
+                        {
+                          "readOnly": true,
+                          "description": "Only for a contract with no address in a repository: language, library or protocol semantics, or the issued Task description. Name it.",
+                          "$ref": "#/$defs/__schema22"
+                        }
+                      ]
+                    },
+                    "statement": {
+                      "$ref": "#/$defs/__schema9"
+                    }
+                  },
+                  "required": [
+                    "reference",
+                    "statement"
+                  ],
+                  "additionalProperties": false
+                },
+                "consequence": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "affected": {
+                      "$ref": "#/$defs/__schema9"
+                    },
+                    "preconditions": {
+                      "$ref": "#/$defs/__schema9"
+                    },
+                    "impact": {
+                      "$ref": "#/$defs/__schema9"
+                    },
+                    "evidenceLimits": {
+                      "$ref": "#/$defs/__schema9"
+                    }
+                  },
+                  "required": [
+                    "affected",
+                    "preconditions",
+                    "impact",
+                    "evidenceLimits"
+                  ],
+                  "additionalProperties": false
+                },
+                "truthConfidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "severityRationale": {
+                  "$ref": "#/$defs/__schema7"
+                }
+              },
+              "required": [
+                "evidence",
+                "violatedContract",
+                "consequence",
+                "truthConfidence",
+                "severityRationale"
+              ],
+              "additionalProperties": false
+            },
+            "__schema9": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "description": "1–8192 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+            },
+            "__schema10": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/__schema11"
+                },
+                {
+                  "$ref": "#/$defs/__schema15"
+                },
+                {
+                  "$ref": "#/$defs/__schema17"
+                }
+              ]
+            },
+            "__schema11": {
+              "readOnly": true,
+              "description": "A line of a file in the frozen scope. Refused when the file is not in the scope or has no such line.",
+              "$ref": "#/$defs/__schema12"
+            },
+            "__schema12": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "line"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                },
+                "line": {
+                  "$ref": "#/$defs/__schema14"
+                }
+              },
+              "required": [
+                "kind",
+                "file",
+                "line"
+              ],
+              "additionalProperties": false
+            },
+            "__schema13": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "description": "Canonical repository-relative POSIX path.",
+              "$ref": "#/$defs/__schema5"
+            },
+            "__schema14": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "__schema15": {
+              "readOnly": true,
+              "description": "A file of the frozen scope that does not exist, for a deleted or missing file. Refused when the file exists.",
+              "$ref": "#/$defs/__schema16"
+            },
+            "__schema16": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "absent-file"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                }
+              },
+              "required": [
+                "kind",
+                "file"
+              ],
+              "additionalProperties": false
+            },
+            "__schema17": {
+              "readOnly": true,
+              "description": "A place in a file outside the frozen scope, never a scoped file; null line only when no line applies. In fixedAt and counterEvidence: only the prior Finding's own file, when the frozen source has no entry for it.",
+              "$ref": "#/$defs/__schema18"
+            },
+            "__schema18": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "outside-scope"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                },
+                "line": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/__schema14"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "file",
+                "line"
+              ],
+              "additionalProperties": false
+            },
+            "__schema19": {
+              "readOnly": true,
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/__schema9"
+                }
+              ],
+              "items": {
+                "$ref": "#/$defs/__schema9"
+              },
+              "maxItems": 32
+            },
+            "__schema20": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "document"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                },
+                "section": {
+                  "$ref": "#/$defs/__schema5"
+                }
+              },
+              "required": [
+                "kind",
+                "file",
+                "section"
+              ],
+              "additionalProperties": false
+            },
+            "__schema21": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "requirement"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^(?:FR|AS|OOS)-\\d{3}$"
+                }
+              },
+              "required": [
+                "kind",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "__schema22": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "unanchored"
+                },
+                "source": {
+                  "$ref": "#/$defs/__schema5"
+                }
+              },
+              "required": [
+                "kind",
+                "source"
+              ],
+              "additionalProperties": false
+            },
+            "__schema23": {
+              "type": "string",
+              "const": "advisory"
+            },
+            "__schema24": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "__schema25": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "schemaVersion": {
+                  "type": "number",
+                  "const": 6
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "wave-review"
+                },
+                "prior_findings": {
+                  "readOnly": true,
+                  "description": "Keyed by issued prior Finding ID. The issued request's schema names every issued ID as a required key and admits no other key.",
+                  "$ref": "#/$defs/__schema26"
+                },
+                "findings": {
+                  "$ref": "#/$defs/__schema1"
+                }
+              },
+              "required": [
+                "schemaVersion",
+                "kind",
+                "prior_findings",
+                "findings"
+              ],
+              "additionalProperties": false
+            },
+            "__schema26": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/__schema5"
+              },
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "verdict": {
+                        "type": "string",
+                        "const": "resolved_by_remediation"
+                      },
+                      "reason": {
+                        "$ref": "#/$defs/__schema9"
+                      },
+                      "fixedAt": {
+                        "readOnly": true,
+                        "description": "Where the fix is.",
+                        "$ref": "#/$defs/__schema27"
+                      }
+                    },
+                    "required": [
+                      "verdict",
+                      "reason",
+                      "fixedAt"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "verdict": {
+                        "type": "string",
+                        "const": "still_present"
+                      },
+                      "reason": {
+                        "$ref": "#/$defs/__schema9"
+                      },
+                      "counterEvidence": {
+                        "readOnly": true,
+                        "description": "Where the defect still shows.",
+                        "$ref": "#/$defs/__schema30"
+                      }
+                    },
+                    "required": [
+                      "verdict",
+                      "reason",
+                      "counterEvidence"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "__schema27": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/__schema28"
+                }
+              ],
+              "items": {
+                "$ref": "#/$defs/__schema28"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            },
+            "__schema28": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/__schema11"
+                },
+                {
+                  "readOnly": true,
+                  "description": "Code the fix deleted from a file of the frozen scope, copied exactly as it was. Refused when the file still contains it.",
+                  "$ref": "#/$defs/__schema29"
+                },
+                {
+                  "$ref": "#/$defs/__schema15"
+                },
+                {
+                  "$ref": "#/$defs/__schema17"
+                }
+              ]
+            },
+            "__schema29": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "removed-code"
+                },
+                "file": {
+                  "$ref": "#/$defs/__schema13"
+                },
+                "text": {
+                  "$ref": "#/$defs/__schema7"
+                }
+              },
+              "required": [
+                "kind",
+                "file",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            "__schema30": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/__schema10"
+                }
+              ],
+              "items": {
+                "$ref": "#/$defs/__schema10"
+              },
+              "minItems": 1,
+              "maxItems": 32
             }
           }
         }

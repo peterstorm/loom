@@ -372,9 +372,18 @@ export function piCatalogAsOf(
 }
 
 /**
- * The Claude binding and every Pi binding `profileId` has issued, current
- * first. A catalog profile's current binding is its catalog lowering; only
- * what came before is recorded data.
+ * The Pi binding `profileId` issues today, or `null` when the catalog no
+ * longer carries the profile and it issues nothing.
+ */
+export function currentPiBinding(profileId: RecordedLlmProfileId): LocalPiBinding | null {
+  return includes(RETIRED_LLM_PROFILE_IDS, profileId) ? null : currentProfileBindings(profileId).pi;
+}
+
+/**
+ * The Claude binding and every Pi binding `profileId` has issued, newest
+ * first. A catalog profile's newest is its catalog lowering; a retired
+ * profile's is history like the rest, so ask `currentPiBinding`, never the
+ * first row, what a profile issues today.
  */
 export function recordedProfileBindings(profileId: RecordedLlmProfileId): RecordedProfileBindings {
   if (includes(RETIRED_LLM_PROFILE_IDS, profileId)) {
