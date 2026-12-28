@@ -259,7 +259,7 @@ A machine (`machines/<agent>.machine.json`) is a small phase diagram per agent t
 
 Shipped definitions are admitted only when their bytes match the SHA-256 pins compiled into `engine/src/core/machine-pins.ts` (ADR-0076): rewriting, adding or deleting a definition loads as invalid, and that agent's gate blocks every enforced tool, naming the refusal — tampering can make a gate stricter, never weaker. Gating is active only while a TaskGraph exists. On Pi children there is no live phase gate (Pi cannot name a tool call's caller); the machine's rules are prose in the brief and the agent definition, and settlement is the authority.
 
-Three shipped machines: `code-implementer-agent` (read-context → implement → verify → done; no write before a read; `TestRunPassed` to finish), `distill-agent` (no edit before a passing test run with a parsed report — the green baseline, mechanically), `security-hunter-agent` (read-brief → walk-boundary ≥3 reads → demonstrate ≥5 reads → done; no file tool in any phase).
+Among the shipped machines: `code-implementer-agent` (read-context → implement → verify → done; no write before a read; `TestRunPassed` to finish), `distill-agent` (no edit before a passing test run with a parsed report — the green baseline, mechanically), `security-hunter-agent` (read-brief → walk-boundary ≥3 reads → demonstrate ≥5 reads → done; no file tool in any phase).
 
 ---
 
@@ -577,7 +577,7 @@ Regex rules plus programmatic rules (import boundaries, purity, governance) with
 
 ### 8.6 Determinism self-tests
 
-Loom tests its own determinism: parser goldens, reducer property tests, wire-contract stamps pinned to executable schemas (every documented wire example parsed by its production parser, ADR-0073), machine pins byte-compared, docs facts programmatically verified (`facts.test.ts`), the parity matrix for the rules gate, and the emission containment property tests. See [Development](development.md) and feature-guard-map §7.
+Loom tests its own determinism: parser goldens, reducer property tests, wire-contract stamps pinned to executable schemas (every documented wire example parsed by its production parser, `doc-wire-examples.test.ts`, ADR-0073), machine pins byte-compared, the ADR index held to the ADR files (`adr-index.test.ts`), the parity matrix for the rules gate, and the emission containment property tests. See [Development](development.md) and feature-guard-map §7.
 
 ---
 

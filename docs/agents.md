@@ -1,6 +1,6 @@
 # Loom Agents
 
-Loom owns 31 Agent definitions, one Markdown file each under `agents/`. Every definition maps to one model profile in the Agent Catalog (`AGENT_CATALOG` in `engine/src/core/model-profiles.ts`); a definition that needs domain knowledge declares a preloaded Skill in its frontmatter. The tables below are the catalog and the frontmatter read back; when they disagree with the source, the source is right.
+Loom's Agent definitions are one Markdown file each under `agents/`. Every definition maps to one model profile in the Agent Catalog (`AGENT_CATALOG` in `engine/src/core/model-profiles.ts`); a definition that needs domain knowledge declares a preloaded Skill in its frontmatter. The tables below are the catalog and the frontmatter read back; when they disagree with the source, the source is right.
 
 Only Agent definitions belong in `agents/`. Claude Code registers every Markdown file in that directory as an agent, so documentation lives here instead.
 
