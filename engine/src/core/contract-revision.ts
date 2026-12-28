@@ -4,12 +4,12 @@
  *
  * A frozen contract's bytes are the specification its claimants implement; no
  * Task may write them. When an acceptance test or the types file is itself
- * wrong, the operator edits it and records a revision: the new bytes are
- * stamped, the roster is cleared so the next Wave Gate re-records it green, and
- * the current Wave's claimants that already implemented against the old bytes
- * return to revalidation, with that Wave's settled Distill Task when any
- * claimant does (ADR-0068 §7). A claimant in a completed Wave stays completed: the
- * next Wave Gate judges it by the new bytes before it freezes them, and the
+ * wrong, the operator edits it, or hands over the patch (`contract-patch.ts`,
+ * ADR-0215), and records a revision: the new bytes are stamped, the roster is
+ * cleared so the next Wave Gate re-records it green, and the current Wave's
+ * claimants that already implemented against the old bytes return to
+ * revalidation, with that Wave's settled Distill Task when any claimant does
+ * (ADR-0068 §7). A claimant in a completed Wave stays completed: the next Wave Gate judges it by the new bytes before it freezes them, and the
  * current Wave repairs what fails (ADR-0197, `settled-claimants.ts`). So once
  * the last Wave has completed, a revision is refused.
  *
@@ -29,8 +29,9 @@
  * A changed file that does not parse is refused (loom#376): once frozen, no
  * Task may put it right, and every run over it fails.
  *
- * Pure: the shell supplies its observations of the frozen paths and the
- * skeleton refresh it already wrote.
+ * Pure: the shell supplies its observations of the frozen paths, with a
+ * patch's bytes in place of those on disk, and the skeleton refresh it already
+ * wrote.
  */
 
 import { match } from "ts-pattern";
@@ -41,6 +42,7 @@ import {
   contractWave,
   decideRuntimeSeams,
   frozenPathDigests,
+  frozenPathDrift,
   renderFrozenPathProblems,
   renderRuntimeSeamGaps,
   type AcceptanceContract,
@@ -48,7 +50,7 @@ import {
   type FrozenPathDigest,
   type FrozenPathObservations,
 } from "./acceptance-contract";
-import { canonicalStructuralEquals, type DomainResult } from "./orchestration-contract";
+import { canonicalStructuralEquals, type ArtifactDigest, type DomainResult } from "./orchestration-contract";
 import { renderSourceSyntaxProblem, sourceSyntaxProblem, type SourceSyntaxProblem } from "./owner-verification/source-syntax";
 import { normalizePlanPath } from "./plan-path-match";
 import { settledTasks } from "./settled-claimants";
@@ -61,6 +63,7 @@ import {
   reopenableWave,
   returnedTaskIds,
   returnWaveTasksToRevalidation,
+  type ReopenableWave,
   type WaveReopeningRefusal,
 } from "./task-revalidation";
 import type { TaskGraph } from "../types";
@@ -70,7 +73,11 @@ const MAX_REVISION_REASON_LENGTH = 512;
 
 const freeze = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
 
-export type ContractRevisionRequest = Readonly<{ contract: string; reason: string }>;
+/** What a revision records of why it was made; `patchSha256` is the digest of the patch it applies, if any. */
+export type ContractRevisionRequest = Readonly<{ contract: string; reason: string; patchSha256?: ArtifactDigest }>;
+
+/** The helper's arguments; `apply` is the path of the patch file, absent when the files were edited first. */
+export type ContractRevisionCommand = Readonly<{ contract: string; reason: string; apply?: string }>;
 
 export type ContractRevisionRefusalKind =
   | "unknown-contract"
@@ -175,7 +182,8 @@ function revisedSkeletonRecords(
   return installSkeletonRecords(flagged, refreshed);
 }
 
-const USAGE = 'Usage: helper revise-contract --contract CT-<n> --reason "<why the frozen bytes changed>"';
+const USAGE = 'Usage: helper revise-contract --contract CT-<n> --reason "<why the frozen bytes changed>" [--apply <patch file>]';
+const FLAGS: ReadonlySet<string> = new Set(["--contract", "--reason", "--apply"]);
 
 const refuse = (kind: ContractRevisionRefusalKind, message: string): DomainResult<never, ContractRevisionRefusal> =>
   freeze({ ok: false as const, error: freeze({ kind, message }) });
@@ -205,50 +213,52 @@ const revisedSyntaxProblems = (
     return problem === null ? [] : [problem];
   });
 
-/** Exactly `--contract CT-<n>` and a non-blank `--reason`, each once, in either order. */
-export function parseContractRevisionArgs(args: readonly string[]): DomainResult<ContractRevisionRequest, string> {
+/** `--contract CT-<n>`, a non-blank `--reason` and at most one `--apply <patch file>`, in any order. */
+export function parseContractRevisionArgs(args: readonly string[]): DomainResult<ContractRevisionCommand, string> {
   const fail = (problem: string) => freeze({ ok: false as const, error: `${problem}. ${USAGE}` });
   const values = new Map<string, string>();
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index];
     const value = args[index + 1];
-    if (flag !== "--contract" && flag !== "--reason") return fail(`unknown argument '${flag}'`);
+    if (flag === undefined || !FLAGS.has(flag)) return fail(`unknown argument '${flag}'`);
     if (value === undefined) return fail(`${flag} needs a value`);
     if (values.has(flag)) return fail(`${flag} is given twice`);
     values.set(flag, value);
   }
   const contract = values.get("--contract");
   const reason = values.get("--reason")?.trim();
+  const apply = values.get("--apply");
   if (contract === undefined || !CONTRACT_ID.test(contract)) return fail("--contract must name a contract as CT-<n>");
   if (reason === undefined || reason.length === 0) return fail("--reason must say why the frozen bytes changed");
   if (reason.length > MAX_REVISION_REASON_LENGTH) {
     return fail(`--reason is longer than ${MAX_REVISION_REASON_LENGTH} characters`);
   }
-  return freeze({ ok: true as const, value: freeze({ contract, reason }) });
+  if (apply?.trim() === "") return fail("--apply must name a patch file");
+  return freeze({ ok: true as const, value: freeze({ contract, reason, ...(apply === undefined ? {} : { apply }) }) });
 }
 
-/**
- * Record an operator Contract Revision against the observed frozen bytes, or
- * refuse with the exact precondition that failed. `skeletons` is what the
- * shell already did to the contract's skeletons; it is committed with the
- * revision.
- */
-export function reviseAcceptanceContract(
-  graph: TaskGraph,
-  request: ContractRevisionRequest,
-  observations: FrozenPathObservations,
-  skeletons: SkeletonRevision = NO_SKELETON_REVISION,
-): DomainResult<RevisedContract, ContractRevisionRefusal> {
+/** A contract whose bytes may be revised now: its freeze, and the Wave the revision reopens. */
+export type RevisableContract = Readonly<{
+  contract: AcceptanceContract & Readonly<{ freeze: SettledFreeze }>;
+  reopenable: ReopenableWave;
+}>;
+
+/** An Acceptance Freeze that has stamped bytes. */
+type SettledFreeze = Exclude<AcceptanceContract["freeze"], Readonly<{ state: "awaiting-red" }>>;
+
+/** The contract `id` when a revision of it is due a look at its bytes, or the exact precondition that failed. */
+export function revisableContract(graph: TaskGraph, id: string): DomainResult<RevisableContract, ContractRevisionRefusal> {
   const contracts = graph.acceptance_contracts ?? [];
-  const contract = contracts.find(({ id }) => id === request.contract);
+  const contract = contracts.find((candidate) => candidate.id === id);
   if (contract === undefined) {
-    const known = contracts.map(({ id }) => id).join(", ") || "none";
-    return refuse("unknown-contract", `${request.contract} is not an Acceptance Contract of this TaskGraph (contracts: ${known})`);
+    const known = contracts.map((candidate) => candidate.id).join(", ") || "none";
+    return refuse("unknown-contract", `${id} is not an Acceptance Contract of this TaskGraph (contracts: ${known})`);
   }
   const reopenable = reopenableWave(graph);
   if (!reopenable.ok) return waveReopeningRefusal(reopenable.error);
   const { wave } = reopenable.value;
-  if (contract.freeze.state === "awaiting-red") {
+  const settled = contract.freeze;
+  if (settled.state === "awaiting-red") {
     return refuse("not-frozen", `${contract.id} is not frozen yet: its contract Task ${contract.contractTask} still owns ` +
       "those files until its Wave Gate observes them red");
   }
@@ -263,6 +273,45 @@ export function reviseAcceptanceContract(
     return refuse("no-open-wave", `Contract Revision refused: Wave ${wave}, the last one, has completed, so no Wave Gate is left to judge ` +
       `${contract.id}'s new bytes and no Task can repair what they break. Correct the contract in a new run`);
   }
+  return freeze({ ok: true as const, value: freeze({ contract: freeze({ ...contract, freeze: settled }), reopenable: reopenable.value }) });
+}
+
+/** Whether the contract `id` has stamped bytes and its files hold exactly those. */
+export function holdsItsFreeze(graph: TaskGraph, id: string, observations: FrozenPathObservations): boolean {
+  const contract = graph.acceptance_contracts?.find((candidate) => candidate.id === id);
+  return contract !== undefined && contract.freeze.state !== "awaiting-red" && frozenPathDrift([contract], observations).length === 0;
+}
+
+/**
+ * The revision a command repeats, or null when it is a new one (ADR-0215): the
+ * contract's latest revision applied the same patch, and the files still hold
+ * what it froze. An earlier revision with that patch is no repeat: between the
+ * two the bytes changed again, so the patch is judged like any other.
+ */
+export function repeatedRevision(
+  graph: TaskGraph,
+  id: string,
+  patchSha256: ArtifactDigest,
+  observations: FrozenPathObservations,
+): ContractRevision | null {
+  const latest = graph.acceptance_contracts?.find((candidate) => candidate.id === id)?.revisions.at(-1);
+  return latest?.patchSha256 === patchSha256 && holdsItsFreeze(graph, id, observations) ? latest : null;
+}
+
+/**
+ * Record an operator Contract Revision against the observed frozen bytes, or
+ * refuse with the exact precondition that failed. It settles no skeleton:
+ * `withSkeletonRevision` adds what the shell did to them.
+ */
+export function reviseAcceptanceContract(
+  graph: TaskGraph,
+  request: ContractRevisionRequest,
+  observations: FrozenPathObservations,
+): DomainResult<RevisedContract, ContractRevisionRefusal> {
+  const revisable = revisableContract(graph, request.contract);
+  if (!revisable.ok) return revisable;
+  const { contract, reopenable } = revisable.value;
+  const { wave } = reopenable;
   const claimants = contractClaimants(contract, graph.tasks);
   const observed = frozenPathDigests(contract, observations);
   if (!observed.ok) {
@@ -296,7 +345,7 @@ export function reviseAcceptanceContract(
   // Distill Task distilled code written against them: the transition returns
   // it with the claimants, and the revision audits every Task it returned.
   const revalidated = returnWaveTasksToRevalidation(
-    reopenable.value,
+    reopenable,
     claimants.filter((task) => task.wave === wave && task.status === "implemented").map(({ id }) => id),
     NO_REOPEN_SCOPES,
   );
@@ -306,6 +355,7 @@ export function reviseAcceptanceContract(
     previous: contract.freeze.paths,
     paths: observed.value,
     revalidatedTaskIds: returnedTaskIds(revalidated.returned),
+    ...(request.patchSha256 === undefined ? {} : { patchSha256: request.patchSha256 }),
   });
   const revisedContract: AcceptanceContract = freeze({
     ...seamSettled.value,
@@ -315,8 +365,7 @@ export function reviseAcceptanceContract(
   // The transition reads no contract, so the revised one is written over its result.
   const revisedGraph: TaskGraph = {
     ...revalidated.graph,
-    acceptance_contracts: contracts.map((entry) => entry.id === contract.id ? revisedContract : entry),
-    ...(skeletons.settlements.size > 0 ? { skeletons: revisedSkeletonRecords(graph.skeletons ?? [], skeletons, revision.revision) } : {}),
+    acceptance_contracts: graph.acceptance_contracts?.map((entry) => entry.id === contract.id ? revisedContract : entry),
   };
   return freeze({
     ok: true as const,
@@ -325,11 +374,26 @@ export function reviseAcceptanceContract(
       contract: contract.id,
       revision,
       settledClaimantIds: Object.freeze(contractClaimants(contract, settledTasks(graph)).map(({ id }) => id)),
-      refreshed: settledPaths(skeletons, "refreshed"),
-      staleSkeletons: flaggedStalePaths(graph.skeletons ?? [], skeletons),
-      bindingProblems: skeletons.bindingProblems,
-      leftovers: skeletons.leftovers,
+      refreshed: [],
+      staleSkeletons: [],
+      bindingProblems: [],
+      leftovers: [],
     }),
+  });
+}
+
+/** A judged revision with what the shell did to the contract's skeletons, to be committed as one. */
+export function withSkeletonRevision(revised: RevisedContract, skeletons: SkeletonRevision): RevisedContract {
+  const records = revised.graph.skeletons ?? [];
+  return freeze({
+    ...revised,
+    graph: skeletons.settlements.size === 0
+      ? revised.graph
+      : { ...revised.graph, skeletons: revisedSkeletonRecords(records, skeletons, revised.revision.revision) },
+    refreshed: settledPaths(skeletons, "refreshed"),
+    staleSkeletons: flaggedStalePaths(records, skeletons),
+    bindingProblems: skeletons.bindingProblems,
+    leftovers: skeletons.leftovers,
   });
 }
 
@@ -344,6 +408,7 @@ export function revisionOutcomeMessage(
     : `${revision.revalidatedTaskIds.join(", ")} returned to revalidation`;
   return [
     `${contract} revision ${revision.revision} recorded; ${revalidated}. The next Wave Gate re-records its acceptance roster green.`,
+    ...(revision.patchSha256 === undefined ? [] : [`It applied the patch sha256:${revision.patchSha256}.`]),
     ...(settledClaimantIds.length === 0 ? [] : [
       `${settledClaimantIds.join(", ")} claimed it in completed Waves, which stay closed: that gate judges their acceptance tests and files by the new bytes.`,
     ]),

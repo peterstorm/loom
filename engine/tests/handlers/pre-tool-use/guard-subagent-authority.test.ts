@@ -72,6 +72,12 @@ describe("caller identification", () => {
     }
   });
 
+  it("a Contract Revision is the parent's: its call passes, a subagent's is refused (ADR-0215)", async () => {
+    const revise = "loom helper revise-contract --contract CT-1 --reason x --apply /tmp/fix.patch";
+    expect(await runGuardSubagentAuthority(payload(revise))).toEqual({ kind: "passthrough" });
+    expect(await runGuardSubagentAuthority(subagent(revise))).toMatchObject({ kind: "block", message: expect.stringContaining("Rule: parent-only-helper") });
+  });
+
   it("any agent_id value — even a malformed one — means a subagent", async () => {
     for (const agentId of ["", 42, null]) {
       const result = await runGuardSubagentAuthority(subagent("loom helper orchestration submit", { agent_id: agentId }));

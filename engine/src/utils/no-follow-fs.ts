@@ -58,6 +58,7 @@ import {
   symlinkSync,
   unlinkSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
@@ -284,6 +285,10 @@ function onAnchor<T>(directory: AnchoredDirectory, call: (at: (child: string) =>
 
 const openEntry = (directory: AnchoredDirectory, name: string, flags: number, mode?: number): number =>
   onAnchor(directory, (at) => openSync(at(name), flags, mode));
+
+/** `lstat(2)` of one entry: a symlink is described itself, never its target. */
+export const statDirectoryEntryNoFollow = (directory: AnchoredDirectory, name: string): Stats =>
+  onAnchor(directory, (at) => lstatSync(at(name)));
 
 /** `link(2)` between two entries of one anchored directory: EEXIST when `to` exists, never a replacement. */
 export const linkDirectoryFileNoFollow = (directory: AnchoredDirectory, from: string, to: string): void =>
@@ -1525,7 +1530,7 @@ export function removeDirectoryRegularFileNoFollow(directory: AnchoredDirectory,
     }
   }
   try {
-    if (!onAnchor(directory, (at) => lstatSync(at(name))).isFile()) {
+    if (!statDirectoryEntryNoFollow(directory, name).isFile()) {
       throw new Error("report reset requires a regular file, never a directory or symlink");
     }
     // unlink never follows a swapped leaf link and never removes a directory.

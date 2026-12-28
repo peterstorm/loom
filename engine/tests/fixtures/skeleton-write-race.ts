@@ -4,28 +4,31 @@
  *
  * The writer draws that name once the no-follow walk and the directory opens
  * are done, before it writes the replacement, reads the target's digest and
- * publishes. Every path the race tests drive draws no randomness before it:
- * the writer entry points directly, `refreshRevisedSkeletons`, and the
- * `revise-contract` handler, which observes and refreshes before its locked
- * State File update (the lock's owner token and the State File's temp name
- * draw later). So the first draw is the writer's, and the hook needs no
- * stack sniffing to find it.
+ * publishes. The writer entry points and `refreshRevisedSkeletons` draw no
+ * randomness before it, so there the first draw is the writer's. The
+ * `revise-contract` handler writes under the TaskGraph lock, whose taking
+ * draws `LOCK_DRAWS` times first; a caller that goes through it says so.
  *
- * The hook fires once; the caller asserts `fired()` so a path that stops
- * drawing randomness fails loudly instead of passing without its race.
+ * The hook fires once; the caller asserts `fired()`, and what the race did to
+ * the file, so a path that draws otherwise fails loudly instead of passing
+ * without its race.
  */
 
 import { vi } from "vitest";
 
 export type RaceHook = Readonly<{ fired: () => boolean }>;
 
-/** Run `during` once, at the first `Math.random` draw; later draws are real. */
-export function duringPreparedName(during: () => void): RaceHook {
-  let fired = false;
-  vi.spyOn(Math, "random").mockImplementationOnce(() => {
-    fired = true;
-    during();
-    return 0.5;
+/** The draws of taking an uncontended TaskGraph lock: its owner token and the name its claim is prepared under. */
+export const LOCK_DRAWS = 2;
+
+/** Run `during` once, at the `Math.random` draw after `earlier` others; every other draw is real. */
+export function duringPreparedName(during: () => void, earlier = 0): RaceHook {
+  const random = Math.random.bind(Math);
+  let draws = 0;
+  vi.spyOn(Math, "random").mockImplementation(() => {
+    draws += 1;
+    if (draws === earlier + 1) during();
+    return random();
   });
-  return { fired: () => fired };
+  return { fired: () => draws > earlier };
 }
