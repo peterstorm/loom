@@ -1,6 +1,7 @@
 /** A reshaped type or function travels with the files that depend on it (loom#375, loom#530, ADR-0168). */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { removalSources } from "../../src/core/removals";
 import {
   parseReshapes,
   renderReshapeProblem,
@@ -25,7 +26,7 @@ const holding = (reshapes: readonly Reshape[], over: Partial<ReshapeTaskView> = 
   ({ id: "T2", wave: 2, fileList: reshapes.map(({ path }) => path), deletedFiles: [], reshapes, ...over });
 
 const problems = (roster: readonly ReshapeTaskView[], files: Readonly<Record<string, string>>) =>
-  reshapeProblems(roster, { scope: { kind: "every-text-file" }, texts: new Map(Object.entries(files)) });
+  reshapeProblems(roster, removalSources({ kind: "every-text-file" }, new Map(Object.entries(files))));
 
 /** The files one reshape leaves broken when its Task owns only the defining file. */
 const brokenBy = (declared: Reshape, files: Readonly<Record<string, string>>): readonly string[] =>

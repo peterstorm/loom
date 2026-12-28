@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { planEditReadScope, planEditRemovalRefusal } from "../../src/core/plan-edit-removals";
-import type { RemovalSources } from "../../src/core/removals";
+import { removalSources } from "../../src/core/removals";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import type { Task, TaskGraph } from "../../src/types";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
@@ -15,18 +15,15 @@ import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
 import { protectedGraphFixture } from "../fixtures/task-lifecycle";
 
 /** Wave 1 of a strip: T8 deletes the core module; `src/infra/b.ts` imports it and a doc names it. */
-const SOURCES: RemovalSources = {
-  scope: { kind: "every-text-file" },
-  texts: new Map([
-    ["src/core/a.ts", "export const a = 1;\n"],
-    ["src/infra/b.ts", "import { a } from '../core/a.js';\n"],
-    ["src/infra/c.ts", "import { a } from '../core/a.js';\n"],
-    ["src/legacy/old.ts", "export const old = 0;\n"],
-    ["src/legacy/user.ts", "import { old } from './old.js';\n"],
-    ["docs/architecture.md", "The `src/core/a.ts` module holds the counter.\n"],
-  ]),
-};
-const UNREAD: RemovalSources = { scope: { kind: "families", families: new Set() }, texts: new Map() };
+const SOURCES = removalSources({ kind: "every-text-file" }, new Map([
+  ["src/core/a.ts", "export const a = 1;\n"],
+  ["src/infra/b.ts", "import { a } from '../core/a.js';\n"],
+  ["src/infra/c.ts", "import { a } from '../core/a.js';\n"],
+  ["src/legacy/old.ts", "export const old = 0;\n"],
+  ["src/legacy/user.ts", "import { old } from './old.js';\n"],
+  ["docs/architecture.md", "The `src/core/a.ts` module holds the counter.\n"],
+]));
+const UNREAD = removalSources({ kind: "families", families: new Set() }, new Map());
 
 /** A graph in execute at `currentWave`, with a Wave Gate for every Wave up to it (at least Wave 2). */
 const graph = (tasks: readonly Task[], currentWave = 1): TaskGraph => protectedGraphFixture({
@@ -142,17 +139,14 @@ describe("planEditRemovalRefusal", () => {
 
   describe("a dependency that already ran answers no removal a later edit declares (loom#373)", () => {
     /** The reclaw Wave 6 move: T24 deletes the old module, which the README still names. */
-    const MOVE: RemovalSources = {
-      scope: { kind: "every-text-file" },
-      texts: new Map([
-        ["src/core/agent-failure.ts", "export type AgentFailure = { kind: \"timeout\" };\n"],
-        ["apps/assistant/src/domain/model/model-failure.ts", "export type ModelFailure = { kind: \"timeout\" };\n"],
-        ["README.md", "Failures are typed in `src/core/agent-failure.ts`.\n"],
-        ["CONTEXT.md", "A model failure is typed.\n"],
-        ["src/legacy/old.ts", "export const old = 0;\n"],
-        ["src/legacy/user.ts", "import { old } from './old.js';\n"],
-      ]),
-    };
+    const MOVE = removalSources({ kind: "every-text-file" }, new Map([
+      ["src/core/agent-failure.ts", "export type AgentFailure = { kind: \"timeout\" };\n"],
+      ["apps/assistant/src/domain/model/model-failure.ts", "export type ModelFailure = { kind: \"timeout\" };\n"],
+      ["README.md", "Failures are typed in `src/core/agent-failure.ts`.\n"],
+      ["CONTEXT.md", "A model failure is typed.\n"],
+      ["src/legacy/old.ts", "export const old = 0;\n"],
+      ["src/legacy/user.ts", "import { old } from './old.js';\n"],
+    ]));
     const moved = ["src/core/agent-failure.ts", "apps/assistant/src/domain/model/model-failure.ts"];
     /** T24 depends on T32 (pending), on T19 (implemented), on T15 (completed), which lists the README. */
     const legacy = ["src/legacy/old.ts", "src/legacy/user.ts"];

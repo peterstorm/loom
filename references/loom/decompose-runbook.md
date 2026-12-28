@@ -31,7 +31,7 @@ The stop has already admitted or refused the reply, so this step is needed only 
 echo "$DECOMPOSE_OUTPUT" | bun {LOOM_DIR}/engine/src/cli.ts helper validate-task-graph --decompose-payload -
 ```
 
-It runs the stop's own admission, read-only, against the run's TaskGraph: the same shape rules, plan bindings, plan obligations and pinning scan, under the frozen manifest's test-file suffixes. On admission it prints the digest the stop captures (one line, 64 hex digits) and writes nothing; on refusal it names every defect. `populate-task-graph` (4d) runs the same admission again, so nothing can be skipped. `--fix` is refused with `--decompose-payload`: a decompose payload is never repaired. A plan with contracts also needs `.loom/verification-manifest.json` to carry a project check that writes a JUnit report before population.
+It runs the stop's own admission, read-only, against the run's TaskGraph: the same shape rules, plan bindings, plan obligations and repository observation, under the frozen manifest's test-file suffixes. On admission it prints the digest the stop captures (one line, 64 hex digits) and writes nothing; on refusal it names every defect. `populate-task-graph` (4d) runs the same admission again, so nothing can be skipped. `--fix` is refused with `--decompose-payload`: a decompose payload is never repaired. A plan with contracts also needs `.loom/verification-manifest.json` to carry a project check that writes a JUnit report before population.
 
 **Routing refusals: read the error text.**
 

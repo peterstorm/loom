@@ -14,7 +14,9 @@ import type { ReviewerProtocolFailure } from '../../../core/reviewer-contract';
 import { parseIssuedReviewerProtocol, subjectPriorFindings, type ReviewerProtocolAuthorityResolver, type ReviewerProtocolRegistration, type ReviewerSubjectBinding } from '../../../core/review-output';
 import { issuedTaskReviewScope, readWaveReviewContext } from '../../../core/wave-review-authority';
 import type { RegisteredWaveGateProgram } from '../../../core/wave-gate-program';
+import { standaloneRunAuthority, type StandaloneRunAuthority } from '../../../core/standalone-run-authority';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
+import { readSlotRestarts } from '../../../orchestration/slot-restart-store';
 import type { RegisteredStandaloneSuccessorProgram } from './standalone-successor-registration';
 import { parsedAuthority, parseRegisteredFacadeProgram, parseRegistration, sameRegisteredStandalonePrograms, type RegisteredStandaloneProgram } from './registration';
 import { publishedReviewerRequest } from './durable-requests';
@@ -31,7 +33,7 @@ function registeredReviewerSubject(
   packet: ContextPacket,
 ): ProgramParse<ReviewerSubjectBinding> {
   if (registration.kind === "standalone-review") {
-    const authority = parsedAuthority(registration);
+    const authority = standaloneAuthorityInForce(handle, registration);
     if (!authority.ok) return authority;
     const expected = authority.value.roster.orderedSlots.flatMap(({ attempts }) => attempts)
       .find((entry) => entry.requestId === request.requestId);
@@ -125,11 +127,36 @@ function successorReviewerProtocolResolver(handle: RunDirHandle, registration: R
   };
 }
 
-export function readRegisteredStandaloneAuthority(
+/** What a standalone run reviews and by whom, as every reader of it must take it: its registration, and the restarts it records since. */
+function standaloneAuthorityOf(
+  handle: Pick<RunDirHandle, "readArtifactBytes">,
+  registration: RegisteredStandaloneProgram,
+  successor: PreparedStandaloneSuccessor | undefined,
+): ProgramParse<StandaloneRunAuthority> {
+  const registered = parsedAuthority(registration, successor);
+  if (!registered.ok) return registered;
+  const restarts = readSlotRestarts(handle);
+  if (!restarts.ok) return { ok: false, message: restarts.error };
+  const authority = standaloneRunAuthority(registered.value, restarts.value);
+  return authority.ok ? authority : { ok: false, message: authority.error };
+}
+
+const inForce = (authority: ProgramParse<StandaloneRunAuthority>): ProgramParse<FrozenStandaloneReviewAuthority> =>
+  authority.ok ? { ok: true, value: authority.value.inForce } : authority;
+
+/** What the run of `registration` is under now. */
+export const standaloneAuthorityInForce = (
+  handle: Pick<RunDirHandle, "readArtifactBytes">,
+  registration: RegisteredStandaloneProgram,
+  successor?: PreparedStandaloneSuccessor,
+): ProgramParse<FrozenStandaloneReviewAuthority> => inForce(standaloneAuthorityOf(handle, registration, successor));
+
+/** What the run is under, once `expected` is proved to be the registration it holds. */
+export function readStandaloneRunAuthority(
   handle: RunDirHandle,
   expected: RegisteredStandaloneProgram,
   successor?: PreparedStandaloneSuccessor,
-): ProgramParse<FrozenStandaloneReviewAuthority> {
+): ProgramParse<StandaloneRunAuthority> {
   const raw = handle.readProgramRegistration();
   if (!raw.ok) return { ok: false, message: "standalone program registration is unavailable" };
   const registered = parseRegistration(raw.value);
@@ -137,5 +164,12 @@ export function readRegisteredStandaloneAuthority(
   if (!registered.ok || !supplied.ok || !sameRegisteredStandalonePrograms(registered.value, supplied.value)) {
     return { ok: false, message: "standalone registration differs from independently parsed durable program authority" };
   }
-  return parsedAuthority(registered.value, successor);
+  return standaloneAuthorityOf(handle, registered.value, successor);
 }
+
+/** What the run is under now, once `expected` is proved to be the registration it holds. */
+export const readRegisteredStandaloneAuthority = (
+  handle: RunDirHandle,
+  expected: RegisteredStandaloneProgram,
+  successor?: PreparedStandaloneSuccessor,
+): ProgramParse<FrozenStandaloneReviewAuthority> => inForce(readStandaloneRunAuthority(handle, expected, successor));

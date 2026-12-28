@@ -12,7 +12,7 @@ import {
 } from "./orchestration-contract";
 import { failure, success } from "./orchestration-contract/identity";
 import {
-  parseRefutationPanelAuthority,
+  parseRestartableRefutationPanelAuthority,
   type RefutationPanelAuthority,
 } from "./panel-authority";
 import {
@@ -111,7 +111,7 @@ export function freezeStandaloneRefutationPanelAuthority(input: Readonly<{
   threshold: number;
 }>): Readonly<{ ok: true; value: FrozenStandalonePanelAuthority }> |
   Readonly<{ ok: false; error: StandaloneRefutationAuthorityError }> {
-  const canonical = parseRefutationPanelAuthority({
+  const canonical = parseRestartableRefutationPanelAuthority({
     runId: input.panelAuthority.runId,
     findings: input.panelAuthority.findings,
     lenses: input.panelAuthority.lenses,
@@ -364,13 +364,13 @@ export function serializableRefutationCompletion(
 /** Reparse persisted T2 authority, accepting either the projected or the live roster shape. */
 export function parseSerializedRefutationAuthority(raw: unknown) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return parseRefutationPanelAuthority({ runId: undefined, findings: undefined, lenses: undefined, verifierSlots: undefined });
+    return parseRestartableRefutationPanelAuthority({ runId: undefined, findings: undefined, lenses: undefined, verifierSlots: undefined });
   }
   const record = raw as Record<string, unknown>;
   const verifierRoster = typeof record.verifierRoster === "object" && record.verifierRoster !== null
     ? record.verifierRoster as Record<string, unknown>
     : null;
-  return parseRefutationPanelAuthority({
+  return parseRestartableRefutationPanelAuthority({
     runId: record.runId,
     findings: record.findings,
     lenses: record.lenses,

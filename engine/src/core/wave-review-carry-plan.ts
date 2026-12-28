@@ -42,9 +42,13 @@ export type TaskIssuance =
 /** The issuance of a Task its registration did not narrow: its whole derived roster. */
 export const WHOLE_ISSUANCE: TaskIssuance = Object.freeze({ kind: "whole" });
 
+/** The narrowed review `registration` froze for `taskId`; undefined when it issues the Task whole. */
+export const narrowedReviewOf = (registration: WaveReviewNarrowingAudit, taskId: string): NarrowedTaskReview | undefined =>
+  registration.narrowedReviews?.find((entry) => entry.taskId === taskId);
+
 /** How `registration` issues `taskId`: as its narrowed review states, else whole. */
 export function registeredIssuance(registration: WaveReviewNarrowingAudit, taskId: string): TaskIssuance {
-  const narrowed = registration.narrowedReviews?.find((entry) => entry.taskId === taskId);
+  const narrowed = narrowedReviewOf(registration, taskId);
   return narrowed === undefined
     ? WHOLE_ISSUANCE
     : Object.freeze({ kind: "narrowed", roster: narrowed.roster, narrowing: reviewNarrowingOf(narrowed) });
@@ -88,8 +92,8 @@ export function reviewNarrowingOf(narrowed: NarrowedTaskReview): ReviewNarrowing
 /**
  * The carry plan a registration froze, with what froze it: a restart's
  * (ADR-0089), which may carry slots, or a fresh start's Successor Carry
- * (ADR-0091), which carries whole-roster acceptances only. The kind decides
- * how a carried acceptance recorded before the Subject Digest is judged.
+ * (ADR-0091), which carries whole-roster acceptances only. The rule for what
+ * still carries is the same; an install refusal names the kind.
  */
 export type RegisteredCarry =
   | Readonly<{ kind: "restart"; audit: WaveReviewCarryAudit }>

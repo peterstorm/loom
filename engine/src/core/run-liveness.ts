@@ -49,7 +49,9 @@ export type RunLiveness =
  * Each program's terminal checkpoint states, read through
  * `checkpointStateName`. A blocked run its operator may still resume
  * (`recoverable-blocked`) is open; it ends when it is resumed to `done` or
- * abandoned (`orchestration abandon --superseded-by`). The architecture and
+ * abandoned (`orchestration abandon --superseded-by`). A `terminal-blocked`
+ * review is finished until `orchestration restart` moves its checkpoint on
+ * (ADR-0204), and then it is open again. The architecture and
  * refutation panels keep their state in the event journal and write no
  * checkpoint, so no checkpoint state ends them. Frozen through every list:
  * what ends a run decides what the sweep deletes, so no caller may add to it.

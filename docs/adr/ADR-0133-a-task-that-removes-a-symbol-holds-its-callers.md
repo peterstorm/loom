@@ -8,7 +8,8 @@ fourteen.
 Amended by [ADR-0143](ADR-0143-a-removal-travels-with-the-files-that-reference-it.md) (2026-12-10): a symbol is one
 of three kinds of Removal (with a string literal and a Declared Deletion), judged by one rule over one read. A file
 a Task of the same Wave or an earlier one deletes is in scope, and an Orchestration Record is never a reference. The modules below are now
-`core/removals.ts` (`parseRemovedSymbols`, `removalProblems`, `removalReadScope`) and `utils/removal-scan.ts`.
+`core/removals.ts` (`parseRemovedSymbols`, `removalProblems`, `removalReadScope`) and `utils/repository-files.ts` (`observeRepository`);
+`utils/removal-scan.ts` reads for plan edits and a Task's start.
 
 ## Context
 alert-bridge's stateless-noc run (69 Tasks, 12 Waves) took 54 Wave Plan Edits. Several were the same repair:
@@ -73,9 +74,10 @@ file (loom#300).
     by the dependency rules;
   - a waiver for a file that does not spell the symbol, and a waiver for a file already in scope.
 - **The shell reads only what a removal needs.** `removalReadScope` names the families of the declared defining
-  files. `utils/removal-scan.ts` reads every repository file of those families: Git's tracked and untracked
-  files, or a bounded walk outside Git. A roster that removes nothing reads nothing. The listing and the guarded read
-  are shared with the pinning scan (`utils/repository-files.ts`). A file the scan cannot read makes admission
+  files. The shell reads every repository file of those families: Git's tracked and untracked
+  files, or a bounded walk outside Git. A roster that removes nothing reads nothing for this rule. Admission observes
+  the repository once for this rule and the pinning tests together: one listing, each file read at most once
+  (`observeRepository` in `utils/repository-files.ts`, loom#349). A file it cannot read makes admission
   unavailable, the engine's failure, and is never read as referencing nothing. That covers a file over 4 MiB, a
   non-regular file, and a symlink out of the repository. A file deleted after the listing is absent.
 - **The rule runs wherever admission runs:** the decompose agent's stop, `populate-task-graph`, and

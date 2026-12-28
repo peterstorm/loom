@@ -7,12 +7,12 @@
  */
 import { z } from 'zod';
 import { parseStandaloneSuccessorRegistration, parseStandaloneSuccessorStartInput, type RegisteredStandaloneSuccessorProgram } from './standalone-successor-registration';
-import type { PreparedStandaloneSuccessor } from '../../../core/standalone-review-model';
+import type { FrozenStandaloneReviewAuthority, PreparedStandaloneSuccessor } from '../../../core/standalone-review-model';
 import { parseRegisteredStandaloneDispositionProgram, type RegisteredStandaloneDispositionProgram } from '../../../core/standalone-disposition-machine';
 import { canonicalStructuralEquals, boundedThrownCause, nonEmptyOf, type DomainResult, type NonEmpty } from '../../../core/orchestration-contract';
 import { serializeStandaloneReviewAuthority } from '../../../core/standalone-review-records';
 import { parseStandaloneReviewAuthority } from '../../../core/standalone-review-preparation';
-import { type FrozenStandaloneReviewAuthority } from '../../../core/standalone-review-model';
+import type { RegisteredStandaloneAuthority } from '../../../core/standalone-run-authority';
 import { FIX_REVIEW_SOURCE_LIMIT } from '../../../core/fix-review';
 import { standalonePublicationReferenceSchema, type StandalonePublicationReference } from '../../../core/standalone-lineage-contract';
 import { changedPathUnion } from '../../../core/scope-classification';
@@ -461,12 +461,13 @@ function parseRegisteredNarrowing(
     : { ok: false, message: "wave-gate registration narrowedReviews requires a current registration naming only its own Tasks" };
 }
 
-export function parsedAuthority(registration: RegisteredStandaloneProgram, successor?: PreparedStandaloneSuccessor): ProgramParse<FrozenStandaloneReviewAuthority> {
+/** The authority `registration` froze. What its run is under now also depends on the restarts it records (`readStandaloneRunAuthority`). */
+export function parsedAuthority(registration: RegisteredStandaloneProgram, successor?: PreparedStandaloneSuccessor): ProgramParse<RegisteredStandaloneAuthority> {
   const parsed = parseRegistration(registration);
   if (!parsed.ok) return parsed;
   const result = parseStandaloneReviewAuthority(parsed.value.authority, successor);
   if (result.ok && result.value.schemaVersion !== parsed.value.schemaVersion) return { ok: false, message: "registered standalone version differs from frozen authority" };
-  return result.ok ? { ok: true, value: result.value } : { ok: false, message: result.errors.join("; ") };
+  return result.ok ? { ok: true, value: Object.freeze({ registered: result.value }) } : { ok: false, message: result.errors.join("; ") };
 }
 
 /** Inputs must be parsed registrations: exact section hashes already cover their immutable bytes. */

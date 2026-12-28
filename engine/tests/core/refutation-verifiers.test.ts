@@ -1,11 +1,13 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { buildContextPacket, encodeByteSection, type ContextPacket } from "../../src/core/context-packets";
+import { buildContextPacket, encodeByteSection, reissuedContextPacket, type ContextPacket } from "../../src/core/context-packets";
 import { CURRENT_PI_CATALOG, currentProfileBindings, resolveAgentPolicy, type PiBinding } from "../../src/core/model-profiles";
 import {
   isNonEmpty,
+  mintAgentRosterSlot,
   parseAgentRosterSlot,
   parseOrchestrationRunId,
+  parseRequestId,
   type AgentRequestAuthority,
   type AgentRosterSlot,
   type NonEmpty,
@@ -14,12 +16,16 @@ import { parseRefutationPanelAuthority, type RefutationPanelAuthority } from "..
 import {
   decideRefutationVerifiers,
   refutationVerifierRequestIds,
+  withVerifierRestarts,
   type RefutationPanelRecord,
   type RefutationVerifierPlan,
   type RefutationVerifierPreparation,
 } from "../../src/core/refutation-verifiers";
 import { REVIEW_LENSES, parseWaveFindingId, type BriefFinding, type ReviewLens } from "../../src/core/review-panel";
+import { parseSlotRestart, restartedSlotIdentities, type SlotRestart } from "../../src/core/standalone-slot-restart";
 import { RETIRED_REFUTATION_PI_BINDING as RETIRED, retiredPiCatalog } from "../fixtures/local-pi-binding";
+import { value } from "../fixtures/parse-result";
+import { storedRestart } from "../fixtures/slot-restart";
 
 /**
  * The pure verifier decision: a panel with no record is minted from today's
@@ -203,6 +209,71 @@ describe("decideRefutationVerifiers: issuance and history agree", () => {
     fc.assert(fc.property(lensSets, (lenses) => {
       expect(decided(NONE, { lenses })).toEqual(decided(NONE, { lenses }));
     }), { numRuns: 20 });
+  });
+});
+
+describe("withVerifierRestarts: the panel in force (ADR-0204)", () => {
+  /** A recorded restart of `prepared`'s slot at `index`; `requestId` changes what it records of its requests, and `packetsOf` whose packets each attempt asks. */
+  function restartOf(
+    prepared: RefutationVerifierPreparation,
+    index: number,
+    { requestId = (id: string) => id, packetsOf = [index, index] }: Readonly<{ requestId?: (id: string) => string; packetsOf?: readonly [number, number] }> = {},
+  ): SlotRestart {
+    const replaced = prepared.refutationAuthority.verifierRoster.orderedSlots[index]!;
+    const asked = [prepared.packets[packetsOf[0]]!, prepared.retryInputs[packetsOf[1]]!.packet] as const;
+    const named = value(restartedSlotIdentities(replaced, [replaced.attempts[0].contextDigest, replaced.attempts[1].contextDigest]));
+    const contexts = asked.map((packet, attempt) => value(reissuedContextPacket(packet, value(parseRequestId(named[attempt]!.requestId)))).digest);
+    const [first, retry] = value(restartedSlotIdentities(replaced, [contexts[0]!, contexts[1]!]));
+    const slot = value(mintAgentRosterSlot(
+      { ...first, requestId: requestId(String(first.requestId)) },
+      { ...retry, requestId: requestId(String(retry.requestId)) },
+    ));
+    return value(parseSlotRestart(storedRestart(replaced.slotId, slot)));
+  }
+
+  it("is the prepared panel itself when no verifier was restarted", () => {
+    const prepared = decided(NONE);
+    expect(value(withVerifierRestarts(prepared, []))).toBe(prepared);
+  });
+
+  it("asks a fresh verifier what the one it replaced was asked, and leaves the others as they were", () => {
+    fc.assert(fc.property(lensSets, fc.nat(), fc.integer({ min: 1, max: 3 }), (lenses, pick, times) => {
+      const prepared = decided(NONE, { lenses });
+      const index = pick % lenses.length;
+      const restarts: SlotRestart[] = [];
+      let inForce = prepared;
+      for (let restart = 0; restart < times; restart += 1) {
+        restarts.push(restartOf(inForce, index));
+        inForce = value(withVerifierRestarts(prepared, restarts));
+      }
+      const { verifierRoster: { orderedSlots }, ...panel } = inForce.refutationAuthority;
+      expect({ ...panel, verifierRoster: prepared.refutationAuthority.verifierRoster }).toEqual(prepared.refutationAuthority);
+      expect(orderedSlots[index]).toEqual(restarts.at(-1)!.slot);
+      expect(inForce.inputs.map(({ authority }) => authority)).toEqual(orderedSlots.map(({ attempts }) => attempts[0]));
+      expect(inForce.retryInputs.map(({ input }) => input.authority)).toEqual(orderedSlots.map(({ attempts }) => attempts[1]));
+      const sections = ({ packets, retryInputs }: RefutationVerifierPreparation) =>
+        [...packets, ...retryInputs.map(({ packet }) => packet)].map(({ fixedContext, outputContract }) => ({ fixedContext, outputContract }));
+      expect(sections(inForce)).toEqual(sections(prepared));
+      expect(inForce.packets.map(({ digest }) => ({ digest, slot: { kind: "fixed-artifact-slot", path: `contexts/${digest}.json` } })))
+        .toEqual(inForce.inputs.map(({ context }) => context));
+      const others = <T>(entries: readonly T[]) => entries.filter((_, at) => at !== index);
+      expect(others(inForce.inputs)).toEqual(others(prepared.inputs));
+      expect(others(inForce.retryInputs)).toEqual(others(prepared.retryInputs));
+    }), { numRuns: 25 });
+  });
+
+  it.each([
+    ["its slot was already replaced", "invalid-recorded-slot", (prepared: RefutationVerifierPreparation) =>
+      [restartOf(prepared, 0), restartOf(prepared, 0)]],
+    ["its requests are not that verifier's", "invalid-recorded-slot",(prepared: RefutationVerifierPreparation) =>
+      [restartOf(prepared, 0, { requestId: (id) => `other-${id}` })]],
+    ["its first attempt was asked something else", "record-differs", (prepared: RefutationVerifierPreparation) =>
+      [restartOf(prepared, 0, { packetsOf: [1, 0] })]],
+    ["its retry was asked something else", "record-differs", (prepared: RefutationVerifierPreparation) =>
+      [restartOf(prepared, 0, { packetsOf: [0, 1] })]],
+  ] as const)("refuses a recorded restart when %s", (_label, kind, restarts) => {
+    const prepared = decided(NONE);
+    expect(withVerifierRestarts(prepared, restarts(prepared))).toMatchObject({ ok: false, error: { kind } });
   });
 });
 

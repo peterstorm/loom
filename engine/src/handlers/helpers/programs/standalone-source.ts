@@ -14,7 +14,7 @@ import type { FrozenStandaloneReviewAuthority, PreparedStandaloneSuccessor, Stan
 import { readSelectedStandaloneDisposition } from "./standalone-disposition-source";
 import { boundedStandaloneReadHandle as boundedSourceHandle, successorSourceSnapshot, standaloneSuccessorPackets, SUCCESSOR_CONTEXT_PAYLOAD_BYTES } from "./standalone-successor-source";
 import type { RegisteredStandaloneSuccessorProgram, StandaloneSuccessorStartInput } from "./standalone-successor-registration";
-import { standaloneReviewerProtocolResolver } from "./reviewer-protocol-resolution";
+import { standaloneAuthorityInForce, standaloneReviewerProtocolResolver } from "./reviewer-protocol-resolution";
 import { canonicalStructuralEquals } from "../../../core/orchestration-contract";
 import { parseStandaloneReviewMachineState } from "../../../core/standalone-review-checkpoint";
 import {
@@ -33,6 +33,7 @@ import type { ContextPacketPurpose } from "../../../core/context-packet-decoder"
 import { admitAnchoredRunAuthority, chargePredecessorBytes, enterPredecessorRun, predecessorAttemptRoster, predecessorContextLabel,
   predecessorFrozenSourceText, predecessorReadBound, predecessorTraversal, resumeAfterChildWalk,
   type PredecessorTraversal } from "../../../core/standalone-predecessor-chain";
+import { registeredAsPrepared, type RegisteredStandaloneAuthority } from "../../../core/standalone-run-authority";
 import { readStandaloneReviewedSource, replayStandaloneCliCaptures } from "./standalone-evidence";
 import { readRunBytesNoFollow } from "../../../utils/no-follow-fs";
 import { openRegisteredRunDirectory, type RunDirHandle } from "../../../orchestration/run-directory-handle";
@@ -45,7 +46,7 @@ import type { ProgramParse } from "./program-result";
 type SuccessorSourcePreparation = Readonly<{ prepared: PreparedStandaloneSuccessor;
   packets: Extract<ReturnType<typeof standaloneSuccessorPackets>, { ok: true }>["value"]["packets"];
   contexts: Extract<ReturnType<typeof standaloneSuccessorPackets>, { ok: true }>["value"]["contexts"] }>;
-type SuccessorAdmission = SuccessorSourcePreparation & { readonly authority: FrozenStandaloneReviewAuthority };
+type SuccessorAdmission = SuccessorSourcePreparation & { readonly authority: RegisteredStandaloneAuthority };
 type CompletedSource = StandaloneDoneState & { readonly locator: string };
 /** A completed source with the registration its authentication parsed, kept beside (never inside) the done state. */
 type CompletedRun = Readonly<{ source: CompletedSource; registration: RegisteredStandaloneProgram }>;
@@ -128,7 +129,7 @@ async function prepareSuccessorSourceWithin(input: StandaloneSuccessorStartInput
   const roster = predecessorAttemptRoster(requests.value, lineage.reviewers);
   if (!roster.ok) return { ok: false as const, message: roster.error };
   const contexts: ByteSection[] = [];
-  for (const { role, attempts } of roster.value) {
+  for (const { attempts } of roster.value) {
     for (const request of attempts) {
       const issued = publishedReviewerRequest(previous.value, request, STANDALONE_LINEAGE_LIMITS.retainedBytes);
       if (!issued.ok) return issued;
@@ -151,7 +152,7 @@ async function prepareSuccessorSourceWithin(input: StandaloneSuccessorStartInput
       }
       // Exact published-byte references avoid recursively embedding predecessor packets.
       // Original files stay mandatory: neither source replay nor the reader can fall back.
-      const label = predecessorContextLabel(role, request.attempt);
+      const label = predecessorContextLabel(request);
       const frozen = frozenPreviousContexts?.find(section => section.label === label);
       if (frozenPreviousContexts !== undefined && frozen === undefined) return { ok: false, message: "missing frozen predecessor context" };
       const archived = predecessorContextSection(label, bytes, frozen, packetPath, purpose);
@@ -195,10 +196,8 @@ async function successorAuthorityWithin(handle: RunDirHandle, registration: Regi
   const { walked: preparation, traversal: remaining } = prepared.value;
   const authority = parsedAuthority(registration, preparation.prepared);
   if (!authority.ok) return authority;
-  if (authority.value.runId !== handle.runId || !canonicalStructuralEquals(authority.value.scope, registration.input.files) ||
-      !canonicalStructuralEquals(authority.value.reviewMetadata.requestedKinds, [registration.input.kind]) ||
-      authority.value.roster.orderedSlots.some((slot, index) => slot.attempts.some((request, attempt) =>
-        request.contextDigest !== preparation.contexts[index]?.attempts[attempt]))) {
+  const { files, kind } = registration.input;
+  if (!registeredAsPrepared(authority.value, { runId: handle.runId, files, kind, contexts: preparation.contexts })) {
     return { ok: false as const, message: "successor source/roster/context bytes differ from frozen registration" };
   }
   return { ok: true as const, value: { walked: Object.freeze({ ...preparation, authority: authority.value }), traversal: remaining } };
@@ -251,7 +250,7 @@ async function authenticateRunWithin(sourceRunsRoot: string, sourceRun: string,
     if (!program.ok) return { ok: false, message: program.error.message };
     const registration = parseRegistration(program.value);
     if (!registration.ok) return registration;
-    const authority = parsedAuthority(registration.value);
+    const authority = standaloneAuthorityInForce(handle, registration.value);
     if (!authority.ok) return authority;
     if (serializeStandaloneReviewAuthority(authority.value) !== serializeStandaloneReviewAuthority(source.authority)) {
       return { ok: false, message: "predecessor observation registration changed after result authentication" };
@@ -345,7 +344,7 @@ async function readCompletedStandaloneSource(sourceRunsRoot: string, sourceRun: 
       prepared = successor.value.walked.prepared;
       child = successor.value.traversal;
     }
-    const authority = parsedAuthority(registration.value, prepared);
+    const authority = standaloneAuthorityInForce(handle, registration.value, prepared);
     if (!authority.ok) return authority;
     if (authority.value.runId !== handle.runId) return { ok: false, message: "source registration belongs to another Run" };
     const observed = observeSourceState(handle, registration.value, prepared, authority.value, child);

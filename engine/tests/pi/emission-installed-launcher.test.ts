@@ -136,7 +136,7 @@ const publishedParentSpawnFixture = async (label: string): Promise<PublishedPare
   const registration = standaloneFixtureRegistration(prepared.authority) as RegisteredStandaloneProgram;
   const parsed = parsedAuthority(registration);
   if (!parsed.ok) throw new Error(parsed.message);
-  const authority = parsed.value.roster.orderedSlots[0]?.attempts[0];
+  const authority = parsed.value.registered.roster.orderedSlots[0]?.attempts[0];
   if (authority === undefined) throw new Error("fixture standalone authority carries no reviewer attempt");
   const registered = await handle.registerProgram(registration);
   if (!registered.ok) throw new Error(registered.error.message);

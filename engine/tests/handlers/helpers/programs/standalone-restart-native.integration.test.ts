@@ -1,0 +1,95 @@
+/**
+ * A restarted slot of a standalone review (ADR-0204) answered by a real child
+ * of each harness: a Claude Code SubagentStop, a Pi subagent result, and an
+ * agy worker's result for a verifier. What the restart itself does is in
+ * `standalone-restart.integration.test.ts`.
+ */
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { cliRequestOf } from "../../../../src/core/cli-worker-request";
+import { parseRegistration, type RegisteredStandaloneProgram } from "../../../../src/handlers/helpers/programs/registration";
+import type { FacadeDriveResult, FacadeSpawnRequest } from "../../../../src/handlers/helpers/programs/program-result";
+import { resumeStandaloneFacade, startStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone";
+import { restartStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone-restart";
+import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
+import { branch, useBranchReviews } from "../../../fixtures/branch-reviews";
+import { value } from "../../../fixtures/parse-result";
+import { withFixturePiSession } from "../../../fixtures/pi-session";
+import { ballot, CLEAN, REPORTS_LOST_ROW, TYPES } from "../../../fixtures/restarted-review";
+import { nativeSuccessorCapture } from "../../../fixtures/standalone-native-capture";
+
+useBranchReviews();
+
+type Requests = readonly FacadeSpawnRequest[];
+type Native = Awaited<ReturnType<typeof nativeSuccessorCapture>>;
+type Driven = Readonly<{ handle: RunDirHandle; registration: RegisteredStandaloneProgram; native: Native; first: Requests }>;
+
+function spawned(driven: FacadeDriveResult): Requests {
+  if (!driven.ok || driven.action.kind !== "spawn-batch") throw new Error(JSON.stringify(driven));
+  return driven.action.requests;
+}
+
+/** A review started in one owned session of `harness`, whose children answer through that harness. */
+async function inReview(harness: "claude" | "pi", drive: (review: Driven) => Promise<void>): Promise<void> {
+  const root = branch();
+  const runs = join(root, ".claude", "reviews", "review-and-fix-runs");
+  mkdirSync(runs, { recursive: true });
+  await withFixturePiSession(root, async () => {
+    const native = await nativeSuccessorCapture(root, harness);
+    try {
+      const handle = value(createRunDirectory(runs, `restarted-${harness}`));
+      const first = spawned(await startStandaloneFacade(handle, { kind: "types", files: TYPES.files, dryRun: false }));
+      await drive({ handle, registration: value(parseRegistration(value(handle.readProgramRegistration()))), native, first });
+    } finally {
+      await native.close();
+    }
+  });
+}
+const resume = ({ handle, registration }: Driven): Promise<FacadeDriveResult> => resumeStandaloneFacade(handle, registration);
+const transcript = (handle: RunDirHandle, { authority }: FacadeSpawnRequest): string => readFileSync(join(handle.runDirectory, authority.outputSlot.path), "utf8");
+
+/** Exhaust `request`'s slot through the harness and restart it before any resume judged its last answer: its fresh request. */
+async function restarted(review: Driven, request: FacadeSpawnRequest): Promise<FacadeSpawnRequest> {
+  const { handle, registration, native } = review;
+  const retry = spawned(await resume(review));
+  expect(retry.map(({ authority }) => authority)).toMatchObject([{ slotId: request.authority.slotId, attempt: 2 }]);
+  await native.capture(handle, retry, [["{}"]]);
+  const fresh = spawned(await restartStandaloneFacade(handle, registration));
+  expect(fresh.map(({ authority }) => authority.slotId)).toEqual([`${request.authority.slotId}:restart-1`]);
+  return fresh[0];
+}
+/** The panel of `review`, whose first verifier is refused and whose others uphold; the first verifier's request. */
+async function panelWithARefusal(review: Driven): Promise<FacadeSpawnRequest> {
+  const panel = spawned(await resume(review));
+  await review.native.capture(review.handle, panel, panel.map(({ authority }, index) => [index === 0 ? "{}" : ballot(review, authority, "upheld")]));
+  return panel[0];
+}
+
+describe.sequential("a restarted slot answered by a harness's own child", { timeout: 60_000 }, () => {
+  it.each(["claude", "pi"] as const)("captures the fresh reviewer's and the fresh verifier's answer from %s", (harness) => inReview(harness, async (review) => {
+    const { handle, native, first } = review;
+    await native.capture(handle, first, [["{}"], [CLEAN]]);
+    const reviewer = await restarted(review, first[0]);
+    await native.capture(handle, [reviewer], [[REPORTS_LOST_ROW]]);
+    expect(transcript(handle, reviewer)).toBe(REPORTS_LOST_ROW);
+
+    const verifier = await restarted(review, await panelWithARefusal(review));
+    await native.capture(handle, [verifier], [[ballot(review, verifier.authority, "upheld")]]);
+    expect(await resume(review)).toMatchObject({ ok: true, action: { kind: "done" } });
+    expect(JSON.parse(readFileSync(join(handle.runDirectory, "result.json"), "utf8"))).toMatchObject({
+      surviving_critical_findings: [{}], restarted_slots: [{ slot_id: reviewer.authority.slotId }, { slot_id: verifier.authority.slotId }],
+    });
+  }));
+
+  it("captures the fresh verifier's answer from an agy worker, which reads its request as issued", () => inReview("pi", async (review) => {
+    const { handle, native, first } = review;
+    await native.capture(handle, first, [[REPORTS_LOST_ROW], [CLEAN]]);
+    const verifier = await restarted(review, await panelWithARefusal(review));
+    expect(cliRequestOf({ agent: "review-verifier-agent", tools: null, task: verifier.task }, null)).toMatchObject({ kind: "issued", identity: { requestId: verifier.authority.requestId } });
+    const verdicts = ballot(review, verifier.authority, "upheld");
+    await native.capture(handle, [verifier], [[verdicts]], { backend: "agy", evidence: "agy-result" });
+    expect(transcript(handle, verifier)).toBe(verdicts);
+    expect(await resume(review)).toMatchObject({ ok: true, action: { kind: "done" } });
+  }));
+});

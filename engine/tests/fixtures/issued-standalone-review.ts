@@ -41,5 +41,5 @@ export function issuedStandaloneReview(descriptor: StandaloneDescriptor, name: s
   }));
   const fresh = narrowed("a fresh review's schema 2", prepared.authority, (authority) => authority.schemaVersion === 2);
   const registration = standaloneFixtureRegistration({ ...fresh, reviewerProtocol: descriptor });
-  return { runId, packets, registration, authority: value(parsedAuthority(registration)) };
+  return { runId, packets, registration, authority: value(parsedAuthority(registration)).registered };
 }
