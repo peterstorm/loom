@@ -16,7 +16,7 @@ import { plainReading } from "../engine/src/core/shell-line-lexer";
 import { extractTestEvidence, testEvidenceOf, type TestEvidence } from "../engine/src/core/test-evidence";
 import { boundedThrownCause, describeUnknown } from "../engine/src/core/orchestration-contract/identity";
 import { emissionToolFamily, type IssuedEmissionBinding } from "../engine/src/core/emission-tool";
-import type { EmissionCallFrame } from "../engine/src/core/emission-observation";
+import { failedCallFrame, type EmissionCallFrame, type EmissionToolCall } from "../engine/src/core/emission-observation";
 import { isRecord } from "../engine/src/core/plain-record";
 import { agentFault, environmentFault, type AttemptFault } from "../engine/src/core/attempt-fault";
 import {
@@ -24,6 +24,7 @@ import {
   piTranscriptToolCall,
   piWriteTargetPaths,
   type PiWriteTargetPathsResult,
+  piText,
 } from "../engine/src/core/harness-tool-call";
 import type { BashToolOutcome, HarnessTool, HarnessToolCall } from "../engine/src/machine/harness-tool-call-types";
 
@@ -781,11 +782,12 @@ export function piResultFinalPayloadCandidates(
  * - SUCCESSFUL EXECUTION ONLY (AS-021). An assistant tool-call block becomes
  *   complete only when the transcript also carries its finalized, successful
  *   Pi `toolResult` — one carrying an explicit `isError: false`. Unlike
- *   `parsePiMessages`, an absent flag is NOT read as success here. Aborted/error
- *   turns, missing, duplicate, malformed, flagless, or `isError: true` results
- *   become incomplete frames, so streamed but
- *   unexecuted arguments can never become authoritative output. Schema
- *   rejection before execute remains observable through its error result.
+ *   `parsePiMessages`, an absent flag is NOT read as success here. One
+ *   `isError: true` result makes a failed frame, whether the tool threw or Pi
+ *   refused the arguments before execute: its arguments are never the payload,
+ *   and the final message may still answer. Aborted/error turns, missing,
+ *   duplicate, malformed, or flagless results become incomplete frames, so
+ *   streamed but unexecuted arguments can never become authoritative output.
  * - ARGUMENTS AS OBSERVED. Complete frames carry a frozen shallow snapshot of
  *   the parsed arguments object's enumerable properties. The snapshot does
  *   not preserve object identity or original JSON bytes; Pi exposes neither
@@ -847,46 +849,37 @@ export function piEmissionCallFrames(
         incomplete(toolCallId, `emission tool call ${toolCallId} belongs to an assistant turn finalized as ${stopReason} (${origin})`);
         continue;
       }
+      const called = (args: unknown): EmissionToolCall => Object.freeze({
+        requestId: issued.requestId, toolCallId, kind: Object.freeze({ kind: family.producerKind }), version: issued.version, arguments: args,
+      });
+      const results = resultsByCallId.get(toolCallId) ?? [];
+      const [only] = results;
+      // Before the arguments' shape: that may be the very reason the call failed.
+      if (only !== undefined && results.length === 1 && only["toolName"] === block["name"] && toolResultFlag(only) === "failed") {
+        frames.push(failedCallFrame(called(block["arguments"]), origin, piText(only["content"])));
+        continue;
+      }
       if (!isRecord(block["arguments"])) {
         incomplete(toolCallId, `emission tool call ${toolCallId} was observed with ${describeUnknown(block["arguments"])} arguments, not an object (${origin})`);
         continue;
       }
-      const results = resultsByCallId.get(toolCallId) ?? [];
-      if (results.length !== 1) {
+      if (only === undefined || results.length > 1) {
         incomplete(toolCallId, results.length === 0
           ? `emission tool call ${toolCallId} has no finalized tool result (${origin})`
           : `emission tool call ${toolCallId} has ${results.length} finalized tool results; exactly one is required (${origin})`);
         continue;
       }
-      // The exactly-one result was enforced above; index the proven singleton
-      // directly instead of re-searching it.
-      const [singleton] = results;
-      if (singleton === undefined) {
-        throw new Error("emission scan invariant failed: an exactly-one result set produced no element");
-      }
-      if (singleton["toolName"] !== block["name"]) {
-        incomplete(toolCallId, `emission tool call ${toolCallId} finalized under mismatched tool result ${describeUnknown(singleton["toolName"])} (${origin})`);
+      if (only["toolName"] !== block["name"]) {
+        incomplete(toolCallId, `emission tool call ${toolCallId} finalized under mismatched tool result ${describeUnknown(only["toolName"])} (${origin})`);
         continue;
       }
       // Only an explicit `isError: false` is a successful execution here; an
       // absent flag is incomplete, unlike the `PiMessage` reading.
-      const flag = toolResultFlag(singleton);
-      if (flag !== "explicit-success") {
-        incomplete(toolCallId, flag === "failed"
-          ? `emission tool call ${toolCallId} failed (${origin})`
-          : `emission tool call ${toolCallId} has non-success isError ${describeUnknown(singleton["isError"])} (${origin})`);
+      if (toolResultFlag(only) !== "explicit-success") {
+        incomplete(toolCallId, `emission tool call ${toolCallId} has non-success isError ${describeUnknown(only["isError"])} (${origin})`);
         continue;
       }
-      frames.push(Object.freeze({
-        kind: "complete" as const,
-        call: Object.freeze({
-          requestId: issued.requestId,
-          toolCallId,
-          kind: Object.freeze({ kind: family.producerKind }),
-          version: issued.version,
-          arguments: Object.freeze({ ...block["arguments"] }),
-        }),
-      }));
+      frames.push(Object.freeze({ kind: "complete" as const, call: called(Object.freeze({ ...block["arguments"] })) }));
     }
   }
   return { ok: true, value: Object.freeze(frames) };

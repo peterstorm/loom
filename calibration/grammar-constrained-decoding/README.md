@@ -84,6 +84,7 @@ The preflight recomputes each digest from the staged frozen registry, and a mism
   - a *semantic retry* is the one fresh engine-issued attempt 2 after a rejection (AD-9's shared budget);
   - an *in-child re-prompt* is each errored emission tool result, part of Pi's validation-retry loop.
 - **Retry causes:** `provider-structural`, `unenforced-schema-violation`, `engine-only-refusal`, `unclassified-tool-error`, `extraction-failure`, `duplicate-call`, `observation-refused`, `payload-refused`. Errored results are classified by producer: "Validation failed for tool …" is a harness JSON Schema error, and `<code>: …` is an engine refusal.
+  - *Change on 2026-12-28:* a failed call is now a call that failed, where it was an `observation-refused` rejection. A usable final message after it is accepted (it counts as fallback over a refusal), and a second call after it is a `duplicate-call` rejection. The retry's cause stays the failure's class. Compare acceptance, fallback and duplicate rates across that date with care.
 - **Rates on the emission arm:**
   - tool use: at least one call in any attempt;
   - non-emission: zero calls in every attempt;
