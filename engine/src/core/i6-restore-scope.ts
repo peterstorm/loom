@@ -1,7 +1,7 @@
 /**
  * The I6 repair of a retrying Task's implementation files (AD-7, ADR-0127,
  * ADR-0158): what it does with each file, the one Bash call that does it, and
- * how the brief says so. The brief makes one call (`restoreInstructions`).
+ * how the brief says so (`restorePlan`, then `restoreInstructions`).
  *
  * The repair returns the Task's own implementation files to its proof
  * baseline (`artifact_baseline`), the bytes its I6 red may show beside the
@@ -29,15 +29,19 @@
  * which are its attempt-baseline bytes until the attempt writes it.
  *
  * Pure: the shell reads the commit's declared-artifact snapshot of the Task's
- * files (`RestoreSourceRead`) only for a brief that renders the repair, and
- * passes `not-needed` otherwise; the roster is the protected Task roster the
- * brief renders from.
+ * files (`RestoreSourceRead`) only for a brief that renders the repair
+ * (`I6Repair`); the roster is the protected Task roster the brief renders from.
+ *
+ * An attempt that inherits no I6 failure but finds an unsettled predecessor's
+ * work in those files (`changedSinceProofBaseline`, ADR-0210) is given the
+ * same repair as one of two ways to show red, when it returns any of them.
  */
 
 import { match } from "ts-pattern";
 import { snapshotEquals, type ArtifactBaseline, type ArtifactSnapshot } from "./artifact-baseline";
 import type { BaselineRead } from "./attempt-bytes";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
+import type { RedThenGreenFailureKind } from "./red-then-green-types";
 import { entryFor } from "./run-scope";
 import { quoteShellArgument } from "./shell-quoting";
 
@@ -56,14 +60,23 @@ export type RestoreSourceRead =
   | Readonly<{ kind: "unread"; reason: string }>;
 
 /**
- * What a brief carries of the commit the repair restores from: the shell's
- * read, or `not-needed` when the brief renders no repair (no inherited I6
- * failure), so no commit was read.
+ * Which I6 repair a brief renders, and all it renders it from. Only
+ * `restoreSourceFor` (`implementation-brief.ts`) chooses one.
  */
-export type RestoreSource = RestoreSourceRead | Readonly<{ kind: "not-needed" }>;
+export type I6Repair =
+  /** The brief renders none, so no commit was read. */
+  | Readonly<{ kind: "none" }>
+  /** The previous attempt failed I6 with these kinds, in receipt order (ADR-0158). */
+  | Readonly<{ kind: "after-i6-failure"; failures: NonEmpty<RedThenGreenFailureKind>; source: RestoreSourceRead }>
+  /**
+   * The attempt inherits no I6 failure, and no earlier attempt of its Task
+   * implemented it, but one left work (ADR-0210): `files` are the Task's own
+   * implementation files that no longer hold their proof-baseline bytes.
+   */
+  | Readonly<{ kind: "predecessor-work"; files: NonEmpty<string>; source: RestoreSourceRead }>;
 
-/** The source of a brief that renders no repair. */
-export const RESTORE_SOURCE_NOT_NEEDED: RestoreSource = Object.freeze({ kind: "not-needed" });
+/** The repair of a brief that renders none. */
+export const NO_I6_REPAIR: I6Repair = Object.freeze({ kind: "none" });
 
 /** Why the repair leaves one of the Task's own files alone. */
 export type KeptReason =
@@ -121,7 +134,7 @@ export type RestorePlanInput = Readonly<{
   /** The authored Tasks of the roster: the ones whose work a restore could discard. */
   roster: readonly RosterTask[];
   proofBaseline: BaselineRead;
-  source: RestoreSource;
+  source: RestoreSourceRead;
 }>;
 
 const KEEP = (reason: KeptReason): OwnFileRepair => Object.freeze({ kind: "keep", reason });
@@ -153,9 +166,8 @@ export function ownFileRepair(proof: BaselineRead, source: RestoreSourceRead, pa
   return snapshotEquals(recorded.snapshot, atSource.snapshot) ? RESTORE : KEEP({ kind: "differs-at-source" });
 }
 
-/** `source` as this Task's restore source: one read at another commit than its recorded start, or never read, is unread. */
-function sourceFor(startSha: string | undefined, source: RestoreSource): RestoreSourceRead {
-  if (source.kind === "not-needed") return { kind: "unread", reason: "the brief was rendered as owing no I6 repair, so no commit was read" };
+/** `source` as this Task's restore source: one read at another commit than its recorded start is unread. */
+function sourceFor(startSha: string | undefined, source: RestoreSourceRead): RestoreSourceRead {
   if (source.kind === "unread" || startSha === undefined || source.revision === startSha) return source;
   return { kind: "unread", reason: `the shell read ${source.revision}, not the Task's start commit ${startSha}` };
 }
@@ -177,6 +189,24 @@ function ownershipSplit(
     else shared.push(Object.freeze({ path, coOwners: Object.freeze(coOwners) }));
   }
   return { own, shared };
+}
+
+/**
+ * The Task's own implementation files that `found`, the bytes its next attempt
+ * starts from, holds at other bytes than its proof baseline, in file-list
+ * order; null when there is none. A shared file is left out: its bytes may be
+ * a co-owner's. So is a file with no readable proof-baseline entry, since
+ * nothing then says it changed.
+ */
+export function changedSinceProofBaseline(
+  { taskId, implementationFiles, roster, proofBaseline }: Pick<RestorePlanInput, "taskId" | "implementationFiles" | "roster" | "proofBaseline">,
+  found: ArtifactBaseline<"declared-artifact">,
+): NonEmpty<string> | null {
+  return nonEmpty(ownershipSplit(taskId, implementationFiles, roster).own.filter((path) => {
+    const recorded = proofEntryOf(proofBaseline, path);
+    const now = entryFor(found, path);
+    return recorded.kind === "recorded" && now !== undefined && !snapshotEquals(recorded.snapshot, now.snapshot);
+  }));
 }
 
 /** The I6 repair's plan for one retrying Task (see the module comment); the only producer of a `RestorePlan`. */
@@ -287,6 +317,7 @@ function restoreStep(plan: RestorePlan, startSha: string | undefined, repository
   }
   return `1. Return your implementation files to your proof baseline with one Bash call: \`${baselineRestoreCommand(steps, repositoryRoot)}\`. ` +
     restoreStepsText(steps, startSha) +
+    "Read each of these files before you run it: the call discards what they hold now, and Loom keeps no copy. " +
     "Neither the restore nor the delete mints a FileWrite, so neither is your first implementation write. Touch only these files: they are yours, and no sibling's work lives in them. " +
     "This exact command is the one exception to the Constraints' never-`git restore` rule: it restores only your own files. Run it as given; do not rewrite it.";
 }
@@ -315,6 +346,21 @@ const keptReasonText = (reason: KeptReason, revision: string | null): string => 
     .exhaustive();
 };
 
+/** Each of `kept`, files of `plan`, with why it is not returned to its proof baseline. */
+function keptFilesText(kept: readonly KeptImplementationFile[], { fromCommit }: RestorePlan, startSha: string | undefined): string {
+  const revision = fromCommit?.revision ?? startSha ?? null;
+  return kept.map(({ path, reason }) => `\`${path}\` (${keptReasonText(reason, revision)})`).join(", ");
+}
+
+/**
+ * Why the plan returns none of `files`, the Task's own, to its proof baseline:
+ * each with its reason. Null when it returns any of them.
+ */
+export function whyNoneReturns(plan: RestorePlan, files: NonEmpty<string>, startSha: string | undefined): string | null {
+  const kept = plan.kept.filter(({ path }) => files.includes(path));
+  return kept.length < files.length ? null : keptFilesText(kept, plan, startSha);
+}
+
 /**
  * The Task's own implementation files the restore leaves alone, and how the
  * retry shows red for them; empty when none is kept. Their bytes may be an
@@ -323,10 +369,8 @@ const keptReasonText = (reason: KeptReason, revision: string | null): string => 
  */
 function keptFilesParagraph(plan: RestorePlan, startSha: string | undefined): readonly string[] {
   if (plan.kept.length === 0) return [];
-  const revision = plan.fromCommit?.revision ?? startSha ?? null;
-  const listed = plan.kept.map(({ path, reason }) => `\`${path}\` (${keptReasonText(reason, revision)})`).join(", ");
   return [
-    `   Implementation files the restore leaves alone: ${listed}. The restore cannot return them to bytes your proof baseline records, ` +
+    `   Implementation files the restore leaves alone: ${keptFilesText(plan.kept, plan, startSha)}. The restore cannot return them to bytes your proof baseline records, ` +
       "and they may hold work that predates your Task, so never restore, delete or rewrite one wholesale. Before your first write to one, " +
       "add a test that fails against its current bytes and that your change to it makes pass.",
   ];
@@ -337,11 +381,10 @@ function keptFilesParagraph(plan: RestorePlan, startSha: string | undefined): re
  * is nothing to run), then the shared files and the kept files it leaves
  * alone, each with how the retry shows red for them.
  */
-export function restoreInstructions(input: RestorePlanInput, repositoryRoot: string): readonly string[] {
-  const plan = restorePlan(input);
+export function restoreInstructions(plan: RestorePlan, startSha: string | undefined, repositoryRoot: string): readonly string[] {
   return [
-    restoreStep(plan, input.startSha, repositoryRoot),
+    restoreStep(plan, startSha, repositoryRoot),
     ...sharedFilesParagraph(plan.shared),
-    ...keptFilesParagraph(plan, input.startSha),
+    ...keptFilesParagraph(plan, startSha),
   ];
 }

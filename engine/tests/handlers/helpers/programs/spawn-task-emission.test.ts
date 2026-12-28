@@ -17,16 +17,18 @@
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { EMISSION_DESCRIPTOR_MARKER } from "../../../../src/core/issued-emission-capability";
+import { EMISSION_DESCRIPTOR_MARKER, renderEmissionDescriptor } from "../../../../src/core/issued-emission-capability";
 import { issuedRequestInstruction } from "../../../../src/core/issued-request-task";
 import { frameText, refutationRetryAppendixFrame } from "../../../../src/core/reviewer-retry";
-import { REVIEWER_PROTOCOL_V2 } from "../../../../src/core/reviewer-contract";
+import { REVIEWER_PROTOCOL_V2, reviewerEmissionToolContract } from "../../../../src/core/reviewer-contract";
 import { type RegisteredWaveGateProgram } from "../../../../src/core/wave-gate-program";
 import { renderIssuedRequestBatch, renderIssuedRequestTask } from "../../../../src/handlers/helpers/programs/spawn-task";
 import { type RegisteredStandaloneProgram } from "../../../../src/handlers/helpers/programs/registration";
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
-import { CONTEXT_DIGEST } from "../../../fixtures/issued-emission";
+import { withEnvOverlaySync } from "../../../fixtures/env-overlay";
+import { fixturePiAgentDirectory } from "../../../fixtures/fixture-pi-agent-directory";
+import { CONTEXT_DIGEST, emissionRouteFor, EXTRACTION_ROUTE, mintEmissionBinding } from "../../../fixtures/issued-emission";
 import { value } from "../../../fixtures/parse-result";
 import { catalogAuthority, reviewerAuthority } from "../../../fixtures/reviewer-request";
 
@@ -118,8 +120,45 @@ describe("renderIssuedRequestTask emission projection wiring", () => {
       emissionAuthority: null,
       appendix: { kind: "refutation-retry", diagnostic: "no verdict object" },
     });
-    expect(task).toBe(`${base}\n${frameText(refutationRetryAppendixFrame(), "no verdict object")}`);
+    expect(task).toBe(`${base}\n${frameText(refutationRetryAppendixFrame(EXTRACTION_ROUTE), "no verdict object")}`);
     expect(task).toContain("no verdict object");
+  });
+});
+
+describe("a refutation verifier's emission tool (ADR-0212)", () => {
+  const verifier = catalogAuthority({
+    role: "review-verifier-agent", program: "refutation-panel", requestId: "request:verifier-1", slotId: "slot-verifier-1",
+  });
+  const binding = mintEmissionBinding({ requestId: verifier.requestId, kind: "refutation-verdict", version: "v1" });
+  const renderUnder = (handle: RunDirHandle, parent: string | undefined, attempt: 1 | 2 = 1) => withEnvOverlaySync(
+    { PI_CODING_AGENT: parent, PI_CODING_AGENT_DIR: fixturePiAgentDirectory() },
+    () => renderIssuedRequestTask({
+      handle, authority: { ...verifier, attempt }, emissionAuthority: null,
+      ...(attempt === 1 ? {} : { appendix: { kind: "refutation-retry" as const, diagnostic: "no verdict object" } }),
+    }));
+
+  it("names the verdict's own tool under a Pi parent, whatever reviewer protocol the review registered", async () => {
+    for (const registration of [waveV2Registration, waveV1StoredRegistration]) {
+      const { task, route } = renderUnder(await registeredRun(registration), "true");
+      expect(route).toEqual({ kind: "emission", binding, contextDigest: CONTEXT_DIGEST });
+      expect(task).toContain(renderEmissionDescriptor(binding, CONTEXT_DIGEST));
+      expect(task).toContain(reviewerEmissionToolContract(binding.toolName));
+      expect(task).toContain(issuedRequestInstruction(verifier));
+      expect(task).not.toMatch(/your final message (?:is|must be)/i);
+    }
+  });
+
+  it("closes a retry on the tool its first task named", async () => {
+    const { task } = renderUnder(await registeredRun(waveV2Registration), "true", 2);
+    expect(task.endsWith(frameText(refutationRetryAppendixFrame(emissionRouteFor(binding)), "no verdict object"))).toBe(true);
+  });
+
+  it("names no tool without a Pi parent: only a Pi child has one", async () => {
+    const { task, route } = renderUnder(await registeredRun(waveV2Registration), undefined);
+    expect(route.kind).toBe("extraction-only");
+    expect(task).not.toContain(EMISSION_DESCRIPTOR_MARKER);
+    expect(task).not.toContain(binding.toolName);
+    expect(task.endsWith(issuedRequestInstruction(verifier))).toBe(true);
   });
 });
 

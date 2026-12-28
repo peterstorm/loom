@@ -28,8 +28,8 @@
  * Observed pi behaviors pinned here (discovered by the committed probes):
  * - the in-child validation-retry loop: each tool-argument validation failure
  *   feeds an error back as a tool-role result and causes one re-prompt. This
- *   suite pins that per-failure cost; the qualification recordings separately
- *   observed up to ~2 extra requests across their full correction flows. Loom's
+ *   suite pins that per-failure cost, and the qualification recordings show
+ *   the same one extra request for each violation. Loom's
  *   request-slot attempt budget sits OUTSIDE this harness-level loop (FR-006's
  *   budget boundary).
  * - a thrown execute error is ALSO a non-terminating tool result and re-prompts
@@ -73,7 +73,7 @@ import {
   WAVE_REVIEWER_WIRE_CONTRACT_EXAMPLE_V6,
 } from "../../src/core/reviewer-contract";
 import { piEmissionCallFrames } from "../../../pi/transcript-adapter";
-import { piReviewerCaptureObservation } from "../../../pi/review-capture";
+import { piCaptureSelection } from "../fixtures/pi-capture-selection";
 import { validReviewerArgumentsV2, whitespaceOnlyArguments } from "../fixtures/emission-arguments";
 import {
   canonicalArguments,
@@ -453,12 +453,10 @@ describe("real pi agent loop — terminating execute and the in-child validation
     // extraction, EVEN with usable final text. The attempt terminal-refuses
     // with the retained diagnostic; the attempt budget, not the fallback,
     // owns the recovery (FR-006's boundary).
-    const capture = piReviewerCaptureObservation(messages, issued);
-    expect(capture).toMatchObject({ kind: "terminal-refusal", reason: "unusable-observation" });
-    if (capture.kind === "terminal-refusal") {
-      expect(capture.message).toContain("call-ws");
-      expect(capture.message).toContain("failed");
-    }
+    expect(piCaptureSelection(messages, issued)).toMatchObject({
+      kind: "observation-refused",
+      refusal: { code: "unusable-observation", message: expect.stringMatching(/call-ws.*failed/) },
+    });
   });
 
   it("an engine-refused emission followed by a corrected re-emission refuses the attempt — the failed call is never reclassified as absence and the corrected sibling cannot rescue it (AD-9)", async () => {
@@ -500,8 +498,8 @@ describe("real pi agent loop — terminating execute and the in-child validation
 
     // The production capture terminalises the attempt: the corrected sibling
     // cannot rescue it, and the corrected payload is never selected.
-    const capture = piReviewerCaptureObservation(messages, issued);
-    expect(capture).toMatchObject({ kind: "terminal-refusal", reason: "unusable-observation" });
+    expect(piCaptureSelection(messages, issued))
+      .toMatchObject({ kind: "observation-refused", refusal: { code: "unusable-observation" } });
   });
 
   it("a mixed batch does NOT terminate — one non-terminating result forces the follow-up turn (AD-3)", async () => {

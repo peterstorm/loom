@@ -47,8 +47,8 @@ export {
   type ReviewRequestExpansionInput,
   type ReviewRequestRefusal,
 } from './review-request';
-// `renderExtractionOnlyTask` is the durable-compatibility/extraction-only
-// render: its input type has no emission authority at all, so a caller cannot
+// `renderExtractionOnlyTask` is the render without a supplied authority: its
+// input type has no emission authority at all, so a caller cannot
 // select or supply the route — whether a render carries a descriptor is decided
 // by the durable registration and the Pi-parent environment, never by caller
 // input. `renderIssuedRequestHead` is that render's appendix-less head, the
@@ -95,6 +95,8 @@ export {
   startRemediationFacade,
   type PreparedRemediationFacadeStart,
 } from './remediation';
+// ADR-0213: the architecture panel's judges.
+export { preparePanelJudgingFacadeStart, resumePanelJudgingFacade, startPanelJudgingFacade } from './panel-judging';
 // ADR-0067: the security audit's verification program — its façade driver,
 // and the evidence replay `verify --from` and the Pi witness prove result.json by.
 export {

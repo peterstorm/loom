@@ -137,14 +137,14 @@ describe("prepareSpawnBatch", () => {
 
   it("tells a spawned role its answer format before admission, which still judges the parent's text in it", async () => {
     const { ports, calls } = fakePorts();
-    const task = withAnswerFormat("arch-judge-agent", "Judge the candidates.");
-    const input = { agent: "arch-judge-agent", task: "Judge the candidates." };
+    const task = withAnswerFormat("security-critic-agent", "Judge the ledger.");
+    const input = { agent: "security-critic-agent", task: "Judge the ledger." };
     expect(await prepareSpawnBatch(input, ports)).toEqual({ kind: "pass-through" });
-    expect(task).not.toBe("Judge the candidates.");
+    expect(task).not.toBe("Judge the ledger.");
     expect(calls.find(({ port }) => port === "admit")?.detail).toMatchObject({ input: { task }, engineBriefs: [] });
 
     const boom = new Error("disk gone");
-    expect(await prepareSpawnBatch({ agent: "arch-judge-agent", task: "Judge." }, {
+    expect(await prepareSpawnBatch({ agent: "security-critic-agent", task: "Judge." }, {
       ...fakePorts().ports,
       rewriteTask: () => { throw boom; },
     })).toEqual({ kind: "crashed", guard: "answer-format", cause: boom });

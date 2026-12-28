@@ -42,9 +42,13 @@ describe("served-model decision", () => {
     expect(reasonOf(probed(listing(["mystery"])))).toMatch(/serves 'mystery', which Pi's models.json does not declare/);
   });
 
+  it("takes an id with a slash in it, as a server names a model it loaded by its repository", () => {
+    expect(decideServedModel("desktop-vllm", probed(listing(["org/model"]), ["org/model"]))).toEqual({ kind: "served", ref: { provider: "desktop-vllm", model: "org/model" } });
+  });
+
   it("refuses a served id that is not a recordable provider/model ref", () => {
-    expect(causeOf(probed(listing(["org/model"]), ["org/model"]))).toMatchObject({ kind: "unrecordable-model", model: "org/model" });
-    expect(reasonOf(probed(listing(["org/model"]), ["org/model"]))).toMatch(/not a recordable provider\/model ref/);
+    expect(causeOf(probed(listing(["a model"]), ["a model"]))).toMatchObject({ kind: "unrecordable-model", model: "a model" });
+    expect(reasonOf(probed(listing(["a model"]), ["a model"]))).toMatch(/not a recordable provider\/model ref/);
   });
 
   it("refuses a key the server rejects, as a key to fix", () => {

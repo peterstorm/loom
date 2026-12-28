@@ -956,7 +956,7 @@ const coverageCriticShape = z.strictObject({
 });
 
 export const CRITIC_KEYS: readonly string[] = coverageCriticShape.keyof().options;
-/** The critic's document as its spawn states it (ADR-0212). */
+/** The critic's document as its spawn states it (ADR-0214). */
 export const CRITIC_RESULT_SHAPE: string = answerShape(coverageCriticShape);
 
 const coverageCriticSchema = coverageCriticShape.transform(({ schemaVersion: _version, kind: _kind, ...critic }) => critic);
@@ -1507,7 +1507,7 @@ const hunterResultShape = z.strictObject(
 /** The keys a hunter result may carry. Exported so the docs test pins the
  *  hunter doc's block to THIS list. */
 export const HUNTER_RESULT_KEYS: readonly string[] = hunterResultShape.keyof().options;
-/** The hunter result as its spawn states it (ADR-0212). */
+/** The hunter result as its spawn states it (ADR-0214). */
 export const HUNTER_RESULT_SHAPE: string = answerShape(hunterResultShape);
 
 /**

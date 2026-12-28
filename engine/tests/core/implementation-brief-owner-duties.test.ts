@@ -46,7 +46,7 @@ import {
   someParagraph,
 } from "../fixtures/owner-families";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
-import { UNREAD_RESTORE_SOURCE } from "../fixtures/restore-source";
+import { NO_I6_REPAIR } from "../../src/core/i6-restore-scope";
 
 const TEMPLATE = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
 const RULES: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
@@ -81,7 +81,7 @@ function ownership(fileList: readonly string[], stamp: readonly OwnerObligation[
     roster: graph.roster,
     contracts: graph.contracts,
     repositoryRoot: "/repo",
-    restoreSource: UNREAD_RESTORE_SOURCE,
+    i6Repair: NO_I6_REPAIR,
     commands: loomCommandsAt("/loom"),
     operatorNotes: [], advisories: NO_TASK_ADVISORIES, reopenedFindings: [],
     ownership: briefOwnership(stamp, INVARIANTS, value.file_list ?? []),

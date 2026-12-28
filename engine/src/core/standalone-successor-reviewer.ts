@@ -5,7 +5,7 @@
  *
  * The successor's emission binding is NOT derived here. Its one derivation is
  * the frozen-registry mint, reached from the durable v3 registration through
- * `core/reviewer-emission-route` — the same derivation the render path and the
+ * `core/request-emission-route` — the same derivation the render path and the
  * capture runtime use — so no second copy of the tool name or schema digest
  * exists to drift. The successor's prior-origin/coverage admission joins are
  * SOURCE-BLIND by construction: they parse and join captured bytes the same

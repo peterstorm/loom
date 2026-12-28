@@ -323,7 +323,7 @@
           "allow": [
             "zod/v4"
           ],
-          "reason": "an answer's stated format is walked from the zod schema its parser runs (ADR-0212)"
+          "reason": "an answer's stated format is walked from the zod schema its parser runs (ADR-0214)"
         },
         "engine/src/core/panel-contract.ts": {
           "allow": [
@@ -871,7 +871,6 @@
     "engine/src/core/context-packet-projection.ts::selection.kind",
     "engine/src/core/context-packets.ts::violation.rule",
     "engine/src/core/emission-ingestion.ts::decision.kind",
-    "engine/src/core/emission-ingestion.ts::decision.kind",
     "engine/src/core/emission-ingestion.ts::observation.kind",
     "engine/src/core/emission-ingestion.ts::observation.kind",
     "engine/src/core/emission-tool.ts::type",
@@ -881,7 +880,6 @@
     "engine/src/core/orchestration-contract/effects.ts::envelope.value.kind",
     "engine/src/core/orchestration-contract/roster.ts::entry.kind",
     "engine/src/core/panel-program.ts::state.stage",
-    "engine/src/core/panel-verdict-source.ts::accepted.kind",
     "engine/src/core/persistent-panel.ts::envelope.type",
     "engine/src/core/persistent-panel.ts::event.type",
     "engine/src/core/persistent-panel.ts::state.stage",
@@ -898,7 +896,6 @@
     "engine/src/core/wave-gate-machine.ts::state.kind",
     "engine/src/core/wave-gate-registration.ts::admitted.kind",
     "engine/src/handlers/helpers/orchestration.ts::operation",
-    "engine/src/handlers/helpers/panel-contract.ts::operation.kind",
     "engine/src/handlers/helpers/reviewed-workspace.ts::leaf.kind",
     "engine/src/handlers/helpers/wave-completion-suite.ts::failure.kind",
     "engine/src/handlers/pre-tool-use/claude-transcript-events.ts::block[\"name\"]",
@@ -932,7 +929,6 @@
     "pi/emission-readiness-gate.ts::observation.kind",
     "pi/interactive-subagent.ts::request.kind",
     "pi/review-capture.ts::authenticated.kind",
-    "pi/review-capture.ts::selection.kind",
     "pi/review-run-authority.ts::refusal.kind",
     "pi/review-run-authority.ts::unresolved.reason",
     "pi/spawn-claims.ts::claim.kind",
@@ -1376,9 +1372,6 @@
     "docs/adr/ADR-0055-canonical-skeleton-bytes-deterministic-and-unformatted.md::src/main/java/",
     "docs/adr/ADR-0056-contract-stubs-at-the-contract-task-stop.md::feat/g2-skeletons",
     "docs/adr/ADR-0057-contract-revision-refreshes-only-untouched-skeletons.md::feat/g2-skeletons",
-    "docs/adr/ADR-0058-conformance-rules-syntactic-all-violations-listed.md::Program",
-    "docs/adr/ADR-0058-conformance-rules-syntactic-all-violations-listed.md::Program",
-    "docs/adr/ADR-0058-conformance-rules-syntactic-all-violations-listed.md::Program",
     "docs/adr/ADR-0058-conformance-rules-syntactic-all-violations-listed.md::feat/g2-skeletons",
     "docs/adr/ADR-0060-one-skeleton-outcome-derivation-shown-in-brief-and-status.md::SkeletonOutcomesFn",
     "docs/adr/ADR-0061-one-supported-language-predicate-parsed-into-skeleton-target.md::JAVA_RESERVED",
@@ -1737,7 +1730,6 @@
     "engine/src/handlers/helpers/mark-tests-passed.ts::handler",
     "engine/src/handlers/helpers/model-calibration.ts::handler",
     "engine/src/handlers/helpers/model-profiles.ts::handler",
-    "engine/src/handlers/helpers/panel-contract.ts::handler",
     "engine/src/handlers/helpers/programs/remediation-events.ts::replayRemediationCheckObservedEvent",
     "engine/src/handlers/helpers/programs/remediation.ts::checkObservations",
     "engine/src/handlers/helpers/programs/remediation.ts::driveRemediationFacade",

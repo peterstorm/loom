@@ -175,13 +175,27 @@ export function standaloneRestartAppendixFrame(protocolVersion: StandaloneRetryP
  * terminal-blocking whole runs. Naming the defect is what makes the retry worth
  * spending.
  */
-export function refutationRetryAppendixFrame(): DiagnosticFrame {
-  return lineFrame(["", "Your previous attempt was rejected:", ""], [
-    "",
-    "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
-    "no postscript, no code fences, no second object. Re-emit the verdict for the same",
-    "criterion covering every finding id you were given.",
-  ]);
+export const refutationRetryAppendixFrame = (route: IssuedSpawnEmissionRoute): DiagnosticFrame =>
+  verdictRetryAppendixFrame(route, "criterion covering every finding id you were given.");
+
+/** The same for an architecture judge (ADR-0213): its verdict ranks candidates.
+ *  The reason quotes the judge's own words, so it is encoded: Pi proves this
+ *  frame around exactly one line. */
+export const panelJudgeRetryAppendixFrame = (route: IssuedSpawnEmissionRoute): DiagnosticFrame =>
+  verdictRetryAppendixFrame(route, "criterion ranking every candidate you were given exactly once.", boundedRetryReason);
+
+/** A verdict's retry, closing on what the verdict must `cover`. */
+function verdictRetryAppendixFrame(
+  route: IssuedSpawnEmissionRoute, cover: string, encode?: DiagnosticFrame["encode"],
+): DiagnosticFrame {
+  return lineFrame(["", "Your previous attempt was rejected:", ""], route.kind === "emission"
+    ? ["", "Re-emit the verdict for the same", cover, reviewerRetryInstruction(route)]
+    : [
+      "",
+      "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
+      "no postscript, no code fences, no second object. Re-emit the verdict for the same",
+      cover,
+    ], encode);
 }
 
 /** Deterministic rejection detail recovered from the Refutation Panel event prefix. */
@@ -204,7 +218,7 @@ export function securityVerifierRetryAppendixFrame(): DiagnosticFrame {
 }
 
 export type RefutationTranscriptReadDecision =
-  | Readonly<{ kind: "verdict"; transcript: string }>
+  | Readonly<{ kind: "verdict"; captured: Uint8Array }>
   | Readonly<{ kind: "capture-rejection"; diagnostic: string }>
   | Readonly<{ kind: "infrastructure-failure"; message: string }>;
 
@@ -218,12 +232,7 @@ export function decideRefutationTranscriptRead(
   bytes: DomainResult<Uint8Array, Readonly<{ message: string }>>,
   tombstone: string | undefined,
 ): RefutationTranscriptReadDecision {
-  if (bytes.ok) {
-    return canonicalRecord({
-      kind: "verdict" as const,
-      transcript: Buffer.from(bytes.value).toString("utf8"),
-    });
-  }
+  if (bytes.ok) return Object.freeze({ kind: "verdict" as const, captured: bytes.value });
   return tombstone === undefined
     ? canonicalRecord({ kind: "infrastructure-failure" as const, message: bytes.error.message })
     : canonicalRecord({ kind: "capture-rejection" as const, diagnostic: tombstone });

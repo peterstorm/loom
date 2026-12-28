@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 import { parseRegisteredFacadeProgram, type RegisteredFacadeProgram } from "../../../../src/handlers/helpers/programs/registration";
 import {
-  renderExtractionOnlyBatch,
+  renderExtractionOnlyTask,
   renderIssuedRequestBatch,
   renderIssuedRequestHead,
   renderIssuedRequestHeads,
@@ -28,10 +28,12 @@ import {
 } from "../../../../src/handlers/helpers/programs/spawn-task";
 import { parseStandaloneDispositionStartBytes, registerStandaloneDisposition, withFixRoundConvergence } from "../../../../src/core/standalone-disposition-machine";
 import { nonEmptyOf } from "../../../../src/core/orchestration-contract";
+import { parseOrchestrationRunId } from "../../../../src/core/orchestration-contract/identity";
 import { prepareStandaloneLineageSource } from "../../../../src/core/standalone-review";
 import { standaloneOriginReference } from "../../../../src/core/standalone-finding-origin";
 import { parseSecurityFindings } from "../../../../src/core/security-findings";
 import { STANDALONE_REVIEW_CONTEXT_MARKER } from "../../../../src/core/review-output";
+import { registerPanelJudging } from "../../../../src/core/panel-judging";
 import { parseAuditReference, planVerificationStart, registerSecurityVerification } from "../../../../src/core/security-verification";
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
@@ -115,6 +117,11 @@ async function securityVerificationRun(): Promise<RunDirHandle> {
   return registeredRun(plan.run, value(registerSecurityVerification(plan.run, plan.input, plan.briefs)));
 }
 
+/** An architecture panel's judging registered through its one constructor. */
+const panelJudgingRun = (): Promise<RunDirHandle> => registeredRun("run.route-judging", registerPanelJudging(
+  value(parseOrchestrationRunId("run.route-judging")), { schemaVersion: 1, manifest: "panel-runs/run.route-judging/manifest.json", designers: 2 },
+  [{ path: "manifest.json", digest: "a".repeat(64) }]));
+
 /** A run whose registration storage cannot be read at all. */
 function unavailableProgramRun(): RunDirHandle {
   const handle = value(createRunDirectory(freshRunsRoot(), "run.route-unavailable"));
@@ -175,6 +182,7 @@ describe("the run's registered program decides the issued task's class", () => {
     "standalone-review": async () => (await standaloneRun()).handle,
     "wave-gate": waveRun,
     "security-verification": securityVerificationRun,
+    "architecture-panel": panelJudgingRun,
     "remediation": remediationRun,
     "standalone-disposition": dispositionRun,
   };
@@ -234,7 +242,7 @@ describe("the run's registered program decides the issued task's class", () => {
   // An emission-eligible reviewer request is issued only under a review program:
   // every other registered kind refuses it with the bootstrap refusal, while the
   // same run still renders an ineligible request.
-  it.each(["security-verification", "remediation", "standalone-disposition"] as const)(
+  it.each(["security-verification", "architecture-panel", "remediation", "standalone-disposition"] as const)(
     "refuses an emission-eligible reviewer request on a %s run, which is not a review program",
     async (kind) => {
       const handle = await PROGRAM_RUNS[kind]();
@@ -245,6 +253,12 @@ describe("the run's registered program decides the issued task's class", () => {
     },
     60_000,
   );
+});
+
+it("refuses an architecture panel's judge on a run of any other program", async () => {
+  const wave = await waveRun();
+  const authority = catalogAuthority({ role: "arch-judge-agent", program: "architecture-panel", requestId: "request:route-panel-judge" });
+  expect(refusal(() => renderIssuedRequestTask({ handle: wave, authority, emissionAuthority: null }))).toBe("a judge is issued only by a registered architecture-panel run");
 });
 
 describe("a batch of one run's requests is classified from one read of its registration", () => {
@@ -282,7 +296,7 @@ describe("a batch of one run's requests is classified from one read of its regis
     const { handle } = await standaloneRun();
     const counted = countingRegistrationReads(handle);
     const heads = renderIssuedRequestHeads(counted.handle, judges.map((authority) => ({ authority, emissionAuthority: null })));
-    const tasks = renderExtractionOnlyBatch(counted.handle, judges.map((authority) => ({ authority })));
+    const tasks = renderIssuedRequestBatch(counted.handle, judges.map((authority) => ({ authority, emissionAuthority: null })));
     expect(counted.reads()).toBe(2);
     for (const { task } of [...heads, ...tasks]) expect(task.startsWith(`${MARKER}\n`)).toBe(true);
   });
@@ -305,7 +319,7 @@ describe("a batch of one run's requests is classified from one read of its regis
       .toEqualTypeOf<"authority" | "emissionAuthority" | "appendix">();
     expectTypeOf<keyof Parameters<typeof renderIssuedRequestHeads>[1][number]>()
       .toEqualTypeOf<"authority" | "emissionAuthority">();
-    expectTypeOf<keyof Parameters<typeof renderExtractionOnlyBatch>[1][number]>()
-      .toEqualTypeOf<"authority" | "appendix">();
+    expectTypeOf<keyof Parameters<typeof renderExtractionOnlyTask>[0]>()
+      .toEqualTypeOf<"handle" | "authority" | "appendix">();
   });
 });

@@ -3,7 +3,9 @@
 ## Status
 Accepted (2026-12-13). Closes loom#315. Amends
 [ADR-0147](ADR-0147-the-subagent-guard-reads-text-and-code-as-bash-does.md) (what an interpreter's code is, and how a
-refusal names its rule).
+refusal names its rule). Amended by
+[ADR-0209](ADR-0209-one-table-says-how-each-interpreter-reads-its-words.md) (the grammar also says
+where the program comes from and what stdin is).
 
 ## Context
 ADR-0147 fixed most of loom#315's refusals. One reported command was still refused: a `perl -0ne` import scan whose
@@ -46,10 +48,14 @@ Two smaller gaps sat beside it.
 
 ## Decision
 - **One grammar module** (`core/shell-inline-program.ts`, pure). `inlinePrograms(head, args)` returns every inline
-  program, in order, each with the word that holds it. `readInlinePrograms` also says whether the invocation names
-  an inline-program option at all (`programOption`): `node -e` with no word after it reads no program from stdin.
+  program, in order, each with the word that holds it. The reading also says whether the invocation names
+  an inline-program option at all: `node -e` with no word after it reads no program from stdin. *(Amended 2026-12-28,
+  loom#388: `readInterpreter` gives every program an invocation may run, and `inlinePrograms` takes the inline ones
+  from that reading; `node -p` alone does read stdin.)*
   - A grammar (`InlineGrammar`) lists whole program, value and program-file option words, and the cluster letters
-    that are not plain flags (`ClusterLetter`: `program`, `value`, `digits`, `stops`).
+    that are not plain flags (a program, a value, digits, or an option that ends option reading). *(Amended
+    2026-12-28, loom#388: the word lists are one map, `words`, and an option also says when it names a file, a module
+    or stdin, ADR-0209.)*
   - Where a program letter's program is (`program`): `attached` (the rest of the cluster, or the next word: perl,
     python, ruby, php, lua), `next` (the next word, the letters after it still flags: node, bun), `operand` (the
     first operand: the shells' `-c`), `first-operand` (unless an option named the program or its file: awk).

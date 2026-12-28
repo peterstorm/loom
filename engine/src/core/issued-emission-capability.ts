@@ -472,9 +472,12 @@ type IssuedProducerAuthority = Readonly<{
 /**
  * One issued request's producer contract — a closed version-indexed claim
  * extracted from ISSUED registration, never from current defaults or model
- * arguments (AD-7). Archived v1 has no schema digest; every later version always
- * carries one. The discriminant makes an absent current digest and a digest on
- * an archived claim unrepresentable before registry admission.
+ * arguments (AD-7). A v1 claim has no schema digest, for one of two reasons: an
+ * archived reviewer payload has no emission schema at all, and a verdict's
+ * contract is not registered, so its kind and version alone name the one frozen
+ * cell (ADR-0015). Every later version always carries one. The discriminant
+ * makes an absent current digest and a digest on a v1 claim unrepresentable
+ * before registry admission.
  */
 export type IssuedProducerClaim =
   | Readonly<IssuedProducerAuthority & { version: "v1"; schemaDigest?: never }>
@@ -521,10 +524,24 @@ export function issuedReviewerPayloadClaim(
   return canonicalRecord({ ...authority, version, schemaDigest: schemaDigest.value }) satisfies CurrentIssuedProducerClaim;
 }
 
+/**
+ * The verdict a panel's request owes: a Refutation Panel verifier's (ADR-0212) or
+ * an architecture judge's (ADR-0213). No registration names either contract: the
+ * v1 verdict is the only one each panel has ever parsed, and a new one would be a
+ * new version here.
+ */
+const issuedVerdictClaim = (producerKind: "refutation-verdict" | "judge-verdict") =>
+  (request: Readonly<{ requestId: RequestId; contextDigest: ContextDigest }>): IssuedProducerClaim =>
+    canonicalRecord({ requestId: request.requestId, contextDigest: request.contextDigest, producerKind, version: "v1" as const });
+
+export const issuedRefutationVerdictClaim = issuedVerdictClaim("refutation-verdict");
+export const issuedJudgeVerdictClaim = issuedVerdictClaim("judge-verdict");
+
 /** Translate the closed claim into the looser registry-boundary request. The
  *  branch is exhaustive over the version discriminant, so the registry never
- *  receives an absent v2/v3 digest or a synthetic v1 digest from typed code. */
-function issueProducerClaimBinding(claim: IssuedProducerClaim) {
+ *  receives an absent current digest or a synthetic v1 digest from typed code.
+ *  For v1 the registry decides: it has no reviewer cell and one per verdict. */
+export function issueProducerClaimBinding(claim: IssuedProducerClaim) {
   const authority = {
     requestId: claim.requestId,
     kind: claim.producerKind,
@@ -644,6 +661,11 @@ function emissionCapabilityForIssuedRoute(
       "extraction",
     );
   }
+  return registryCellCapability(claim);
+}
+
+/** What the loaded registry provides for a claim, on a route already decided to take it. */
+function registryCellCapability(claim: IssuedProducerClaim): EmissionToolCapability {
   const spec: EmissionToolSpec = EMISSION_TOOL_SPECS[claim.producerKind];
   const cell = spec.schemaVersions[claim.version];
   if (cell === undefined) {
@@ -680,6 +702,27 @@ export function qualifyIssuedSpawnEmissionRoute(
     claim,
     emissionCapabilityForIssuedRoute(claim, request, piParentExists, childRoute),
   );
+}
+
+/**
+ * The route of a child spawn admission already dispatched WITH the emission
+ * tool on `admittedRoute`. That route was qualified when the child launched, so
+ * today's qualified route is not consulted: a catalog that moved to another
+ * model while the child ran must not turn its call into an unexpected one. The
+ * recorded route must still be the request's own frozen route.
+ */
+export function admittedSpawnEmissionRoute(
+  claim: IssuedProducerClaim,
+  request: IssuedRequestPiRoute,
+  admittedRoute: ModelRef,
+): EmissionRouteDecision {
+  const issued = routeName(request.harnessBinding.pi);
+  return decideRequestEmissionRoute(claim, routeName(admittedRoute) === issued
+    ? registryCellCapability(claim)
+    : notProvidedEmissionCapability(
+        `spawn admission recorded this child on ${routeName(admittedRoute)}, not the issued frozen route ${issued}`,
+        "extraction",
+      ));
 }
 
 /**

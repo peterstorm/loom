@@ -13,7 +13,7 @@
  *    (`expandSpawnMarkers`): review request markers first, then
  *    implementation brief markers against the observed graph (loom#258: the
  *    two triages are disjoint, so a batch may carry both), then the answer
- *    format of a role whose prompt the parent wrote (ADR-0212). The stage decides
+ *    format of a role whose prompt the parent wrote (ADR-0214). The stage decides
  *    every marker before any is written, so a batch with one refused marker is
  *    refused whole with no rewrite applied; then this shell writes every
  *    rewrite into the live payload at the entry address the stage's selection

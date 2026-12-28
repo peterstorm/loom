@@ -352,6 +352,19 @@ export type PiWriteTargetPathsResult = LineParseResult<readonly [string, ...stri
 const accepted = <T>(value: T): LineParseResult<T> => Object.freeze(parseOk(value));
 const refused = <T>(error: string): LineParseResult<T> => Object.freeze(parseErr<T>(error));
 
+/**
+ * A path that Pi's file tools do not take as it is written: they drop a leading
+ * `@`, put the home folder for `~`, open a `file://` address and make every kind
+ * of space a plain one. Whoever else resolves such a path means another file.
+ */
+const PI_REWRITES_PATH = /^(?:@|~(?:\/|$)|file:\/\/)|[\u00A0\u2000-\u200A\u202F\u205F\u3000]/u;
+
+/** `path` as a target every reader takes for the same file. */
+const plainTarget = (at: string, path: string): LineParseResult<string> =>
+  PI_REWRITES_PATH.test(path)
+    ? refused(`${at} names ${JSON.stringify(path)}, which Pi would read as another path: give a plain relative or absolute path, without a leading @ or ~, file:// or unusual spaces`)
+    : accepted(path);
+
 const unnamedTargetError = (path: string): string => `${path} must name one non-empty path, file_path, or filePath target`;
 
 /** One `edits[]` entry's target: an entry must name its own. */
@@ -359,7 +372,7 @@ const editTarget = (edit: unknown, index: number): LineParseResult<string> => {
   const at = `write input.edits[${index}]`;
   if (!isRecord(edit)) return refused(`${at} must be a plain object`);
   const target = ownWriteTargetOf(edit);
-  return target.kind === "named" ? accepted(target.path) : refused(unnamedTargetError(at));
+  return target.kind === "named" ? plainTarget(at, target.path) : refused(unnamedTargetError(at));
 };
 
 /**
@@ -367,14 +380,17 @@ const editTarget = (edit: unknown, index: number): LineParseResult<string> => {
  * its `edits[]` targets (deduplicated, in order). A target key that is
  * present, even holding `null`, commits the input to its own target
  * (`ownWriteTargetOf`): `edits[]` is read only when no target key is present,
- * so `{ path: null, edits: [...] }` fails rather than reading the edits. All
- * or nothing: one target that cannot be proven fails the whole input, so no
- * partial batch exists.
+ * so `{ path: null, edits: [...] }` fails rather than reading the edits. A
+ * path Pi would rewrite is no target (`PI_REWRITES_PATH`). All or nothing: one
+ * target that cannot be proven fails the whole input, so no partial batch exists.
  */
 export function piWriteTargetPaths(raw: unknown): PiWriteTargetPathsResult {
   if (!isRecord(raw)) return refused("write input must be a plain object");
   const own = ownWriteTargetOf(raw);
-  if (own.kind === "named") return accepted(Object.freeze([own.path] as const));
+  if (own.kind === "named") {
+    const target = plainTarget("write input", own.path);
+    return target.ok ? accepted(Object.freeze([target.value] as const)) : target;
+  }
   if (own.kind === "unnamed") return refused(unnamedTargetError("write input"));
   if (!Array.isArray(raw.edits) || raw.edits.length === 0) {
     return refused("write input must contain a target or a non-empty edits array");

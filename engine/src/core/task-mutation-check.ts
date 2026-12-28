@@ -315,6 +315,17 @@ export function classifyTaskBaseline(run: MatrixTestRun, expectation: Acceptance
   }
 }
 
+/** Why one test file may not be asked about a mutant after `run`, its unmutated run alone within `limitMs`, or null when it passed. */
+export function refusalAlone(run: MatrixTestRun, limitMs: number, expectation: AcceptanceExpectation): string | null {
+  if (run.kind === "timed-out") return `still running alone after ${limitMs} ms`;
+  return match(classifyTaskBaseline(run, expectation))
+    .with({ kind: "green" }, () => null)
+    .with({ kind: "red" }, () => "fails alone")
+    .with({ kind: "untested" }, () => "runs no test alone")
+    .with({ kind: "unobservable" }, ({ reason }) => reason)
+    .exhaustive();
+}
+
 const KILLED: TaskMutantOutcome = Object.freeze({ kind: "killed" });
 const SURVIVED: TaskMutantOutcome = Object.freeze({ kind: "survived" });
 const COLLECTION_BROKE: TaskMutantOutcome = Object.freeze({ kind: "invalid", why: "collection-broke" });
@@ -377,8 +388,10 @@ export type TaskSurvivor = Readonly<{
   coverage: "tested" | "untested";
 }>;
 
-/** What one mutant of a run came to, once its file's baseline was green or untested. */
-export type TaskMutantRun = Readonly<{ mutant: TaskMutant; outcome: "killed" | "invalid" | "survived" | "untested" }>;
+/** What one mutant of a run came to, once its file's baseline was green or untested. `by` is the test file that killed it when that was run alone. */
+export type TaskMutantRun =
+  | Readonly<{ mutant: TaskMutant; outcome: "killed"; by?: string }>
+  | Readonly<{ mutant: TaskMutant; outcome: "invalid" | "survived" | "untested" }>;
 
 /**
  * A run that ended before it judged every mutant: why, and the mutants it had

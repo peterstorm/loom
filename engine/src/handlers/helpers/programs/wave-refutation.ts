@@ -5,7 +5,7 @@
  * rejections, then commit refuted outcomes under exact active authority.
  */
 import type { FindingOutcome } from '../../../core/review-panel';
-import { completePersistentRefutationPanel, panelRequestIdentity, rejectRefutationVerdict, startPersistentRefutationPanel, submitRefutationVerdict } from '../../../core/persistent-panel';
+import { completePersistentRefutationPanel, panelRequestIdentity, rejectRefutationVerdict, startPersistentRefutationPanel } from '../../../core/persistent-panel';
 import { buildContextPacket, encodeByteSection } from '../../../core/context-packets';
 import { settledTypesSections } from '../../../core/settled-types-notice';
 import type { AcceptanceContract } from '../../../core/acceptance-contract';
@@ -18,7 +18,7 @@ import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '.
 import { waveRefutationCommitProblem } from '../../../core/wave-gate-membership';
 import { durableCaptureRejection, durableRefutationRequests, publicationResolver } from './durable-requests';
 import { failed } from './program-result';
-import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry } from './refutation-requests';
+import { executableRefutationRequests, appendRefutationRejection, observedRefutationRetryDiagnostics, recoverOrPublishRefutationRetry, submitCapturedRefutationVerdict } from './refutation-requests';
 import { prepareRefutationVerifiers } from './refutation-verifiers';
 import type { PiCatalog } from '../../../core/model-profiles';
 import { publishLegacyInitialBatch } from './request-publication';
@@ -85,9 +85,9 @@ export async function driveWaveRefutation(
   const recovered = durableRefutationRequests(handle, preparation.inputs, resolver, "wave-refutation");
   if (recovered.kind === "corrupt") return settled(waveBlocked(handle, recovered.message));
   if (recovered.kind === "absent") {
-    // Panel verdicts are the explicit extraction-only publication route:
-    // the refutation batch carries no reviewer emission authority, so the
-    // shared core renders every task with the caller's instruction verbatim.
+    // The panel supplies no reviewer emission authority. Each verifier's own
+    // request claims its verdict contract, and the render names the tool where
+    // the route offers one (ADR-0212).
     const published = await publishLegacyInitialBatch(handle, preparation.inputs, preparation.packets, "wave-refutation");
     return settled(published.ok ? { ok: true, action: published.action } : failed(published.message));
   }
@@ -133,7 +133,7 @@ export async function driveWaveRefutation(
     // semantic rejection path; an unreadable captured transcript returned
     // above as infrastructure failure and cannot consume a retry.
     let submitted = transcript.kind === "verdict"
-      ? submitRefutationVerdict(panelState, resolver, panelRequestIdentity(request), transcript.transcript)
+      ? submitCapturedRefutationVerdict(handle, panelState, resolver, request, transcript.captured)
       : rejectRefutationVerdict(panelState, resolver, panelRequestIdentity(request), transcript.diagnostic);
     if (!submitted.ok) return settled(waveBlocked(handle, submitted.error.message));
     panelState = submitted.value.state;
@@ -179,9 +179,7 @@ export async function driveWaveRefutation(
       }
       const retryBytes = handle.readTranscriptBytes(retry.request.authority);
       if (!retryBytes.ok) return settled(waveBlocked(handle, retryBytes.error.message));
-      submitted = submitRefutationVerdict(
-        panelState, resolver, panelRequestIdentity(retry.request), Buffer.from(retryBytes.value).toString("utf8"),
-      );
+      submitted = submitCapturedRefutationVerdict(handle, panelState, resolver, retry.request, retryBytes.value);
       if (!submitted.ok) return settled(waveBlocked(handle, submitted.error.message));
       panelState = submitted.value.state;
       if (submitted.value.action?.kind === "refutation-blocked") {

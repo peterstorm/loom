@@ -9,7 +9,7 @@
  * `implementation-brief-marker.ts`). The stages run in that order, the second
  * on the first's result, and the first refusal blocks. A role whose prompt the
  * parent writes itself, and whose answer the engine parses, then gets its
- * answer format appended (`withStatedFormat`, ADR-0212).
+ * answer format appended (`withStatedFormat`, ADR-0214).
  *
  * Hooks on one matcher run in parallel on the ORIGINAL input, so each hook
  * expands once, here:

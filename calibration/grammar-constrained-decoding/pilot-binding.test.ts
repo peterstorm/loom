@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { mintCellBinding, pilotRequestId, type CellBinding } from "./pilot-binding";
+import { mintCellBinding, pilotRequestId } from "./pilot-binding";
 import { CELL_KEYS, contentDigest, PILOT_CELLS, PILOT_ARMS } from "./pilot-vocabulary";
 
 /**
@@ -42,7 +42,6 @@ describe("issued binding per attempt", () => {
       const minted = mintCellBinding(cell, requestId, "the exact prompt");
       if (!minted.ok) throw new Error(minted.error);
       const producer = PILOT_CELLS[cell];
-      expect(minted.value.path).toBe(producer.kind === "reviewer-payload" ? "reviewer" : "verdict");
       expect(minted.value.binding.requestId).toBe(requestId);
       expect(minted.value.binding.kind.kind).toBe(producer.kind);
       expect(minted.value.binding.version).toBe(producer.version);
@@ -50,14 +49,6 @@ describe("issued binding per attempt", () => {
       expect(minted.value.contextDigest).toBe(contentDigest("the exact prompt"));
       expect(Object.isFrozen(minted.value)).toBe(true);
     }
-  });
-
-  it("ties the path tag to the binding's refinement, so they cannot disagree (type-level)", () => {
-    const minted = mintCellBinding("judge-verdict/v1", pilotRequestId("w", "p", "emission-enabled", 1), "prompt");
-    if (!minted.ok || minted.value.path !== "verdict") throw new Error("the judge cell minted no verdict-path binding");
-    // @ts-expect-error — a verdict-kind binding cannot be tagged for the reviewer path.
-    const crossed: CellBinding = { ...minted.value, path: "reviewer" };
-    expect(crossed.binding.kind.kind).toBe("judge-verdict");
   });
 
   it("refuses a request id the engine's mint does not issue", () => {

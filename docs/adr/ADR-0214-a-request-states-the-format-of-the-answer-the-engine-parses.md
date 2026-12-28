@@ -1,8 +1,11 @@
-# ADR-0212: A request states the format of the answer the engine parses
+# ADR-0214: A request states the format of the answer the engine parses
 
 ## Status
 Accepted (2026-12-28). Closes loom#377. Leaves the decision of 2 December in
-[ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) as it is.
+[ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md) as it is. Follows
+[ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) and
+[ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md), which let a verifier and a judge answer
+through a tool.
 
 ## Context
 A pinned run executes the engine of one revision. The definitions of its agents come from the installed plugin, which
@@ -41,6 +44,9 @@ is wrong ([ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-acc
   role does not compile without an entry, and a test refuses a kind of role that is parsed and says nothing.
 - **An `issued` format is part of the request's instruction**, on the first attempt too. The instruction reads it from
   the role's entry, so a role declared `issued` is always told. A spec-check retry states it in its appendix, once.
+- **A format never demands the final message where the request may name a tool.** A refutation verifier and an
+  architecture judge are told what their "answer" is. The shape is the same on both routes, because the tool and the
+  parser use one schema, and the request's last lines say whether to call the tool. So one text serves every route.
 - **A `spawned` format is appended at the spawn boundary**, because the parent writes those prompts. Claude Code
   rewrites the call in `validate-task-execution`; Pi rewrites the task before its gates read it. A prompt that already
   has the format is left alone.
@@ -62,7 +68,8 @@ is wrong ([ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-acc
 ### Requests printed before the update
 - **A marker** (`LOOM_REVIEW_REQUEST: <id>`) names the request, not its words. Both harnesses compose the text when the
   request is spawned, so it carries the format. The request id and the packet digest stay the same.
-- **A full text** is printed where a marker is not allowed: the retry of a spec-check and of a security verifier.
+- **A full text** is printed where a marker is not allowed: the retry of a spec-check, a security verifier or an
+  architecture judge.
   - Claude Code does not compare it. The agent runs with the text it was given, as before this change.
   - Pi compares it with a fresh render and refuses the spawn: `cannot dispatch issued request <id> (<role>, attempt 2):`,
     followed by the first line that differs, or by the retry frame it expected. This happens before anything is
@@ -82,4 +89,4 @@ is wrong ([ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-acc
   misleads until the plugin and the engine agree again.
 - What a definition says beyond the format, such as how to judge, still follows the installed plugin (ADR-0115).
 - A decompose definition of another revision can still describe a value in a form this engine refuses. That costs a retry.
-- A Pi run that has one of the two full-text retries open during the update needs one resume.
+- A Pi run that has one of the three full-text retries open during the update needs one resume.

@@ -1,6 +1,6 @@
 /**
  * Where each catalog role is told the format of the answer the engine parses
- * (ADR-0212).
+ * (ADR-0214).
  *
  * An agent's definition comes from the installed plugin, which is not always
  * the revision of the engine that reads its answer, so the definition is never
@@ -41,19 +41,30 @@ export type AnswerFormat =
   | Readonly<{ kind: "document" }>
   | Readonly<{ kind: "unparsed" }>;
 
-/** A final message that is one JSON object, and the rules its shape cannot say. */
-const jsonAnswer = (shape: string, rule: string): string =>
-  `Your final message is exactly one JSON object of this shape ("key"? may be left out, no other key is accepted) and nothing else:\n${shape}\n${rule}`;
+/**
+ * One JSON object, and the rules its shape cannot say. A role whose request may
+ * name an emission tool gives its "answer": the object is then the tool's
+ * arguments, and a demand for the final message would contradict the request.
+ */
+const jsonAnswer = (given: "answer" | "final message", shape: string, rule: string): string =>
+  `Your ${given} is exactly one JSON object of this shape ("key"? may be left out, no other key is accepted) and nothing else:\n${shape}\n${rule}`;
 
-const REFUTATION_ANSWER_FORMAT =
-  jsonAnswer(answerShape(refutationVerdictV1Schema), "Copy criterion from your brief, and judge every finding id you were given exactly once.");
-
-const SECURITY_VERIFIER_ANSWER_FORMAT =
-  jsonAnswer(VERIFICATION_RESULT_SHAPE, "Give one verdict per fingerprint in the brief; missingFact is null when no fact is missing.");
+const REFUTATION_ANSWER_FORMAT = jsonAnswer(
+  "answer",
+  answerShape(refutationVerdictV1Schema),
+  "Copy criterion from your brief, and judge every finding id you were given exactly once.",
+);
 
 const JUDGE_ANSWER_FORMAT = jsonAnswer(
+  "answer",
   answerShape(judgeVerdictV1Schema),
-  "Copy criterion exactly as you were given it, and rank every candidate filename exactly once, highest score first.",
+  "Copy criterion from your brief, and rank every candidate it names exactly once, highest score first.",
+);
+
+const SECURITY_VERIFIER_ANSWER_FORMAT = jsonAnswer(
+  "final message",
+  VERIFICATION_RESULT_SHAPE,
+  "Give one verdict per fingerprint in the brief; missingFact is null when no fact is missing.",
 );
 
 const DECOMPOSE_ANSWER_FORMAT = [
@@ -64,11 +75,13 @@ const DECOMPOSE_ANSWER_FORMAT = [
 ].join("\n");
 
 const HUNTER_ANSWER_FORMAT = jsonAnswer(
+  "final message",
   HUNTER_RESULT_SHAPE,
   "A trace runs entrypoint, propagation, sink; a source check has a null artifact, a local check names its receipt.",
 );
 
 const CRITIC_ANSWER_FORMAT = jsonAnswer(
+  "final message",
   CRITIC_RESULT_SHAPE,
   "A block is <lens>#<class>, and attack_class is a class a lens defines. Write every list, [] when it holds nothing.",
 );
@@ -86,7 +99,7 @@ export const ANSWER_FORMATS: Readonly<Record<LoomAgentName, AnswerFormat>> = Obj
   "arch-interviewer-agent": spawned(INTERVIEW_DIGEST_FORMAT),
   "architecture-agent": DOCUMENT,
   "architecture-tech-lead": REVIEWER,
-  "arch-judge-agent": spawned(JUDGE_ANSWER_FORMAT),
+  "arch-judge-agent": issued(JUDGE_ANSWER_FORMAT),
   "brainstorm-agent": DOCUMENT,
   "clarify-agent": DOCUMENT,
   "code-implementer-agent": IMPLEMENTER,

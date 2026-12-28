@@ -27,7 +27,8 @@ import {
 import type { DomainResult } from "../../src/core/orchestration-contract/identity";
 import { SECURITY_VERIFICATION_PROGRAM } from "../../src/core/orchestration-contract/programs";
 import { SECURITY_VERIFIER_ROLE } from "../../src/core/security-adjudication";
-import { VERIFICATION_SLOT_PREFIX, verificationRequestIds } from "../../src/core/security-verification";
+import { VERIFICATION_SLOT_PREFIX } from "../../src/core/security-verification";
+import { slotRequestIds } from "../../src/core/two-attempt-slots";
 import {
   assignUnits,
   deferUnit,
@@ -343,7 +344,7 @@ export function aBallotBinding(overrides: WireOverrides<BallotBindingWire> = {})
   const binding: BallotBindingWire = {
     program: SECURITY_VERIFICATION_PROGRAM,
     runId: "run.verify-w2-000000000000",
-    requestId: verificationRequestIds(slotId)[0],
+    requestId: slotRequestIds(slotId)[0],
     slotId,
     attempt: 1,
     role: SECURITY_VERIFIER_ROLE,
@@ -376,7 +377,7 @@ export function aVerdict(
     missingFact: null,
     wave: 2,
     binding: aBallotBinding({
-      ...(slotId === undefined ? {} : { slotId, requestId: verificationRequestIds(slotId)[0] }),
+      ...(slotId === undefined ? {} : { slotId, requestId: slotRequestIds(slotId)[0] }),
       ...(profile === undefined ? {} : { profile }),
       ...(requestId === undefined ? {} : { requestId }),
       ...binding,

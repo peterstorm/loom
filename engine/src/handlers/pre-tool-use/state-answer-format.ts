@@ -1,6 +1,6 @@
 /**
  * State the answer format of a Claude Code spawn's role, and enforce nothing
- * (ADR-0212).
+ * (ADR-0214).
  *
  * `withStatedFormat` is the rewrite itself: the spawned agent's own name
  * decides, never a mention of a role elsewhere in the call. `expandSpawnMarkers`

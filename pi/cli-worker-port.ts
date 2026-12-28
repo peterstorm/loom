@@ -8,13 +8,14 @@
  * nobody answers, and the launcher passes the backends over.
  */
 
-import { isCliBackend, type CliBackend, type JudgedWork } from "../engine/src/core/cli-backend";
-import { cliRequestOf, usualCliRefusal, type CliPlace, type CliTask } from "../engine/src/core/cli-worker-request";
+import { isCliBackend, type CliBackend } from "../engine/src/core/cli-backend";
+import { cliRequestOf, usualCliRefusal, type CliPlace, type CliRequest, type CliTask } from "../engine/src/core/cli-worker-request";
 import { isRecord } from "../engine/src/core/plain-record";
 import type { CliWorkerResult } from "../engine/src/core/worker-result";
 import { isCliSignedIn, programPath } from "../engine/src/utils/cli-login";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { agyWorkObstacle } from "./agy-child-program";
+import { agyReaderObstacle } from "./agy-worker";
 import { runCliWorker, type CliWorkerRequest } from "./cli-worker";
 import type { PiSubagentLaunchEventBus } from "./emission-launch-bridge";
 
@@ -31,19 +32,20 @@ export type CliWorkerPort = Readonly<{
   run: (request: CliWorkerRequest) => Promise<CliWorkerResult>;
 }>;
 
-/** Why a judged run cannot be on this machine now. Said before the route is chosen: a run that writes and finds out has spent its permission. */
-function judgedObstacle(work: JudgedWork, backend: CliBackend | undefined): string | null {
-  if (programPath("bun", process.env) === null) return `judging what ${backend ?? "a CLI backend"} does needs bun, and there is none in PATH`;
-  return backend === "agy" ? agyWorkObstacle(work, process.env) : null;
+/** Why this machine cannot run the request now. Said before the route is chosen: a run that writes and finds out has spent its permission. */
+function machineObstacle(request: Exclude<CliRequest, { kind: "refused" }>, backend: CliBackend | undefined): string | null {
+  const isJudged = request.kind === "judged";
+  if (isJudged && programPath("bun", process.env) === null) return `judging what ${backend ?? "a CLI backend"} does needs bun, and there is none in PATH`;
+  if (backend !== "agy") return null;
+  return isJudged ? agyWorkObstacle(request.work, process.env) : agyReaderObstacle(process.env);
 }
 
 /** Why the backend at `place` cannot do `task` on this machine now, or null when it can. */
 export function cliTaskRefusal(task: CliTask, place: CliPlace | null): string | null {
   const request = cliRequestOf(task, place);
   if (request.kind === "refused") return request.reason;
-  if (request.kind !== "judged") return null;
   try {
-    return judgedObstacle(request.work, place?.backend);
+    return machineObstacle(request, place?.backend);
   } catch (cause) {
     // It says this of one backend; the caller may be about to use another.
     return `whether ${place?.backend ?? "a CLI backend"} can run here could not be checked: ${describeCause(cause)}`;

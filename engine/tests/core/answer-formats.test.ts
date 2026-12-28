@@ -1,6 +1,6 @@
 /**
  * Every role whose answer the engine parses is told its format by the engine
- * (ADR-0212), from the value its parser runs. An agent definition may be older
+ * (ADR-0214), from the value its parser runs. An agent definition may be older
  * or newer than the engine that reads the answer, so it is never the only
  * place a format is stated.
  */
@@ -24,7 +24,10 @@ import { verifierVoteShape } from "../../src/core/security-adjudication";
 import { baseBlockSchema } from "../../src/core/security-lens-index";
 import { findResidualPlaceholders } from "../../src/core/validate-template-substitution";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
-import { emissionRouteFor, REVIEWER_V2 } from "../fixtures/issued-emission";
+import { projectEmissionTaskText, type IssuedSpawnEmissionRoute } from "../../src/core/issued-emission-capability";
+import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
+import { emissionProducerOf } from "../../src/core/request-emission-route";
+import { emissionRouteFor, EXTRACTION_ROUTE, JUDGE_V1, REFUTATION_V1, REVIEWER_V2 } from "../fixtures/issued-emission";
 import { governedExamples, readGovernedDocs } from "../support/doc-wire-examples";
 import { documentedValue, WIRE_SHAPES } from "../support/doc-wire-shapes";
 import type { WireShapeId } from "../support/doc-wire-shape-ids";
@@ -37,6 +40,9 @@ const formatOf = (agent: LoomAgentName): string => {
 const statedBy = (kind: "issued" | "spawned"): readonly LoomAgentName[] =>
   AGENT_POLICIES.map(({ agent }) => agent).filter((agent) => ANSWER_FORMATS[agent].kind === kind);
 
+/** The emission tool of each payload a request may owe. */
+const TOOL = { "reviewer-payload": REVIEWER_V2, "refutation-verdict": REFUTATION_V1, "judge-verdict": JUDGE_V1 } as const;
+
 /** Where the format of each catalog kind's answer may be stated; any other place is a role nobody told. */
 const ALLOWED: Readonly<Record<AgentKind["kind"], readonly (typeof ANSWER_FORMATS)[LoomAgentName]["kind"][]>> = {
   reviewer: ["carried"],
@@ -44,7 +50,7 @@ const ALLOWED: Readonly<Record<AgentKind["kind"], readonly (typeof ANSWER_FORMAT
   "spec-check": ["issued"],
   "review-verifier": ["issued"],
   "security-verdict": ["issued", "spawned"],
-  "arch-panel": ["spawned", "document"],
+  "arch-panel": ["issued", "spawned", "document"],
   phase: ["spawned", "document"],
   utility: ["unparsed"],
 };
@@ -59,10 +65,8 @@ describe("every catalog role has an answer format", () => {
   });
 
   it("states a format for each role whose final message is parsed", () => {
-    expect(statedBy("issued")).toEqual(["review-verifier-agent", "security-verifier-agent", "spec-check-invoker"]);
-    expect(statedBy("spawned")).toEqual([
-      "arch-interviewer-agent", "arch-judge-agent", "decompose-agent", "security-hunter-agent", "security-critic-agent",
-    ]);
+    expect(statedBy("issued")).toEqual(["arch-judge-agent", "review-verifier-agent", "security-verifier-agent", "spec-check-invoker"]);
+    expect(statedBy("spawned")).toEqual(["arch-interviewer-agent", "decompose-agent", "security-hunter-agent", "security-critic-agent"]);
   });
 
   it("keeps the reviewers' format in their packet and the implementers' in their brief", () => {
@@ -216,11 +220,13 @@ describe("a stated format is the one its parser admits", () => {
 describe("an issued request states its format from the first attempt", () => {
   const route = emissionRouteFor(REVIEWER_V2);
   const PROGRAM = {
-    "review-verifier-agent": "refutation-panel", "security-verifier-agent": "security-verification", "spec-check-invoker": "wave-gate",
+    "arch-judge-agent": "architecture-panel", "review-verifier-agent": "refutation-panel",
+    "security-verifier-agent": "security-verification", "spec-check-invoker": "wave-gate",
   } as const;
   const request = (role: keyof typeof PROGRAM, attempt: 1 | 2) =>
     agentRequestAuthority("run.answer-formats", { program: PROGRAM[role], role, attempt });
   const APPENDIX = {
+    "arch-judge-agent": { kind: "panel-judge-retry", diagnostic: "refused" },
     "review-verifier-agent": { kind: "refutation-retry", diagnostic: "refused" },
     "security-verifier-agent": { kind: "security-verifier-retry", diagnostic: "refused" },
     "spec-check-invoker": { kind: "spec-check-retry", reason: "refused" },
@@ -242,9 +248,66 @@ describe("an issued request states its format from the first attempt", () => {
     }
   });
 
+  it("covers every role declared issued", () => {
+    expect(Object.keys(PROGRAM).sort()).toEqual([...statedBy("issued")].sort());
+  });
+
   it("does not grow a reviewer's request: its packet already states the format", () => {
     for (const program of ["wave-gate", "standalone-review"] as const) {
       expect(issuedRequestInstruction(agentRequestAuthority("run.answer-formats", { program, role: "code-reviewer", attempt: 1 }))).toBe(REVIEWER_RESULT_INSTRUCTION);
+    }
+  });
+});
+
+/**
+ * A request that names an emission tool asks for the call as the final action
+ * and for the final message only when the call fails. Any other sentence that
+ * demands the final message would give the child two contracts.
+ */
+describe("no request demands both the tool and the final message", () => {
+  const DEMANDS_MESSAGE = /your final message (?:is|must be)/i;
+  const PROGRAMS = ["wave-gate", "standalone-review", "refutation-panel", "security-verification", "architecture-panel"] as const;
+  const RETRY: Readonly<{ [K in RetryAppendix["kind"]]: Extract<RetryAppendix, { kind: K }> }> = {
+    none: { kind: "none" },
+    "wave-reviewer-retry": { kind: "wave-reviewer-retry", reason: "refused", protocolVersion: 2 },
+    "spec-check-retry": { kind: "spec-check-retry", reason: "refused" },
+    "refutation-retry": { kind: "refutation-retry", diagnostic: "refused" },
+    "security-verifier-retry": { kind: "security-verifier-retry", diagnostic: "refused" },
+    "panel-judge-retry": { kind: "panel-judge-retry", diagnostic: "refused" },
+    "standalone-retry": { kind: "standalone-retry", diagnostic: "refused", protocolVersion: 2 },
+    "standalone-restart": { kind: "standalone-restart", diagnostic: "refused", protocolVersion: 2 },
+  };
+  /** All an issued request says of the answer, on `route`: its instruction, the route's own words and the retry's. */
+  const said = (request: AgentRequestAuthority, route: IssuedSpawnEmissionRoute): string =>
+    `${projectEmissionTaskText(route, issuedRequestInstruction(request)).instruction}\n${appendixText(route, RETRY[licensedAppendixKind(request) ?? "none"])}`;
+  const requests = PROGRAMS.flatMap((program) => AGENT_POLICIES.flatMap(({ agent: role }) => ([1, 2] as const).map((attempt) =>
+    agentRequestAuthority("run.answer-formats", { program, role, attempt }))));
+  const withTool = requests.flatMap((request) => {
+    const kind = emissionProducerOf(request);
+    return kind === null ? [] : [{ request, route: emissionRouteFor(TOOL[kind]) }];
+  });
+
+  it("holds for every role, program and attempt that owes a tool payload", () => {
+    expect(new Set(withTool.map(({ request }) => request.role))).toEqual(new Set([
+      ...AGENT_POLICIES.flatMap(({ agent, kind }) => kind.kind === "reviewer" ? [agent] : []), "review-verifier-agent", "arch-judge-agent",
+    ]));
+    for (const { request, route } of withTool) {
+      const text = said(request, route);
+      expect(text, `${request.program}/${request.role}/${request.attempt}`).toContain("make that tool call your primary final action");
+      expect(text, `${request.program}/${request.role}/${request.attempt}`).not.toMatch(DEMANDS_MESSAGE);
+    }
+  });
+
+  it("names no tool to a request without one, and asks its verdict of a verifier and a judge all the same", () => {
+    for (const request of requests) expect(said(request, EXTRACTION_ROUTE)).not.toMatch(/\btool\b/);
+    for (const role of ["review-verifier-agent", "arch-judge-agent"] as const) {
+      expect(formatOf(role).startsWith("Your answer is exactly one JSON object of this shape")).toBe(true);
+    }
+  });
+
+  it("asks the final message of each role that has no tool to call", () => {
+    for (const role of ["security-verifier-agent", "security-hunter-agent", "security-critic-agent", "decompose-agent"] as const) {
+      expect(formatOf(role)).toMatch(DEMANDS_MESSAGE);
     }
   });
 });
@@ -258,15 +321,15 @@ describe("withAnswerFormat", () => {
   });
 
   it("changes no other spawn", () => {
-    for (const agent of ["code-reviewer", "review-verifier-agent", "brainstorm-agent", "Explore", "other:arch-judge-agent", null, undefined]) {
+    for (const agent of ["code-reviewer", ...statedBy("issued"), "brainstorm-agent", "Explore", "other:security-critic-agent", null, undefined]) {
       expect(withAnswerFormat(agent, "Do the work.")).toBe("Do the work.");
     }
   });
 });
 
 describe("Claude Code's spawn shim", () => {
-  it("hands every role told at the spawn to the engine when no TaskGraph exists: a security audit has none", () => {
+  it("hands the roles told at the spawn, and no other, to the engine when no TaskGraph exists: a security audit has none", () => {
     const shim = readFileSync(fileURLToPath(new URL("../../../hooks/scripts/validate-task-execution.sh", import.meta.url)), "utf8");
-    for (const agent of statedBy("spawned")) expect(shim).toContain(`*${agent}*`);
+    expect([...shim.matchAll(/\*([a-z-]+)\*/g)].map(([, agent]) => agent).sort()).toEqual([...statedBy("spawned")].sort());
   });
 });

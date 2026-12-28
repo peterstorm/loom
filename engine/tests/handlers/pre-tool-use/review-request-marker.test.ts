@@ -562,7 +562,7 @@ describe("Claude PostToolUse correlates a marker spawn with the request it names
 });
 
 /**
- * ADR-0212: the engine states the answer format in the request. A run may have
+ * ADR-0214: the engine states the answer format in the request. A run may have
  * printed a request before the engine that states it was adopted.
  */
 describe("a request printed before the engine stated its format", () => {
@@ -609,9 +609,9 @@ describe("a role the parent spawns itself is told its answer format", () => {
   });
 
   it("leaves the call as sent when it already states the format, or carries no prompt", async () => {
-    const told = withAnswerFormat("arch-judge-agent", "Judge.");
-    expect(await expandSpawnMarkers(spawnInput(told, "arch-judge-agent"))).toEqual({ kind: "unchanged" });
-    const { prompt: _omitted, ...toolInput } = spawnInput("", "arch-judge-agent").tool_input;
+    const told = withAnswerFormat("security-critic-agent", "Judge.");
+    expect(await expandSpawnMarkers(spawnInput(told, "security-critic-agent"))).toEqual({ kind: "unchanged" });
+    const { prompt: _omitted, ...toolInput } = spawnInput("", "security-critic-agent").tool_input;
     expect(await expandSpawnMarkers({ session_id: SESSION, tool_name: "Agent", tool_input: toolInput })).toEqual({ kind: "unchanged" });
   });
 });

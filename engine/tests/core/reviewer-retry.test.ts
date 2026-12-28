@@ -21,9 +21,9 @@ import {
 } from "../../src/core/reviewer-retry";
 import { appendixText } from "../../src/core/issued-request-task";
 import { SPEC_CHECK_FOOTER_FORMAT } from "../../src/core/spec-check-footer";
-import { emissionToolPrimaryInstruction, type IssuedSpawnEmissionRoute } from "../../src/core/issued-emission-capability";
+import { emissionToolPrimaryInstruction } from "../../src/core/issued-emission-capability";
 import { STANDALONE_SUCCESSOR_ROSTER_RULE } from "../../src/core/standalone-lineage-contract";
-import { emissionRouteFor, REVIEWER_V2 } from "../fixtures/issued-emission";
+import { emissionRouteFor, EXTRACTION_ROUTE, REFUTATION_V1, REVIEWER_V2 } from "../fixtures/issued-emission";
 
 const bytes = (text: string): readonly number[] => [...new TextEncoder().encode(text)];
 const nonBlankReason = fc.string({ minLength: 1, maxLength: 400 })
@@ -115,8 +115,8 @@ describe("decideRefutationTranscriptRead", () => {
   // tombstone turns a failed read into semantic rejection; a failed read with
   // no tombstone stays blocking infrastructure failure, never evidence.
   it.each([
-    ["captured bytes beside a tombstone", readBytes("{}"), "rejected", { kind: "verdict", transcript: "{}" }],
-    ["captured bytes with no tombstone", readBytes('{"verdict":"upheld"}'), undefined, { kind: "verdict", transcript: '{"verdict":"upheld"}' }],
+    ["captured bytes beside a tombstone", readBytes("{}"), "rejected", { kind: "verdict", captured: new TextEncoder().encode("{}") }],
+    ["captured bytes with no tombstone", readBytes('{"verdict":"upheld"}'), undefined, { kind: "verdict", captured: new TextEncoder().encode('{"verdict":"upheld"}') }],
     ["a failed read with a tombstone", readFailure("no transcript bytes exist"), "capture runtime terminally rejected this attempt",
       { kind: "capture-rejection", diagnostic: "capture runtime terminally rejected this attempt" }],
     ["a failed read with no tombstone", readFailure("captured transcript is unreadable"), undefined,
@@ -132,10 +132,6 @@ describe("decideRefutationTranscriptRead", () => {
 // ---------------------------------------------------------------------------
 
 const EMISSION_ROUTE = emissionRouteFor(REVIEWER_V2);
-const EXTRACTION_ROUTE: IssuedSpawnEmissionRoute = Object.freeze({
-  kind: "extraction-only",
-  reason: "issued Pi route is not the explicitly trusted qualified route",
-});
 const FRESH_SPAWN_TOOL_RULE = `This is a fresh spawn with a fresh one-call budget. ${emissionToolPrimaryInstruction(REVIEWER_V2)}`;
 
 describe("reviewerRetryInstruction", () => {
@@ -269,7 +265,7 @@ describe("waveReviewerRetryAppendixFrame", () => {
 
 describe("refutationRetryAppendixFrame", () => {
   it("names the rejection it was given and closes with the one-object final-action contract", () => {
-    const named = frameText(refutationRetryAppendixFrame(), "verdict payload had no criterion");
+    const named = frameText(refutationRetryAppendixFrame(EXTRACTION_ROUTE), "verdict payload had no criterion");
     expect(named).toContain("Your previous attempt was rejected:");
     expect(named).toContain("verdict payload had no criterion");
     expect(named).toContain("Your FINAL message must be exactly one JSON object and nothing else");
@@ -280,11 +276,22 @@ describe("refutationRetryAppendixFrame", () => {
     // A diagnostic-less refutation retry is unrepresentable, so this pins the
     // whole block rather than a substring: the frame is what a dispatch check
     // proves when the diagnostic itself is not the reader's to know.
-    expect(frameText(refutationRetryAppendixFrame(), "verdict payload had no criterion")).toBe(["",
+    expect(frameText(refutationRetryAppendixFrame(EXTRACTION_ROUTE), "verdict payload had no criterion")).toBe(["",
       "Your previous attempt was rejected:", "", "verdict payload had no criterion", "",
       "Your FINAL message must be exactly one JSON object and nothing else — no preamble,",
       "no postscript, no code fences, no second object. Re-emit the verdict for the same",
       "criterion covering every finding id you were given."].join("\n"));
+  });
+
+  it("closes with the tool the fresh spawn has when the request is issued one, never with the final-message contract", () => {
+    const route = emissionRouteFor(REFUTATION_V1);
+    const text = frameText(refutationRetryAppendixFrame(route), "verdict payload had no criterion");
+    expect(text).toBe(["",
+      "Your previous attempt was rejected:", "", "verdict payload had no criterion", "",
+      "Re-emit the verdict for the same", "criterion covering every finding id you were given.",
+      reviewerRetryInstruction(route)].join("\n"));
+    expect(text).toContain(REFUTATION_V1.toolName);
+    expect(text).not.toContain("Your FINAL message must be");
   });
 });
 
@@ -328,7 +335,7 @@ describe("appendix spacing: the joiner's one newline, and what each arm adds to 
       "Your previous attempt was rejected by the engine's admission check.", JSON.stringify("bad payload")]],
     ["an archived standalone retry", frameText(standaloneRetryAppendixFrame(EXTRACTION_ROUTE, 1), "missing summary"), ["",
       "Your previous attempt was rejected by the engine's admission check:", ""]],
-    ["a refutation retry", frameText(refutationRetryAppendixFrame(), "no verdict object"), ["",
+    ["a refutation retry", frameText(refutationRetryAppendixFrame(EXTRACTION_ROUTE), "no verdict object"), ["",
       "Your previous attempt was rejected:", ""]],
     ["a security verifier retry", frameText(securityVerifierRetryAppendixFrame(), "no fingerprint"), ["",
       "Your previous attempt was rejected:", ""]],

@@ -8,7 +8,7 @@
 # that mentions one goes to the engine, whose marker parsers decide, expands
 # it (rewriting the call) or blocks.
 # A role whose prompt the parent writes, and whose answer the engine parses, is
-# told its answer format there too (ADR-0212): a security audit spawns its
+# told its answer format there too (ADR-0214): a security audit spawns its
 # hunters and critic with no TaskGraph. Such a payload goes to another route,
 # which only adds text: no gate judges a spawn without a TaskGraph. The roles
 # are the `spawned` ones of engine/src/core/answer-formats.ts; a test holds this
@@ -21,7 +21,7 @@ if [ ! -f "$GRAPH" ]; then
     *LOOM_IMPLEMENTATION_BRIEF*|*LOOM_REVIEW_REQUEST*)
       exec bun ${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts pre-tool-use validate-task-execution <<<"$input"
       ;;
-    *arch-interviewer-agent*|*arch-judge-agent*|*decompose-agent*|*security-hunter-agent*|*security-critic-agent*)
+    *arch-interviewer-agent*|*decompose-agent*|*security-hunter-agent*|*security-critic-agent*)
       exec bun ${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts pre-tool-use state-answer-format <<<"$input"
       ;;
   esac

@@ -100,8 +100,18 @@ export type ReportCounts = CountFields & { readonly [REPORT_COUNTS_PARSED]: true
  */
 export type TestReportSummary = CountFields & Readonly<{ files: TestReportFiles }> & { readonly [REPORT_SUMMARY_PARSED]: true };
 
-/** Per-report resource budget, shared by capture, parsing, persistence, and replay. */
-export const MAX_STRUCTURED_REPORT_BYTES = 8 * 1024 * 1024;
+/**
+ * The largest report a run event may store: a remediation check's report is
+ * kept whole, as base64, so its capture, persistence and replay hold it to
+ * this before they copy or decode it. The report parsers do not apply it.
+ */
+export const MAX_STORED_REPORT_BYTES = 8 * 1024 * 1024;
+/**
+ * The largest report any reader parses. Every report but a stored one is read
+ * once, judged and dropped (an affected or acceptance run, a mutation run, an
+ * engine test run, captured test evidence), so this bounds only one parse.
+ */
+export const MAX_READ_ONCE_REPORT_BYTES = 4 * MAX_STORED_REPORT_BYTES;
 export const MAX_STRUCTURED_REPORT_XML_DEPTH = 128;
 
 // --- Per-file results (INV-8 owner) ---
@@ -395,7 +405,7 @@ const MALFORMED_JUNIT: TestReportRead = Object.freeze({
  * UTF-8 is `unreadable`; anything else is read as `readTestReportText` reads it.
  */
 export function readTestReport(bytes: Uint8Array): TestReportRead {
-  if (bytes.byteLength > MAX_STRUCTURED_REPORT_BYTES) return OVER_BUDGET;
+  if (bytes.byteLength > MAX_READ_ONCE_REPORT_BYTES) return OVER_BUDGET;
   let content: string;
   try {
     content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -414,7 +424,7 @@ const VITEST_SUMMARY_FIELDS = ["numTotalTests", "numPassedTests", "numFailedTest
  * the one way it could still look like JUnit.
  */
 export function readTestReportText(content: string): TestReportRead {
-  if (Buffer.byteLength(content, "utf8") > MAX_STRUCTURED_REPORT_BYTES) return OVER_BUDGET;
+  if (Buffer.byteLength(content, "utf8") > MAX_READ_ONCE_REPORT_BYTES) return OVER_BUDGET;
   let json: unknown;
   try {
     json = JSON.parse(content);
@@ -543,7 +553,7 @@ type ReportElement = Readonly<{
  *   (`XmlWellFormednessDefect`). Recognition is implied: a document that is
  *   not well-formed and shows no testsuite(s) tag is `malformed`, unrecognized.
  * - `malformed`: anything else that is not a usable report root and not
- *   provably foreign (a DTD, over budget, too deep, JUnit elements under a
+ *   provably foreign (a DTD, too deep, JUnit elements under a
  *   root that is not testsuite(s), or not well-formed and unrecognized).
  *   `recognized` is the format-recognition fact: a testsuite(s) tag was seen.
  * - `report`: a well-formed testsuite(s) root.
@@ -580,7 +590,6 @@ const JUNIT_ELEMENT_NAMES: ReadonlySet<string> = new Set(["testsuites", "testsui
  * XML entities are decoded by saxes, not by report-specific string rewriting. */
 function parseJunitDocument(content: string): JunitDocument {
   type Builder = { name: string; attributes: Record<string, string>; children: Builder[]; comments: string[]; text: string };
-  if (Buffer.byteLength(content, "utf8") > MAX_STRUCTURED_REPORT_BYTES) return { kind: "malformed", recognized: false };
   const stack: Builder[] = [];
   const roots: Builder[] = [];
   const wellFormedness = checkWellFormedness(content);
@@ -1013,7 +1022,7 @@ function junitFileResults(testcases: readonly ReportTestcase[], unattributedTest
 export function reportCounts(read: TestReportRead): StructuredReportParseResult {
   return match(read)
     .with({ kind: "unreadable", reason: "resource-limit" }, () =>
-      reportFailure("resource-limit", `structured test report exceeds ${MAX_STRUCTURED_REPORT_BYTES} byte limit`))
+      reportFailure("resource-limit", `structured test report exceeds ${MAX_READ_ONCE_REPORT_BYTES} byte limit`))
     .with({ kind: "unreadable", reason: "invalid-utf8" }, () =>
       reportFailure("invalid-utf8", "structured test report is not valid UTF-8"))
     .with({ kind: "foreign-xml" }, { kind: "unrecognized" }, () =>
@@ -1117,7 +1126,7 @@ export function testRunSummary(read: TestReportRead, format: StructuredReportFor
 /** Why a report cannot vouch, worded to follow the report's name in a diagnostic. */
 export const describeTestRunSummaryRefusal = (refusal: TestRunSummaryRefusal): string =>
   match(refusal)
-    .with({ kind: "unreadable", reason: "resource-limit" }, () => `exceeds the ${MAX_STRUCTURED_REPORT_BYTES} byte limit`)
+    .with({ kind: "unreadable", reason: "resource-limit" }, () => `exceeds the ${MAX_READ_ONCE_REPORT_BYTES} byte limit`)
     .with({ kind: "unreadable", reason: "invalid-utf8" }, () => "is not valid UTF-8")
     .with({ kind: "unrecognized" }, () => "is neither Vitest JSON nor JUnit XML")
     .with({ kind: "other-format" }, ({ expected, found }) => `is ${found}, not the ${expected} report it must be`)
@@ -1198,6 +1207,35 @@ export function reportedTestFiles(read: TestReportRead): readonly string[] | nul
   if (report.testcases === null || (report.source === "junit-xml" && report.unattributedTestcases > 0)) return null;
   if (report.testcases.length === 0 && !report.nothingRan) return null;
   return Object.freeze([...new Set(report.testcases.map(({ file }) => file))]);
+}
+
+/** One file of a JUnit report, named as `ReportTestcase.file` is, and how long its testcases took together; null when one of them gives no time. */
+export type ReportedFileTime = Readonly<{ file: string; tookMs: number | null }>;
+
+/** A testcase's `time`, seconds as every JUnit writer gives them, in milliseconds; null when it is no plain decimal. */
+function testcaseMs({ attributes: { time } }: ReportElement): number | null {
+  return time !== undefined && /^\d+(?:\.\d+)?$/u.test(time) ? Number(time) * 1_000 : null;
+}
+
+/**
+ * The files of a JUnit report, each once in report order, with how long each
+ * took. A time is a hint for ordering runs, never evidence, so it is read here
+ * and not kept on `ReportTestcase`. Empty for bytes that are no JUnit report,
+ * or over the byte limit.
+ */
+export function reportedFileTimes(bytes: Uint8Array): readonly ReportedFileTime[] {
+  if (bytes.byteLength > MAX_READ_ONCE_REPORT_BYTES) return [];
+  const document = parseJunitDocument(new TextDecoder().decode(bytes));
+  if (document.kind !== "report") return [];
+  const times = new Map<string, number | null>();
+  for (const element of testcaseElements(document.root)) {
+    const file = projectTestcase(element)?.file;
+    if (file === undefined) continue;
+    const before = times.get(file);
+    const tookMs = testcaseMs(element);
+    times.set(file, before === null || tookMs === null ? null : (before ?? 0) + tookMs);
+  }
+  return [...times].map(([file, tookMs]) => ({ file, tookMs }));
 }
 
 /** Per-file results of a merged run: recorded only when every part recorded

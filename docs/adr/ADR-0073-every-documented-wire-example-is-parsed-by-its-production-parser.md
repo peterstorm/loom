@@ -19,7 +19,7 @@ Marking the existing examples and parsing them found three whose parser refuses 
 prose stand-in written as a literal value:
 
 - `agents/review-verifier-agent.md`: `"criterion": "your lens, verbatim"`.
-- `commands/templates/phase-arch-judge.md`: `"criterion": "the criterion, verbatim"`.
+- The architecture judge's prompt template (retired by ADR-0213): `"criterion": "the criterion, verbatim"`.
 - `commands/templates/review-verify.md`: `"criterion": "the lens, verbatim"` and
   `"finding_id": "the manifest id, verbatim"`.
 

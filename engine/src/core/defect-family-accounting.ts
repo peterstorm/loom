@@ -42,7 +42,7 @@ import {
   parseFrozenVerificationManifest,
   type FrozenVerificationManifest,
 } from "./verification-manifest";
-import { MAX_STRUCTURED_REPORT_BYTES, parseReportCounts, type ReportCounts } from "./structured-test-report";
+import { MAX_STORED_REPORT_BYTES, parseReportCounts, type ReportCounts } from "./structured-test-report";
 
 const REPAIR_GROUP_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$/;
 
@@ -1410,6 +1410,57 @@ const observedCheckBindings = new WeakMap<object, Readonly<{
   candidate: CandidateRepositoryWitness;
 }>>();
 
+/** A byte length a stored report can have: at least one byte, within the stored bound. */
+const storedReportLength = (raw: unknown): InternalParse<number> =>
+  typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 && raw <= MAX_STORED_REPORT_BYTES
+    ? parsed(raw)
+    : rejected(problem(
+      "invalid-engine-observation", "observation.report.byteLength", `report byteLength must be positive and within ${MAX_STORED_REPORT_BYTES} byte limit`,
+    ));
+
+const reportMode = (raw: unknown): InternalParse<number> =>
+  typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0
+    ? parsed(raw)
+    : rejected(problem("invalid-engine-observation", "observation.report.mode", "report mode must be a non-negative safe integer"));
+
+/** The report path, which must be the one the frozen command writes. */
+function authorizedReportPath(raw: unknown, authorized: AuthorizedRemediationCheck): InternalParse<ReviewPath> {
+  const path = reviewPath(raw, "observation.report.path", "invalid-engine-observation");
+  return path.ok && path.value !== authorized.command.reportPolicy.path
+    ? rejected(problem("invalid-engine-observation", "observation.report.path", "report path does not match frozen command authority"))
+    : path;
+}
+
+/** The counts of a report in which a test ran and none failed. */
+function greenReportSummary(raw: unknown): InternalParse<ReportCounts> {
+  const record = exactRecord(raw, ["total", "failed", "source"], "observation.report.summary");
+  if (!record.ok) return record;
+  const { total, failed, source } = record.value;
+  const counts = source === "vitest-json" || source === "junit-xml" ? parseReportCounts(total, failed, source) : null;
+  return counts === null || counts.total === 0 || counts.failed !== 0
+    ? rejected(problem(
+      "failed-repaired-check", "observation.report.summary", "repaired check requires a parsed structured report with positive total and zero failures",
+    ))
+    : parsed(counts);
+}
+
+/** What the engine recorded of a repaired check's report, or everything wrong with it. */
+function reportFacts(raw: unknown, authorized: AuthorizedRemediationCheck): InternalParse<ParsedStructuredReportFacts> {
+  const record = exactRecord(raw, ["path", "digest", "byteLength", "mode", "summary"], "observation.report");
+  if (!record.ok) return record;
+  const path = authorizedReportPath(record.value.path, authorized);
+  const digest = artifactDigest(record.value.digest, "observation.report.digest", "invalid-engine-observation");
+  const byteLength = storedReportLength(record.value.byteLength);
+  const mode = reportMode(record.value.mode);
+  const summary = greenReportSummary(record.value.summary);
+  if (!path.ok || !digest.ok || !byteLength.ok || !mode.ok || !summary.ok) {
+    return failure(immutableArray([path, digest, byteLength, mode, summary].flatMap((field) => field.ok ? [] : field.error)));
+  }
+  return parsed(canonicalRecord({
+    path: path.value, digest: digest.value, byteLength: byteLength.value, mode: mode.value, summary: summary.value,
+  }));
+}
+
 /**
  * Rebuild one registered engine event into opaque repaired-check evidence.
  * The imperative shell owns event registration and report-byte parsing; this
@@ -1431,10 +1482,8 @@ export function parseRegisteredRemediationCheckObservation(
   ], "observation");
   if (!record.ok) return accountingFailure(record.error);
   const processRecord = exactRecord(record.value.process, ["exitCode", "timedOut", "signal"], "observation.process");
-  const reportRecord = exactRecord(record.value.report, ["path", "digest", "byteLength", "mode", "summary"], "observation.report");
   const failures: DefectFamilyFailure[] = [];
   if (!processRecord.ok) failures.push(...processRecord.error);
-  if (!reportRecord.ok) failures.push(...reportRecord.error);
   if (record.value.kind !== "remediation-check-observed") failures.push(problem(
     "invalid-engine-observation", "observation.kind", "observation.kind must equal remediation-check-observed",
   ));
@@ -1459,51 +1508,8 @@ export function parseRegisteredRemediationCheckObservation(
   if (processRecord.ok && (processRecord.value.exitCode !== 0 || processRecord.value.timedOut !== false || processRecord.value.signal !== null)) {
     failures.push(problem("failed-repaired-check", "observation.process", "repaired check requires exit 0, no timeout, and no signal"));
   }
-  let report: ParsedStructuredReportFacts | null = null;
-  if (reportRecord.ok) {
-    const reportPath = reviewPath(reportRecord.value.path, "observation.report.path", "invalid-engine-observation");
-    const reportDigest = artifactDigest(reportRecord.value.digest, "observation.report.digest", "invalid-engine-observation");
-    const summaryRecord = exactRecord(reportRecord.value.summary, ["total", "failed", "source"], "observation.report.summary");
-    if (!reportPath.ok) failures.push(...reportPath.error);
-    if (!reportDigest.ok) failures.push(...reportDigest.error);
-    if (!summaryRecord.ok) failures.push(...summaryRecord.error);
-    if (reportPath.ok && reportPath.value !== authorized.command.reportPolicy.path) failures.push(problem(
-      "invalid-engine-observation", "observation.report.path", "report path does not match frozen command authority",
-    ));
-    const byteLength = reportRecord.value.byteLength;
-    const mode = reportRecord.value.mode;
-    if (typeof byteLength !== "number" || !Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > MAX_STRUCTURED_REPORT_BYTES) failures.push(problem(
-      "invalid-engine-observation", "observation.report.byteLength", `report byteLength must be positive and within ${MAX_STRUCTURED_REPORT_BYTES} byte limit`,
-    ));
-    if (typeof mode !== "number" || !Number.isSafeInteger(mode) || mode < 0) failures.push(problem(
-      "invalid-engine-observation", "observation.report.mode", "report mode must be a non-negative safe integer",
-    ));
-    let summary: ReportCounts | null = null;
-    if (summaryRecord.ok &&
-        (summaryRecord.value.source === "vitest-json" || summaryRecord.value.source === "junit-xml")) {
-      const reparsed = parseReportCounts(
-        summaryRecord.value.total,
-        summaryRecord.value.failed,
-        summaryRecord.value.source,
-      );
-      summary = reparsed === null ? null : Object.freeze(reparsed);
-    }
-    if (summary === null || summary.total <= 0 || summary.failed !== 0) failures.push(problem(
-      "failed-repaired-check", "observation.report.summary", "repaired check requires a parsed structured report with positive total and zero failures",
-    ));
-    if (reportPath.ok && reportDigest.ok && summary !== null &&
-        typeof byteLength === "number" && Number.isSafeInteger(byteLength) && byteLength > 0 && byteLength <= MAX_STRUCTURED_REPORT_BYTES &&
-        typeof mode === "number" && Number.isSafeInteger(mode) && mode >= 0) {
-      report = canonicalRecord({
-        path: reportPath.value,
-        digest: reportDigest.value,
-        byteLength,
-        mode,
-        summary,
-      });
-    }
-  }
-  if (failures.length > 0 || !processRecord.ok || report === null) return accountingFailure(failures);
+  const report = reportFacts(record.value.report, authorized);
+  if (!report.ok || failures.length > 0) return accountingFailure([...failures, ...(report.ok ? [] : report.error)]);
   const fields = {
     kind: "engine-observed-repaired-check" as const,
     checkId: authorized.command.checkId,
@@ -1511,7 +1517,7 @@ export function parseRegisteredRemediationCheckObservation(
     manifestDigest: authorized.manifestDigest,
     authorityDigest: authorized.authorityDigest,
     process: canonicalRecord({ exitCode: 0, timedOut: false, signal: null }),
-    report,
+    report: report.value,
     beforeCandidateDigest: beforeCandidate.digest,
     afterCandidateDigest: afterCandidate.digest,
   };

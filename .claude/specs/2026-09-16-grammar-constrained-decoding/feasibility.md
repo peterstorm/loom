@@ -3,6 +3,7 @@
 **Spec:** `.claude/specs/2026-09-16-grammar-constrained-decoding/spec.md`
 **Plan:** `.claude/plans/2026-09-16-grammar-constrained-decoding.md`
 **Date:** 2026-09-19
+**Superseded evidence:** the qualification recordings this record describes are in Git at `7af64a23`; `probes/emission-qualification/` now holds the 2026-12-28 run for the model that replaced this one.
 **Status:** Both Phase-2 feasibility prerequisites are RESOLVED with committed evidence — route qualification (§2) and launcher readiness seam (§3). The FR-032 real reviewer request-to-ingestion vertical slice is **not** covered by this record; it remains the Phase-3 gate. This record consolidates committed probe evidence with exact commands, runtime/schema identity and evidence limits; it is not a Wave Gate pass and completes no requirement by itself.
 
 ---

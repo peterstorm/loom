@@ -9,11 +9,19 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 const CLI_PROCESS = fileURLToPath(new URL("../../../pi/cli-process.ts", import.meta.url));
 const AMPLE = { firstAnswerMs: 20_000, silenceMs: 20_000, totalMs: 20_000, finishMs: 20_000 };
 let dir: string;
-beforeEach(() => { dir = canonicalTempDir("loom-cli-process-"); });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+let testEnd: AbortController;
+beforeEach(() => {
+  dir = canonicalTempDir("loom-cli-process-");
+  testEnd = new AbortController();
+});
+afterEach(() => {
+  // A run that a failed test no longer waits for would go on, and print into the tests after it.
+  testEnd.abort();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const run = (script: string, request: Partial<CliProcessRequest> = {}) =>
-  runCliProcess({ command: process.execPath, args: ["-e", script], cwd: dir, env: process.env, limits: AMPLE, onLine: () => "answering", ...request });
+  runCliProcess({ command: process.execPath, args: ["-e", script], cwd: dir, env: process.env, limits: AMPLE, onLine: () => "answering", signal: testEnd.signal, ...request });
 
 const isAlive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch { return false; }
@@ -50,6 +58,33 @@ describe("running a CLI worker's process", () => {
     expect((await run(`setInterval(() => console.log("a"), 20)`, { limits: { ...AMPLE, totalMs: 500 } })).stopped).toBe("deadline");
   });
 
+  it("counts a line that shows nothing for no sign of life, also after the model began", async () => {
+    const script = `console.log("a"); setInterval(() => console.log("retrying"), 20)`;
+    const end = await run(script, { onLine: (line) => line === "a" ? "answering" : "nothing", limits: { ...AMPLE, silenceMs: 400 } });
+    expect(end.stopped).toBe("silent");
+  });
+
+  it("stops one that prints more than is kept, and keeps what came before", async () => {
+    const end = await run(`const more = () => { while (process.stdout.write("x".repeat(99) + "\\n")); process.stdout.once("drain", more); }; more()`, { maxOutput: 300_000 });
+    expect(end.stopped).toBe("overflow");
+    expect(end.stdout.length).toBeGreaterThan(0);
+    expect(end.stdout.length).toBeLessThanOrEqual(300_000);
+  });
+
+  it("lets one that prints without end still end work of its own, whose output it can go on writing", async () => {
+    const script = `process.stdout.on("error", () => process.exit(9));
+      const more = setInterval(() => console.log("x".repeat(9_999)), 1);
+      process.on("SIGTERM", () => setTimeout(() => { clearInterval(more); process.exit(0); }, 500));`;
+    expect(await run(script, { maxOutput: 300_000, endsItsOwn: true })).toMatchObject({ stopped: "overflow", exitCode: 0 });
+  });
+
+  it("keeps the start and the end of what a program complains about, however long that is", async () => {
+    const { stderr } = await run(`process.stderr.write("the cause\\n" + "y".repeat(5_000_000) + "\\nthe last word\\n")`);
+    expect(stderr.startsWith("the cause\n")).toBe(true);
+    expect(stderr.endsWith("\nthe last word\n")).toBe(true);
+    expect(stderr.length).toBeLessThan(1_000_000);
+  });
+
   it("leaves no timer behind, whichever limit ended the run", async () => {
     const timers = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
     const stopped = async () => (await run("setTimeout(() => {}, 60_000)", { limits: { ...AMPLE, firstAnswerMs: 300 } })).stopped;
@@ -81,6 +116,12 @@ describe("running a CLI worker's process", () => {
     const script = `console.log("result"); setInterval(() => {}, 1000)`;
     const end = await run(script, { onLine: () => "finished", limits: { ...AMPLE, finishMs: 200 } });
     expect(end).toMatchObject({ stopped: null, spawnError: null, exitCode: null, stdout: "result\n" });
+  });
+
+  it.each(["nothing", "answering", "finished"] as const)("ends one in time that prints on after its result, though that shows %s", async (more) => {
+    const script = `console.log("result"); setInterval(() => console.log("more"), 20)`;
+    const end = await run(script, { onLine: (line) => line === "result" ? "finished" : more, limits: { ...AMPLE, finishMs: 300 } });
+    expect(end).toMatchObject({ stopped: null, exitCode: null });
   });
 
   it("reads a line of many megabytes in time that grows with its length", async () => {
@@ -229,7 +270,8 @@ describe.skipIf(process.platform === "win32")("the parent process", () => {
 
 it("keeps the parent session, its harness and any other account out of the worker's environment", () => {
   const env = { PATH: "/bin", HOME: "/h", PI_CODING_AGENT: "1", LOOM_RUN_DIR: "/r", CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "u", CLAUDE_CONFIG_DIR: "/c", PIP_INDEX: "i",
-    GEMINI_API_KEY: "k", GOOGLE_API_KEY: "k", GOOGLE_APPLICATION_CREDENTIALS: "/k", GOOGLE_GENAI_USE_VERTEXAI: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+    GEMINI_API_KEY: "k", GOOGLE_API_KEY: "k", GOOGLE_APPLICATION_CREDENTIALS: "/k", GOOGLE_GENAI_USE_VERTEXAI: "1",
+    GOOGLE_GEMINI_BASE_URL: "u", AGY_LLM_GATEWAY_URL: "u", AGY_LLM_GATEWAY_API_KEY: "k", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
   expect(Object.keys(planEnvironment(env)).filter((name) => !(name in cliEnvironment(env))).every((name) => /^(?:PI_|LOOM_)/.test(name))).toBe(true);
   expect(Object.keys(cliEnvironment(env))).toEqual(["PATH", "HOME", "CLAUDE_CONFIG_DIR", "PIP_INDEX", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]);
 });

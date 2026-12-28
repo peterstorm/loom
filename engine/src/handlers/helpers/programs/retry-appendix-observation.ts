@@ -304,7 +304,7 @@ const REFUTATION_REJECTION_KIND = "refutation-result-rejected" as const;
 
 /**
  * What one issued request's retry appendix is, observed from the run alone —
- * the answer Pi's extraction-only dispatch proof asks of every request it
+ * the answer Pi's dispatch proof asks of every request it
  * dispatches:
  *
  *  - `observed`: the appendix the request carries — `none` for a request that
@@ -336,6 +336,7 @@ export async function observeIssuedRetryAppendix(
       return NO_APPENDIX;
     case "spec-check-retry":
     case "security-verifier-retry":
+    case "panel-judge-retry":
       return { ok: true, value: { kind: "frame-only", license: licensed } };
     case "wave-reviewer-retry":
     case "refutation-retry":

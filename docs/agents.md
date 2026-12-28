@@ -1,6 +1,6 @@
 # Loom Agents
 
-Loom owns 31 Agent definitions, one Markdown file each under `agents/`. Every definition maps to one model profile in the Agent Catalog (`AGENT_CATALOG` in `engine/src/core/model-profiles.ts`); a definition that needs domain knowledge declares a preloaded Skill in its frontmatter. The tables below are the catalog and the frontmatter read back; when they disagree with the source, the source is right.
+Loom's Agent definitions are one Markdown file each under `agents/`. Every definition maps to one model profile in the Agent Catalog (`AGENT_CATALOG` in `engine/src/core/model-profiles.ts`); a definition that needs domain knowledge declares a preloaded Skill in its frontmatter. The tables below are the catalog and the frontmatter read back; when they disagree with the source, the source is right.
 
 Only Agent definitions belong in `agents/`. Claude Code registers every Markdown file in that directory as an agent, so documentation lives here instead.
 
@@ -25,7 +25,7 @@ Only these six advance protected phase state.
 |---|---|---|
 | `arch-interviewer-agent` | Run the architecture questionnaire once and write the digest | the panel's Run Directory |
 | `arch-designer-agent` | Produce one candidate through one design lens (preloads `architecture-tech-lead`) | one candidate file |
-| `arch-judge-agent` | Score every candidate against one criterion | nothing; returns JSON |
+| `arch-judge-agent` | Score every candidate against one criterion (engine-issued) | nothing; returns its verdict |
 
 They run inside the architecture phase and never advance it. The finalizer is `architecture-agent`.
 
@@ -67,7 +67,7 @@ The text all seven reviewers share lives in `references/reviewer-wire/`: `wire-c
 
 ### Emission on Pi
 
-On the qualified Pi route, a reviewer, judge or refutation verifier is issued an emission tool and returns its payload by calling it once; the final message is the fallback. Every other route, and Claude Code, uses the final message only. The engine's parser decides acceptance on both paths.
+On the qualified Pi route, a reviewer or refutation verifier is issued an emission tool and returns its payload by calling it once; the final message is the fallback. Every other route, and Claude Code, uses the final message only. The engine's parser decides acceptance on both paths.
 
 - How emission works and how the payload source is selected: [Pi adapter](pi-adapter.md#emission).
 - Which routes qualify: [Model profiles and calibration](model-profiles-and-calibration.md#emission-routes-and-qualification).

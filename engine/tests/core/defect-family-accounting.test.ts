@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { EXTRACTION_SOURCE } from "../../src/core/accepted-source";
 import { legacyStandaloneContext, legacyFixtureReviewerProtocols } from "../fixtures/standalone-reviewer-protocol";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { MAX_STRUCTURED_REPORT_BYTES, parseReportCounts, readTestReport, reportCounts } from "../../src/core/structured-test-report";
+import { MAX_STORED_REPORT_BYTES, parseReportCounts, readTestReport, reportCounts } from "../../src/core/structured-test-report";
 import { describeMissingReport, type MissingReport } from "../../src/core/missing-report";
 import { remediationCheckObservedEvent, replayRemediationCheckObservedEvent } from "../../src/handlers/helpers/programs/remediation-events";
 import {
@@ -407,7 +408,7 @@ function sourceWithEveryFindingClass(): AuthoritativeStandaloneReviewResult {
           verdict: index === 2 ? "refuted" : "upheld",
           reasoning: index === 2 ? `${lens} disproves the third finding` : `${lens} upholds survivor`,
         })),
-      }),
+      }), EXTRACTION_SOURCE,
     );
     if (!submitted.ok) throw new Error(submitted.error.message);
     panelState = submitted.value.state;
@@ -668,14 +669,45 @@ describe("report observation resource limits", () => {
       kind: "remediation-check-observed", checkId: check.command.checkId,
       registrationDigest: check.scope.registrationDigest, authorityDigest: check.authorityDigest,
       candidateWitnessDigest: witness.digest, beforeCandidateDigest: witness.digest, afterCandidateDigest: witness.digest,
-      process, report: { ...report, byteLength: MAX_STRUCTURED_REPORT_BYTES },
+      process, report: { ...report, byteLength: MAX_STORED_REPORT_BYTES },
     };
     expect(parseRegisteredRemediationCheckObservation(check, witness, witness, raw).ok).toBe(true);
-    fc.assert(fc.property(fc.integer({ min: MAX_STRUCTURED_REPORT_BYTES + 1, max: MAX_STRUCTURED_REPORT_BYTES * 2 }), (byteLength) => {
+    fc.assert(fc.property(fc.integer({ min: MAX_STORED_REPORT_BYTES + 1, max: MAX_STORED_REPORT_BYTES * 2 }), (byteLength) => {
       expect(parseRegisteredRemediationCheckObservation(check, witness, witness, {
         ...raw, report: { ...raw.report, byteLength },
       }).ok).toBe(false);
     }));
+  });
+
+  it("refuses each report fact by name when it alone is wrong, and every wrong one together", () => {
+    const witness = candidate();
+    const check = authorization(selectedPlan(), witness);
+    const { report, process } = observed(check, witness);
+    const raw = {
+      kind: "remediation-check-observed", checkId: check.command.checkId,
+      registrationDigest: check.scope.registrationDigest, authorityDigest: check.authorityDigest,
+      candidateWitnessDigest: witness.digest, beforeCandidateDigest: witness.digest, afterCandidateDigest: witness.digest,
+      process, report,
+    };
+    const refusedAt = (observation: object): readonly string[] => {
+      const parsed = parseRegisteredRemediationCheckObservation(check, witness, witness, { ...raw, ...observation });
+      return parsed.ok ? [] : parsed.error.failures.map(({ path }) => path);
+    };
+    const refusedReport = (facts: object): readonly string[] => refusedAt({ report: { ...report, ...facts } });
+    const green = { total: 2, failed: 0, source: "vitest-json" };
+    expect(refusedReport({ byteLength: 1, mode: 0, summary: green })).toEqual([]);
+    expect(refusedReport({ summary: { ...green, source: "junit-xml" } })).toEqual([]);
+    for (const byteLength of [0, 1.5, "1"]) expect(refusedReport({ byteLength })).toEqual(["observation.report.byteLength"]);
+    for (const mode of [-1, 1.5, "1"]) expect(refusedReport({ mode })).toEqual(["observation.report.mode"]);
+    for (const path of ["/absolute", ".loom/completion-reports/another.xml"]) expect(refusedReport({ path })).toEqual(["observation.report.path"]);
+    expect(refusedReport({ digest: "short" })).toEqual(["observation.report.digest"]);
+    for (const summary of [
+      { ...green, total: 0 }, { ...green, failed: 1 }, { ...green, total: -1 }, { ...green, source: "bun-console" }, null,
+    ]) expect(refusedReport({ summary })).toEqual(["observation.report.summary"]);
+    expect(refusedAt({ checkId: "another", report: { ...report, mode: -1, byteLength: 0 } }))
+      .toEqual(["observation.checkId", "observation.report.byteLength", "observation.report.mode"]);
+    expect(refusedAt({ checkId: "another" })).toEqual(["observation.checkId"]);
+    expect(refusedAt({ report: null })).toEqual(["observation.report"]);
   });
 
   it("limits durable serialization before copying and replay before base64 decoding", () => {
@@ -695,14 +727,14 @@ describe("report observation resource limits", () => {
     const event = remediationCheckObservedEvent(execution, witness, witness);
     expect(replayRemediationCheckObservedEvent(event, check, witness)).toMatchObject({ ok: true, value: { kind: "passed" } });
     if (event.report?.kind !== "produced") throw new Error("produced fixture required");
-    const atLimit = Buffer.from('<testsuite tests="1" failures="0"/>'.padEnd(MAX_STRUCTURED_REPORT_BYTES, " "));
+    const atLimit = Buffer.from('<testsuite tests="1" failures="0"/>'.padEnd(MAX_STORED_REPORT_BYTES, " "));
     expect(replayRemediationCheckObservedEvent({ ...event, report: {
       ...event.report, byteLength: atLimit.byteLength, bytes: atLimit.toString("base64"),
       digest: createHash("sha256").update(atLimit).digest("hex"),
     } }, check, witness)).toMatchObject({ ok: true, value: { kind: "passed" } });
-    const overLimit = "A".repeat(4 * Math.ceil(MAX_STRUCTURED_REPORT_BYTES / 3));
+    const overLimit = "A".repeat(4 * Math.ceil(MAX_STORED_REPORT_BYTES / 3));
     for (const report of [
-      { ...event.report, byteLength: MAX_STRUCTURED_REPORT_BYTES + 1, bytes: "!" },
+      { ...event.report, byteLength: MAX_STORED_REPORT_BYTES + 1, bytes: "!" },
       { ...event.report, bytes: overLimit },
       { ...event.report, bytes: overLimit + "!" },
     ]) {
@@ -710,13 +742,20 @@ describe("report observation resource limits", () => {
         ok: false, error: { message: expect.stringContaining("before base64 decoding") },
       });
     }
-    const oversized = new Uint8Array(MAX_STRUCTURED_REPORT_BYTES + 1);
+    const oversized = new Uint8Array(MAX_STORED_REPORT_BYTES + 1);
     let copied = false;
     Object.defineProperty(oversized, Symbol.iterator, { value() { copied = true; throw new Error("must not copy"); } });
     expect(remediationCheckObservedEvent({
       ...execution, report: { ...execution.report, bytes: oversized },
     }, witness, witness).report).toMatchObject({ kind: "unreadable" });
     expect(copied).toBe(false);
+    expect(remediationCheckObservedEvent({
+      ...execution, report: { ...execution.report, outcome: { ...execution.report.outcome, byteLength: MAX_STORED_REPORT_BYTES + 1 } },
+    }, witness, witness).report).toEqual({
+      kind: "unreadable", path: check.command.reportPolicy.path, message: "structured report exceeds byte limit before persistence",
+    });
+    expect(replayRemediationCheckObservedEvent({ ...event, report: { ...event.report, bytes: "not base64" } }, check, witness))
+      .toMatchObject({ ok: false, error: { message: "report bytes are not canonical base64" } });
   });
 
   it("ends a repair whose check wrote no report, naming the path and what to do", () => {

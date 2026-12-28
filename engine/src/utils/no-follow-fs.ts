@@ -1417,6 +1417,17 @@ export function writeRunBytesExclusiveNoFollow(path: string, bytes: Uint8Array):
   writeAnchoredRunFile(path, bytes, true);
 }
 
+/**
+ * The same claim, whole or not at all: an interrupted write never leaves a
+ * partial file under the final name, so an effect repeated after a crash
+ * finds either nothing or the very bytes it writes.
+ */
+export function publishRunBytesExclusiveNoFollow(path: string, bytes: Uint8Array): void {
+  const name = basename(path);
+  withOpenedDirectoryNoFollow(dirname(path), `publication of ${name}`, (parent) =>
+    publishDirectoryFileExclusiveNoFollow(parent, name, bytes));
+}
+
 /** Read one run artifact with no component of its path followed. */
 export function readRunFileNoFollow(path: string): string {
   return readAnchoredRunFile(path).toString("utf-8");

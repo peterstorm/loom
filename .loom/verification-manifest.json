@@ -441,6 +441,46 @@
       }
     },
     {
+      "id": "project:direct-tests-turn-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/orchestration/direct-tests-allocation.test.ts",
+        "tests/orchestration/direct-test-stage.test.ts",
+        "tests/core/direct-tests.test.ts",
+        "--outputFile=../.loom/completion-reports/direct-tests-turn-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/direct-tests-turn-repair.xml"
+      }
+    },
+    {
+      "id": "project:interpreter-ways-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/interpreter-ways.test.ts",
+        "tests/core/interpreter-reading.test.ts",
+        "tests/machine/sandbox-invocation.test.ts",
+        "--outputFile=../.loom/completion-reports/interpreter-ways-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/interpreter-ways-repair.xml"
+      }
+    },
+    {
       "id": "project:format-enforces-nothing-repair",
       "scope": "wave",
       "executable": "npm",

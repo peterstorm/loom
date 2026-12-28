@@ -10,7 +10,7 @@
  * replaced by its expanded text, which the duplicate-spawn check, the vetoes
  * and the reservation judged, so the child receives exactly the bytes every
  * gate judged. So is a prompt the parent wrote, once its role's answer format is
- * added to it (ADR-0212). An implementation agent whose attempt works in a
+ * added to it (ADR-0214). An implementation agent whose attempt works in a
  * worktree of its own (ADR-0167) is started in one, which Claude Code makes.
  *
  * Its shim (`validate-task-execution.sh`) runs this gate under a TaskGraph, or

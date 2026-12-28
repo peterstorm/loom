@@ -1,5 +1,5 @@
 /**
- * Pi's answer-format stage (ADR-0212): the prompt a parent wrote for a role
+ * Pi's answer-format stage (ADR-0214): the prompt a parent wrote for a role
  * whose answer the engine parses gets that role's format appended, before any
  * gate reads the batch. A `MarkerExpander` of the marker-expansion stage
  * (`pi/spawn-marker-expansion.ts`) that needs no marker: the role decides.

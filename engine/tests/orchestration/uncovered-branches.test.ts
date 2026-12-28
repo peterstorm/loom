@@ -380,7 +380,7 @@ describe("the panel reducer rejects undeclared state × event pairs", () => {
   const architectureStages: Readonly<Record<string, EventType | null>> = {
     "candidates": "spawn-outcome",
     "prepare-judges": "engine-outcome",
-    "judges": "spawn-outcome",
+    "judges": "engine-outcome",
     "aggregate": "engine-outcome",
     "finalize": "spawn-outcome",
     "complete": null,

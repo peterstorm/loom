@@ -70,6 +70,7 @@ describe("agyChildCall", () => {
     ["a server of another plugin", pre("mcp_theirs_loom_search", { pattern: "x" }), "mcp_theirs_loom_search is not among the tools"],
     ["another tool of Loom's server", pre(`${SEARCHING}delete`, {}), "_delete is not among the tools"],
     ["no call", { hookEventName: "PreToolUse" }, "names no call"],
+    ["a path that goes up, which a link would lead elsewhere", pre("write_file", { Path: "/repo/link/../a.ts", Content: "x" }), "goes up"],
     ["a command nobody waits for", pre("run_command", { CommandLine: "npm start", IsDaemon: true }), "run the command without IsDaemon"],
     ["what is typed into a command", pre("manage_task", { Action: "send_input", TaskId: "1", Input: "rm x" }), "cannot be judged"],
     ["a command that is no text", pre("run_command", { CommandLine: ["rm"] }), "names no CommandLine"],

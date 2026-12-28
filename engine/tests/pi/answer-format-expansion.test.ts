@@ -10,15 +10,16 @@ const modeOf = (input: unknown): PiSpawnMode => {
 };
 
 describe("expandAnswerFormats", () => {
-  it("rewrites only the items whose answer the engine parses, at their own address", () => {
+  it("rewrites only the items whose prompt states no format yet, at their own address: a judge's request states its own", () => {
     const mode = modeOf({ tasks: [
       { agent: "code-reviewer", task: "Review." },
-      { agent: "arch-judge-agent", task: "Judge." },
+      { agent: "security-critic-agent", task: "Judge." },
+      { agent: "arch-judge-agent", task: "Rank." },
       { agent: "security-hunter-agent", task: "Hunt." },
     ] });
     expect(expandAnswerFormats(mode)).toEqual({ ok: true, rewrites: [
-      { address: { mode: "parallel", index: 1 }, task: withAnswerFormat("arch-judge-agent", "Judge.") },
-      { address: { mode: "parallel", index: 2 }, task: withAnswerFormat("security-hunter-agent", "Hunt.") },
+      { address: { mode: "parallel", index: 1 }, task: withAnswerFormat("security-critic-agent", "Judge.") },
+      { address: { mode: "parallel", index: 3 }, task: withAnswerFormat("security-hunter-agent", "Hunt.") },
     ] });
   });
 
@@ -28,6 +29,6 @@ describe("expandAnswerFormats", () => {
   });
 
   it("skips an item with no text to extend: the admission refuses it", () => {
-    expect(expandAnswerFormats(modeOf({ tasks: [null, { agent: "arch-judge-agent" }] }))).toEqual({ ok: true, rewrites: [] });
+    expect(expandAnswerFormats(modeOf({ tasks: [null, { agent: "security-critic-agent" }] }))).toEqual({ ok: true, rewrites: [] });
   });
 });

@@ -33,7 +33,7 @@ import {
   type DomainResult,
 } from "../engine/src/core/orchestration-contract/identity";
 import type { ContextDigest } from "../engine/src/core/orchestration-contract";
-import type { IssuedEmissionBinding, IssuedEmissionBindingOf } from "../engine/src/core/emission-tool";
+import type { IssuedEmissionBinding } from "../engine/src/core/emission-tool";
 import {
   admissionRevisionOf,
   judgeChildDispatch,
@@ -689,21 +689,16 @@ export function piSubagentLaunchSlot(raw: unknown, index: number): PiSubagentLau
 
 export type PiReservedEmissionLaunch = Readonly<{
   slot: PiSubagentLaunchSlot;
-  binding: IssuedEmissionBindingOf<"reviewer-payload">;
+  binding: IssuedEmissionBinding;
   contextDigest: ContextDigest;
 }>;
 
-const isReviewerEmissionBinding = (
-  binding: IssuedEmissionBinding,
-): binding is IssuedEmissionBindingOf<"reviewer-payload"> =>
-  binding.kind.kind === "reviewer-payload";
-
-export const reservedReviewerEmissionLaunch = (
+export const reservedEmissionLaunch = (
   expectation: SpawnEmissionExpectation,
   rawInput: unknown,
   index: number,
 ): PiReservedEmissionLaunch | null => {
-  if (expectation.kind !== "emission-enabled" || !isReviewerEmissionBinding(expectation.binding)) return null;
+  if (expectation.kind !== "emission-enabled") return null;
   return Object.freeze({
     slot: piSubagentLaunchSlot(rawInput, index),
     binding: expectation.binding,

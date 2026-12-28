@@ -1,6 +1,6 @@
 /**
  * What `validate-task-execution.sh` does to a spawn when no TaskGraph exists
- * (ADR-0212): stating an answer format adds text and enforces nothing.
+ * (ADR-0214): stating an answer format adds text and enforces nothing.
  *
  * Before the format was stated, a graphless spawn that carried no spawn marker
  * reached no gate at all: the shim exited 0 and said nothing. That outcome is
@@ -70,11 +70,12 @@ describe("every other graphless spawn is left exactly as it was", () => {
     ["a reviewer that mentions a told role, no model", { subagent_type: "loom:code-reviewer", prompt: "Look at decompose-agent." }],
     ["an implementer that mentions one, no model", { subagent_type: "loom:code-implementer-agent", prompt: "Edit agents/security-critic-agent.md." }],
     ["a foreign agent that mentions one", { subagent_type: "Explore", prompt: "Find security-hunter-agent." }],
-    ["no agent type, and a mention", { prompt: "Find arch-judge-agent." }],
+    ["no agent type, and a mention", { prompt: "Find security-critic-agent." }],
     ["a project's own agent of the same bare name", { subagent_type: "decompose-agent", prompt: "Decompose." }],
-    ["another plugin's agent of the same name", { subagent_type: "other:arch-judge-agent", prompt: "Judge." }],
+    ["another plugin's agent of the same name", { subagent_type: "other:security-critic-agent", prompt: "Judge." }],
+    ["a judge, whose issued request states the format", { subagent_type: "loom:arch-judge-agent", prompt: "Judge." }],
     ["a told role with no prompt", { subagent_type: "loom:security-hunter-agent" }],
-    ["a told role whose prompt states the format", { subagent_type: "loom:arch-judge-agent", prompt: withAnswerFormat("arch-judge-agent", "Judge.") }],
+    ["a told role whose prompt states the format", { subagent_type: "loom:security-critic-agent", prompt: withAnswerFormat("security-critic-agent", "Judge.") }],
     ["no mention at all", { subagent_type: "loom:deepen-agent", prompt: "Look around." }],
   ] as const satisfies readonly (readonly [string, ToolInput])[])("%s", (_name, toolInput) => {
     expect(shim(call(toolInput))).toEqual(UNTOUCHED);
