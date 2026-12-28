@@ -54,7 +54,8 @@ import { taskDependencyErrors } from "../../state-manager";
 import { observeRepository, repositoryDisk, type RepositoryDisk } from "../../utils/repository-files";
 import { collectingRunnerOf, declaredTests, judgeCollection } from "../../core/test-collection";
 import type { ProbeCollection } from "../../orchestration/test-collection-probe";
-import type { PopulationAuthority } from "./population-authority";
+import type { I6EraVerificationManifest } from "../../core/verification-manifest";
+import { observeGraphProject, type GraphProject } from "../../orchestration/graph-project";
 import {
   checkPlanModelBindings,
   graphBindingDeps,
@@ -94,19 +95,24 @@ export function observeRecordedPlan(
     : { kind: "unavailable", cause: `cannot read the run's plan '${path}': ${read.error}` };
 }
 
-/** The run's plan and the reads it was made with, for the admission that follows. */
-export type GraphPlan = Readonly<{ plan: PlanObservation; bindingDeps: PlanBindingDeps }>;
+/**
+ * The run's plan, the reads it was made with, and the graph's project both
+ * come from. The admission and the population that follow take the project
+ * from here, so none of them observes another.
+ */
+export type GraphPlan = Readonly<{ project: GraphProject; plan: PlanObservation; bindingDeps: PlanBindingDeps }>;
 
-/** The plan the TaskGraph at `statePath` records, read in the graph's project; an unknown project is unavailable too. */
+/** The plan the TaskGraph at `statePath` records, read in the graph's project, observed here once; an unknown project is unavailable too. */
 export function observeGraphPlan(
   state: PlanRecord,
   statePath: string,
   bindingDepsOf: GraphBindingDeps = graphBindingDeps,
 ): DomainResult<GraphPlan, string> {
-  const bindingDeps = bindingDepsOf(statePath);
-  if (!bindingDeps.ok) return bindingDeps;
-  const plan = observeRecordedPlan(state, bindingDeps.value.readPlan);
-  return plan.kind === "unavailable" ? failure(plan.cause) : success({ plan, bindingDeps: bindingDeps.value });
+  const project = observeGraphProject(statePath);
+  if (!project.ok) return project;
+  const bindingDeps = bindingDepsOf(project.value);
+  const plan = observeRecordedPlan(state, bindingDeps.readPlan);
+  return plan.kind === "unavailable" ? failure(plan.cause) : success({ project: project.value, plan, bindingDeps });
 }
 
 /** The digest a refusal binds to: the recorded plan's, or null when the run records none. */
@@ -215,22 +221,23 @@ type NotAdmitted = Exclude<DecompositionAdmission, { kind: "admitted" }>;
 export type CollectedAdmission = NotAdmitted | (Admitted & Readonly<{ notices: readonly string[] }>);
 
 /** What the callers observed before a reply is admitted. */
-export type CollectedAdmissionAuthority = GraphPlan & Readonly<{ population: PopulationAuthority }>;
+export type CollectedAdmissionAuthority = GraphPlan & Readonly<{ manifest: I6EraVerificationManifest }>;
 
 /** Admit one decompose reply, its declared test files collected by the affected runner included. */
 export async function admitCollectedDecomposition(
   reply: DecomposeReply,
-  { plan, population, bindingDeps }: CollectedAdmissionAuthority,
+  { project, plan, manifest, bindingDeps }: CollectedAdmissionAuthority,
   probe: ProbeCollection,
 ): Promise<CollectedAdmission> {
-  const { manifest, projectRoot } = population;
-  const admission = admitDecomposition(reply, { plan, testFileSuffixes: manifest.testFiles.suffixes, projectRoot, bindingDeps });
+  const admission = admitDecomposition(reply, {
+    plan, testFileSuffixes: manifest.testFiles.suffixes, projectRoot: project.root, bindingDeps,
+  });
   if (admission.kind !== "admitted") return admission;
   const { tasks } = admission.decompose;
   const collecting = collectingRunnerOf(manifest, plannedContractTasks(admission.plan.models, tasks));
   const tests = collecting === null ? null : nonEmpty(declaredTests(tasks, collecting));
   if (collecting === null || tests === null) return { ...admission, notices: [] };
-  const observation = await probe(projectRoot, collecting, tests.map(({ file }) => file));
+  const observation = await probe(project.root, collecting, tests.map(({ file }) => file));
   const { refusals, notices } = judgeCollection(tests, observation);
   const defects = nonEmpty(refusals);
   return defects === null ? { ...admission, notices } : { kind: "refused", defects };

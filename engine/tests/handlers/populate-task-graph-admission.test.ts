@@ -12,12 +12,14 @@ import { execFileSync } from "node:child_process";
 import populate, { createPopulateTaskGraphHandler } from "../../src/handlers/helpers/populate-task-graph";
 import type { TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { directoryWithRefusedPlan, graphOfUnknownProject, unknownProjectOf } from "../fixtures/graph-project";
+import { committedRepository, headOf } from "../fixtures/git-repository";
+import { graphOfUnknownProject, recordPlanAs, repositoryElsewhere, unknownProjectOf } from "../fixtures/graph-project";
+import { value } from "../fixtures/parse-result";
 import { canonicalSpecBeside } from "../fixtures/spec-index-fixture";
 import { admittedCaptureOf, captureDecomposition, NO_OBLIGATIONS } from "../fixtures/decompose-capture";
-import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
+import { freezeVerificationManifest, preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { renderDecomposeRetryBlock } from "../../src/core/decompose-capture";
-import { artifactDigestOfBytes } from "../../src/core/digest";
+import { artifactDigestOfBytes, sha256Hex } from "../../src/core/digest";
 import type { JsonValue } from "../../src/core/review-packet";
 import { StateManager } from "../../src/state-manager";
 
@@ -161,26 +163,88 @@ describe("populate-task-graph installs only the captured decomposition (loom#328
   });
 });
 
-describe("the run's plan is read in the graph's project (loom#484)", () => {
-  /** The graph at `statePath`, its plan recorded relative to its project, and a captured payload naming it so. */
+describe("everything population reads is the graph's project's (loom#484)", () => {
+  const MANIFEST = JSON.stringify({ schemaVersion: 1, kind: "loom-verification-manifest", checks: [] });
+
+  /** The graph records its plan relative to its project, and a captured payload names plan and spec so. */
   const recordedRelative = (plan: string, statePath: string): string => {
-    writeFileSync(statePath, JSON.stringify({ ...(JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph), plan_file: "plan.md" }));
-    const decomposition = JSON.stringify({ ...(JSON.parse(payload(plan, [task("T1")])) as Record<string, unknown>), plan_file: "plan.md" });
+    recordPlanAs(statePath, "plan.md");
+    const decomposition = JSON.stringify({
+      ...(JSON.parse(payload(plan, [task("T1")])) as Record<string, unknown>), plan_file: "plan.md", spec_file: "spec.md",
+    });
     captureDecomposition(decomposition);
     return decomposition;
   };
 
-  it("populates from it when run in another checkout that holds a plan of the same name", async () => {
-    const { plan, statePath } = repository({});
-    const decomposition = recordedRelative(plan, statePath);
-    const elsewhere = directoryWithRefusedPlan("plan.md");
+  /** From here on the process, and the project the harness declares, are another repository. */
+  const moveElsewhere = (): string => {
+    const elsewhere = repositoryElsewhere("plan.md");
     dirs.push(elsewhere);
     process.chdir(elsewhere);
+    process.env.CLAUDE_PROJECT_DIR = elsewhere;
+    return elsewhere;
+  };
+
+  const populatedAt = (statePath: string): TaskGraph => new StateManager(statePath).load();
+
+  it("populates from its plan, spec, manifest, files and commit when run in another repository with files at the same paths", async () => {
+    const { dir, plan, statePath } = repository({ ".loom/verification-manifest.json": MANIFEST, "src/t1.ts": "export const own = true;\n" });
+    const decomposition = recordedRelative(plan, statePath);
+    committedRepository(dir, {});
+    moveElsewhere();
 
     const result = await populate(decomposition, []);
 
     expect(result.kind, messageOf(result)).toBe("passthrough");
-    expect(tasksOf(statePath).map(({ id }) => id)).toContain("T1");
+    const graph = populatedAt(statePath);
+    expect(graph).toMatchObject({ plan_file: "plan.md", spec_file: "spec.md" });
+    expect(graph.verification_manifest).toEqual(value(freezeVerificationManifest(Buffer.from(MANIFEST))));
+    expect(graph.proof_boundary_observation).toEqual({ kind: "captured", revision: headOf(dir) });
+    expect(graph.tasks[0]).toMatchObject({ id: "T1", start_sha: headOf(dir), spec_anchor_hashes: { "FR-001": expect.any(String) } });
+    expect(graph.tasks[0]?.artifact_baseline).toEqual([{
+      artifact: "src/t1.ts", snapshot: { kind: "sha256", digest: sha256Hex("export const own = true;\n") },
+    }]);
+  });
+
+  it("names the runner of the graph's project, not of the process's, when a Task needs one", async () => {
+    const { plan, statePath } = repository({ "package.json": JSON.stringify({ devDependencies: { jest: "30.0.0" } }) });
+    recordPlanAs(statePath, "plan.md");
+    const decomposition = payload(plan, [task("T1", {
+      file_list: ["src/t1.ts", "src/t1.test.ts"], verification_policy: { regression: { kind: "required" }, new_tests: { kind: "required" } },
+    })]);
+    captureDecomposition(decomposition);
+    writeFileSync(join(moveElsewhere(), "package.json"), JSON.stringify({ devDependencies: { vitest: "3.0.0" } }));
+
+    expect(messageOf(await populate(decomposition, []))).toContain("Suggested runner: jest");
+  });
+
+  it("takes nothing from the process's repository for a graph outside any: its own manifest, and no proof boundary", async () => {
+    const { dir, plan, statePath } = repository({ ".loom/verification-manifest.json": MANIFEST });
+    rmSync(join(dir, ".git"), { recursive: true });
+    const decomposition = recordedRelative(plan, statePath);
+    moveElsewhere();
+
+    const result = await populate(decomposition, []);
+
+    expect(result.kind, messageOf(result)).toBe("passthrough");
+    expect(populatedAt(statePath).verification_manifest).toEqual(value(freezeVerificationManifest(Buffer.from(MANIFEST))));
+    expect(populatedAt(statePath).proof_boundary_observation)
+      .toEqual({ kind: "absent", cause: `no Git repository root: the TaskGraph's project ${dir} is in no Git repository` });
+  });
+
+  it("refuses a graph outside any repository at a place that names no project, rather than take the process's manifest", async () => {
+    const { dir, plan, statePath } = repository({});
+    rmSync(join(dir, ".git"), { recursive: true });
+    const misplaced = join(dir, "graph.json");
+    writeFileSync(misplaced, readFileSync(statePath));
+    process.env.LOOM_STATE_PATH = misplaced;
+    const decomposition = payload(plan, [task("T1")]);
+    captureDecomposition(decomposition);
+    process.chdir(originalCwd);
+    process.env.CLAUDE_PROJECT_DIR = originalCwd;
+
+    expect(messageOf(await populate(decomposition, []))).toContain(`non-canonical State File path ${misplaced}; expected <root>/.claude/state/`);
+    expect(tasksOf(misplaced)).toEqual([]);
   });
 
   it("refuses, naming the cause, when that project cannot be known", async () => {

@@ -125,9 +125,10 @@ export function createAcceptPlanDesignReviewHandler(probeOf: (statePath: string)
     // Asked before the plan is looked for: a relative read with no project throws.
     const project = probe.project();
     if (!project.ok) return refused(project.error);
+    const { root } = project.value;
     const planPath = namedPlan(manager, statePath, probe);
     if (!planPath.ok) return refused(planPath.message);
-    const plan = currentPlan(planPath.value, project.value, probe);
+    const plan = currentPlan(planPath.value, root, probe);
     if (!plan.ok) return refused(plan.message);
 
     const evidence = await readPlanDesignEvidence(request.value.runsRoot, request.value.run, request.value.disposition);
@@ -139,7 +140,7 @@ export function createAcceptPlanDesignReviewHandler(probeOf: (statePath: string)
     let problem: string | null;
     try {
       problem = await manager.updateAndReturn((state) => {
-        const found = lockedAcceptanceProblem(state, planPath.value, project.value, accepted, probe);
+        const found = lockedAcceptanceProblem(state, planPath.value, root, accepted, probe);
         return found === null
           ? { state: { ...state, plan_design_review: accepted }, value: null }
           : { state, value: found };

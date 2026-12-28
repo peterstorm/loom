@@ -37,6 +37,7 @@ import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { standalonePayload } from "../../fixtures/cited-review";
 import { withEnvOverlay } from "../../fixtures/env-overlay";
 import { git } from "../../fixtures/git-repository";
+import { recordPlanAs } from "../../fixtures/graph-project";
 import { failedToStart, scriptedGitSpawn } from "../../fixtures/scripted-git";
 import { value } from "../../fixtures/parse-result";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../fixtures/pi-session";
@@ -340,8 +341,7 @@ describe.sequential("plan design review", { timeout: 60_000 }, () => {
     ["absolute", (root: string) => join(root, PLAN)],
   ])("reads a plan recorded by its %s path in the graph's project, as the gate does, when it runs in another checkout holding other bytes", async (_form, recordedAs) => {
     const root = project();
-    const graph = JSON.parse(readFileSync(join(root, STATE), "utf8")) as Record<string, unknown>;
-    writeFileSync(join(root, STATE), JSON.stringify({ ...graph, plan_file: recordedAs(root) }));
+    recordPlanAs(join(root, STATE), recordedAs(root));
     const { handle, requests } = await start(root, "design");
     await review(root, handle, requests);
     const elsewhere = project();
@@ -379,11 +379,7 @@ describe.sequential("plan design review", { timeout: 60_000 }, () => {
     writeFileSync(join(root, ".claude/plans/other.md"), "# Another plan\n");
     const { handle, requests } = await start(root, "design");
     await review(root, handle, requests);
-    const repoint = probeEditingAfterJudging(() => {
-      const state = JSON.parse(readFileSync(join(root, STATE), "utf8")) as Record<string, unknown>;
-      chmodSync(join(root, STATE), 0o644);
-      writeFileSync(join(root, STATE), JSON.stringify({ ...state, plan_file: ".claude/plans/other.md" }));
-    });
+    const repoint = probeEditingAfterJudging(() => recordPlanAs(join(root, STATE), ".claude/plans/other.md"));
     expect(await acceptWith(root, "design", repoint)).toMatchObject({
       kind: "error", message: expect.stringContaining("the task graph names a different plan than the one judged"),
     });

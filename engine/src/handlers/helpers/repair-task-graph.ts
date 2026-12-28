@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { pathExistsFailClosed, taskGraphPath } from "../../config";
+import { observeGraphProject } from "../../orchestration/graph-project";
 import { parseTaskGraph, StateManager } from "../../state-manager";
 import type { HookHandler, TaskGraph } from "../../types";
 import { fixFull, validateFull } from "./validate-task-graph";
@@ -116,11 +117,11 @@ const handler: HookHandler = async (stdin, args) => {
     };
   }
 
-  const bindingDeps = graphBindingDeps(statePath);
-  if (!bindingDeps.ok) {
-    return { kind: "error", message: `Task graph repair refused; state was not modified: ${bindingDeps.error}` };
+  const project = observeGraphProject(statePath);
+  if (!project.ok) {
+    return { kind: "error", message: `Task graph repair refused; state was not modified: ${project.error}` };
   }
-  const prepared = prepareTaskGraphRepair(raw, bindingDeps.value);
+  const prepared = prepareTaskGraphRepair(raw, graphBindingDeps(project.value));
   if (!prepared.ok) {
     return {
       kind: "error",

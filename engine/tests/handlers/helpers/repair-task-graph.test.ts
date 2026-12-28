@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { afterEach, describe, expect, it } from "vitest";
 import { withEnvOverlay } from "../../fixtures/env-overlay";
-import { directoryWithRefusedPlan, graphOfUnknownProject, unknownProjectOf } from "../../fixtures/graph-project";
+import { graphOfUnknownProject, repositoryElsewhere, unknownProjectOf } from "../../fixtures/graph-project";
 import repairTaskGraph, { prepareTaskGraphRepair } from "../../../src/handlers/helpers/repair-task-graph";
 import type { PlanBindingDeps } from "../../../src/handlers/helpers/validate-model-bindings";
 import { parseTaskGraph, StateManager } from "../../../src/state-manager";
@@ -79,6 +79,7 @@ const NO_MODELS_PLAN = "# Repair plan\n\nNothing to bind.\n";
 const UNBOUND_MODEL_PLAN = "# Repair plan\n\n## Lifecycles\n\n### LC-1: Order\n\nNo machine file.\n";
 
 const planDeps = (content: string): PlanBindingDeps => ({
+  baseDir: "/the/project",
   readFile: () => ({ ok: true, content }),
   readPlan: () => ({ ok: true, bytes: Buffer.from(content) }),
   pathPresence: () => ({ kind: "absent" }),
@@ -184,6 +185,7 @@ describe("prepareTaskGraphRepair", () => {
 
   it("refuses a repair whose plan_file cannot be read rather than skipping the check", () => {
     const prepared = prepareTaskGraphRepair(corruptEvidencePair(), {
+      baseDir: "/the/project",
       readFile: () => ({ ok: false as const, error: "ENOENT" }),
       readPlan: () => ({ ok: false as const, error: "ENOENT" }),
       pathPresence: () => ({ kind: "absent" }),
@@ -210,13 +212,13 @@ describe("repair-task-graph CLI", () => {
     expect(statSync(statePath).mode & 0o777).toBe(0o444);
   });
 
-  it("checks the plan of the graph's own project when run in another checkout that holds a plan of the same name (loom#484)", async () => {
+  it("checks the plan of the graph's own project when run in another repository that holds a plan of the same name (loom#484)", async () => {
     const { statePath } = fixtureState(JSON.stringify(corruptEvidencePair()));
-    const elsewhere = directoryWithRefusedPlan(".claude/plans/repair.md");
+    const elsewhere = repositoryElsewhere(".claude/plans/repair.md");
     cleanup.push(elsewhere);
     process.chdir(elsewhere);
 
-    const result = await withEnvOverlay({ LOOM_STATE_PATH: statePath }, () => repairTaskGraph("", []));
+    const result = await withEnvOverlay({ LOOM_STATE_PATH: statePath, CLAUDE_PROJECT_DIR: elsewhere }, () => repairTaskGraph("", []));
 
     expect(result).toEqual({ kind: "passthrough" });
     expect(StateManager.fromPath(statePath)?.load().tasks[0]?.review_error).toBeUndefined();

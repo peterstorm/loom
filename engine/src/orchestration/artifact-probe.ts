@@ -10,19 +10,17 @@
  * directory (loom#484).
  */
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
-import { observeResolvedTaskGraphProjectBoundary } from "../config";
+import { isAbsolute } from "node:path";
 import { sha256Bytes } from "../core/digest";
-import { failure, success, type DomainResult } from "../core/orchestration-contract/identity";
 import type { ArtifactProbe } from "../core/validate-phase-order";
 import { findFile } from "../utils/find-file";
 import type { GitSpawn } from "../utils/git-execution-policy";
-import type { ResolvedBaseDirectory } from "../utils/no-follow-fs";
+import { locateInProject, observeGraphProject, type GraphProjectObservation } from "./graph-project";
 
 /** The reads of one graph's artifacts, and the project they are read in. */
 export type GraphArtifactProbe = ArtifactProbe & Readonly<{
-  /** The root a relative artifact is under, or why it cannot be known. */
-  project: () => DomainResult<ResolvedBaseDirectory, string>;
+  /** The project a relative artifact is under, or why it cannot be known. */
+  project: () => GraphProjectObservation;
 }>;
 
 /**
@@ -39,19 +37,13 @@ export type GraphArtifactProbe = ArtifactProbe & Readonly<{
  * direction, unlike the protected-state read (`phaseOrderDepsAt`).
  */
 export function artifactProbeOf(statePath: string, git?: GitSpawn): GraphArtifactProbe {
-  let observed: DomainResult<ResolvedBaseDirectory, string> | undefined;
-  const observe = (): DomainResult<ResolvedBaseDirectory, string> => {
-    const boundary = observeResolvedTaskGraphProjectBoundary(statePath, git);
-    return boundary.ok
-      ? success(boundary.value.root)
-      : failure(`the project of the TaskGraph ${statePath} cannot be determined: ${boundary.error}`);
-  };
-  const project = () => observed ??= observe();
+  let observed: GraphProjectObservation | undefined;
+  const project = () => observed ??= observeGraphProject(statePath, git);
   const located = (path: string): string => {
     if (isAbsolute(path)) return path;
-    const root = project();
-    if (!root.ok) throw new Error(root.error);
-    return resolve(root.value, path);
+    const known = project();
+    if (!known.ok) throw new Error(known.error);
+    return locateInProject(known.value, path);
   };
   return {
     project,

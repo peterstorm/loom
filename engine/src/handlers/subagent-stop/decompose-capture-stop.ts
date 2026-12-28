@@ -25,7 +25,7 @@ import { parseFinalPayload, type FinalPayloadCandidate } from "../../core/harnes
 import { nonEmptyOf, type NonEmpty } from "../../core/orchestration-contract/identity";
 import type { Phase, TaskGraph } from "../../types";
 import { admitCollectedDecomposition, observedPlanDigest, observeGraphPlan, type GraphPlan } from "../helpers/decompose-admission";
-import { observePopulationAuthority } from "../helpers/population-authority";
+import { observePopulationManifest } from "../helpers/population-authority";
 import { probeCollection, type ProbeCollection } from "../../orchestration/test-collection-probe";
 import type { GraphBindingDeps } from "../helpers/validate-model-bindings";
 
@@ -85,9 +85,9 @@ async function admitAnswer(graphPlan: GraphPlan, args: DecomposeStopArgs): Promi
   if (!args.answer.ok) return answerRefused(nonEmptyOf(args.answer.defect));
   const reply = parseDecomposeAnswer(args.answer.text);
   if (!reply.ok) return answerRefused(nonEmptyOf(reply.defect));
-  const authority = observePopulationAuthority(args.statePath);
-  if (!authority.ok) return { ok: false, cause: authority.error };
-  const admission = await admitCollectedDecomposition(reply.value, { ...graphPlan, population: authority.value }, args.probe ?? probeCollection);
+  const manifest = observePopulationManifest(graphPlan.project);
+  if (!manifest.ok) return { ok: false, cause: manifest.error };
+  const admission = await admitCollectedDecomposition(reply.value, { ...graphPlan, manifest: manifest.value }, args.probe ?? probeCollection);
   return match(admission)
     .with({ kind: "admitted" }, ({ reply: admitted, notices }): Admitted => ({ ok: true, value: { ok: true, digest: admitted.digest, notices } }))
     .with({ kind: "refused" }, ({ defects }) => answerRefused(defects))

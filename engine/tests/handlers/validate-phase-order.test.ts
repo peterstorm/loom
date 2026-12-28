@@ -9,6 +9,7 @@ import {
   phaseOrderDepsAt,
 } from "../../src/handlers/pre-tool-use/validate-phase-order";
 import { artifactProbeOf } from "../../src/orchestration/artifact-probe";
+import { applyEnvOverlayUntilRestored, withEnvOverlay } from "../fixtures/env-overlay";
 import { answered, failedToStart, scriptedGitSpawn } from "../fixtures/scripted-git";
 import type { ArtifactProbe, ArtifactState } from "../../src/handlers/pre-tool-use/validate-phase-order";
 import { VALID_TRANSITIONS } from "../../src/core/phase-policy";
@@ -149,7 +150,6 @@ describe("standalone lifecycle", () => {
   it("resolves a late LOOM_STATE_PATH once per phase-order invocation", async () => {
     const dir = makeTmpDir();
     const graphPath = join(dir, "active_task_graph.json");
-    const previous = process.env.LOOM_STATE_PATH;
     writeFileSync(graphPath, JSON.stringify({
       current_phase: "execute",
       verification_manifest: preI6DefaultVerificationManifest(),
@@ -162,18 +162,15 @@ describe("standalone lifecycle", () => {
       tasks: [],
       wave_gates: {},
     }));
-    process.env.LOOM_STATE_PATH = graphPath;
     try {
-      expect(await validatePhaseOrderHook(JSON.stringify({
+      expect(await withEnvOverlay({ LOOM_STATE_PATH: graphPath }, () => validatePhaseOrderHook(JSON.stringify({
         tool_name: "Agent",
         tool_input: { subagent_type: "arch-designer-agent", prompt: "Design through the architecture panel" },
-      }), [])).toMatchObject({
+      }), []))).toMatchObject({
         kind: "block",
         message: expect.stringContaining("Architecture panel agents may run only during the architecture phase"),
       });
     } finally {
-      if (previous === undefined) delete process.env.LOOM_STATE_PATH;
-      else process.env.LOOM_STATE_PATH = previous;
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -295,16 +292,16 @@ describe("an agent outside Loom's catalog is not phase work", () => {
   });
 
   describe("through the Claude Code shell, which keeps the namespace", () => {
-    const previous = process.env.LOOM_STATE_PATH;
     let dir = "";
+    let restoreEnv = (): void => undefined;
     beforeEach(() => {
       dir = makeTmpDir();
-      process.env.LOOM_STATE_PATH = join(dir, "active_task_graph.json");
-      writeFileSync(process.env.LOOM_STATE_PATH, JSON.stringify(executing().loadState()));
+      const graphPath = join(dir, "active_task_graph.json");
+      restoreEnv = applyEnvOverlayUntilRestored({ LOOM_STATE_PATH: graphPath });
+      writeFileSync(graphPath, JSON.stringify(executing().loadState()));
     });
     afterEach(() => {
-      if (previous === undefined) delete process.env.LOOM_STATE_PATH;
-      else process.env.LOOM_STATE_PATH = previous;
+      restoreEnv();
       rmSync(dir, { recursive: true, force: true });
     });
     const spawn = (subagent_type: string, prompt: string) =>
@@ -811,7 +808,7 @@ describe("artifactProbeOf", () => {
     expect([probe.exists("specs/sub/spec.md"), probe.exists("specs/absent.md")]).toEqual([true, false]);
     expect([probe.readText("specs/sub/spec.md"), probe.sha256("specs/sub/spec.md")]).toEqual(["of the project", sha256Hex("of the project")]);
     expect([probe.findFile("specs", "spec.md"), probe.findFile("specs", "absent.md")]).toEqual([spec, null]);
-    expect(probe.project()).toEqual({ ok: true, value: tmp });
+    expect(probe.project()).toEqual({ ok: true, value: { kind: "git-repository", root: tmp, statePath: graph } });
   });
 
   it("reads an absolute artifact as named, never asking for the project", () => {

@@ -57,7 +57,7 @@ import { decomposeReplyFrom } from "../../core/decompose-capture";
 import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { admitCollectedDecomposition, observeGraphPlan, renderAdmissionFailure } from "./decompose-admission";
-import { observePopulationAuthority } from "./population-authority";
+import { observePopulationManifest } from "./population-authority";
 import { renderCollectionNotice } from "../../core/test-collection";
 import { probeCollection } from "../../orchestration/test-collection-probe";
 export type { ValidationResult } from "./validation-result";
@@ -674,11 +674,11 @@ async function admitDecomposePayload(raw: unknown): Promise<HookResult> {
   } catch (error) {
     return refusedPayload(`cannot read the TaskGraph at ${statePath}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const authority = observePopulationAuthority(statePath);
-  if (!authority.ok) return refusedPayload(authority.error);
   const graphPlan = observeGraphPlan(state, statePath);
   if (!graphPlan.ok) return refusedPayload(`Decompose admission unavailable: ${graphPlan.error}`);
-  const admission = await admitCollectedDecomposition(reply.value, { ...graphPlan.value, population: authority.value }, probeCollection);
+  const manifest = observePopulationManifest(graphPlan.value.project);
+  if (!manifest.ok) return refusedPayload(manifest.error);
+  const admission = await admitCollectedDecomposition(reply.value, { ...graphPlan.value, manifest: manifest.value }, probeCollection);
   if (admission.kind !== "admitted") return { kind: "error", message: renderAdmissionFailure(admission) };
   process.stdout.write(`${admission.reply.digest}\n`);
   process.stderr.write(

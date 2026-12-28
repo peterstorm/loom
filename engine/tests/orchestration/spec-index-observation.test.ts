@@ -15,6 +15,9 @@ const dir = (): string => {
   return path;
 };
 
+/** A project no spec named by its absolute path is looked for in. */
+const NOWHERE = { root: "/nowhere" };
+
 const canonical = `# Feature: Observed
 
 ## User Scenarios
@@ -44,18 +47,27 @@ describe("observeSpecIndex", () => {
     const root = dir();
     const path = join(root, "spec.md");
     writeFileSync(path, canonical, "utf8");
-    const observed = observeSpecIndex(path);
+    const observed = observeSpecIndex(path, NOWHERE);
     expect(observed.kind).toBe("indexed");
     expect(specIndexPath(observed)).toBe(path);
     // The digest must be of the parsed bytes, so the gate can prove the pairing.
     expect(specIndexDigest(observed)).toBe(createHash("sha256").update(canonical).digest("hex"));
   });
 
+  it("reads a relative spec in the graph's project, and keeps the recorded spelling as its identity", () => {
+    const root = dir();
+    writeFileSync(join(root, "spec.md"), canonical, "utf8");
+    expect(observeSpecIndex("spec.md", { root })).toMatchObject({ kind: "indexed", path: "spec.md" });
+    expect(observeSpecIndex("gone.md", { root })).toMatchObject({
+      kind: "unavailable", reason: { kind: "unreadable", path: "gone.md", reason: expect.stringContaining(join(root, "gone.md")) },
+    });
+  });
+
   it("distinguishes an unreadable spec from one that does not parse, and from none at all", () => {
     // Collapsing these into one reason left an operator unable to tell "the
     // file is missing" from "this project has no canonical specification".
     const root = dir();
-    const missing = observeSpecIndex(join(root, "absent.md"));
+    const missing = observeSpecIndex(join(root, "absent.md"), NOWHERE);
     expect(missing).toMatchObject({ kind: "unavailable", reason: { kind: "unreadable" } });
     expect(specIndexUnavailableMessage(
       missing.kind === "unavailable" ? missing.reason : { kind: "no-spec-file" },
@@ -63,7 +75,7 @@ describe("observeSpecIndex", () => {
 
     const bad = join(root, "bad.md");
     writeFileSync(bad, "# not a specification", "utf8");
-    const unparsed = observeSpecIndex(bad);
+    const unparsed = observeSpecIndex(bad, NOWHERE);
     expect(unparsed).toMatchObject({
       kind: "unavailable",
       reason: {
@@ -73,7 +85,7 @@ describe("observeSpecIndex", () => {
       },
     });
 
-    expect(observeSpecIndex(null)).toMatchObject({
+    expect(observeSpecIndex(null, NOWHERE)).toMatchObject({
       kind: "unavailable",
       reason: { kind: "no-spec-file" },
     });
@@ -85,8 +97,8 @@ describe("observeSpecIndex", () => {
     mkdirSync(directory);
     // A directory read fails with EISDIR rather than ENOENT; the decompose-time
     // observer degrades on both, because a missing spec is not a decompose failure.
-    expect(() => observeSpecIndex(directory)).not.toThrow();
-    expect(observeSpecIndex(directory).kind).toBe("unavailable");
+    expect(() => observeSpecIndex(directory, NOWHERE)).not.toThrow();
+    expect(observeSpecIndex(directory, NOWHERE).kind).toBe("unavailable");
   });
 });
 

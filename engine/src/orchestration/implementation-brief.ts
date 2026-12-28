@@ -15,7 +15,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { join } from "node:path";
 import { observeTaskGraphProjectBoundary } from "../config";
 import {
   invariantOwnershipSourceOf,
@@ -47,6 +47,7 @@ import { StateManager } from "../state-manager";
 import type { PlanInvariant, Task, TaskGraph } from "../types";
 import { captureNextAttemptBaseline } from "./attempt-worktree-readiness";
 import { observeSkeletons } from "./skeleton-observation";
+import { locateInProject } from "./graph-project";
 import { observeSpecIndex } from "./spec-index-observation";
 
 /** The check a stamped graph that records no plan gets: nothing to compare the stamp with, said aloud. */
@@ -168,13 +169,14 @@ export function renderTaskImplementationBrief(
     if (derivation.kind === "invalid-attestation") {
       return { ok: false, error: `Task ${taskId} cannot derive its attestation context: ${derivation.error}` };
     }
-    const projectRoot = observeTaskGraphProjectBoundary(graphPath).root;
+    const project = observeTaskGraphProjectBoundary(graphPath);
+    const projectRoot = project.root;
     // A run moved from another checkout names documents that are not here;
     // say how to re-anchor them rather than fail on the first read (ADR-0107).
     const foreign = foreignDocumentsRefusal(graph, projectRoot);
     if (foreign !== null) return { ok: false, error: `Task ${taskId}: ${foreign}` };
     const inProject = (path: string | null | undefined): string | null =>
-      path === null || path === undefined ? null : isAbsolute(path) ? path : resolve(projectRoot, path);
+      path === null || path === undefined ? null : locateInProject(project, path);
     const specFile = inProject(graph.spec_file);
     const planFile = inProject(graph.plan_file);
     // A stamped graph needs no plan read; a pre-feature one (plan AD-10: owed no owner duty) renders the plan's Invariants.
@@ -189,7 +191,7 @@ export function renderTaskImplementationBrief(
       task,
       dispatch: derivation.dispatch,
       planFile: graph.plan_file ?? null,
-      spec: observeSpecIndex(specFile),
+      spec: observeSpecIndex(specFile, project),
       rules,
       roster: graph.tasks,
       ownership: ownership.value,

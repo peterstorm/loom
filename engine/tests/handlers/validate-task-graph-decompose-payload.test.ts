@@ -16,7 +16,7 @@ import type { TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { collectingRunnerSource, RUNNER_REPORT } from "../fixtures/collecting-runner";
 import { MISSING_DEPENDS_ON, singleTaskPayload } from "../fixtures/decompose-capture";
-import { directoryWithRefusedPlan, graphOfUnknownProject, unknownProjectOf } from "../fixtures/graph-project";
+import { graphOfUnknownProject, recordPlanAs, repositoryElsewhere, unknownProjectOf } from "../fixtures/graph-project";
 
 let dirs: string[] = [];
 const originalCwd = process.cwd();
@@ -122,15 +122,29 @@ describe("validate-task-graph --decompose-payload", () => {
     expect(untold.stderr).toContain("Test collection: Loom could not tell whether the affectedRunner collects `lib/t1.test.ts`: the runner wrote no report (exit 1).\n");
   });
 
-  it("reads the run's plan in the graph's project when run in another checkout that holds a plan of the same name (loom#484)", async () => {
+  it("admits against the graph's project's plan, manifest and files when run in another repository with files at the same paths (loom#484)", async () => {
     const { plan, statePath } = repository();
-    writeFileSync(statePath, JSON.stringify({ ...(JSON.parse(readFileSync(statePath, "utf-8")) as TaskGraph), plan_file: "plan.md" }));
+    recordPlanAs(statePath, "plan.md");
     const payload = { ...singleTaskPayload(plan), plan_file: "plan.md" };
-    const elsewhere = directoryWithRefusedPlan("plan.md");
+    const elsewhere = repositoryElsewhere("plan.md");
     dirs.push(elsewhere);
     process.chdir(elsewhere);
+    process.env.CLAUDE_PROJECT_DIR = elsewhere;
 
     expect(await validate(JSON.stringify(payload))).toMatchObject({ result: { kind: "passthrough" }, stdout: `${decomposeReplyOf(payload).digest}\n` });
+  });
+
+  it("refuses, naming the cause, when the project's manifest cannot be frozen", async () => {
+    const { dir, plan } = repository();
+    mkdirSync(join(dir, ".loom"));
+    writeFileSync(join(dir, ".loom", "verification-manifest.json"), "{not-json");
+    expect(await validate(JSON.stringify(singleTaskPayload(plan)))).toMatchObject({
+      result: {
+        kind: "error",
+        message: expect.stringContaining("validate-task-graph --decompose-payload: Verification manifest authority unavailable: "),
+      },
+      stdout: "",
+    });
   });
 
   it("refuses, naming the cause, when the graph's project cannot be known (loom#484)", async () => {

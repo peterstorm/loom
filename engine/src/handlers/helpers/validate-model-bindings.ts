@@ -54,8 +54,8 @@ import {
 import { parseRuleFile } from "../../linter/loader";
 import type { BindingProblem, ExportBindingsDeclaration } from "../../core/skeleton/types";
 import { artifactDigestOfBytes } from "../../core/digest";
-import { success, type ArtifactDigest, type DomainResult } from "../../core/orchestration-contract/identity";
-import { artifactProbeOf } from "../../orchestration/artifact-probe";
+import type { ArtifactDigest } from "../../core/orchestration-contract/identity";
+import type { GraphProject } from "../../orchestration/graph-project";
 import type { OwnershipProblem, PlanInvariant } from "../../types";
 import { observePathPresence, type PathPresence } from "../../utils/path-presence";
 import { changesFamily, invariantRoles, type InvariantRoles, type OwnedInvariant } from "../../core/plan-paths";
@@ -80,6 +80,8 @@ type PlanBytesRead =
 
 /** The binding port plus the one read `checkPlanModelBindings` makes of the plan itself. */
 export interface PlanBindingDeps extends ModelBindingDeps {
+  /** The directory a relative path is read under; a refusal names it. */
+  readonly baseDir: string;
   /** Reads the plan's raw bytes: the check digests these bytes and parses the text decoded from them. */
   readonly readPlan: (path: string) => PlanBytesRead;
 }
@@ -89,6 +91,7 @@ const failureMessage = (error: unknown): string => (error instanceof Error ? err
 
 /** The filesystem adapter of the binding check: a relative path is read under `baseDir`, an absolute one as named. */
 export const modelBindingDepsAt = (baseDir: string): PlanBindingDeps => ({
+  baseDir,
   readFile: (path) => {
     try {
       return { ok: true, content: readFileSync(resolve(baseDir, path), "utf-8") };
@@ -106,18 +109,15 @@ export const modelBindingDepsAt = (baseDir: string): PlanBindingDeps => ({
   pathPresence: (path) => observePathPresence(resolve(baseDir, path)),
 });
 
-/** Port: the binding reads of the TaskGraph at a path, or why its project cannot be known. */
-export type GraphBindingDeps = (statePath: string) => DomainResult<PlanBindingDeps, string>;
+/** Port: the binding reads of a graph whose project was observed. */
+export type GraphBindingDeps = (project: GraphProject) => PlanBindingDeps;
 
 /**
- * The binding reads in the project that owns the TaskGraph, wherever the
- * process runs: the project the phase-order gate reads the same plan in
- * (`artifactProbeOf`), so no two checks of one graph read two plans (loom#484).
+ * The binding reads in the graph's project, wherever the process runs
+ * (loom#484). It only says where: each read is of the disk as it is then, so
+ * a check that must judge the bytes another check read is given those bytes.
  */
-export const graphBindingDeps: GraphBindingDeps = (statePath) => {
-  const project = artifactProbeOf(statePath).project();
-  return project.ok ? success(modelBindingDepsAt(project.value)) : project;
-};
+export const graphBindingDeps: GraphBindingDeps = (project) => modelBindingDepsAt(project.root);
 
 function renderOwnershipProblem(problem: OwnershipProblem): string {
   return match(problem)
@@ -524,7 +524,7 @@ function readParsedPlan(planFile: string, deps: PlanBindingDeps): PlanUnavailabl
   const read = deps.readPlan(planFile);
   if (!read.ok) {
     return planUnavailable(
-      `cannot read plan_file '${planFile}': ${read.error} — executable-model bindings cannot be verified (fix the path or run from the repo root)`,
+      `cannot read plan_file '${planFile}': ${read.error} — executable-model bindings cannot be verified (fix the path; a relative one is read under ${deps.baseDir})`,
     );
   }
   const text = Buffer.from(read.bytes).toString("utf-8");
