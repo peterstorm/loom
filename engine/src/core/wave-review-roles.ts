@@ -30,11 +30,11 @@ import {
 } from "./review-change";
 import { reviewFileContentOfBytes, type ReviewFileContent } from "./reviewed-file";
 import { basisAuthorityOf, reviewBasisOf } from "./review-narrowing";
-import { planChangeSince } from "./review-subject";
+import { planChangeSince, type PlanChange } from "./review-subject";
 import { admitReviewedWorkspace, type ReviewedWorkspaceObservation } from "./reviewed-workspace";
 import { renderSettledTypesNotice, SETTLED_TYPES_SECTION } from "./settled-types-notice";
 import { parseWaveFrozenSource, WAVE_FROZEN_SOURCE_SECTION, type WaveFrozenSource } from "./wave-frozen-source";
-import type { NarrowedTaskReview } from "./wave-gate-program";
+import type { DecidedNarrowing } from "./wave-gate-program";
 import {
   derivedWaveTaskReview,
   readWaveReviewContext,
@@ -139,6 +139,8 @@ export type FullRosterReason =
   | Readonly<{ kind: "workspace-unobserved" }>
   | Readonly<{ kind: "basis-unreadable"; error: string }>
   | Readonly<{ kind: "basis-mismatch"; detail: string }>
+  /** The basis does not rest on the plan as it stands (loom#237): the plan, not the Task's own context, is why. */
+  | Readonly<{ kind: "plan"; change: PlanChange }>
   | Readonly<{ kind: "change"; change: ReviewChange }>;
 
 /**
@@ -150,13 +152,13 @@ export type FullRosterReason =
 export type TaskRosterChoice =
   | Readonly<{ taskId: string; kind: "carried" }>
   | Readonly<{ taskId: string; kind: "full"; roster: WaveReviewRoster; reason: FullRosterReason }>
-  | Readonly<{ taskId: string; kind: "narrowed"; review: NarrowedTaskReview }>;
+  | Readonly<{ taskId: string; kind: "narrowed"; review: DecidedNarrowing }>;
 
 /** A start's roster plan: one choice per reviewed registered Task, in registration order. */
 export type ReviewRolesPlan = readonly TaskRosterChoice[];
 
 /** The narrowed reviews a start's plan freezes into its registration; undefined when none narrows. */
-export function narrowedReviewsOf(plan: ReviewRolesPlan): NonEmpty<NarrowedTaskReview> | undefined {
+export function narrowedReviewsOf(plan: ReviewRolesPlan): NonEmpty<DecidedNarrowing> | undefined {
   const narrowed = plan.flatMap((choice) => (choice.kind === "narrowed" ? [choice.review] : []));
   return isNonEmpty(narrowed) ? Object.freeze(narrowed) : undefined;
 }
@@ -196,8 +198,6 @@ export type ReviewRolesInput = BasisReadOptions & Readonly<{
   /** The Wave's plan as it stands now. */
   plan: WaveSpecCheckDocumentAuthority;
 }>;
-
-const CONTEXT_CHANGED: ReviewChange = Object.freeze({ kind: "context-changed" });
 
 const full = (task: Task, roster: WaveReviewRoster, reason: FullRosterReason): TaskRosterChoice =>
   Object.freeze({ taskId: task.id, kind: "full", roster, reason: Object.freeze(reason) });
@@ -327,15 +327,16 @@ function consultedChoice(
   const observation = input.workspaces.find(({ taskId }) => taskId === task.id);
   const workspace = observation === undefined ? null : admitReviewedWorkspace(task.id, taskReviewScope(task), observation);
   if (workspace === null || !workspace.ok) return full(task, derived, { kind: "workspace-unobserved" });
-  // The plan is context every packet points at, and the packets compared below show only its path.
-  const change = planChangeSince(basis, input.plan) === null
-    ? reviewChangeOf(graph, beforeSide(read.value, basis), afterSide(graph, task, review, workspace.value))
-    : CONTEXT_CHANGED;
+  // Asked apart from the packets: they show only the plan's path.
+  const planChange = planChangeSince(basis, input.plan);
+  if (planChange !== null) return full(task, derived, { kind: "plan", change: planChange });
+  const change = reviewChangeOf(graph, beforeSide(read.value, basis), afterSide(graph, task, review, workspace.value));
   const owners = waveReviewPriorFindings(graph, task, workspace.value.artifacts, "fresh").findings.map(({ agent }) => agent);
   const selection = selectReviewRoles(derived, change, owners);
   if (selection.kind === "whole") return full(task, derived, { kind: "change", change });
   return Object.freeze({ taskId: task.id, kind: "narrowed", review: Object.freeze({
     taskId: task.id, roster: selection.roster, from: derived, change: selection.change, basis: basisAuthorityOf(basis),
+    judgedHeadSha: workspace.value.headSha,
   }) });
 }
 

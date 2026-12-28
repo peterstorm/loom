@@ -118,8 +118,8 @@ export function waveGateOriginOf(registration: WaveGateOriginAudit): WaveGateOri
 /**
  * One reviewed Task a start issued only part of its derived roster
  * (ADR-0094): the roles it issues, in roster order, the derived roster they
- * were chosen from, the change classes that chose them, and the basis the
- * change was measured against.
+ * were chosen from, the change classes that chose them, the basis the change
+ * was measured against, and the head of the reviewed files it was measured on.
  */
 export type NarrowedTaskReview = Readonly<{
   taskId: string;
@@ -127,7 +127,14 @@ export type NarrowedTaskReview = Readonly<{
   from: WaveReviewRoster;
   change: NonEmpty<NarrowingChangeClass>;
   basis: ReviewBasisAuthority;
+  /** The Task's reviewed workspace head when its reviewers were chosen; absent
+   *  only in a registration written before it was recorded (loom#551). Never
+   *  read its absence as "unchanged". */
+  judgedHeadSha?: string;
 }>;
+
+/** A narrowed review as a start decides it: it always records the files it was decided over. */
+export type DecidedNarrowing = NarrowedTaskReview & Readonly<{ judgedHeadSha: string }>;
 
 /**
  * The narrowed reviews a registration froze (ADR-0094), in registration
