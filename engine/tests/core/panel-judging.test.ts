@@ -12,6 +12,7 @@ import {
   type PanelFile,
 } from "../../src/core/panel-judging";
 import { candidateFilename, parseJudgeVerdict, serializeJudgeVerdict } from "../../src/core/panel-contract";
+import { parseOrchestrationRunId } from "../../src/core/orchestration-contract/identity";
 import { mintedCriterion } from "../fixtures/architecture-criterion";
 import { value } from "../fixtures/parse-result";
 import { judgeVerdict, PANEL_CRITERIA } from "../fixtures/panel-run";
@@ -19,6 +20,7 @@ import { judgeVerdict, PANEL_CRITERIA } from "../fixtures/panel-run";
 const CRITERIA = PANEL_CRITERIA.map(mintedCriterion);
 const CANDIDATES = [candidateFilename("simplicity-first"), candidateFilename("type-driven-fp")];
 const INPUT = { schemaVersion: 1, manifest: "panel-runs/run-1/manifest.json", designers: 2 } as const;
+const RUN_ID = value(parseOrchestrationRunId("run-1"));
 const FILE = { path: "manifest.json", digest: "a".repeat(64) };
 const REGISTRATION = { schemaVersion: 1, kind: "architecture-panel", runId: "run-1", input: INPUT, files: [FILE] };
 const digest = fc.string({ unit: fc.constantFrom(..."0123456789abcdef"), minLength: 64, maxLength: 64 });
@@ -28,7 +30,7 @@ const files: fc.Arbitrary<readonly PanelFile[]> = fc.uniqueArray(fc.record({ pat
 describe("the start input and the registration", () => {
   it("round-trips through storage", () => {
     fc.assert(fc.property(files, (observed) => {
-      const registered = value(registerPanelJudging("run-1", INPUT, observed));
+      const registered = registerPanelJudging(RUN_ID, INPUT, observed);
       expect(parseRegisteredPanelJudgingProgram(JSON.parse(JSON.stringify(registered)))).toEqual({ ok: true, value: registered });
     }));
   });
@@ -64,7 +66,7 @@ describe("the start input and the registration", () => {
   it("refuses an unknown field, a missing one and a run that is no run id", () => {
     expect(parsePanelJudgingStart({ ...INPUT, criterion: "simplicity" }).ok).toBe(false);
     expect(parsePanelJudgingStart({ schemaVersion: 1, designers: 2 })).toMatchObject({ ok: false, error: expect.stringContaining("manifest") });
-    expect(registerPanelJudging("../run", INPUT, [FILE]).ok).toBe(false);
+    expect(parseRegisteredPanelJudgingProgram({ ...REGISTRATION, runId: "../run" }).ok).toBe(false);
   });
 });
 

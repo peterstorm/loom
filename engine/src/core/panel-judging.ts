@@ -17,7 +17,7 @@
  */
 import { isSha256Hex, sha256Hex } from "./digest";
 import type { LoomAgentName } from "./model-profiles";
-import { failure, parseOrchestrationRunId, success, type DomainResult } from "./orchestration-contract/identity";
+import { failure, parseOrchestrationRunId, success, type DomainResult, type OrchestrationRunId } from "./orchestration-contract/identity";
 import { ARCHITECTURE_PANEL_PROGRAM } from "./orchestration-contract/programs";
 import type { AgentRosterSlotIdentities } from "./orchestration-contract/roster";
 import { exactRecordErrors, parseExactRecord } from "./plain-record";
@@ -82,7 +82,7 @@ function parsePanelFile(raw: unknown): DomainResult<PanelFile, string> {
 export type RegisteredPanelJudgingProgram = Readonly<{
   schemaVersion: 1;
   kind: typeof ARCHITECTURE_PANEL_PROGRAM;
-  runId: string;
+  runId: OrchestrationRunId;
   input: PanelJudgingStart;
   files: readonly PanelFile[];
 }>;
@@ -108,9 +108,9 @@ export function parseRegisteredPanelJudgingProgram(raw: unknown): DomainResult<R
 }
 
 export const registerPanelJudging = (
-  runId: string, input: PanelJudgingStart, files: readonly PanelFile[],
-): DomainResult<RegisteredPanelJudgingProgram, string> =>
-  parseRegisteredPanelJudgingProgram({ schemaVersion: 1, kind: ARCHITECTURE_PANEL_PROGRAM, runId, input, files });
+  runId: OrchestrationRunId, input: PanelJudgingStart, files: readonly PanelFile[],
+): RegisteredPanelJudgingProgram =>
+  Object.freeze({ schemaVersion: 1, kind: ARCHITECTURE_PANEL_PROGRAM, runId, input, files });
 
 /** Which files of the panel run are not the ones its judges were issued over, or null when all are. */
 export function movedPanelFiles(issued: readonly PanelFile[], observed: readonly PanelFile[]): string | null {

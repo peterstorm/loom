@@ -175,6 +175,7 @@ describe("judges under a Claude Code parent", () => {
       [start({ input: { ...panel.input, manifest: `${PANEL_RUN}/../run-1/manifest.json` } }), "dot path segments"],
       [start({ input: { schemaVersion: 1 } }), "architecture-panel input.manifest is required"],
     ] as const) expect((await refused).error).toContain(why);
+    expect((await start({ run: join(panel.runsRoot, "run-1", "deeper") })).error).toContain("must be a direct child of");
     // Verdicts of an earlier judging, which these judges' would collide with once all had answered.
     writeFileSync(join(panel.directory, "verdicts/verdict-2.json"), "{}");
     expect((await start()).error).toContain("already holds verdict-2.json in verdicts/");
@@ -192,6 +193,18 @@ describe("judges under a Claude Code parent", () => {
     unlinkSync(surplus);
     unlinkSync(join(panel.directory, "candidates", PANEL_CANDIDATES[1]!));
     expect((await start()).error).toContain("panel artifacts");
+    expect(readdirSync(panel.runsRoot)).toEqual([]);
+  });
+
+  it("refuses a start whose panel run has no judge-runs or no verdicts directory", async () => {
+    const withoutDirectory = async (path: string) => {
+      renameSync(path, join(project, "moved"));
+      const { error } = await start();
+      renameSync(join(project, "moved"), path);
+      return error;
+    };
+    expect(await withoutDirectory(panel.runsRoot)).toContain(`cannot resolve run directory ${panel.runsRoot}: `);
+    expect(await withoutDirectory(join(panel.directory, "verdicts"))).toContain("cannot list verdict directory");
     expect(readdirSync(panel.runsRoot)).toEqual([]);
   });
 

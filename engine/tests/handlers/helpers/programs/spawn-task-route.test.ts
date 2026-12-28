@@ -28,6 +28,7 @@ import {
 } from "../../../../src/handlers/helpers/programs/spawn-task";
 import { parseStandaloneDispositionStartBytes, registerStandaloneDisposition, withFixRoundConvergence } from "../../../../src/core/standalone-disposition-machine";
 import { nonEmptyOf } from "../../../../src/core/orchestration-contract";
+import { parseOrchestrationRunId } from "../../../../src/core/orchestration-contract/identity";
 import { prepareStandaloneLineageSource } from "../../../../src/core/standalone-review";
 import { standaloneOriginReference } from "../../../../src/core/standalone-finding-origin";
 import { parseSecurityFindings } from "../../../../src/core/security-findings";
@@ -117,9 +118,9 @@ async function securityVerificationRun(): Promise<RunDirHandle> {
 }
 
 /** An architecture panel's judging registered through its one constructor. */
-const panelJudgingRun = (): Promise<RunDirHandle> => registeredRun("run.route-judging", value(registerPanelJudging(
-  "run.route-judging", { schemaVersion: 1, manifest: "panel-runs/run.route-judging/manifest.json", designers: 2 },
-  [{ path: "manifest.json", digest: "a".repeat(64) }])));
+const panelJudgingRun = (): Promise<RunDirHandle> => registeredRun("run.route-judging", registerPanelJudging(
+  value(parseOrchestrationRunId("run.route-judging")), { schemaVersion: 1, manifest: "panel-runs/run.route-judging/manifest.json", designers: 2 },
+  [{ path: "manifest.json", digest: "a".repeat(64) }]));
 
 /** A run whose registration storage cannot be read at all. */
 function unavailableProgramRun(): RunDirHandle {

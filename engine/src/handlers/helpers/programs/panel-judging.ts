@@ -105,8 +105,7 @@ export function preparePanelJudgingFacadeStart(
   if (judged !== null) return { ok: false, message: judged };
   const snapshot = readSnapshot(input, directory);
   if (!snapshot.ok) return snapshot;
-  const registration = registerPanelJudging(destination.value.runId, input, snapshot.value.files);
-  return registration.ok ? { ok: true, value: registration.value } : { ok: false, message: registration.error };
+  return { ok: true, value: registerPanelJudging(destination.value.runId, input, snapshot.value.files) };
 }
 
 /** Why a run that does not exist yet may not start: the panel run already holds

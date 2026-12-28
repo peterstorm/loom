@@ -192,6 +192,13 @@ describe("panel-contract helper CLI", () => {
     expect(empty.stderr).toContain("non-empty regular file");
   });
 
+  it("refuses to aggregate without a verdict directory, and says that first", () => {
+    rmSync(join(runDir, "verdicts"), { recursive: true, force: true });
+    const result = run(tmp, ["aggregate", ...RUN_ARGS()]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/^panel verdicts contract failed:\n- cannot list verdict directory .*ENOENT/m);
+  });
+
   it("rejects a symlinked verdict file", () => {
     writeVerdicts([
       [[A, 5], [B, 5]],
