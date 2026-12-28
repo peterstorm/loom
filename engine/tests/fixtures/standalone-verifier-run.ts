@@ -22,7 +22,7 @@ export async function standaloneVerifierRun(runsRoot: string, verifier: AgentReq
   try {
     await startNativeLegacyReviewIn(repository, handle);
   } finally {
-    rmSync(repository, { recursive: true, force: true });
+    rmSync(repository, { recursive: true });
   }
   return Object.freeze({ handle, issued: renderExtractionOnlyTask({ handle, authority: verifier }).task });
 }
