@@ -182,6 +182,14 @@ code fences, no second object. Everything you have to say belongs in the
 second object cannot be recovered, because the engine will not guess which one
 was final.
 
+If your task names an emission tool, this wording applies instead, with that tool's name in place of <issued emission tool name>:
+
+```
+Emit the required payload by calling the exact tool <issued emission tool name> exactly once, with its arguments carrying the complete issued payload, and make that tool call your primary final action. Never call <issued emission tool name> a second time in this spawn. Only if the tool is unavailable or refuses your arguments, fall back to the final message: exactly one JSON object conforming to the issued payload schema, and nothing else.
+```
+
+The object is the same either way.
+
 <!-- wire-example: refutation-verdict -->
 ```json
 {

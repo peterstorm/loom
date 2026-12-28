@@ -81,14 +81,14 @@ export function requiredSkillMarker(requiredSkill: string | null): string {
 /**
  * The wave/standalone reviewer final action: read the issued Context Packet and
  * emit the reviewer result, nothing else. One constant for the engine's
- * publication (request-publication.ts, standalone.ts) and Pi's extraction-only
- * canonical re-render (pi/review-run-authority.ts), so the re-render cannot
+ * publication (request-publication.ts, standalone.ts) and Pi's canonical
+ * re-render (pi/review-run-authority.ts), so the re-render cannot
  * drift from the issued task wording again.
  */
 export const REVIEWER_RESULT_INSTRUCTION =
   "Read the immutable context packet at LOOM_CONTEXT_PATH and emit only the required reviewer result.";
 
-/** Which task text the extraction-only canonical re-render dispatches: the
+/** Which task text the canonical re-render dispatches: the
  *  engine's own issued bytes, or a named refusal. */
 export type IssuedTaskDispatch =
   | Readonly<{ kind: "issued"; task: string }>
@@ -102,10 +102,10 @@ export type IssuedTaskDispatch =
  *    licenses no retry machinery);
  *  - `words`: the appendix's whole bytes, composed from the rejection record the
  *    run directory holds — the check is then byte equality with the issued task;
- *  - `frame-only`: the fixed block only, for the two programs whose rejection is
+ *  - `frame-only`: the fixed block only, for the three programs whose rejection is
  *    not a run-directory fact a reader may re-derive (a spec-check rejection is
  *    a decision under the Wave's epoch floor; a security verifier's is a parse of
- *    its parent-supplied brief). The check proves the exact frame around ONE
+ *    its parent-supplied brief, an architecture judge's of the panel run's files). The check proves the exact frame around ONE
  *    non-empty line of facts; it cannot prove which facts.
  */
 export type LicensedAppendixTail =
@@ -114,7 +114,7 @@ export type LicensedAppendixTail =
   | Readonly<{ kind: "frame-only"; frame: DiagnosticFrame }>;
 
 /**
- * The task Pi dispatches for an issued extraction-only request: the engine's
+ * The task Pi dispatches for an issued request: the engine's
  * own bytes, or a refusal naming the first line that did not hold.
  *
  * The issued task (the durable reservation's) is ground truth; the fresh render

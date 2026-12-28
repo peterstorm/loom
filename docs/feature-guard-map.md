@@ -918,8 +918,8 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   Refuted findings are recorded with lenses and reasoning, never deleted.
 - **Architecture panel** (`/loom --panel`): N designers × 5 **design lenses**
   (`simplicity-first`, `type-driven-fp`, `risk-security-first`, `performance-first`,
-  `codebase-conventionist`), judges score every candidate per criterion, engine
-  aggregates, **the user chooses** — ranking is advice. One normal architecture plan
+  `codebase-conventionist`), judges the `architecture-panel` program issues
+  (ADR-0213) score every candidate per criterion, engine aggregates, **the user chooses** — ranking is advice. One normal architecture plan
   comes out.
 - **Durability**: the architecture panel's parent replays its `spawn-outcome`/
   `engine-outcome` journal through `helper panel-program architecture` (ADR-0096);
@@ -1689,6 +1689,7 @@ agy-worker-receipt.ts — fail-closed agy worker hook receipt verifier (lifecycl
 agent-skills.ts — parse block- or flow-style skills from already-read agent markdown ·
 agent-tools.ts — Agent tool declarations written once, in Claude Code's vocabulary ·
 artifact-baseline.ts — persisted shape shared by file and directory artifacts ·
+accepted-source.ts — where a captured answer came from, a tool call or the final message, and its record (ADR-0212) ·
 artifact-write-scope.ts — write policy for non-implementation loom-owned agents, one policy/two harnesses ·
 audit-run-authority.ts — security-audit run directory entry names + who may write them ·
 bash-code-mutation.ts — pure recognizer: Bash commands that mutate implementation-code files ·
@@ -1782,7 +1783,7 @@ orchestration-completion.ts — finish conditions for a finished TaskGraph ·
 open-stop-checks.ts — what an attempt's last stop let through unanswered: the record, its parser, the status report (ADR-0171) ·
 ordering.ts — deterministic ordering primitives ·
 owner-check-authority.ts — the owner check's authority, named by suite + gate ·
-panel-* (authority/contract/kernel/program/verdict-source) — the panel machinery ·
+panel-* (authority/contract/judging/kernel/program) — the panel machinery ·
 parse-plan-models.ts/parse-spec.ts — executable-model and spec parsers ·
 path-coverage.ts — the one "is this path inside that scope" rule ·
 persistent-panel*.ts — the durable, re-proved refutation panel program ·
@@ -1831,7 +1832,8 @@ requirement-coverage.ts — spec index × task claims join ·
 run-memory.ts — when an engine-run command is stopped for the machine's memory ·
 retired-wave-review-runs.ts — retired Wave review runs as protected provenance (ADR-0091) ·
 retry-appendix-frame.ts — one retry appendix's fixed frame around its single diagnostic ·
-review-* (authority-receipt/change/narrowing/output/packet/panel), reviewed-workspace.ts, reviewer-* (emission-route/protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
+request-emission-route.ts — which payload an issued request owes through a tool, and its claim (ADR-0212) ·
+review-* (authority-receipt/change/narrowing/output/packet/panel), reviewed-workspace.ts, reviewer-* (protocol/retry) — review authority machinery; change classification and the Review Basis (ADR-0094) ·
 review-citation.ts/citable-source.ts — whether a v6 reviewer's citations hold, and what its packet issued to check them against (ADR-0182) ·
 review-request-marker.ts — `LOOM_REVIEW_REQUEST: <request-id>`: its one writer and reader (lint rule inv-12), its licence and the emission projection (ADR-0119) ·
 review-subject.ts — the Subject Digest of a Wave review and its seal on an acceptance (ADR-0091) ·
@@ -1940,7 +1942,7 @@ task-graph-pointer, types.
 nothing), parse-phase-artifacts, parse-subagent-lifecycle-input.
 
 **orchestration/** — run-directory-handle (anchored handle), program-journal,
-effect-runner, foreign-paths (what a search of the project leaves out, ADR-0196), harness-capture-runtime, attempt-backend-store and run-reviews (who answered, and what became of it, ADR-0195), capture-attestation-store,
+effect-runner, foreign-paths (what a search of the project leaves out, ADR-0196), harness-capture-runtime, capture-source-store (where each captured answer came from, ADR-0212), attempt-backend-store and run-reviews (who answered, and what became of it, ADR-0195), capture-attestation-store,
 protected-entry-store, security-audit-run-registry, owner-verification-runner,
 mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affected runner over unloadable test files in an isolated copy, ADR-0175), revision-collection-probe (the acceptance runner over a revised contract's tests, ADR-0185), isolated-copy-files (writes that never leave such a copy), task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},

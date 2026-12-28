@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EXTRACTION_SOURCE } from "../../src/core/accepted-source";
 import { legacyStandaloneContext, legacyFixtureReviewerProtocols } from "../fixtures/standalone-reviewer-protocol";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
@@ -407,7 +408,7 @@ function sourceWithEveryFindingClass(): AuthoritativeStandaloneReviewResult {
           verdict: index === 2 ? "refuted" : "upheld",
           reasoning: index === 2 ? `${lens} disproves the third finding` : `${lens} upholds survivor`,
         })),
-      }),
+      }), EXTRACTION_SOURCE,
     );
     if (!submitted.ok) throw new Error(submitted.error.message);
     panelState = submitted.value.state;

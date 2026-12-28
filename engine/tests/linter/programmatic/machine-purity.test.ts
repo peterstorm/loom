@@ -531,7 +531,7 @@ describe("emission kernel and the refutation panel program — executable purity
     for (const mod of ENROLLED) expect(isLoomPure(mod), mod).toBe(true);
     const audit = auditClosure([PERSISTENT_PANEL]);
     expect(audit.errors).toEqual([]);
-    for (const required of [...ENROLLED, "engine/src/core/panel-verdict-source.ts", "zod/v4/index.js"]) {
+    for (const required of [...ENROLLED, "engine/src/core/accepted-source.ts", "zod/v4/index.js"]) {
       expect(audit.visited, `walk must reach ${required}`).toContain(required);
     }
   });
@@ -569,7 +569,7 @@ describe("emission kernel and the refutation panel program — executable purity
   // Both sides are pure, so the closure alone cannot see this edge.
   it.each([EMISSION_TOOL, EMISSION_OBSERVATION, FINAL_PAYLOAD, EMISSION_SELECTION])("%s stays below the panel program layer", (mod) => {
     const specifiers = dependencies(readSource(mod)).map(({ specifier }) => specifier);
-    for (const forbidden of ["./panel-program", "./panel-verdict-source", "./persistent-panel", "./persistent-panel-program"]) {
+    for (const forbidden of ["./panel-program", "./accepted-source", "./persistent-panel", "./persistent-panel-program"]) {
       expect(specifiers, `${mod} -> ${forbidden}`).not.toContain(forbidden);
     }
   });

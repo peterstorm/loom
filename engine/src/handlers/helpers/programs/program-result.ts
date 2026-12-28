@@ -60,6 +60,8 @@ export type FacadeBlockedDiagnostic =
   | Readonly<{ kind: "defect-family-accounting-blocked"; message: string }>
   /** A security-verification run that can never complete: a brief exhausted its retry, or its audit moved. */
   | Readonly<{ kind: "security-verification-blocked"; message: string }>
+  /** An architecture-panel run that does not go on as it stands: a judge exhausted its retry, or the panel run changed (put back as it was, it goes on). */
+  | Readonly<{ kind: "architecture-panel-blocked"; message: string }>
   | WaveCompletionSuiteDiagnostic
   /** `restart` is the command that gives the slot a fresh one (ADR-0204). */
   | (ExhaustedStandaloneSlot & Readonly<{ restart: string }>)
