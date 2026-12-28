@@ -198,6 +198,18 @@ export const SHELL_STATE_NAMES: ReadonlySet<string> = new Set([
   "GLOBIGNORE", "DIRSTACK", "BASH_XTRACEFD", "PROMPT_COMMAND", "PS4",
 ]);
 
+/** Names bash sets itself, whatever the environment or a line gives them: the
+ *  working directory and its predecessor, the nesting level, word splitting,
+ *  and the dynamic and informational variables. */
+const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
+  "PWD", "OLDPWD", "SHLVL", "_", "IFS", "SHELLOPTS", "PPID", "UID", "EUID", "GROUPS", "RANDOM", "SRANDOM",
+  "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME", "HISTCMD", "OPTIND", "OPTARG", "REPLY", "PIPESTATUS",
+  "DIRSTACK", "FUNCNAME", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE",
+]);
+
+/** Does bash set `name` itself? It sets every `BASH…` name too. */
+export const isSetByShell = (name: string): boolean => SHELL_SET_NAMES.has(name) || name.startsWith("BASH");
+
 /** `text` as a pattern matching exactly itself, every regex metacharacter escaped. */
 export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
