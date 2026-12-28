@@ -339,7 +339,9 @@ const inOwnTree = ({ worktree, mainTree }: Extract<AttemptWriteTree, { kind: "re
 function confineToAttemptTree(tree: AttemptWriteTree, targets: EditTargets): HookResult {
   if (tree.kind === "unresolved") return { kind: "block", message: `BLOCKED: cannot tell which worktree this Task works in: ${tree.reason}; refusing the edit.` };
   if (targets.kind === "unresolved") return { kind: "block", message: `BLOCKED: cannot verify every write target of this Task: ${targets.reason}; refusing the edit.` };
-  const escaped = targets.paths.find((target) => !strictlyInside(tree.worktree, target) || guardedByRoot(join(tree.worktree, ".git"), target));
+  // In any case of its letters: a disk that ignores case, as macOS has, finds the same file.
+  const isOfGit = (target: string): boolean => relative(tree.worktree, target).split(sep)[0]?.toLowerCase() === ".git";
+  const escaped = targets.paths.find((target) => !strictlyInside(tree.worktree, target) || isOfGit(target));
   return escaped === undefined
     ? { kind: "allow" }
     : { kind: "block", message: `BLOCKED: this Task works in its own worktree ${tree.worktree}, and ${escaped} is not a file of it.${inOwnTree(tree, escaped)}` };

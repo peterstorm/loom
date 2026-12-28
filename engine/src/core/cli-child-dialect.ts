@@ -45,13 +45,15 @@ export type EndedCall = Readonly<{
 export type PiChildAct = Pick<PiChildCall, "toolName" | "input">;
 
 /**
- * A call of Pi's `toolName` on one file. A path that goes up is refused: after a
- * link, the program would open another file than the one Loom reads in the text.
+ * A call of Pi's `toolName` on one file. Refused is a path for which the program
+ * could open another file than the one Loom reads in the text: one that goes up,
+ * after a link, and one with a space around it, which a program may cut off.
  */
-export const onFile = (toolName: string, path: string, rest: UnknownRecord): DomainResult<PiChildAct, string> =>
-  path.split("/").includes("..")
-    ? failure(`${path} goes up with "..": name the file by its plain path`)
-    : success(Object.freeze({ toolName, input: Object.freeze({ path, ...rest }) }));
+export function onFile(toolName: string, path: string, rest: UnknownRecord): DomainResult<PiChildAct, string> {
+  if (path.split("/").includes("..")) return failure(`${path} goes up with "..": name the file by its plain path`);
+  if (path !== path.trim()) return failure(`${JSON.stringify(path)} begins or ends with a space: name the file by its plain path`);
+  return success(Object.freeze({ toolName, input: Object.freeze({ path, ...rest }) }));
+}
 
 /**
  * The program asks whether it may do what one of its own rules holds back. It
