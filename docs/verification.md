@@ -66,6 +66,7 @@ Every key is frozen at population and covered by the manifest digest. The switch
 
 A Java project whose `scripts/` directory is tested with Bun declares Maven as the `affectedRunner` and Bun as a toolchain ([ADR-0207](adr/ADR-0207-each-directory-may-name-its-own-test-runner.md)):
 
+<!-- wire-example: none — two keys of a manifest, not a whole one -->
 ```json
 "testFileSuffixes": ["Test.java"],
 "toolchains": [
