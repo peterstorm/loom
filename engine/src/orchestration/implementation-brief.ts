@@ -197,7 +197,7 @@ export function renderTaskImplementationBrief(
       verificationManifest: graph.verification_manifest,
       ...(graph.test_evidence === undefined ? {} : { testEvidence: graph.test_evidence }),
       repositoryRoot: projectRoot,
-      restoreSource: restoreSourceFor(task, derivation.dispatch, graph, {
+      i6Repair: restoreSourceFor(task, graph, {
         startCommit: () => readRestoreSource(projectRoot, task),
         // Unreadable, it refuses the brief: registration needs the same bytes and would refuse the attempt.
         nextAttempt: () => captureNextAttemptBaseline(resolveBaseDirectory(projectRoot), graphPath, graph, task),

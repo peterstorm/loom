@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { proofBaselineOf } from "../../src/core/attempt-bytes";
-import { baselineRestoreCommand, RESTORE_SOURCE_NOT_NEEDED, restorePlan, type RestoreSteps } from "../../src/core/i6-restore-scope";
+import { baselineRestoreCommand, NO_I6_REPAIR, restorePlan, type I6Repair, type RestoreSourceRead, type RestoreSteps } from "../../src/core/i6-restore-scope";
 import {
   environmentBlockDetail,
   parseNewTestEvidence,
@@ -257,13 +257,13 @@ const taskOf = (graph: TaskGraph, taskId: string): Task => {
   return task;
 };
 
-function reserved(graph: TaskGraph, taskId: string): Readonly<{ graph: TaskGraph; attempt: ImplementationAttemptAuthority }> {
+function reserved(graph: TaskGraph, taskId: string, reservationId = `t9-${taskId}`): Readonly<{ graph: TaskGraph; attempt: ImplementationAttemptAuthority }> {
   const task = taskOf(graph, taskId);
   const parsed = createImplementationAttemptAuthority({
     taskId: task.id,
     wave: task.wave,
     semanticAttempt: 1,
-    reservationId: `t9-${task.id}`,
+    reservationId,
     headSha: "a".repeat(40),
     reservedAt: "2026-10-16T00:00:00.000Z",
     taskScopeBaseline: [],
@@ -288,6 +288,8 @@ type SettleOptions = Readonly<{
   policy?: ProofEvaluationPolicy;
   testResult?: TaskTestResult;
   newTestsWritten?: boolean;
+  /** Set for a second attempt of one history: each of its receipts names a reservation of its own. */
+  reservationId?: string;
 }>;
 
 function settle(
@@ -296,7 +298,7 @@ function settle(
   ledger: LedgerObservation,
   options: SettleOptions = {},
 ): ExactImplementationSettlement {
-  const { graph: state, attempt } = reserved(graph, taskId);
+  const { graph: state, attempt } = reserved(graph, taskId, options.reservationId);
   const transport = options.transport ?? "Claude";
   return settleExactImplementation(state, {
     transport,
@@ -689,8 +691,9 @@ function briefInput(graph: TaskGraph, task: Task, overrides: Partial<Implementat
     contracts: [],
     verificationManifest: graph.verification_manifest,
     repositoryRoot: ROOT,
-    // The start commit holds the Task's proof baseline: every own file the baseline records present restores from it.
-    restoreSource: proofBaselineSource(task),
+    // The start commit holds the Task's proof baseline, so every own file the baseline records present restores from it,
+    // and no file is seen to hold a predecessor's work.
+    i6Repair: restoreSourceFor(task, graph, { startCommit: () => proofBaselineSource(task), nextAttempt: () => baselineOf({}) }),
     commands: loomCommandsAt("/loom"),
     operatorNotes: [], advisories: NO_TASK_ADVISORIES, reopenedFindings: [],
     frozenSignatures: unobservedSkeletons(graph),
@@ -706,6 +709,10 @@ function renderedPrompt(input: ImplementationBriefInput): string {
 
 /** The brief's I6 section, or "" when the brief carries none. */
 const i6Section = (prompt: string): string => prompt.split("**I6 red-then-green")[1] ?? "";
+
+/** The repair of a retry whose previous attempt wrote its implementation before its red. */
+const afterLateRed = (source: RestoreSourceRead): I6Repair =>
+  ({ kind: "after-i6-failure", failures: ["proof:red-then-green-unproven:red-after-first-implementation-write"], source });
 
 /** A retry-owed Task whose previous attempt settled with `events`. */
 function retryAfter(graph: TaskGraph, events: readonly RawEvent[], newTestsWritten = true): Readonly<{ graph: TaskGraph; task: Task }> {
@@ -929,7 +936,7 @@ describe("the implementation brief states I6 up front and names the repair on re
       expect(() => readFileSync(join(repository, FILES[1]))).toThrow(/ENOENT/);
       expect(readFileSync(join(repository, EARLIER), "utf8")).toBe("earlier wave\n");
       // The brief built from that read never names the kept file in its command, and tells the agent to show red by a test.
-      const remedy = redThenGreenRemedy(task, classifiedFiles([LEDGER_TEST, ...FILES, EARLIER], { created: [FILES[1]] }), ["proof:red-then-green-unproven:red-missing"], { repositoryRoot: repository, roster: [task], restoreSource: source }).join("\n");
+      const remedy = redThenGreenRemedy(task, classifiedFiles([LEDGER_TEST, ...FILES, EARLIER], { created: [FILES[1]] }), { repositoryRoot: repository, roster: [task], i6Repair: afterLateRed(source) }).join("\n");
       expect(remedy).toContain(baselineRestoreCommand(repairOf(start), repository));
       expect(remedy).toContain(`\`${EARLIER}\` (your proof baseline records it, but \`${start}\` does not hold it)`);
       expect(remedy).toContain("add a test that fails against its current bytes");
@@ -1006,7 +1013,7 @@ describe("the implementation brief states I6 up front and names the repair on re
       [write(LEDGER_TEST), write(LEDGER_IMPL), red(), green()]);
     const { start_sha: _start, ...unrecorded } = task;
     const head = "c".repeat(40);
-    const prompt = renderedPrompt(briefInput(graph, unrecorded as Task, { restoreSource: proofBaselineSource(task, head) }));
+    const prompt = renderedPrompt(briefInput(graph, unrecorded as Task, { i6Repair: afterLateRed(proofBaselineSource(task, head)) }));
     expect(prompt).toContain(baselineRestoreCommand(restoreFrom(head, [LEDGER_IMPL]), ROOT));
     expect(prompt).toContain(`No start commit was recorded for this Task, so \`${head}\`, the commit \`HEAD\` named when this brief was rendered, stands in.`);
     expect(prompt).not.toContain("<the Task's start commit>");
@@ -1015,66 +1022,77 @@ describe("the implementation brief states I6 up front and names the repair on re
   it("a retry whose start commit could not be read restores nothing from a commit and leaves its files alone", () => {
     const { graph, task } = retryAfter(withArtifactBaseline(i6Graph([LEDGER_TEST, LEDGER_IMPL]), [LEDGER_TEST]),
       [write(LEDGER_TEST), write(LEDGER_IMPL), red(), green()]);
-    const prompt = renderedPrompt(briefInput(graph, task, { restoreSource: { kind: "unread", reason: "fatal: bad object" } }));
+    const prompt = renderedPrompt(briefInput(graph, task, { i6Repair: afterLateRed({ kind: "unread", reason: "fatal: bad object" }) }));
     expect(prompt).not.toContain("git restore --source");
     expect(prompt).toContain("1. None of your implementation files can be returned to your proof baseline by a restore or a delete");
     expect(prompt).toContain(`\`${LEDGER_IMPL}\` (the start commit could not be read (fatal: bad object))`);
   });
 
-  /** What the brief's repair restores from when the next attempt starts on `found`, and which reads the choice made. */
-  function sourceOf(graph: TaskGraph, task: Task, found: SnapshotsByPath) {
+  /** The brief's repair when the next attempt starts on `found`, and which reads the choice made. */
+  function repairOf(graph: TaskGraph, task: Task, found: SnapshotsByPath) {
     const reads: string[] = [];
-    const source = restoreSourceFor(task, briefInput(graph, task).dispatch, graph, {
+    const repair = restoreSourceFor(task, graph, {
       startCommit: () => { reads.push("start"); return proofBaselineSource(task); },
       nextAttempt: () => { reads.push("next"); return baselineOf(found); },
     });
-    return { source, reads };
+    return { repair, reads };
   }
   const AT_START = { kind: "sha256", digest: "e".repeat(64) } as const;
   const WORK = { kind: "sha256", digest: "1".repeat(64) } as const;
   const baselined = (): TaskGraph => withArtifactBaseline(i6Graph([LEDGER_TEST, LEDGER_IMPL]), [LEDGER_TEST]);
   /** A retry after an attempt that showed I6 and failed only for its missing new tests. */
   const otherFailure = () => retryAfter(baselined(), [write(LEDGER_TEST), red(), write(LEDGER_IMPL), green()], false);
-  const NOTHING_READ = { source: RESTORE_SOURCE_NOT_NEEDED, reads: [] };
+  const NOTHING_READ = { repair: NO_I6_REPAIR, reads: [] };
 
-  it("a retry that inherits I6 failures restores from the start commit; a first attempt reads nothing", () => {
+  it("a retry that inherits I6 failures repairs after them; a Task with no earlier attempt reads nothing", () => {
     const first = baselined();
-    expect(sourceOf(first, taskOf(first, "T1"), { [LEDGER_IMPL]: WORK })).toEqual(NOTHING_READ);
+    expect(repairOf(first, taskOf(first, "T1"), { [LEDGER_IMPL]: WORK })).toEqual(NOTHING_READ);
     const { graph, task } = retryAfter(baselined(), [write(LEDGER_TEST), write(LEDGER_IMPL), red(), green()]);
-    expect(sourceOf(graph, task, { [LEDGER_IMPL]: WORK })).toEqual({ source: proofBaselineSource(task), reads: ["start"] });
+    expect(repairOf(graph, task, { [LEDGER_IMPL]: WORK })).toEqual({ repair: afterLateRed(proofBaselineSource(task)), reads: ["start"] });
   });
 
   it("loom#251: a retry after another failure finds its predecessor's work, and only when the files hold some", () => {
     const { graph, task } = otherFailure();
-    expect(sourceOf(graph, task, { [LEDGER_TEST]: WORK, [LEDGER_IMPL]: WORK })).toEqual({
-      source: { kind: "predecessor-work", files: [LEDGER_IMPL], source: proofBaselineSource(task) },
+    expect(repairOf(graph, task, { [LEDGER_TEST]: WORK, [LEDGER_IMPL]: WORK })).toEqual({
+      repair: { kind: "predecessor-work", files: [LEDGER_IMPL], source: proofBaselineSource(task) },
       reads: ["next", "start"],
     });
-    expect(sourceOf(graph, task, { [LEDGER_TEST]: WORK, [LEDGER_IMPL]: AT_START })).toEqual({ source: RESTORE_SOURCE_NOT_NEEDED, reads: ["next"] });
+    expect(repairOf(graph, task, { [LEDGER_TEST]: WORK, [LEDGER_IMPL]: AT_START })).toEqual({ repair: NO_I6_REPAIR, reads: ["next"] });
     // Another Task's work in a shared file is not the predecessor's; the Wave's distill pass owns no work.
     const listing = (agent: string): TaskGraph => ({ ...graph, tasks: [...graph.tasks, { ...task, id: "T9", agent } as Task] });
-    expect(sourceOf(listing("code-implementer-agent"), task, { [LEDGER_IMPL]: WORK }).source).toBe(RESTORE_SOURCE_NOT_NEEDED);
-    expect(sourceOf(listing("distill-agent"), task, { [LEDGER_IMPL]: WORK }).source).toMatchObject({ kind: "predecessor-work" });
+    expect(repairOf(listing("code-implementer-agent"), task, { [LEDGER_IMPL]: WORK }).repair).toBe(NO_I6_REPAIR);
+    expect(repairOf(listing("distill-agent"), task, { [LEDGER_IMPL]: WORK }).repair).toMatchObject({ kind: "predecessor-work" });
   });
 
   it("never rewinds a Task that was implemented once, nor reads for one that owes no I6", () => {
     const { graph, task } = otherFailure();
-    const { application } = settle(i6Graph(), "T1", harnessLedgers([write(LEDGER_TEST), red(), write(LEDGER_IMPL), green()]).claude);
-    if (application.kind !== "applied") throw new Error("fixture settlement must apply");
-    const implemented = taskOf(application.state, "T1").implementation_attempt_history ?? [];
-    expect(implemented.map(({ transition }) => transition)).toEqual(["implemented"]);
-    const returned = { ...task, implementation_attempt_history: implemented } as Task;
-    expect(sourceOf(graph, returned, { [LEDGER_IMPL]: WORK })).toEqual(NOTHING_READ);
+    const { claude: shown } = harnessLedgers([write(LEDGER_TEST), red(), write(LEDGER_IMPL), green()]);
+    const historyOf = (ledger: LedgerObservation, options: SettleOptions = {}) => {
+      const { application } = settle(i6Graph(), "T1", ledger, options);
+      if (application.kind !== "applied") throw new Error("fixture settlement must apply");
+      return taskOf(application.state, "T1").implementation_attempt_history ?? [];
+    };
+    const implemented = historyOf(shown);
+    // Implemented and returned, then perhaps failed or blocked: a later shortfall does not turn proven work into leftovers.
+    for (const [later, transitions] of [
+      [[], ["implemented"]],
+      [historyOf(shown, { newTestsWritten: false, reservationId: "t9-T1-later" }), ["implemented", "retry-required"]],
+      [historyOf({ kind: "unreadable", reason: "ledger file is corrupt" }, { reservationId: "t9-T1-later" }), ["implemented", "infrastructure-blocked"]],
+    ] as const) {
+      const returned = { ...task, implementation_attempt_history: [...implemented, ...later] } as Task;
+      expect(returned.implementation_attempt_history?.map(({ transition }) => transition)).toEqual(transitions);
+      expect(repairOf(graph, returned, { [LEDGER_IMPL]: WORK })).toEqual(NOTHING_READ);
+    }
     const claimant = populate([authoredTask("T1", [LEDGER_TEST, LEDGER_IMPL], "claimant")], i6RunnerManifest());
     const blocked = { ...taskOf(claimant, "T1"), artifact_baseline: task.artifact_baseline, implementation_attempt_history: task.implementation_attempt_history,
       implementation_retry_protocol: 2, implementation_retry_history_start: 0 } as Task;
-    expect(sourceOf(claimant, blocked, { [LEDGER_IMPL]: WORK })).toEqual(NOTHING_READ);
+    expect(repairOf(claimant,blocked, { [LEDGER_IMPL]: WORK })).toEqual(NOTHING_READ);
   });
 
   it("the brief of such a retry is told of the work instead of an I6 failure, and is admitted", () => {
     const { graph, task } = otherFailure();
     expect(renderedPrompt(briefInput(graph, task))).not.toMatch(/I6 repair for this retry|Work an earlier attempt left/);
-    const prompt = renderedPrompt(briefInput(graph, task, { restoreSource: { kind: "predecessor-work", files: [LEDGER_IMPL], source: proofBaselineSource(task) } }));
+    const prompt = renderedPrompt(briefInput(graph, task, { i6Repair: { kind: "predecessor-work", files: [LEDGER_IMPL], source: proofBaselineSource(task) } }));
     expect(prompt).toContain("**Work an earlier attempt left (ADR-0210).**");
     expect(prompt).not.toContain("I6 repair for this retry");
     expect(authorizeImplementationSpawn(task, prompt, undefined)).toMatchObject({ ok: true, kind: "retry" });

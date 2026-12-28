@@ -37,10 +37,12 @@ A comment-only fix is another case, and has its own scope: `reopen-task --needs 
 ## Decision
 - **When.** The Task owes I6, an earlier attempt of it began and did not settle it, no I6 failure is inherited, and at
   least one implementation file that only this Task lists no longer holds its proof-baseline bytes
-  (`restoreSourceFor`, `changedSinceProofBaseline`). A first attempt reads nothing.
+  (`restoreSourceFor`, `changedSinceProofBaseline`). A Task with no earlier attempt reads nothing. `restoreSourceFor`
+  returns one union, `I6Repair`: no repair, the repair after an I6 failure, or a predecessor's work.
 - **What the brief says.** It names those files and gives two ways to show red. When work is still missing, a new test
   that fails against the files as they are; nothing is discarded. When the work is complete, the ADR-0158 repair, then
   red, then the implementation written back with the file tools, then green. When neither is open, stop and say so.
+  When the repair can return none of those files, the brief says why, and offers only the new test or the stop.
 - **Not for a Task that was implemented once and returned** (a reopening, a Contract Revision). Its proof baseline
   predates work that was already proven, and rewinding that is no first resort. The Task's receipts decide this.
   `revalidation_required` cannot: a blocked attempt sets it too.
