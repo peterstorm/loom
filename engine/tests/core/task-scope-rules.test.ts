@@ -35,7 +35,7 @@ describe("rosterScopeProblems", () => {
   it("refuses an I6-owing Task whose file_list holds no test file, naming the frozen suffixes", () => {
     const manifest = i6RunnerManifest();
     expect(taskTestFileProblem(scoped("T1", ["src/a.ts"]), under(manifest)))
-      .toMatchObject({ kind: "no-test-file", taskId: "T1", suffixes: expect.arrayContaining([".test.ts"]) });
+      .toMatchObject({ kind: "no-test-file", taskId: "T1", testFiles: { suffixes: expect.arrayContaining([".test.ts"]) } });
     expect(taskTestFileProblem(scoped("T1", ["src/a.ts", "src/a.test.ts"]), under(manifest))).toBeNull();
   });
 

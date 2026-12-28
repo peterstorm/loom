@@ -1,7 +1,7 @@
 /**
  * The shell of the collection question (ADR-0175): it makes one isolated copy
  * of the repository, writes `UNLOADABLE_TEST` at each file a run names, runs
- * the frozen `affectedRunner` over them, and hands each run to the pure
+ * over them the frozen runner that owns them, and hands each run to the pure
  * `observeCollection`. The real repository is only read.
  *
  * It lists the repository itself instead of taking decompose admission's one
@@ -17,6 +17,7 @@
 import { beneathCwd } from "../core/affected-stop-check-types";
 import {
   controlFiles,
+  joinObservations,
   NOTHING_ASKED,
   observeCollection,
   readCollectionRun,
@@ -24,9 +25,11 @@ import {
   type CollectingRunner,
   type CollectionObservation,
   type CollectionRun,
+  type RunnerObservation,
 } from "../core/test-collection";
 import { nonEmpty, type NonEmpty } from "../core/orchestration-contract/identity";
-import { isTestFileBySuffixes } from "../core/test-file-classification";
+import { isTestFile } from "../core/test-file-classification";
+import { owningRunner, toolchainRuns, type ToolchainRun } from "../core/toolchains";
 import type { AffectedRunner } from "../core/verification-manifest";
 import { describeCause } from "../utils/describe-cause";
 import { listRepositoryFiles } from "../utils/repository-files";
@@ -56,10 +59,13 @@ async function runUnloadable(copy: CanonicalRepositoryRoot, runner: AffectedRunn
   return readCollectionRun(matrixTestRunOf(execution, Date.now() - started, copy), files);
 }
 
-/** The probe whose runs of one question take at most `budgetMs` together. Never throws. */
-export const createProbeCollection = (budgetMs: number): ProbeCollection => async (root, { runner, testFiles }, declared) => {
-  // Tasks of different Waves may declare one file, and a report path that matches two asked files is attributed to neither.
-  const files = [...new Set(declared)];
+/** Ask one runner about the `files` it owns, with controls from the `ownTests` of its toolchain. Never throws. */
+async function askRunner(
+  root: string,
+  { runner, files }: ToolchainRun,
+  ownTests: (file: string) => boolean,
+  deadline: number,
+): Promise<CollectionObservation> {
   // The runner is never handed a file outside its directory, so it collects none of them, whatever it says of the others.
   const outside = files.filter((file) => !beneathCwd(runner.cwd, file));
   const withOutside = (seen: CollectionObservation): CollectionObservation => ({ ...seen, asked: files, uncollected: [...seen.uncollected, ...outside] });
@@ -71,17 +77,31 @@ export const createProbeCollection = (budgetMs: number): ProbeCollection => asyn
     if (!repositoryRoot.ok) return undetermined(`the repository root ${root} is not canonical`);
     const listing = listRepositoryFiles(root);
     if (!listing.ok) return undetermined(listing.error);
-    const controls = controlFiles(
-      listing.files.filter((file) => beneathCwd(runner.cwd, file) && isTestFileBySuffixes(file, testFiles.suffixes)),
-      askable,
-    );
-    const deadline = Date.now() + budgetMs;
+    const controls = controlFiles(listing.files.filter((file) => beneathCwd(runner.cwd, file) && ownTests(file)), askable);
     const observed = await withIsolatedWorktree({ repositoryRoot: repositoryRoot.value, runnerCwd: runner.cwd }, (copy) =>
       observeCollection(askable, controls, (named) => runUnloadable(copy, runner, named, deadline - Date.now())));
     return observed.ok ? withOutside(observed.value) : undetermined(`${observed.error.kind}: ${observed.error.detail}`);
   } catch (cause) {
     return undetermined(describeCause(cause));
   }
+}
+
+/**
+ * The probe whose runs of one question take at most `budgetMs` together.
+ * Each file is asked of the runner that owns it (ADR-0207), one runner after
+ * another. Never throws.
+ */
+export const createProbeCollection = (budgetMs: number): ProbeCollection => async (root, { runners, testFiles }, declared) => {
+  // Tasks of different Waves may declare one file, and a report path that matches two asked files is attributed to neither.
+  const files = nonEmpty([...new Set(declared)]);
+  if (files === null) return NOTHING_ASKED;
+  const deadline = Date.now() + budgetMs;
+  const told: RunnerObservation[] = [];
+  for (const run of toolchainRuns(runners, files)) {
+    const ownTests = (file: string): boolean => isTestFile(file, testFiles) && owningRunner(runners, file) === run.runner;
+    told.push({ runner: run.runner, observation: await askRunner(root, run, ownTests, deadline) });
+  }
+  return joinObservations(files, told);
 };
 
 /** The production probe. */

@@ -1,0 +1,161 @@
+/** Several toolchains in one manifest (loom#322, ADR-0207): the declaration, its frozen form, and who owns a file. */
+
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { nonEmpty } from "../../src/core/orchestration-contract";
+import { frozenRedThenGreenEra } from "../../src/core/proof-obligations";
+import { frozenNonTestFiles, renderTaskScopeProblem } from "../../src/core/task-scope-rules";
+import { isTestFile, testFileClassOf } from "../../src/core/test-file-classification";
+import { owningDirectory, runnableRunners, runnerOf, toolchainRuns } from "../../src/core/toolchains";
+import { parseFrozenVerificationManifest } from "../../src/core/verification-manifest";
+import { canonicalizeManifestSource, frozenReportPaths, manifestExecutables, manifestReportPaths } from "../../src/core/verification-manifest-install";
+import { present } from "../fixtures/parse-result";
+import { BUN, freezeSource, MAVEN, mixedManifest, mixedSource, runnerWriting, SCRIPTS } from "../fixtures/second-toolchain";
+
+const JAVA_TEST = "src/test/java/a/AlertTest.java";
+const SCRIPT_TEST = "scripts/loom-maven-tests.test.ts";
+
+const refusal = (overrides: Readonly<Record<string, unknown>>): readonly string[] => {
+  const frozen = freezeSource(mixedSource(overrides));
+  return frozen.ok ? [] : frozen.error.errors;
+};
+
+const testFilesOf = (manifest = mixedManifest()) => {
+  const era = frozenRedThenGreenEra(manifest);
+  if (era.kind === "not-owed") throw new Error("the fixture freezes a classification");
+  return era.testFiles;
+};
+
+describe("the toolchains key", () => {
+  it("freezes each toolchain, and reads its own frozen form back", () => {
+    const manifest = mixedManifest();
+    expect(manifest.toolchainRunners).toEqual([{ directory: "scripts", runner: BUN }]);
+    expect(testFilesOf(manifest).toolchains).toEqual([{ directory: "scripts", suffixes: [".test.ts"] }]);
+    expect(parseFrozenVerificationManifest(JSON.parse(JSON.stringify(manifest)))).toEqual({ ok: true, value: manifest });
+  });
+
+  it("freezes the Java test source root for a toolchain that alone names Java tests", () => {
+    const backend = { directory: "backend", testFileSuffixes: ["Test.java"], affectedRunner: MAVEN };
+    const manifest = mixedManifest({ testFileSuffixes: undefined, affectedRunner: BUN, toolchains: [backend] });
+    expect(testFilesOf(manifest)).toMatchObject({ source: "engine-default", supportRoots: [{ kind: "java-test-source" }] });
+    expect(testFileClassOf("backend/src/test/java/a/Fixture.java", testFilesOf(manifest))).toBe("test-support");
+    expect(parseFrozenVerificationManifest(JSON.parse(JSON.stringify(manifest)))).toEqual({ ok: true, value: manifest });
+  });
+
+  it("adds nothing to a manifest that declares none", () => {
+    const manifest = mixedManifest({ toolchains: undefined });
+    expect("toolchainRunners" in manifest).toBe(false);
+    expect("toolchains" in testFilesOf(manifest)).toBe(false);
+  });
+
+  it("covers the directory, the suffixes and the runner with the digest", () => {
+    const digests = [
+      mixedManifest(),
+      mixedManifest({ toolchains: [{ ...SCRIPTS, directory: "tools" }] }),
+      mixedManifest({ toolchains: [{ ...SCRIPTS, testFileSuffixes: [".spec.ts"] }] }),
+      mixedManifest({ toolchains: [{ ...SCRIPTS, affectedRunner: runnerWriting("bun", "other.xml") }] }),
+    ].map((manifest) => {
+      const { source: _source, manifestDigest: _digest, ...authority } = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
+      return JSON.stringify(authority);
+    });
+    expect(new Set(digests).size).toBe(4);
+    const stored = JSON.parse(JSON.stringify(mixedManifest())) as Record<string, unknown>;
+    const swapped = parseFrozenVerificationManifest({ ...stored, toolchainRunners: [{ directory: "scripts", runner: runnerWriting("bun", "other.xml") }] });
+    expect(swapped).toMatchObject({ ok: false, error: { errors: [expect.stringContaining("manifestDigest does not match")] } });
+  });
+
+  it.each([
+    ["an empty list", { toolchains: [] }, "verificationManifest.toolchains must be a non-empty array"],
+    ["a value that is no list", { toolchains: "scripts" }, "verificationManifest.toolchains must be a non-empty array"],
+    ["an unknown field", { toolchains: [{ ...SCRIPTS, glob: "**" }] }, "glob"],
+    ["a directory that is not canonical", { toolchains: [{ ...SCRIPTS, directory: "scripts/" }] }, "toolchains[0].directory must be a repository-relative directory"],
+    ["no suffixes", { toolchains: [{ ...SCRIPTS, testFileSuffixes: [] }] }, "toolchains[0].testFileSuffixes must be a non-empty array"],
+    ["a runner without {files}", { toolchains: [{ ...SCRIPTS, affectedRunner: { ...BUN, args: ["test"] } }] }, "toolchains[0].affectedRunner.args must contain exactly one"],
+    ["a runner that cannot reach its directory", { toolchains: [{ ...SCRIPTS, affectedRunner: { ...BUN, cwd: "web" } }] }, "toolchains[0].affectedRunner.cwd web does not hold scripts"],
+    ["one directory twice", { toolchains: [SCRIPTS, { ...SCRIPTS, affectedRunner: runnerWriting("bun", "b.xml") }] }, "scripts and scripts overlap"],
+    ["a directory inside another", { toolchains: [{ ...SCRIPTS, directory: "scripts/web", affectedRunner: runnerWriting("bun", "b.xml") }, SCRIPTS] }, "scripts/web and scripts overlap"],
+    ["no affectedRunner for the other files", { affectedRunner: undefined }, "verificationManifest.toolchains needs an affectedRunner"],
+    ["the primary runner's report path", { toolchains: [{ ...SCRIPTS, affectedRunner: { ...BUN, report: MAVEN.report } }] }, "maven.xml is also another runner's report path"],
+    ["the acceptance runner's report path", { acceptanceRunner: runnerWriting("mvn", "bun.xml") }, "bun.xml is also another runner's report path"],
+    ["a report path two toolchains share", { toolchains: [SCRIPTS, { ...SCRIPTS, directory: "web" }] }, "bun.xml is also another runner's report path"],
+    ["schema 1", { schemaVersion: 1, affectedRunner: undefined, testFileSuffixes: undefined }, "toolchains"],
+  ])("refuses %s", (_name, overrides, message) => {
+    expect(refusal(overrides).join("\n")).toContain(message);
+  });
+
+  it("refuses a Wave check that writes a toolchain's report", () => {
+    const check = { id: "project:scripts", scope: "wave", executable: "bun", args: ["test"], cwd: ".", timeoutMs: 1000, report: BUN.report };
+    expect(refusal({ checks: [check] }).join("\n")).toContain("bun.xml is also a Wave check's report path");
+  });
+
+  it("refuses a frozen form whose runners and suffixes name different directories", () => {
+    const stored = JSON.parse(JSON.stringify(mixedManifest())) as Record<string, unknown>;
+    const elsewhere = { ...stored, toolchainRunners: [{ directory: "web", runner: BUN }] };
+    const { toolchainRunners: _runners, ...without } = stored;
+    for (const raw of [elsewhere, without]) {
+      expect(parseFrozenVerificationManifest(raw)).toMatchObject({
+        ok: false, error: { errors: expect.arrayContaining([expect.stringContaining("must name the same directories")]) },
+      });
+    }
+  });
+
+  it("names every toolchain's report and executable to the install helper", () => {
+    const source = canonicalizeManifestSource(JSON.stringify(mixedSource()));
+    if (!source.ok) throw new Error(source.error);
+    const reports = [BUN.report.path, MAVEN.report.path];
+    expect(manifestReportPaths(source.value)).toEqual(reports);
+    expect(frozenReportPaths(mixedManifest())).toEqual(reports);
+    expect(manifestExecutables(source.value, ["/bin"]).map(({ label, executable }) => [label, executable]))
+      .toEqual([["affectedRunner", "mvn"], ["toolchains scripts", "bun"]]);
+  });
+});
+
+describe("who owns a file", () => {
+  const manifest = mixedManifest();
+  const runners = present("the runners of the mixed manifest", runnableRunners(manifest) ?? undefined);
+
+  it.each([
+    [JAVA_TEST, "test"],
+    [SCRIPT_TEST, "test"],
+    ["scripts/loom-maven-tests.ts", "implementation"],
+    // Each directory is read by its own suffixes alone.
+    ["scripts/AlertTest.java", "implementation"],
+    ["web/a.test.ts", "implementation"],
+    ["scripts-old/a.test.ts", "implementation"],
+  ])("classes %s as %s", (path, expected) => {
+    expect(testFileClassOf(path, testFilesOf(manifest))).toBe(expected);
+    expect(isTestFile(path, testFilesOf(manifest))).toBe(expected === "test");
+  });
+
+  it("refuses a test file no toolchain owns, and says each toolchain's suffixes", () => {
+    expect(frozenNonTestFiles(manifest, [JAVA_TEST, SCRIPT_TEST, "web/a.test.ts"])).toEqual(["web/a.test.ts"]);
+    expect(renderTaskScopeProblem({ kind: "no-test-file", taskId: "T1", testFiles: testFilesOf(manifest) }))
+      .toContain("frozen suffixes: Test.java; beneath scripts: .test.ts;");
+    expect(renderTaskScopeProblem({ kind: "no-test-file", taskId: "T1", testFiles: testFilesOf(mixedManifest({ toolchains: undefined })) }))
+      .toContain("(frozen suffixes: Test.java; a file in deleted_files is not one)");
+  });
+
+  it("gives a file its directory's runner, source files included, and every other file the affectedRunner", () => {
+    expect(runnerOf(manifest, "scripts/loom-maven-tests.ts")).toEqual(BUN);
+    expect(runnerOf(manifest, "scripts-old/a.ts")).toEqual(MAVEN);
+    expect(owningDirectory(manifest, SCRIPT_TEST)).toBe("scripts");
+    expect(owningDirectory(manifest, JAVA_TEST)).toBeNull();
+    expect(runnerOf(undefined, JAVA_TEST)).toBeUndefined();
+  });
+
+  it("splits files into one run per owning runner, losing and repeating none", () => {
+    expect(toolchainRuns(runners, [SCRIPT_TEST, JAVA_TEST, "scripts/b.test.ts"])).toEqual([
+      { runner: BUN, files: [SCRIPT_TEST, "scripts/b.test.ts"] },
+      { runner: MAVEN, files: [JAVA_TEST] },
+    ]);
+    const path = fc.tuple(fc.constantFrom("scripts/", "scripts-old/", "src/", ""), fc.stringMatching(/^[a-z]{1,8}$/)).map(([directory, name]) => `${directory}${name}.test.ts`);
+    fc.assert(fc.property(fc.uniqueArray(path, { minLength: 1 }), (paths) => {
+      const files = nonEmpty(paths);
+      if (files === null) return;
+      const runs = toolchainRuns(runners, files);
+      expect(runs.flatMap((run) => run.files).sort()).toEqual([...paths].sort());
+      expect(new Set(runs.map(({ runner }) => runner.executable)).size).toBe(runs.length);
+      for (const run of runs) for (const file of run.files) expect(run.runner.executable === "bun").toBe(file.startsWith("scripts/"));
+    }));
+  });
+});

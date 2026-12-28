@@ -316,7 +316,7 @@ const gateRuns = (input: OwnerVerificationInput, runs: NonEmpty<ObligationRun>):
  * workspace outranks the thrown failure.
  */
 async function verifyWave(input: OwnerVerificationInput): Promise<OwnerVerificationObservation> {
-  const planned = verificationRuns(input.owed, input.manifest.affectedRunner);
+  const planned = verificationRuns(input.owed, input.manifest);
   if (!planned.ok) return unavailableBecause(planned.error);
   const { runs, verifying, perRunMs } = planned.value;
 

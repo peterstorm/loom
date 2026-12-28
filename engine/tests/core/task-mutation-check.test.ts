@@ -55,6 +55,7 @@ import { contract, surface, task } from "../fixtures/contract-status-fixtures";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { distillTaskFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { junitReport, mutationManifest, START_SHA, talliedResult, type JunitCase } from "../fixtures/task-mutation";
+import { BUN, MAVEN, mixedManifest, SCRIPTS } from "../fixtures/second-toolchain";
 import { mochaXunit, RUN_ROOT } from "../fixtures/mocha-report";
 import { taskRecordBlockTail } from "../fixtures/task-record-block";
 import {
@@ -151,6 +152,21 @@ describe("taskMutationDuty", () => {
       "T2",
     );
     expect(duty).toMatchObject({ kind: "owed", mutable: ["billing/src/main/java/p/C.java"] });
+  });
+
+  it("loom#322: owes the check over every toolchain's files, each beneath the cwd of the runner that owns it", () => {
+    const manifest = mixedManifest({
+      affectedRunner: { ...MAVEN, cwd: "app" },
+      toolchains: [{ ...SCRIPTS, affectedRunner: { ...BUN, cwd: "scripts" } }],
+    });
+    const files = ["app/src/main/java/a/A.java", "app/src/test/java/a/ATest.java", "lib/src/main/java/a/B.java", "lib/src/test/java/a/BTest.java", "scripts/f.ts", "scripts/f.test.ts"];
+    expect(taskMutationDuty(graphOf([task("T2", 2, files)], { verification_manifest: manifest }), "T2")).toMatchObject({
+      kind: "owed",
+      mutable: ["app/src/main/java/a/A.java", "scripts/f.ts"],
+      tests: ["app/src/test/java/a/ATest.java", "scripts/f.test.ts"],
+      declared: files,
+      runners: { affectedRunner: { executable: "mvn" }, toolchainRunners: [{ directory: "scripts", runner: { executable: "bun" } }] },
+    });
   });
 
   it("property: a Task's mutable files are always its own declared TS/JS files that are not tests, in file_list order", () => {

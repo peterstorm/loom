@@ -45,7 +45,8 @@ import type { AttemptTree } from "../attempt-tree";
 import { concatNonEmpty, type NonEmpty } from "../orchestration-contract";
 import { frozenRedThenGreenEra } from "../proof-obligations";
 import { parseReviewPath } from "../review-path";
-import { javaTestClassification, testSupportFileOf, type TestSupportReach } from "../test-support-reach";
+import { javaTestClassification, testSupportFileOf, type SupportFileReach, type TestSupportReach } from "../test-support-reach";
+import { owningDirectory } from "../toolchains";
 import { testFileClassOf, type FrozenTestFiles } from "../test-file-classification";
 import type { StopCheckOffReason } from "../stop-check-plan-types";
 import { acceptanceRunnerCheck, affectedRunnerCheck, type FrozenVerificationManifest } from "../verification-manifest";
@@ -107,9 +108,22 @@ function nothingToRun(inCwd: NonEmpty<ChangedFilePath>, selections: readonly Aff
       };
 }
 
+/** A selection with its reach among the tests the affected runner owns (ADR-0207):
+ *  that runner is never handed another toolchain's test. */
+function ownSelection(selection: ChangedSelection, isOwn: (path: ChangedFilePath) => boolean): ChangedSelection {
+  if (selection.kind === "changed" || selection.reach.kind !== "reached") return selection;
+  const tests = nonEmpty(selection.reach.tests.filter(isOwn));
+  const reach: SupportFileReach = tests === null ? { kind: "unresolved", reason: "only another toolchain's tests reach it" } : { kind: "reached", tests };
+  return freeze({ ...selection, reach: freeze(reach) });
+}
+
+const reachingTests = (selections: readonly AffectedSelection[]): readonly ChangedFilePath[] =>
+  selectedTestSupport(selections).flatMap(({ reach }) => reach.kind === "reached" ? reach.tests : []);
+
 /** The off-reason precedence is the order the steps run in: no runner, then
- *  no changed files beneath the runner cwd, then nothing to run for the Test
- *  Support Files, then the command refused. The declared tests run
+ *  nothing to run (another toolchain's files when any changed, else no
+ *  changed files beneath the cwd, else what the Test Support Files lack),
+ *  then the command refused. The declared tests run
  *  only beside changed files that already give the runner something; they never
  *  turn the check on. */
 function affectedPlan(
@@ -122,17 +136,25 @@ function affectedPlan(
   const runner = manifest?.affectedRunner;
   if (manifest === undefined || runner === undefined) return off({ kind: "no-runner" });
   if (changed.kind === "none") return off({ kind: "no-changed-files", outsideCwd: null });
-  const inCwd = nonEmpty(changed.files.filter((path) => beneathCwd(runner.cwd, path)));
-  if (inCwd === null) return off({ kind: "no-changed-files", outsideCwd: changed.files });
-  const ofChanged = mapNonEmpty(inCwd, selectionOf(javaTestClassification(manifest), reach));
+  const isOwn = (path: ChangedFilePath): boolean => owningDirectory(manifest, path) === null;
+  const elsewhere = changed.files.filter((path) => !isOwn(path));
+  const nothingBut = (reason: AffectedOffReason): AffectedPlan => {
+    const files = nonEmpty(elsewhere);
+    return off(files === null ? reason : { kind: "other-toolchain", files });
+  };
+  const inCwd = nonEmpty(changed.files.filter((path) => isOwn(path) && beneathCwd(runner.cwd, path)));
+  if (inCwd === null) return nothingBut({ kind: "no-changed-files", outsideCwd: changed.files });
+  const selected = mapNonEmpty(inCwd, selectionOf(javaTestClassification(manifest), reach));
+  const otherToolchain = [...new Set([...elsewhere, ...reachingTests(selected).filter((path) => !isOwn(path))])];
+  const ofChanged = mapNonEmpty(selected, (selection) => ownSelection(selection, isOwn));
   const forChanged = nonEmpty(affectedRunnerFiles(runner.cwd, ofChanged));
-  if (forChanged === null) return off(nothingToRun(inCwd, ofChanged));
-  const tests = declaredTests(manifest, task, runner.cwd, exists).filter((path) => !forChanged.includes(path));
+  if (forChanged === null) return nothingBut(nothingToRun(inCwd, ofChanged));
+  const tests = declaredTests(manifest, task, runner.cwd, exists).filter((path) => isOwn(path) && !forChanged.includes(path));
   const [first, ...others] = ofChanged;
   const selections: AffectedSelections = [first, ...others, ...tests.map((path) => freeze({ kind: "declared-test" as const, path }))];
   const command = affectedRunnerCheck(runner, concatNonEmpty([], forChanged, tests));
   if (!command.ok) return off({ kind: "command-refused", errors: command.error.errors });
-  return freeze({ kind: "on", selections: freeze(selections), command: command.value, reportPath: runner.report.path });
+  return freeze({ kind: "on", selections: freeze(selections), otherToolchain: freeze(otherToolchain), command: command.value, reportPath: runner.report.path });
 }
 
 /** Both checks' plans for `taskId`'s stop, over the changed files and the attempt's tree the shell observed. */

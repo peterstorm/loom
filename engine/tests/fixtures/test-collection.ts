@@ -38,8 +38,7 @@ export const collectionUndetermined = (reason: string): AskedProbe =>
   probeAnswering((asked) => ({ kind: "undetermined", asked, uncollected: [], reason }));
 
 /** An executing graph only engine runs prove, its one pending new-tests Task T1 declaring `files` in Wave 1. */
-export function engineRunGraph(files: readonly string[]): TaskGraph {
-  const manifest = i6RunnerManifest();
+export function engineRunGraph(files: readonly string[], manifest = i6RunnerManifest()): TaskGraph {
   return protectedGraphFixture({
     spec_trace_version: 2, current_phase: "execute", current_wave: 1, phase_artifacts: {}, skipped_phases: [],
     spec_file: null, plan_file: null, executing_tasks: [], wave_gates: { "1": newWaveGate() },

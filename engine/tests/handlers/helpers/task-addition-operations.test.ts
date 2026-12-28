@@ -16,6 +16,7 @@ import { parseTaskGraph } from "../../../src/state-file-wire";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { value } from "../../fixtures/parse-result";
 import { printedBy } from "../../fixtures/printed";
+import { mixedManifest } from "../../fixtures/second-toolchain";
 import { sealedWaveGraph, waveTask, withTask } from "../../fixtures/sealed-wave";
 import { appearsUnderTheLock, heldActivity, quiescentActivity } from "../../fixtures/subagent-activity";
 import type { TaskGraph } from "../../../src/types";
@@ -158,6 +159,25 @@ describe("add-task asks whether the affected runner collects its test files (ADR
     });
     expect(asked).toEqual([["src/serve.test.ts"]]);
     expect(readFileSync(statePath, "utf8")).toBe(before);
+  });
+
+  it("loom#322: commits a Task whose only test is a second toolchain's, and refuses one no toolchain owns", async () => {
+    const adding = (...files: readonly string[]) => [...files.flatMap((file) => ["--file", file]), "--description", "Find the tests", "--reason", "the plan forgot it"];
+    const mixedState = (): string => installState(engineRunGraph(["src/main/java/a/A.java", "src/test/java/a/ATest.java"], mixedManifest()));
+    const statePath = mixedState();
+    const { probe, asked } = collectingAllBut();
+    expect(await createAddTaskOperation(quiescentActivity, probe)(adding("scripts/find.ts", "scripts/find.test.ts"))).toEqual({ kind: "allow" });
+    expect(asked).toEqual([["scripts/find.test.ts"]]);
+    const added = value(loaded(statePath)).tasks.find(({ id }) => id === "T2");
+    expect(added).toMatchObject({ file_list: ["scripts/find.ts", "scripts/find.test.ts"], status: "pending" });
+    expect(added?.proof?.obligations.map(({ kind }) => kind)).toContain("red-then-green");
+
+    const refusing = mixedState();
+    const before = readFileSync(refusing, "utf8");
+    expect(await createAddTaskOperation(quiescentActivity, probe)(adding("web/find.ts", "web/find.test.ts"))).toMatchObject({
+      kind: "error", message: expect.stringContaining("beneath scripts: .test.ts"),
+    });
+    expect(readFileSync(refusing, "utf8")).toBe(before);
   });
 
   it("commits a collected one, and says what it could not determine", async () => {

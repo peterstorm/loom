@@ -26,6 +26,7 @@ import {
 } from "./task-mutation-check";
 import { taskRecordDigest, type ObservedTaskFile, type TaskRecordDigest } from "./task-record";
 import { ENGINE_DEFAULT_TEST_FILES, testFileClassOf } from "./test-file-classification";
+import { owningDirectory } from "./toolchains";
 import type { TypeCheckOutcome, TypeDiagnostic } from "./type-diagnostics";
 import {
   taskMutationCheckSetting,
@@ -111,6 +112,13 @@ export type ChangeScope = Readonly<{
    */
   affecting: readonly string[];
   runner: ChangeRunner;
+  /** Changed files another toolchain's runner owns (ADR-0207), which the gate does not run yet: no step may pass over them in silence. */
+  otherToolchains: Readonly<{
+    /** Source, tests and test support, gone files included. */
+    affecting: readonly string[];
+    mutable: readonly string[];
+    tests: readonly string[];
+  }>;
 }>;
 
 const TYPESCRIPT = /\.[cm]?tsx?$/;
@@ -133,7 +141,9 @@ export function changeScopeOf(
   const inStanding = (standing: ChangedPath["standing"]) => changed.filter((file) => file.standing === standing).map(({ path }) => path);
   const present = inStanding("file");
   const gone = inStanding("gone");
-  const beneathRunner = (path: string): boolean => runner !== undefined && beneath(runner.cwd, path);
+  const isElsewhere = (path: string): boolean => owningDirectory(manifest ?? undefined, path) !== null;
+  const beneathRunner = (path: string): boolean => runner !== undefined && beneath(runner.cwd, path) && !isElsewhere(path);
+  const presentElsewhere = present.filter(isElsewhere);
   const reachable = present.filter(beneathRunner);
   const affects = (path: string): boolean => isCode(path) || classOf(path) !== "implementation";
   const unanswerable = gone.some((path) => beneathRunner(path) && affects(path) && classOf(path) !== "test");
@@ -146,6 +156,11 @@ export function changeScopeOf(
     tests: reachable.filter((path) => classOf(path) === "test"),
     mutable: reachable.filter(isCode),
     affecting: [...new Set([...reachable.filter(affects), ...everyTest])],
+    otherToolchains: {
+      affecting: paths.filter((path) => isElsewhere(path) && affects(path)),
+      mutable: presentElsewhere.filter(isCode),
+      tests: presentElsewhere.filter((path) => classOf(path) === "test"),
+    },
     runner: runner === undefined
       ? { kind: "undeclared", reason: "the verification manifest declares no affectedRunner" }
       : { kind: "declared", runner, fileRunner: fileRunnerOf(runner, manifest?.acceptanceRunner), mutation: taskMutationCheckSetting(manifest ?? undefined) },
@@ -307,6 +322,25 @@ export function fixProofVerdict(run: MatrixTestRun): StepVerdict {
     .with({ kind: "unobservable" }, ({ reason }) => undecided(reason))
     .exhaustive();
 }
+
+/** `verdict` as `unrun`, the files another toolchain owns, leaves it: nobody ran their tests, so it is undecided unless there are none. */
+function leftOpenBy(unrun: readonly string[], verdict: StepVerdict): StepVerdict {
+  if (unrun.length === 0) return verdict;
+  const reason = `the Change Gate runs only the affectedRunner, and another toolchain owns ${unrun.join(", ")}`;
+  return undecided(verdict.kind === "undecided" ? `${verdict.reason}; ${reason}` : reason);
+}
+
+/** The affected tests' verdict for the whole change. A failure stands whatever the other toolchains' tests would say. */
+export const affectedStepVerdict = ({ otherToolchains }: ChangeScope, verdict: StepVerdict): StepVerdict =>
+  verdict.kind === "failed" ? verdict : leftOpenBy(otherToolchains.affecting, verdict);
+
+/** The mutation verdict for the whole change. A survivor stands, and nothing is owed while the check is switched off. */
+export const mutationStepVerdict = ({ otherToolchains, runner }: ChangeScope, verdict: StepVerdict): StepVerdict =>
+  verdict.kind === "failed" || (runner.kind === "declared" && runner.mutation === "off") ? verdict : leftOpenBy(otherToolchains.mutable, verdict);
+
+/** The fix proof's verdict for the whole change. One failing test proves a fix, so a pass stands; a missing proof may lie in a test nobody ran. */
+export const fixProofStepVerdict = ({ otherToolchains }: ChangeScope, verdict: StepVerdict): StepVerdict =>
+  verdict.kind === "passed" || verdict.kind === "not-owed" ? verdict : leftOpenBy(otherToolchains.tests, verdict);
 
 // ---------------------------------------------------------------------------
 // The outcome and the receipt

@@ -25,6 +25,7 @@ import {
   AFFECTED_STOP_CHECK_OFF,
   AFFECTED_TEST_SUPPORT_HEADING,
   AFFECTED_UNREACHED_SUPPORT_PREFIX,
+  renderOtherToolchainFile,
   renderTestSupportSelection,
   selectedChangedFiles,
   selectedDeclaredTests,
@@ -80,8 +81,8 @@ const affectedView = (plan: AffectedPlan): AffectedStopCheckView =>
   match(plan)
     .returnType<AffectedStopCheckView>()
     .with({ kind: "off" }, ({ reason }) => freeze({ kind: "off", reason }))
-    .with({ kind: "on" }, ({ selections, command, reportPath }) =>
-      freeze({ kind: "on", selections, command: runnerCommand(command, reportPath) }))
+    .with({ kind: "on" }, ({ selections, otherToolchain, command, reportPath }) =>
+      freeze({ kind: "on", selections, otherToolchain, command: runnerCommand(command, reportPath) }))
     .exhaustive();
 
 /** The CT-1 view asks only about the acceptance arm, which no changed file affects. */
@@ -127,6 +128,7 @@ const affectedOffDetail = (reason: AffectedOffReason): readonly string[] =>
     .returnType<readonly string[]>()
     .with({ kind: "no-runner" }, () => [])
     .with({ kind: "no-changed-files" }, ({ outsideCwd }) => (outsideCwd ?? []).map((file) => `    ${AFFECTED_OUTSIDE_CWD_PREFIX}: ${file}`))
+    .with({ kind: "other-toolchain" }, ({ files }) => files.map((file) => `    ${renderOtherToolchainFile(file)}`))
     .with({ kind: "only-unreached-test-support" }, ({ files }) => files.map((file) => `    ${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${file}`))
     .with({ kind: "test-support-tests-outside-cwd" }, ({ files, unreached }) => [
       ...files.map((file) => `    ${AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX}: ${file}`),
@@ -148,13 +150,14 @@ const affectedLines = (view: AffectedStopCheckView): readonly string[] => [
       `  ${AFFECTED_STOP_CHECK_OFF} — ${AFFECTED_OFF_REASON_TEXT[reason.kind]}`,
       ...affectedOffDetail(reason),
     ])
-    .with({ kind: "on" }, ({ selections, command }) => [
+    .with({ kind: "on" }, ({ selections, otherToolchain, command }) => [
       ...section("  changed files:", selectedChangedFiles(selections)),
       ...section(`  ${AFFECTED_TEST_SUPPORT_HEADING}`, selectedTestSupport(selections).map(renderTestSupportSelection)),
       ...section(`  ${AFFECTED_DECLARED_TESTS_HEADING}`, selectedDeclaredTests(selections)),
       `  cwd: ${command.cwd}`,
       `  argv: ${JSON.stringify(command.argv)}`,
       `  report: ${command.reportPath}`,
+      ...otherToolchain.map((file) => `  ${renderOtherToolchainFile(file)}`),
     ])
     .exhaustive(),
 ];

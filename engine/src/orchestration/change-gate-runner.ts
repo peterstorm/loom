@@ -13,11 +13,14 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+  affectedStepVerdict,
   affectedTestsPlan,
   affectedTestsVerdict,
   fixProofPlan,
+  fixProofStepVerdict,
   fixProofVerdict,
   mutationPlanFor,
+  mutationStepVerdict,
   mutationVerdict,
   NO_EXPECTED_RED,
   undecided,
@@ -103,7 +106,7 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     if (plan.kind === "settled") return plan.verdict;
     const { runner, fileRunner, mutable, tests } = plan;
     return mutationVerdict(await ports.mutate({
-      root, subject: "the change", base, runner, mutable, tests, expectation: NO_EXPECTED_RED, order: quickTestsFirst(fileRunner),
+      root, subject: "the change", base, runners: { affectedRunner: runner }, mutable, tests, expectation: NO_EXPECTED_RED, order: quickTestsFirst(fileRunner),
       mutantCap: MUTANT_CAP_PER_CHANGE,
       longestRunMs: CHANGE_GATE_MUTANT_RUN_LIMIT_MS, budgetMs: CHANGE_GATE_MUTATION_BUDGET_MS, now: ports.now,
     }));
@@ -113,7 +116,14 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     if (plan.kind === "settled") return plan.verdict;
     return fixProofVerdict(await ports.runTests({ root, base, runner: plan.runner, files: plan.tests, revert: plan.revert }));
   });
-  return Object.freeze([lint, typecheck, affected, mutation, fixProof] as const);
+  // Only now: a mutant is judged by the affected runner's own tests, whatever another toolchain leaves open.
+  return Object.freeze([
+    lint,
+    typecheck,
+    Object.freeze({ ...affected, verdict: affectedStepVerdict(scope, affected.verdict) }),
+    Object.freeze({ ...mutation, verdict: mutationStepVerdict(scope, mutation.verdict) }),
+    Object.freeze({ ...fixProof, verdict: fixProofStepVerdict(scope, fixProof.verdict) }),
+  ] as const);
 }
 
 async function faultAsUndecided(judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepVerdict> {

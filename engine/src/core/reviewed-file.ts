@@ -19,7 +19,7 @@ import { commentStrippedSourceOf } from "./comment-lexer";
 import { isSha256Hex, sha256Bytes, sha256Hex } from "./digest";
 import { fail, ok, type ParseResult } from "./parse-result";
 import { isRecord } from "./plain-record";
-import { isTestFileBySuffixes } from "./test-file-classification";
+import { isTestFile, type TestFileRule } from "./test-file-classification";
 
 /** A reviewed file's content as the view holds it. */
 export type ReviewFileContent =
@@ -43,8 +43,8 @@ const endsWithAny = (path: string, suffixes: readonly string[]): boolean => {
 export type ReviewedFileClass = "test" | "doc" | "source";
 
 /** The class of the reviewed file at `path` (see `ReviewedFileClass`): the one file classifier. */
-export function reviewedFileClass(path: string, testFileSuffixes: readonly string[]): ReviewedFileClass {
-  if (isTestFileBySuffixes(path, testFileSuffixes)) return "test";
+export function reviewedFileClass(path: string, testFiles: TestFileRule): ReviewedFileClass {
+  if (isTestFile(path, testFiles)) return "test";
   return endsWithAny(path, DOC_SUFFIXES) ? "doc" : "source";
 }
 
@@ -123,10 +123,10 @@ export function fingerprintChangeClass(
   path: string,
   before: CommentFingerprint,
   after: CommentFingerprint,
-  testFileSuffixes: readonly string[],
+  testFiles: TestFileRule,
 ): FileChangeClass | null {
   if (sameContent(before, after)) return null;
-  const fileClass = reviewedFileClass(path, testFileSuffixes);
+  const fileClass = reviewedFileClass(path, testFiles);
   if (fileClass !== "source") return fileClass;
   return before.kind === "file" && after.kind === "file" && before.stripped !== null && before.stripped === after.stripped
     ? "comment"

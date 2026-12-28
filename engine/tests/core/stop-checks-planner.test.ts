@@ -18,6 +18,7 @@ import { describe, expect, it } from "vitest";
 import type { AcceptanceContract } from "../../src/core/acceptance-contract";
 import {
   AFFECTED_OFF_REASON_TEXT,
+  AFFECTED_OTHER_TOOLCHAIN_PREFIX,
   AFFECTED_OUTSIDE_CWD_PREFIX,
   AFFECTED_SECTION_HEADING,
   AFFECTED_STOP_CHECK_OFF,
@@ -55,6 +56,9 @@ import type { Task, TaskGraph } from "../../src/types";
 import { task } from "../fixtures/contract-status-fixtures";
 import { acceptancePlanLines, affectedOffSection, frozenContract } from "../fixtures/stop-check-plan-fixtures";
 import { ACCEPTANCE_REPORT, ACCEPTANCE_RUNNER, AFFECTED_REPORT, AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
+import { parseReviewPath } from "../../src/core/review-packet";
+import { value } from "../fixtures/parse-result";
+import { mixedManifest } from "../fixtures/second-toolchain";
 import { graphFixture } from "../fixtures/task-lifecycle";
 import { NO_TEST_SUPPORT_REACH, type SupportFileReach } from "../../src/core/test-support-reach";
 
@@ -194,6 +198,54 @@ describe("planStopChecks", () => {
     expect(planStopChecks(graph, "T3", changed("src/ledger.ts", "engineering/b.ts"), NO_ATTEMPT_TREE)).toMatchObject({
       kind: "known",
       affected: { kind: "off", reason: { kind: "no-changed-files", outsideCwd: ["src/ledger.ts", "engineering/b.ts"] } },
+    });
+  });
+
+  describe("in a repository of two toolchains (loom#322)", () => {
+    const [JAVA, JAVA_TEST] = ["src/main/java/a/A.java", "src/test/java/a/ATest.java"];
+    const [SCRIPT, SCRIPT_TEST] = ["scripts/f.ts", "scripts/f.test.ts"];
+    const graph = {
+      ...graphFixture([task("T1", 1, [JAVA, JAVA_TEST, SCRIPT, SCRIPT_TEST])]),
+      acceptance_contracts: [],
+      verification_manifest: mixedManifest(),
+    };
+    const everything: AttemptTree = { reach: NO_TEST_SUPPORT_REACH, exists: () => true };
+
+    it("hands the affected runner only the files it owns, and names the others", () => {
+      const plan = planStopChecks(graph, "T1", changed(JAVA, SCRIPT), everything);
+      expect(affectedOf(plan)).toMatchObject({ kind: "on", files: [JAVA, JAVA_TEST] });
+      expect(plan).toMatchObject({ affected: { otherToolchain: [SCRIPT] } });
+      expect(renderedLines(graph, "T1", changed(JAVA, SCRIPT)).at(-1)).toBe(`  ${AFFECTED_OTHER_TOOLCHAIN_PREFIX}: ${SCRIPT}`);
+      expect(planStopChecks(graph, "T1", changed(JAVA), everything)).toMatchObject({ affected: { otherToolchain: [] } });
+    });
+
+    it("is off for another toolchain's file, not silently done, beside test support that gives the runner nothing", () => {
+      const unreached: AttemptTree = { reach: () => ({ kind: "unreached" }), exists: () => true };
+      expect(affectedOf(planStopChecks(graph, "T1", changed("src/test/java/a/Rows.java", SCRIPT), unreached)))
+        .toEqual({ kind: "off", reason: { kind: "other-toolchain", files: [SCRIPT] } });
+    });
+
+    it("is off, naming the files, when every changed file belongs to another toolchain", () => {
+      expect(affectedOf(planStopChecks(graph, "T1", changed(SCRIPT, SCRIPT_TEST), everything)))
+        .toEqual({ kind: "off", reason: { kind: "other-toolchain", files: [SCRIPT, SCRIPT_TEST] } });
+      expect(renderedLines(graph, "T1", changed(SCRIPT)).slice(-3)).toEqual([
+        ...affectedOffSection("other-toolchain"),
+        `    ${AFFECTED_OTHER_TOOLCHAIN_PREFIX}: ${SCRIPT}`,
+      ]);
+    });
+
+    it("never hands it another toolchain's test that reaches a changed test support file", () => {
+      const support = "src/test/java/a/Rows.java";
+      const reachedBy = (...tests: readonly string[]): AttemptTree => ({
+        reach: () => ({ kind: "reached", tests: nonEmptyOf(tests.map((path) => value(parseReviewPath(path, "test")))) }),
+        exists: () => false,
+      });
+      const mixed = planStopChecks(graph, "T1", changed(support), reachedBy(SCRIPT_TEST, JAVA_TEST));
+      expect(affectedOf(mixed)).toMatchObject({ kind: "on", files: [JAVA_TEST] });
+      expect(mixed).toMatchObject({ affected: { otherToolchain: [SCRIPT_TEST] } });
+      expect(affectedOf(planStopChecks(graph, "T1", changed(support), reachedBy(SCRIPT_TEST)))).toMatchObject({
+        kind: "on", files: [support], support: [{ path: support, reach: { kind: "unresolved", reason: "only another toolchain's tests reach it" } }],
+      });
     });
   });
 

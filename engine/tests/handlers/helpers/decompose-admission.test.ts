@@ -18,7 +18,7 @@ import {
 import { productionModelBindingDeps } from "../../../src/handlers/helpers/validate-model-bindings";
 import { decomposeReplyOf } from "../../../src/core/decompose-capture";
 import type { JsonValue } from "../../../src/core/review-packet";
-import { DEFAULT_TEST_FILE_SUFFIXES } from "../../../src/core/test-file-classification";
+import { ENGINE_DEFAULT_TEST_FILES } from "../../../src/core/test-file-classification";
 import { repositoryDisk, type RepositoryDisk } from "../../../src/utils/repository-files";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { MISSING_DEPENDS_ON, NO_OBLIGATIONS, singleTaskPayload } from "../../fixtures/decompose-capture";
@@ -50,7 +50,7 @@ function repository(planText: string, files: Readonly<Record<string, string>> = 
   writeFileSync(plan, planText);
   const authority: AdmissionAuthority = {
     plan: recorded(plan),
-    testFileSuffixes: DEFAULT_TEST_FILE_SUFFIXES,
+    testFiles: ENGINE_DEFAULT_TEST_FILES,
     projectRoot: root,
     bindingDeps: productionModelBindingDeps,
   };
@@ -414,7 +414,7 @@ describe("a plan with a ## Pipeline issues its codegen and node obligations (loo
     ].join("\n"));
     const authority: AdmissionAuthority = {
       plan: recorded(plan),
-      testFileSuffixes: DEFAULT_TEST_FILE_SUFFIXES,
+      testFiles: ENGINE_DEFAULT_TEST_FILES,
       projectRoot: root,
       bindingDeps: productionModelBindingDeps,
     };

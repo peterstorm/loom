@@ -10,8 +10,8 @@
  *    changed and `taskMutants` selects mutants over all the files together, at
  *    most `mutantCap`: `MUTANT_CAP_PER_TASK` for a Task.
  * 2. Per file that holds a mutant, one isolated worktree
- *    (`withMutationWorkspace`, the Wave Gate's own): the frozen
- *    `affectedRunner` runs over that file unmutated, then once per mutant.
+ *    (`withMutationWorkspace`, the Wave Gate's own): the frozen runner that
+ *    owns the file runs over it unmutated, then once per mutant.
  *    The Change Gate first asks the quick changed tests (`MutationOrder`).
  *    The real workspace is only ever read. The read, the base and the run are
  *    the steps Owner Verification takes too (`mutation-run-steps.ts`).
@@ -24,7 +24,7 @@
  * `runTaskMutationCheck` never throws.
  *
  * Steps 1 to 3 know no Task: `runChangedLineMutation` takes the base, the
- * files and the runner, and the Change Gate (ADR-0162) runs the same steps
+ * files and the runners, and the Change Gate (ADR-0162) runs the same steps
  * over a diff that belongs to no TaskGraph.
  */
 
@@ -50,6 +50,7 @@ import {
   type TaskMutantRun,
   type TaskMutationResult,
 } from "../core/task-mutation-check";
+import { owningRunner, type RunnableRunners } from "../core/toolchains";
 import { changedHeadLines } from "../core/unified-diff";
 import type { AffectedRunner, FileRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
@@ -275,7 +276,8 @@ export async function admitQuickTests<T>(
  * Which tests meet a mutant first. `quick-tests-first` asks the changed test
  * files that pass alone within `quickLimitMs` and fit in `togetherMs`
  * (`admitQuickTests`) before the whole affected run, which holds the others.
- * `fileRunner` runs each of them, in the affected runner's `cwd`.
+ * `fileRunner` runs each of them, in the affected runner's `cwd`, so only the
+ * tests and mutants of files the `affectedRunner` owns are asked this way.
  */
 export type MutationOrder =
   | Readonly<{ kind: "affected-only" }>
@@ -288,15 +290,16 @@ export type ChangedLineMutation = Readonly<{
   subject: string;
   /** The commit the changed lines are told against. */
   base: string;
-  runner: AffectedRunner;
+  /** Each mutated file is run by the runner that owns it, over the `tests` that runner owns (ADR-0207). */
+  runners: RunnableRunners;
   mutable: readonly string[];
   tests: readonly string[];
   expectation: AcceptanceExpectation;
   order: MutationOrder;
   /** How many mutants are run at most, over all the files together. */
   mutantCap: MutantCap;
-  /** The longest any one run may take: it limits the unmutated run, and caps a mutant's measured limit (`mutantLimitMs`). */
-  longestRunMs: number;
+  /** The longest any one run may take, or null for each runner's own limit: it limits the unmutated run, and caps a mutant's measured limit (`mutantLimitMs`). */
+  longestRunMs: number | null;
   /** How long all the runs together may take. */
   budgetMs: number;
   now: () => number;
@@ -344,7 +347,8 @@ function planChangedLines({ root, subject, base: sha, mutable, mutantCap }: Chan
 
 /** Run `steps` in an isolated worktree whose one rewritable file is `path`. */
 async function inWorkspace<T>(
-  { root, runner, order }: ChangedLineMutation,
+  { root, order }: ChangedLineMutation,
+  runner: AffectedRunner,
   path: string,
   steps: (workspace: MutationWorkspace) => Promise<T>,
 ): Promise<DomainResult<T, string>> {
@@ -385,11 +389,18 @@ function mostWrittenFirst({ root, tests }: ChangedLineMutation, base: string): D
   return success(written.toSorted((left, right) => right.lines - left.lines).map(({ path }) => path));
 }
 
+/** The change's tests that `runner` owns: no runner is handed another toolchain's. */
+const testsOf = ({ runners, tests }: ChangedLineMutation, runner: AffectedRunner): readonly string[] =>
+  tests.filter((path) => owningRunner(runners, path) === runner);
+
 /** The quick tests of the change, each as the command that runs it over a mutant. */
 async function quickTests(input: MutationRun, base: string, anyFile: string): Promise<DomainResult<QuickTests<QuickTest>, string>> {
-  const { order, runner, tests, expectation, longestRunMs, budgetMs, now, execute } = input;
+  const { order, expectation, budgetMs, now, execute } = input;
+  const runner = input.runners.affectedRunner;
+  const longestRunMs = input.longestRunMs ?? runner.timeoutMs;
+  const tests = testsOf(input, runner);
   if (order.kind === "affected-only" || tests.length === 0) return success(NO_QUICK_TESTS);
-  const ordered = mostWrittenFirst(input, base);
+  const ordered = mostWrittenFirst({ ...input, tests }, base);
   if (!ordered.ok) return ordered;
   const alongside: AffectedRunner = { ...order.fileRunner, cwd: runner.cwd };
   const commands: { path: string; alone: MatrixTestCommand; command: MatrixTestCommand }[] = [];
@@ -400,7 +411,7 @@ async function quickTests(input: MutationRun, base: string, anyFile: string): Pr
     if (!command.ok) return command;
     commands.push({ path, alone: alone.value, command: command.value });
   }
-  return inWorkspace(input, anyFile, (workspace) => admitQuickTests(
+  return inWorkspace(input, runner, anyFile, (workspace) => admitQuickTests(
     commands.map(({ path, alone, command }) => ({
       path,
       use: (unmutatedMs): QuickTest => ({ path, command, limitMs: mutantLimitMs({ unmutatedMs, longestRunMs }) }),
@@ -419,17 +430,19 @@ async function runFile(
   quick: readonly QuickTest[],
   deadlineMs: number,
 ): Promise<FileRuns> {
-  const { runner, tests, expectation } = input;
+  const { runners, expectation } = input;
+  const runner = owningRunner(runners, file.path);
+  const tests = testsOf(input, runner);
   // A related-tests runner resolves the mutated file; one that runs exactly the files it is given runs the change's tests.
   const targets = mutationRunFiles(file.path, tests);
-  const command = commandOver(runner, targets, input.longestRunMs);
+  const command = commandOver(runner, targets, input.longestRunMs ?? runner.timeoutMs);
   if (!command.ok) return stopped(command.error);
   const budget: TaskMutationBudget = { deadlineMs, now: input.now, longestRunMs: command.value.timeoutMs };
   // Kept outside the worktree's own result: a worktree that cannot be removed takes no verdict with it.
   const finished: FileRuns[] = [];
-  const ran = await inWorkspace(input, file.path, async (workspace) => {
+  const ran = await inWorkspace(input, runner, file.path, async (workspace) => {
     const over = (formed: MatrixTestCommand): RunTaskFile => (variant, limitMs) => input.execute(workspace, shortenedTo(formed, limitMs), variant);
-    const quickRuns = namesakesFirst(file.path, quick).map(({ command: test, limitMs }) => ({ run: over(test), limitMs }));
+    const quickRuns = namesakesFirst(file.path, runner === runners.affectedRunner ? quick : []).map(({ command: test, limitMs }) => ({ run: over(test), limitMs }));
     const runs = await runFileMutantsQuickFirst({ quick: quickRuns, affected: over(command.value) }, file, text, expectation, budget);
     finished.push(runs);
     return runs;
@@ -497,11 +510,11 @@ export async function runChangedLineMutation(input: ChangedLineMutation, execute
 
 /** Run the Task mutation check for a Task that owes it. Never throws. */
 export async function runTaskMutationCheck({ root, graph, duty, now }: TaskMutationRunInput): Promise<TaskMutationResult> {
-  const { taskId, startSha, runner, mutable, tests, wave } = duty;
+  const { taskId, startSha, runners, mutable, tests, wave } = duty;
   if (startSha === null) return taskMutationUnavailable(`Task ${taskId} records no start_sha, so the lines it changed cannot be told`);
   return faultAsUnavailable(() => decide({
-    root, subject: `Task ${taskId}`, base: startSha, runner, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK,
-    longestRunMs: runner.timeoutMs, budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now, execute: runOnce,
+    root, subject: `Task ${taskId}`, base: startSha, runners, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK,
+    longestRunMs: null, budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now, execute: runOnce,
   }));
 }
 

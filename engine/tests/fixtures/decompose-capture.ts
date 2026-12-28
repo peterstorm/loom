@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { decomposeReplyFrom, parseDecomposeAgentId, type DecomposeAgentId, type DecomposeCapture } from "../../src/core/decompose-capture";
 import type { JsonValue } from "../../src/core/review-packet";
 import type { DecomposeInput, DecomposeParse } from "../../src/core/decompose-payload";
-import { DEFAULT_TEST_FILE_SUFFIXES } from "../../src/core/test-file-classification";
+import { ENGINE_DEFAULT_TEST_FILES } from "../../src/core/test-file-classification";
 import { parseDecomposition } from "../../src/handlers/helpers/decompose-admission";
 import { isRecord } from "../../src/core/plain-record";
 import type { HookHandler } from "../../src/types";
@@ -45,7 +45,7 @@ export const NO_OBLIGATIONS = Object.freeze({ judged_paths: [], plan_obligations
 export function parsedDecomposition(payload: unknown): DecomposeParse<DecomposeInput> {
   const reply = decomposeReplyFrom(payload);
   if (!reply.ok) throw new Error(`fixture: the payload is not JSON data: ${reply.error}`);
-  return parseDecomposition(reply.value, { testFileSuffixes: DEFAULT_TEST_FILE_SUFFIXES });
+  return parseDecomposition(reply.value, { testFiles: ENGINE_DEFAULT_TEST_FILES });
 }
 
 /** The admitted capture record of a payload value. */

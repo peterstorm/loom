@@ -148,6 +148,50 @@ describe("probeCollection", () => {
   });
 });
 
+/** `apps/` belongs to the primary runner, `scripts/` to a second one (ADR-0207), each with its own runner process. */
+describe("probeCollection over two toolchains", () => {
+  const SCRIPTS_REPORT = ".loom/completion-reports/scripts.junit.xml";
+  const mixed = (() => {
+    const runner = (cwd: string, path: string) => ({
+      executable: "node", args: ["runner.mjs", "{files}"], cwd, timeoutMs: 30_000, report: { kind: "required-file" as const, path },
+    });
+    const collected = collectingRunnerOf(mutationManifest({
+      affectedRunner: runner(".", RUNNER_REPORT),
+      toolchains: [{ directory: "scripts", testFileSuffixes: [".check.ts"], affectedRunner: runner("scripts", SCRIPTS_REPORT) }],
+    }), []);
+    if (collected === null) throw new Error("fixture manifest declares runners");
+    return collected;
+  })();
+  const twoRunners = (files: Readonly<Record<string, string>> = {}): string => repository({
+    "scripts/runner.mjs": collectingRunnerSource("../", SCRIPTS_REPORT),
+    "scripts/collect.json": '["unit/"]',
+    "scripts/unit/existing.check.ts": "export {};\n",
+    ...files,
+  });
+
+  it("asks each file's own runner, and joins what they say", { timeout: 15_000 }, async () => {
+    const asked = ["apps/new.test.ts", "scripts/unit/new.check.ts", "lib/new.test.ts", "scripts/e2e/new.check.ts"];
+    expect(await probeCollection(twoRunners(), mixed, asked))
+      .toEqual({ kind: "observed", asked, uncollected: ["lib/new.test.ts", "scripts/e2e/new.check.ts"] });
+  });
+
+  it("shows a runner works by a test of its own toolchain only", async () => {
+    // The primary collects `apps/existing.test.ts`; that says nothing of the scripts runner, whose setup fails.
+    expect(await probeCollection(twoRunners({ "scripts/fail-setup": "" }), mixed, ["scripts/unit/new.check.ts"]))
+      .toMatchObject({ kind: "undetermined", uncollected: [], reason: expect.stringContaining("the runner itself may be failing") });
+    expect(await probeCollection(twoRunners(), mixed, ["scripts/e2e/new.check.ts"]))
+      .toEqual({ kind: "observed", asked: ["scripts/e2e/new.check.ts"], uncollected: ["scripts/e2e/new.check.ts"] });
+  });
+
+  it("keeps what one runner showed when the other cannot be told", { timeout: 15_000 }, async () => {
+    const asked = ["apps/new.test.ts", "lib/new.test.ts", "scripts/unit/new.check.ts"];
+    expect(await probeCollection(twoRunners({ "scripts/no-report": "" }), mixed, asked)).toEqual({
+      kind: "undetermined", asked, uncollected: ["lib/new.test.ts"], untold: ["scripts/unit/new.check.ts"],
+      reason: "node in scripts: the runner wrote no report (exit 1)",
+    });
+  });
+});
+
 /**
  * The installed Vitest itself. `related` parses every file it is handed, and
  * a run that collects nothing leaves a report no summary comes from; a

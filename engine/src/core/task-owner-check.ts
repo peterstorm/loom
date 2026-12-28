@@ -70,7 +70,7 @@ import {
   type TaskRecordStopVerdict,
   type TaskRecordWire,
 } from "./task-record";
-import type { AffectedRunner } from "./verification-manifest";
+import { runnableRunners, type RunnableRunners } from "./toolchains";
 
 // ---------------------------------------------------------------------------
 // The duty
@@ -115,8 +115,8 @@ export type StopObligation = Readonly<{
 
 /**
  * A Task that owes the check: its obligations, its base and what the digest
- * covers, and the runner its mutation needs. A duty whose obligations owe
- * mutation always carries the frozen runner; one whose every obligation is
+ * covers, and the runners its mutation needs. A duty whose obligations owe
+ * mutation always carries the frozen runners; one whose every obligation is
  * mutation-exempt carries none. A duty that owes mutation with no runner
  * cannot be built.
  */
@@ -130,7 +130,7 @@ export type OwedTaskOwnerCheck = Readonly<{
   obligations: NonEmpty<StopObligation>;
   /** Every path the digest covers, each once: each owner, due path and matrix test, then every file the Task declares. */
   digested: NonEmpty<string>;
-}> & (Readonly<{ mutation: "owed"; runner: AffectedRunner }> | Readonly<{ mutation: "exempt-only" }>);
+}> & (Readonly<{ mutation: "owed"; runners: RunnableRunners }> | Readonly<{ mutation: "exempt-only" }>);
 
 export type TaskOwnerCheckDuty = Readonly<{ kind: "off"; reason: TaskOwnerCheckOffReason }> | OwedTaskOwnerCheck;
 
@@ -190,9 +190,9 @@ export function taskOwnerCheckDuty(graph: TaskOwnerCheckGraph, taskId: string): 
     obligations: nonEmptyOf(first, ...rest),
     digested,
   };
-  const runner = graph.verification_manifest?.affectedRunner;
   if (verifyOwed(owed.map(({ obligation }) => obligation)).length === 0) return Object.freeze({ ...fields, mutation: "exempt-only" });
-  return runner === undefined ? off("no-affected-runner") : Object.freeze({ ...fields, mutation: "owed", runner });
+  const runners = runnableRunners(graph.verification_manifest ?? {});
+  return runners === null ? off("no-affected-runner") : Object.freeze({ ...fields, mutation: "owed", runners });
 }
 
 // ---------------------------------------------------------------------------

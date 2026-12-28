@@ -66,10 +66,10 @@ export function withinDeadline(execute: ExecuteMatrixTest, deadlineMs: number, n
   };
 }
 
-/** Each owed obligation's run with the paths its duty says are due: mutation through the duty's runner unless exempt. */
+/** Each owed obligation's run with the paths its duty says are due: mutation through the duty's runner that owns the matrix test unless exempt. */
 const dutyRuns = (duty: OwedTaskOwnerCheck) =>
   mapNonEmpty(duty.obligations, ({ obligation, due }): ScopedRun => ({
-    run: obligationRunOf(obligation, duty.mutation === "owed" ? duty.runner : undefined),
+    run: obligationRunOf(obligation, duty.mutation === "owed" ? duty.runners : {}),
     due,
   }));
 

@@ -32,7 +32,7 @@ import {
   type ReviewChangeSide,
   type ReviewedScopeClass,
 } from "./review-change";
-import { DEFAULT_TEST_FILE_SUFFIXES } from "./test-file-classification";
+import { ENGINE_DEFAULT_TEST_FILES, type TestFileRule } from "./test-file-classification";
 import { buildContextPacket, buildReviewerContextPacket, encodeByteSection, type ByteSection, type ContextPacket } from "./context-packets";
 import { parseWaveReviewerProtocolDescriptor, waveRequestProtocol, type ReviewerProtocolDescriptor } from "./reviewer-contract";
 import {
@@ -145,14 +145,14 @@ export const issuedTaskReviewScope = ({ declaredFiles, modifiedFiles }: Readonly
 }>): readonly string[] => Object.freeze(taskReviewScope({ file_list: [...declaredFiles], files_modified: [...modifiedFiles] }));
 
 /**
- * The test-file suffixes a Wave review classes reviewed files by: the graph's
- * frozen Test-File Classification, or the engine default for a graph frozen
- * without one. Read only by the two classifications below, so no caller can
- * class a Wave Task's files by other suffixes.
+ * What a Wave review calls a test file: the graph's frozen Test-File
+ * Classification, or the engine default for a graph frozen without one. Read
+ * only by the two classifications below, so no caller can class a Wave Task's
+ * files by another rule.
  */
-function reviewTestFileSuffixes(graph: Pick<TaskGraph, "verification_manifest">): readonly string[] {
+function reviewTestFiles(graph: Pick<TaskGraph, "verification_manifest">): TestFileRule {
   const era = frozenRedThenGreenEra(graph.verification_manifest);
-  return era.kind === "owed-if-new-tests" ? era.testFiles.suffixes : DEFAULT_TEST_FILE_SUFFIXES;
+  return era.kind === "owed-if-new-tests" ? era.testFiles : ENGINE_DEFAULT_TEST_FILES;
 }
 
 /**
@@ -163,7 +163,7 @@ export function reviewedScopeClassOf(
   graph: Pick<TaskGraph, "verification_manifest">,
   task: Pick<Task, "file_list" | "files_modified">,
 ): ReviewedScopeClass {
-  return reviewedScopeClass({ paths: taskReviewScope(task), testFileSuffixes: reviewTestFileSuffixes(graph) });
+  return reviewedScopeClass({ paths: taskReviewScope(task), testFiles: reviewTestFiles(graph) });
 }
 
 /**
@@ -176,7 +176,7 @@ export function reviewChangeOf(
   before: ReviewChangeSide,
   after: ReviewChangeSide,
 ): ReviewChange {
-  return classifyReviewChange(before, after, reviewTestFileSuffixes(graph));
+  return classifyReviewChange(before, after, reviewTestFiles(graph));
 }
 
 /**

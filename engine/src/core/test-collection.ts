@@ -44,7 +44,8 @@ import { readTestReport, reportedTestFiles } from "./structured-test-report";
 import { declaredTaskFiles, type DeclaredTaskFilesSource } from "./task-artifact-expectation";
 import type { ScopeAuthority } from "./task-scope-rules";
 import { engineRunnable } from "./test-evidence-authority";
-import { classifyDeclaredTaskFiles, isTestFileBySuffixes, type FrozenTestFiles } from "./test-file-classification";
+import { classifyDeclaredTaskFiles, isTestFile, type FrozenTestFiles } from "./test-file-classification";
+import type { RunnableRunners } from "./toolchains";
 import type { AffectedRunner, FrozenVerificationManifest } from "./verification-manifest";
 import { requiresRegression, taskVerificationPolicy, type TaskVerificationPolicySource } from "./verification-policy";
 import type { TaskGraph, TaskStatus } from "../types";
@@ -60,15 +61,19 @@ export const UNLOADABLE_TEST = 'throw new Error("loom collection probe: this fil
 /** How many existing test files are asked about when no declared one is collected, to show that the runner works. */
 export const MAX_CONTROL_FILES = 20;
 
-/** The runner whose runs alone prove a Task, the classification that says which files are tests, and the scope that says who owes I6. */
-export type CollectingRunner = Readonly<{ runner: AffectedRunner; testFiles: FrozenTestFiles; scope: RedThenGreenScope }>;
+/**
+ * The runners whose runs alone prove a Task (one for each toolchain, each
+ * asked only about the files it owns), the classification that says which
+ * files are tests, and the scope that says who owes I6.
+ */
+export type CollectingRunner = Readonly<{ runners: RunnableRunners; testFiles: FrozenTestFiles; scope: RedThenGreenScope }>;
 
-/** A manifest's collecting runner, or null when it declares none: agents' own test commands then count, and no one runner decides. */
+/** A manifest's collecting runners, or null when it declares none: agents' own test commands then count, and no runner decides. */
 export function collectingRunnerOf(manifest: FrozenVerificationManifest | undefined, contracts: ScopeAuthority["contracts"]): CollectingRunner | null {
   const runnable = engineRunnable(manifest);
   const era = frozenRedThenGreenEra(manifest);
   return runnable.ok && era.kind === "owed-if-new-tests"
-    ? Object.freeze({ runner: runnable.value.runner, testFiles: era.testFiles, scope: redThenGreenScope(manifest, contracts) })
+    ? Object.freeze({ runners: runnable.value.runners, testFiles: era.testFiles, scope: redThenGreenScope(manifest, contracts) })
     : null;
 }
 
@@ -125,10 +130,10 @@ export function mayConfigureCollection(file: string, test: string): boolean {
 const changesAreIn = ({ status }: CollectingTask): boolean => status === "implemented" || status === "completed";
 
 /** The first file, by Wave, that a Task whose changes are not in yet declares and that may configure the collection of `test`. A test file configures nothing. */
-function firstConfigurer(tasks: readonly CollectingTask[], test: string, { suffixes }: FrozenTestFiles): Configurer | null {
+function firstConfigurer(tasks: readonly CollectingTask[], test: string, testFiles: FrozenTestFiles): Configurer | null {
   const configurers = tasks.filter((task) => !changesAreIn(task)).flatMap(({ id, wave, file_list = [] }) =>
     file_list
-      .filter((file) => !isTestFileBySuffixes(file, suffixes) && mayConfigureCollection(file, test))
+      .filter((file) => !isTestFile(file, testFiles) && mayConfigureCollection(file, test))
       .map((file) => ({ taskId: id, wave, file })));
   return configurers.reduce<Configurer | null>((first, next) => (first === null || next.wave < first.wave ? next : first), null);
 }
@@ -200,11 +205,31 @@ export function readCollectionRun(run: MatrixTestRun, files: readonly string[]):
 /**
  * What the probe learned of the asked files: which are uncollected for
  * certain, and either that the runner collects all the others or why it could
- * not be told of them.
+ * not be told of them. `untold` names the files it could not be told of when
+ * another toolchain's runner did tell of some (ADR-0207); without it, they are
+ * every asked file that is not uncollected.
  */
 export type CollectionObservation =
   | Readonly<{ kind: "observed"; asked: readonly string[]; uncollected: readonly string[] }>
-  | Readonly<{ kind: "undetermined"; asked: readonly string[]; uncollected: readonly string[]; reason: string }>;
+  | Readonly<{ kind: "undetermined"; asked: readonly string[]; uncollected: readonly string[]; untold?: readonly string[]; reason: string }>;
+
+const untoldFiles = (observation: CollectionObservation): readonly string[] =>
+  observation.kind === "observed" ? [] : observation.untold ?? observation.asked.filter((file) => !observation.uncollected.includes(file));
+
+/** What one toolchain's runner told of the asked files it owns. */
+export type RunnerObservation = Readonly<{ runner: AffectedRunner; observation: CollectionObservation }>;
+
+/** The observations of every runner asked, as one about all of `asked`. */
+export function joinObservations(asked: readonly string[], parts: readonly RunnerObservation[]): CollectionObservation {
+  const uncollected = parts.flatMap(({ observation }) => observation.uncollected);
+  const reasons = parts.flatMap(({ runner, observation }) => {
+    if (observation.kind === "observed") return [];
+    return parts.length === 1 ? [observation.reason] : [`${runner.executable} in ${runner.cwd}: ${observation.reason}`];
+  });
+  if (reasons.length === 0) return Object.freeze({ kind: "observed", asked, uncollected });
+  const untold = parts.length === 1 ? {} : { untold: parts.flatMap(({ observation }) => untoldFiles(observation)) };
+  return Object.freeze({ kind: "undetermined", asked, uncollected, ...untold, reason: reasons.join("; ") });
+}
 
 /** One run of the affected runner over `files`, each unloadable in the isolated copy. */
 export type RunUnloadable = (files: NonEmpty<string>) => Promise<CollectionRun>;
@@ -309,7 +334,8 @@ export function judgeCollection(tests: NonEmpty<DeclaredTest>, observation: Coll
     return refusalOf(`the TaskGraph changed while the affectedRunner was asked about its test files, so ${quoted(unasked)} went unasked. Run the command again`);
   }
   const judged = tests.filter(({ file }) => uncollected.includes(file)).map(judgeUncollected);
-  const untold = observation.kind === "undetermined" ? tests.filter(({ file }) => !uncollected.includes(file)).map(({ file }) => file) : [];
+  const untoldOf = untoldFiles(observation);
+  const untold = tests.filter(({ file }) => untoldOf.includes(file)).map(({ file }) => file);
   return {
     refusals: judged.flatMap(({ refusals }) => refusals),
     notices: [

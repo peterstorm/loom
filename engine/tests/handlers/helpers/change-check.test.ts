@@ -142,6 +142,24 @@ describe("helper change-check", () => {
     expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
   });
 
+  it("loom#322: judges its own toolchain's files whole, and leaves the steps undecided over another's", async () => {
+    const affectedRunner = { executable: "node", args: ["tools/runner.mjs", "{files}"], cwd: ".", timeoutMs: 30_000, report: { kind: "required-file", path: ".loom/completion-reports/tools.xml" } };
+    const declared = JSON.stringify({ ...JSON.parse(MANIFEST), toolchains: [{ directory: "tools", testFileSuffixes: [".test.mjs"], affectedRunner }] });
+    const repo = repository(
+      { ...LEDGER, ".loom/verification-manifest.json": declared },
+      { "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST, "tools/ledger.mjs": FIXED, "tools/ledger.test.mjs": STRONG_TEST },
+    );
+    const mutated: unknown[] = [];
+    const checked = await repo.check(["--fix"], { mutate: (input) => { mutated.push([input.mutable, input.tests]); return runChangedLineMutation(input); } });
+    // The mutants still ran: the affected runner's own tests passed.
+    expect(mutated).toEqual([[["ledger.mjs"], ["ledger.test.mjs"]]]);
+    expect(repo.steps()).toEqual({ lint: "passed", typecheck: "not-owed", "affected-tests": "undecided", mutation: "undecided", "fix-proof": "passed" });
+    expect(JSON.stringify(checked)).toContain("another toolchain owns tools/ledger.mjs, tools/ledger.test.mjs");
+    repo.write({ "ledger.test.mjs": WEAK_TEST });
+    await repo.check(["--fix"]);
+    expect(repo.steps()).toMatchObject({ mutation: "failed", "fix-proof": "undecided" });
+  });
+
   it("asks the changed tests about each mutant first, the wider run only about survivors, and gives one run five minutes and the change its own cap", async () => {
     const log = join(tempDir("loom-change-gate-log-"), "runs");
     const logged = `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");\n${RUNNER}`;

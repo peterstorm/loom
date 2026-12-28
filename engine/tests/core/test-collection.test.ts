@@ -336,6 +336,12 @@ describe("judgeCollection", () => {
     expect(judge([task("T1", 1, ["src/a.ts", "lib/b.test.ts"])], { ...seen, asked: ["lib/b.test.ts"] }).notices).toEqual([]);
   });
 
+  it("names only the files that could not be told when another toolchain's runner told of the rest", () => {
+    const tasks = [task("T1", 1, ["src/a.ts", "src/a.test.ts", "lib/b.test.ts"])];
+    const seen: CollectionObservation = { kind: "undetermined", asked: ["src/a.test.ts", "lib/b.test.ts"], uncollected: [], untold: ["lib/b.test.ts"], reason: "x" };
+    expect(judge(tasks, seen)).toEqual({ refusals: [], notices: ["Loom could not tell whether the affectedRunner collects `lib/b.test.ts`: x"] });
+  });
+
   it("prints a notice as one labelled sentence", () => {
     expect(renderCollectionNotice("look here")).toBe("Test collection: look here.");
   });

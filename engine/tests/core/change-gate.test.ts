@@ -7,6 +7,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  affectedStepVerdict,
   affectedTestsPlan,
   affectedTestsVerdict,
   changeDigest,
@@ -14,9 +15,11 @@ import {
   changeGateReceipt,
   changeScopeOf,
   fixProofPlan,
+  fixProofStepVerdict,
   fixProofVerdict,
   lintVerdict,
   mutationPlanFor,
+  mutationStepVerdict,
   mutationVerdict,
   renderChangeGate,
   titleDeclaresFix,
@@ -31,6 +34,7 @@ import {
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { taskMutationResultOf, taskMutationUnavailable } from "../../src/core/task-mutation-check";
 import { RUN_ROOT } from "../fixtures/mocha-report";
+import { mixedManifest } from "../fixtures/second-toolchain";
 import { ACCEPTANCE_REPORT, ACCEPTANCE_RUNNER, AFFECTED_REPORT } from "../fixtures/stop-check-runners";
 import { junitReport, mutationManifest, talliedResult, type JunitCase } from "../fixtures/task-mutation";
 
@@ -170,6 +174,51 @@ describe("the plans", () => {
     expect(fixProofPlan("fix", untested)).toMatchObject({ kind: "settled", verdict: { kind: "failed" } });
     expect(fixProofPlan("change", untested)).toMatchObject({ kind: "settled", verdict: { kind: "not-owed" } });
     expect(fixProofPlan("fix", docs)).toMatchObject({ kind: "settled", verdict: { kind: "not-owed" } });
+  });
+});
+
+describe("a change that holds files of another toolchain (loom#322)", () => {
+  const JAVA = "src/main/java/a/A.java";
+  const [SCRIPT, SCRIPT_TEST] = ["scripts/find.ts", "scripts/find.test.ts"];
+  const scopeOf = (...paths: readonly string[]) => changeScopeOf(present(...paths), [], mixedManifest());
+  const both = scopeOf(JAVA, SCRIPT, SCRIPT_TEST);
+  const naming = (...paths: readonly string[]) => expect.stringMatching(new RegExp(`runs only the affectedRunner.*${paths.join(", ")}$`));
+
+  it("never hands them to the affected runner", () => {
+    expect(both).toMatchObject({ affecting: [JAVA], mutable: [JAVA], tests: [], code: [JAVA, SCRIPT] });
+    expect(changeScopeOf([gone("src/main/java/a/B.java")], ["src/test/java/a/ATest.java", SCRIPT_TEST], mixedManifest()).affecting).toEqual(["src/test/java/a/ATest.java"]);
+  });
+
+  it("leaves the affected tests undecided, naming them, unless a test already failed", () => {
+    expect(affectedStepVerdict(both, PASSED)).toEqual({ kind: "undecided", reason: naming(SCRIPT, SCRIPT_TEST) });
+    expect(affectedStepVerdict(both, NOT_OWED)).toMatchObject({ kind: "undecided" });
+    expect(affectedStepVerdict(both, UNDECIDED)).toEqual({ kind: "undecided", reason: expect.stringMatching(/^no answer; .*scripts\/find\.ts/) });
+    expect(affectedStepVerdict(both, FAILED)).toBe(FAILED);
+    // A deleted script may still break a script test.
+    expect(affectedStepVerdict(changeScopeOf([gone(SCRIPT)], [], mixedManifest()), NOT_OWED)).toMatchObject({ kind: "undecided" });
+  });
+
+  it("leaves mutation undecided over their source alone, unless it is switched off", () => {
+    expect(mutationStepVerdict(both, PASSED)).toEqual({ kind: "undecided", reason: naming(SCRIPT) });
+    expect(mutationStepVerdict(scopeOf(JAVA, SCRIPT_TEST), PASSED)).toBe(PASSED);
+    const off = changeScopeOf(present(SCRIPT), [], mixedManifest({ taskMutationCheck: "off" }));
+    expect(mutationStepVerdict(off, NOT_OWED)).toBe(NOT_OWED);
+  });
+
+  it("lets one of their tests stand as a fix proof nobody ran, never as one that is missing", () => {
+    expect(fixProofPlan("fix", both)).toMatchObject({ kind: "settled", verdict: { kind: "failed" } });
+    expect(fixProofStepVerdict(both, FAILED)).toEqual({ kind: "undecided", reason: naming(SCRIPT_TEST) });
+    expect(fixProofStepVerdict(both, PASSED)).toBe(PASSED);
+    expect(fixProofStepVerdict(both, NOT_OWED)).toBe(NOT_OWED);
+    expect(fixProofStepVerdict(scopeOf(JAVA, SCRIPT), FAILED)).toBe(FAILED);
+  });
+
+  it("changes no verdict of a change that holds none of them", () => {
+    for (const scope of [scopeOf(JAVA, "scripts/README.md"), changeScopeOf(present("src/a.ts", "src/a.test.ts"), [], mutationManifest())]) {
+      for (const verdict of [PASSED, FAILED, NOT_OWED, UNDECIDED]) {
+        expect([affectedStepVerdict(scope, verdict), mutationStepVerdict(scope, verdict), fixProofStepVerdict(scope, verdict)]).toEqual([verdict, verdict, verdict]);
+      }
+    }
   });
 });
 

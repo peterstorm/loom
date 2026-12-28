@@ -69,7 +69,8 @@ import {
 import { parseJunitTestcasesUnder } from "./report-run-root";
 import { frozenRedThenGreenEra } from "./proof-obligations";
 import { testFileClassOf } from "./test-file-classification";
-import { taskMutationCheckSetting, type AffectedRunner } from "./verification-manifest";
+import { owningRunner, runnableRunners, type RunnableRunners } from "./toolchains";
+import { taskMutationCheckSetting } from "./verification-manifest";
 import type { TaskGraph } from "../types";
 
 // ---------------------------------------------------------------------------
@@ -103,7 +104,7 @@ export type TaskMutationOffReason =
   | "decision-record-task"
   /** A Contract Task writes the oracle and stubs the engine replaces. */
   | "contract-task"
-  /** No declared implementation file is TypeScript, JavaScript or Java beneath the runner's cwd. */
+  /** No declared implementation file is TypeScript, JavaScript or Java beneath the cwd of the runner that owns it. */
   | "no-mutable-files";
 
 /** The one line each off reason reads as. */
@@ -115,7 +116,7 @@ export const TASK_MUTATION_OFF_TEXT: Readonly<Record<TaskMutationOffReason, stri
   "exempt-role": "a Distill Task writes no test, so it owes no mutation check",
   "decision-record-task": "an ADR Task writes a decision record, not code",
   "contract-task": "a Contract Task writes the oracle, which nothing mutates",
-  "no-mutable-files": "the Task declares no TypeScript, JavaScript or Java implementation file beneath the affected runner's cwd",
+  "no-mutable-files": "the Task declares no TypeScript, JavaScript or Java implementation file beneath its runner's cwd",
 });
 
 /** A Task that owes the check: what is mutated, what the digest covers, and what runs the mutants. */
@@ -125,15 +126,16 @@ export type OwedTaskMutation = Readonly<{
   wave: number;
   /** The Task's base commit, or null when the Task records none. */
   startSha: string | null;
-  runner: AffectedRunner;
+  /** The frozen runners: each mutated file is run by the one that owns it (ADR-0207). */
+  runners: RunnableRunners;
   /** The declared implementation files the operators can read, in `file_list` order, Declared Deletions left out. */
   mutable: NonEmpty<string>;
   /** Every declared file, tests included, in `file_list` order: what the digest covers. */
   declared: NonEmpty<string>;
   /**
-   * The declared test files beneath the runner's cwd, in `file_list` order,
+   * The declared test files beneath their runner's cwd, in `file_list` order,
    * Declared Deletions left out:
-   * every run hands the runner these after the mutated file, as the affected
+   * every run hands the runner those it owns after the mutated file, as the affected
    * stop check hands it a Task's changed files, so a runner that runs exactly
    * the files it is given (mocha, a plain `vitest run`) runs the Task's own
    * tests, and one that resolves related tests (`vitest related`) still
@@ -173,7 +175,7 @@ const beneath = (cwd: string, path: string): boolean => cwd === "." || path.star
  * Whether `taskId` owes the Task mutation check under `graph`, and over which
  * files. The files are the Task's own `file_list`, never a sibling's: its
  * implementation files (under the frozen Test-File Classification) that the
- * operators can read and the affected runner can reach are mutated, and every
+ * operators can read and their own runner can reach are mutated, and every
  * declared file, tests included, is digested.
  */
 export function taskMutationDuty(
@@ -184,8 +186,8 @@ export function taskMutationDuty(
   if (task === undefined) return off("unknown-task");
   const manifest = graph.verification_manifest;
   if (taskMutationCheckSetting(manifest) === "off") return off("switched-off");
-  const runner = manifest?.affectedRunner;
-  if (runner === undefined) return off("no-affected-runner");
+  const runners = runnableRunners(manifest ?? {});
+  if (runners === null) return off("no-affected-runner");
   const era = frozenRedThenGreenEra(manifest);
   if (era.kind === "not-owed") return off("no-frozen-classification");
   if (taskRolePolicy(task).taskMutationCheck === "exempt") return off("exempt-role");
@@ -197,12 +199,12 @@ export function taskMutationDuty(
   // the bytes judged, but never mutated or handed to the runner: it is gone.
   const kept = retainedFiles(declared ?? [], declaredDeletions(task));
   // A Test Support File (ADR-0152) is neither mutated nor run: no test asserts it.
-  const mutable = nonEmpty(kept.filter((path) =>
-    isMutableSource(path) && classOf(path) === "implementation" && beneath(runner.cwd, path)));
+  const reachable = kept.filter((path) => beneath(owningRunner(runners, path).cwd, path));
+  const mutable = nonEmpty(reachable.filter((path) => isMutableSource(path) && classOf(path) === "implementation"));
   if (declared === null || mutable === null) return off("no-mutable-files");
-  const tests = Object.freeze(kept.filter((path) => classOf(path) === "test" && beneath(runner.cwd, path)));
+  const tests = Object.freeze(reachable.filter((path) => classOf(path) === "test"));
   const startSha = task.start_sha === undefined || task.start_sha === "" ? null : task.start_sha;
-  return Object.freeze({ kind: "owed", taskId: task.id, wave: task.wave, startSha, runner, mutable, declared, tests });
+  return Object.freeze({ kind: "owed", taskId: task.id, wave: task.wave, startSha, runners, mutable, declared, tests });
 }
 
 // ---------------------------------------------------------------------------

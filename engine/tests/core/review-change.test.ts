@@ -29,7 +29,7 @@ import {
   type ReviewedFileClass,
   type ReviewFileContent,
 } from "../../src/core/reviewed-file";
-import { DEFAULT_TEST_FILE_SUFFIXES } from "../../src/core/test-file-classification";
+import { ENGINE_DEFAULT_TEST_FILES } from "../../src/core/test-file-classification";
 
 const CONTEXT: ReviewContextFacts = {
   description: "T1 work", agent: "code-implementer-agent", planContext: null,
@@ -57,7 +57,7 @@ const side = (files: Readonly<Record<string, string>>, context: ReviewContextFac
 const BEFORE = side({ "docs/a.md": DOC, "src/a.test.ts": TEST, "src/a.ts": SOURCE });
 const after = (changes: Readonly<Record<string, string>>, context?: ReviewContextFacts): ReviewChangeSide =>
   side({ "docs/a.md": DOC, "src/a.test.ts": TEST, "src/a.ts": SOURCE, ...changes }, context);
-const classify = (next: ReviewChangeSide): ReviewChange => classifyReviewChange(BEFORE, next, DEFAULT_TEST_FILE_SUFFIXES);
+const classify = (next: ReviewChangeSide): ReviewChange => classifyReviewChange(BEFORE, next, ENGINE_DEFAULT_TEST_FILES);
 
 describe("classifyReviewChange names what changed since the basis", () => {
   it("a doc-comment edit is comment-only", () => {
@@ -72,7 +72,7 @@ describe("classifyReviewChange names what changed since the basis", () => {
 
   it("another interpreter line is code, also where it differs in what would be a comment", () => {
     const changed = (before: string, next: string): ReviewChange =>
-      classifyReviewChange(after({ "src/a.ts": before + SOURCE }), after({ "src/a.ts": next + SOURCE }), DEFAULT_TEST_FILE_SUFFIXES);
+      classifyReviewChange(after({ "src/a.ts": before + SOURCE }), after({ "src/a.ts": next + SOURCE }), ENGINE_DEFAULT_TEST_FILES);
     expect(changed("#!/bin/a // b\n", "#!/bin/a // c\n")).toEqual({ kind: "changed", classes: ["code"] });
     expect(changed("#!/bin/a\n", "\n#!/bin/a\n")).toEqual({ kind: "changed", classes: ["code"] });
     expect(changed("#!/bin/a\n", "#!/bin/a\n// c\n")).toEqual({ kind: "changed", classes: ["comment"] });
@@ -118,7 +118,7 @@ describe("classifyReviewChange names what changed since the basis", () => {
   it("a file created or deleted inside the scope is classed by its path", () => {
     const absent = { ...BEFORE, files: BEFORE.files.map((file) =>
       (file.path === "src/a.ts" ? { path: file.path, content: { kind: "absent" as const } } : file)) };
-    expect(classifyReviewChange(absent, after({}), DEFAULT_TEST_FILE_SUFFIXES)).toEqual({ kind: "changed", classes: ["code"] });
+    expect(classifyReviewChange(absent, after({}), ENGINE_DEFAULT_TEST_FILES)).toEqual({ kind: "changed", classes: ["code"] });
   });
 
   it("anything the comment lexer cannot read safely counts as code", () => {
@@ -136,17 +136,17 @@ describe("classifyReviewChange names what changed since the basis", () => {
   it("a comment-only change in a language the lexer does not read is code", () => {
     const before = side({ "src/a.py": "# one\nx = 1\n" });
     const next = side({ "src/a.py": "# two\nx = 1\n" });
-    expect(classifyReviewChange(before, next, DEFAULT_TEST_FILE_SUFFIXES)).toEqual({ kind: "changed", classes: ["code"] });
+    expect(classifyReviewChange(before, next, ENGINE_DEFAULT_TEST_FILES)).toEqual({ kind: "changed", classes: ["code"] });
     const jsx = side({ "src/a.tsx": "const a = <p>{/* one */}</p>;\n" });
     const jsxNext = side({ "src/a.tsx": "const a = <p>{/* two */}</p>;\n" });
-    expect(classifyReviewChange(jsx, jsxNext, DEFAULT_TEST_FILE_SUFFIXES)).toEqual({ kind: "changed", classes: ["code"] });
+    expect(classifyReviewChange(jsx, jsxNext, ENGINE_DEFAULT_TEST_FILES)).toEqual({ kind: "changed", classes: ["code"] });
   });
 
   it("a changed binary file is code", () => {
     const binary = (base64: string): ReviewChangeSide => ({
       files: [{ path: "assets/a.png", content: { kind: "binary", base64 } }], context: CONTEXT,
     });
-    expect(classifyReviewChange(binary("AAEC"), binary("AAED"), DEFAULT_TEST_FILE_SUFFIXES))
+    expect(classifyReviewChange(binary("AAEC"), binary("AAED"), ENGINE_DEFAULT_TEST_FILES))
       .toEqual({ kind: "changed", classes: ["code"] });
   });
 });
@@ -233,12 +233,12 @@ describe("reviewedFileClass is the one file classifier of the Change Class and t
     ["Makefile", "source"],
     ["assets/logo.png", "source"],
   ] as const)("%s is %s", (path, expected) => {
-    expect(reviewedFileClass(path, DEFAULT_TEST_FILE_SUFFIXES)).toBe(expected);
+    expect(reviewedFileClass(path, ENGINE_DEFAULT_TEST_FILES)).toBe(expected);
   });
 
   it("the frozen Test-File Classification decides what a test file is, ahead of the document suffixes", () => {
-    expect(reviewedFileClass("src/a.test.ts", [".spec.ts"])).toBe("source");
-    expect(reviewedFileClass("docs/a.check.md", [".check.md"])).toBe("test");
+    expect(reviewedFileClass("src/a.test.ts", { suffixes: [".spec.ts"] })).toBe("source");
+    expect(reviewedFileClass("docs/a.check.md", { suffixes: [".check.md"] })).toBe("test");
   });
 
   it("property: a changed file's Change Class is its file class, a source file's being comment or code", () => {
@@ -252,10 +252,10 @@ describe("reviewedFileClass is the one file classifier of the Change Class and t
     fc.assert(fc.property(path, fc.string(), fc.string(), (file, before, next) => {
       fc.pre(before !== next);
       const sideOf = (body: string): ReviewChangeSide => ({ files: [text(file, body)], context: CONTEXT });
-      const change = classifyReviewChange(sideOf(before), sideOf(next), DEFAULT_TEST_FILE_SUFFIXES);
+      const change = classifyReviewChange(sideOf(before), sideOf(next), ENGINE_DEFAULT_TEST_FILES);
       expect(change.kind).toBe("changed");
       if (change.kind !== "changed") return;
-      expect(changeClassFor[reviewedFileClass(file, DEFAULT_TEST_FILE_SUFFIXES)]).toContain(change.classes[0]);
+      expect(changeClassFor[reviewedFileClass(file, ENGINE_DEFAULT_TEST_FILES)]).toContain(change.classes[0]);
     }));
   });
 });
@@ -269,25 +269,25 @@ describe("classifyReviewChange reads Lua comments", () => {
   const lua = (body: string): ReviewChangeSide => side({ "lua/lookout/core/review.lua": body });
 
   it("a Lua line- or long-comment edit is comment-only", () => {
-    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("The review module.", "Review submission planning.")), DEFAULT_TEST_FILE_SUFFIXES))
+    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("The review module.", "Review submission planning.")), ENGINE_DEFAULT_TEST_FILES))
       .toEqual({ kind: "changed", classes: ["comment"] });
-    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("--[[ helper ]]", "--[==[ the title helper\n]==]")), DEFAULT_TEST_FILE_SUFFIXES))
+    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("--[[ helper ]]", "--[==[ the title helper\n]==]")), ENGINE_DEFAULT_TEST_FILES))
       .toEqual({ kind: "changed", classes: ["comment"] });
-    expect(classifyReviewChange(lua(LUA), lua(`--[[\nA new header.\n]]\n${LUA}`), DEFAULT_TEST_FILE_SUFFIXES))
+    expect(classifyReviewChange(lua(LUA), lua(`--[[\nA new header.\n]]\n${LUA}`), ENGINE_DEFAULT_TEST_FILES))
       .toEqual({ kind: "changed", classes: ["comment"] });
   });
 
   it("an edit to a string that holds `--`, or to code, is code", () => {
-    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("\"-- \"", "\"--- \"")), DEFAULT_TEST_FILE_SUFFIXES))
+    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("\"-- \"", "\"--- \"")), ENGINE_DEFAULT_TEST_FILES))
       .toEqual({ kind: "changed", classes: ["code"] });
-    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("local M = {}", "local M = { x = 1 }")), DEFAULT_TEST_FILE_SUFFIXES))
+    expect(classifyReviewChange(lua(LUA), lua(LUA.replace("local M = {}", "local M = { x = 1 }")), ENGINE_DEFAULT_TEST_FILES))
       .toEqual({ kind: "changed", classes: ["code"] });
   });
 
   it("a Lua spec file edit is a test change by the frozen classification", () => {
     const before = side({ "tests/core/review_spec.lua": "describe('x', function() end)\n" });
     const next = side({ "tests/core/review_spec.lua": "describe('x', function() it('y', function() end) end)\n" });
-    expect(classifyReviewChange(before, next, ["_spec.lua"])).toEqual({ kind: "changed", classes: ["test"] });
+    expect(classifyReviewChange(before, next, { suffixes: ["_spec.lua"] })).toEqual({ kind: "changed", classes: ["test"] });
   });
 });
 
@@ -319,8 +319,8 @@ describe("fingerprintChangeClass is the Change Class of two fingerprints", () =>
   });
 
   it("an unreadable path is never comment-only, not even against itself", () => {
-    expect(fingerprintChangeClass("src/a.ts", { kind: "not-a-file" }, { kind: "not-a-file" }, [])).toBe("code");
-    expect(fingerprintChangeClass("src/a.ts", { kind: "absent" }, { kind: "absent" }, [])).toBeNull();
+    expect(fingerprintChangeClass("src/a.ts", { kind: "not-a-file" }, { kind: "not-a-file" }, ENGINE_DEFAULT_TEST_FILES)).toBe("code");
+    expect(fingerprintChangeClass("src/a.ts", { kind: "absent" }, { kind: "absent" }, ENGINE_DEFAULT_TEST_FILES)).toBeNull();
   });
 
   it("property: over bytes, it agrees with the Change Class of the same files", () => {
@@ -332,10 +332,10 @@ describe("fingerprintChangeClass is the Change Class of two fingerprints", () =>
       const viaBytes = classifyReviewChange(
         { files: [{ path: file, content: content(before) }], context: CONTEXT },
         { files: [{ path: file, content: content(next) }], context: CONTEXT },
-        DEFAULT_TEST_FILE_SUFFIXES,
+        ENGINE_DEFAULT_TEST_FILES,
       );
       const viaFingerprints = fingerprintChangeClass(
-        file, commentFingerprint(file, content(before)), commentFingerprint(file, content(next)), DEFAULT_TEST_FILE_SUFFIXES,
+        file, commentFingerprint(file, content(before)), commentFingerprint(file, content(next)), ENGINE_DEFAULT_TEST_FILES,
       );
       expect(viaBytes).toEqual(viaFingerprints === null ? { kind: "unchanged" } : { kind: "changed", classes: [viaFingerprints] });
     }));
@@ -353,7 +353,7 @@ describe("fingerprintChangeClass is the Change Class of two fingerprints", () =>
 });
 
 describe("reviewedScopeClass names what a whole reviewed scope holds", () => {
-  const scopeClass = (...paths: string[]) => reviewedScopeClass({ paths, testFileSuffixes: DEFAULT_TEST_FILE_SUFFIXES });
+  const scopeClass = (...paths: string[]) => reviewedScopeClass({ paths, testFiles: ENGINE_DEFAULT_TEST_FILES });
 
   it("a scope of documents only is documents: the adr-writer-agent Task of loom#285", () => {
     expect(scopeClass("docs/adr/ADR-0001-a-decision.md")).toBe("documents");
@@ -376,7 +376,7 @@ describe("reviewedScopeClass names what a whole reviewed scope holds", () => {
   it("property: a scope is documents exactly when it is non-empty and every file in it is a document", () => {
     const file = fc.constantFrom("docs/a.md", "b.txt", "c.rst", "src/a.ts", "src/a.test.ts", "x.json", "Makefile");
     fc.assert(fc.property(fc.array(file, { maxLength: 6 }), (paths) => {
-      const documents = paths.length > 0 && paths.every((path) => reviewedFileClass(path, DEFAULT_TEST_FILE_SUFFIXES) === "doc");
+      const documents = paths.length > 0 && paths.every((path) => reviewedFileClass(path, ENGINE_DEFAULT_TEST_FILES) === "doc");
       expect(scopeClass(...paths)).toBe(documents ? "documents" : "behaviour");
     }));
   });

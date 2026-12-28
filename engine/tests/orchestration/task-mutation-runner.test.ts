@@ -46,7 +46,7 @@ import type { HookResult } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { gitResult } from "../fixtures/git-repository";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
-import { junitReport, talliedResult, type JunitCase } from "../fixtures/task-mutation";
+import { junitReport, mutationManifest, talliedResult, type JunitCase } from "../fixtures/task-mutation";
 import { RUN_ROOT } from "../fixtures/mocha-report";
 import {
   cleanupTaskMutationRepos,
@@ -514,7 +514,7 @@ function mutateChange(at: TaskMutationRepo, overrides: Partial<ChangedLineMutati
   const duty = taskMutationDuty(at.graph, LEDGER.taskId);
   if (duty.kind !== "owed" || duty.startSha === null) throw new Error("the fixture Task owes the check");
   return runChangedLineMutation({
-    root: at.root, subject: "the change", base: duty.startSha, runner: duty.runner, mutable: duty.mutable, tests: duty.tests,
+    root: at.root, subject: "the change", base: duty.startSha, runners: duty.runners, mutable: duty.mutable, tests: duty.tests,
     expectation: NO_CONTRACTS, order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK, longestRunMs: 30_000, budgetMs: 300_000, now: Date.now,
     ...overrides,
   }, execute);
@@ -632,6 +632,33 @@ describe("helper mutation-check over a real repository", () => {
     });
     expect((await within(100_000)).kind).toBe("survivors");
     expect(await within(29_999)).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/it needs 30000 ms\); judged 0 of \d+ mutant\(s\)$/) });
+  });
+
+  it("loom#322: runs each file's mutants with the runner that owns it, over that toolchain's tests, within that runner's own limit", async () => {
+    const at = taskMutationRepo({ tests: "weak" });
+    const [impl, test, report] = ["tools/audit.mjs", "tools/audit.test.mjs", ".loom/completion-reports/tools.junit.xml"];
+    at.write(impl, GUARDED_IMPL);
+    at.write(test, ledgerTestText("strong").replace("./ledger.mjs", "./audit.mjs"));
+    at.write("tools/runner.mjs", readFileSync(join(at.root, LEDGER.runner), "utf8").replace(LEDGER.report, report));
+    const toolsRunner = ledgerRunner({ args: ["tools/runner.mjs", "{files}"], timeoutMs: 20_000, report: { kind: "required-file", path: report } });
+    const { toolchainRunners } = mutationManifest({ toolchains: [{ directory: "tools", testFileSuffixes: [".test.mjs"], affectedRunner: toolsRunner }] });
+    const launched = new Set<string>();
+    const tests = [LEDGER.test, test];
+    const result = await mutateChange(at, {
+      runners: { affectedRunner: ledgerRunner(), toolchainRunners }, mutable: [LEDGER.impl, impl], tests,
+      mutantCap: MUTANT_CAP_PER_CHANGE, longestRunMs: null, order: quickFirst(20_000),
+    }, (workspace, command, variant) => {
+      if (variant.kind === "baseline") launched.add([...command.args, command.timeoutMs].join(" "));
+      return runOnce(workspace, command, variant);
+    });
+    // The strong tests kill every mutant of the tools file; only the ledger's weak test lets one live.
+    expect(result.kind === "survivors" && new Set(result.survivors.map(({ path }) => path))).toEqual(new Set([LEDGER.impl]));
+    // The quick trial asks the primary runner's own test alone.
+    expect(launched).toEqual(new Set([
+      `${LEDGER.runner} ${LEDGER.test} 3334`,
+      `${LEDGER.runner} ${LEDGER.impl} ${LEDGER.test} 30000`,
+      `tools/runner.mjs ${impl} ${test} 20000`,
+    ]));
   });
 
   it("is unavailable, naming the files, when the runner cannot be authorized to run over them", async () => {

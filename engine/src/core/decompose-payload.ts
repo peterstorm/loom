@@ -46,6 +46,7 @@ import { parseRemovedSymbols, type NamedRemoval } from "./removals";
 import { parseReshapes, type Reshape } from "./type-reshapes";
 import type { AuthoredTask } from "./task-graph-population";
 import { parseTaskId } from "./task-id";
+import type { TestFileRule } from "./test-file-classification";
 import {
   parseTaskVerificationPolicy,
   serializeVerificationPolicy,
@@ -148,8 +149,8 @@ export type DecomposeInput = Readonly<{
   tasks: readonly [DecomposeTask, ...DecomposeTask[]];
 }>;
 
-/** What classifying a declared path needs: the test-file suffixes in force. */
-export type DecomposeParseContext = Readonly<{ testFileSuffixes: readonly string[] }>;
+/** What classifying a declared path needs: the rule in force for what a test file is. */
+export type DecomposeParseContext = Readonly<{ testFiles: TestFileRule }>;
 
 /**
  * The rules over the whole authored roster (duplicate ids, dependencies, the
@@ -329,7 +330,7 @@ function waiverClassErrors(
       ];
     }
     return fileList.flatMap((path) => {
-      const pathClass = reviewedFileClass(path, context.testFileSuffixes);
+      const pathClass = reviewedFileClass(path, context.testFiles);
       if (reason === "documentation-only") {
         return pathClass === "doc"
           ? []
@@ -377,7 +378,7 @@ export function parseDecomposeTask(raw: unknown, index: number, context: Decompo
     file_list: fileList,
     judged_paths: parseJudgedPaths(raw.judged_paths, taskId),
     plan_obligations: planObligations,
-    pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, declared, context.testFileSuffixes),
+    pinning_waivers: parsePinningWaivers(raw.pinning_waivers, label, declared, context.testFiles),
     removed_symbols: parseRemovedSymbols(raw.removed_symbols, label, declared),
     reshaped_types: parseReshapes(raw.reshaped_types, label, declared),
     deleted_files: deletedFiles,
