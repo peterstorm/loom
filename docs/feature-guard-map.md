@@ -273,7 +273,7 @@ misspelled Loom agent passes this gate and is still held by the direct-edit guar
   (`helper run-tests` over the Task's test files in an engine-run graph). The pending facts are the
   minting rule's own (`pendingWriteFacts`, the only producer of `PendingWrites`), so a Bash redirect or
   `tee` is guarded like a file tool; the epoch is the caller's binding by the recorder's attribution
-  and the Task its sidecar names. The sequence is one shell entry, `guardRedThenGreenCall`, which both
+  and the Task its sidecar names. The sequence is one shell entry, `guardCallOrder`, which both
   harnesses run: the Pi child's `tool_call` guard runs it for the Task its write grant names. It fails
   **open** through one rule: every unreadable input and fault is a `stand-down` naming why (a
   `systemMessage` on Claude Code, stderr on Pi), an unattributable caller and an unparseable session
@@ -1921,7 +1921,7 @@ wave-review-carry.ts / wave-review-carry-plan.ts / wave-review-carry-audit.ts �
 ## Appendix B — other engine directories (file-by-file)
 
 **handlers/** — implementation-binding, lint-coverage-shell, pi-adapter (pure post-edit
-lint + advisory type functions), red-then-green-feedback (the in-flight I6 shell both harnesses
+lint + advisory type functions), write-order-feedback (the in-flight order-feedback shell both harnesses
 share, ADR-0124), task-execution, type-diagnostics-{edit,runner,run-slot};
 **pre-tool-use/** — the gates of §4.2–4.4 plus payload parse (`pre-tool-use-input`),
 spawn-marker expansion (`spawn-markers`: the review request marker, then the brief
@@ -2005,8 +2005,8 @@ readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); questions to the
 their rules and dialogs, ask-user-question — the Pi tool; ADR-0198: cli-interview, question-desk, question-server.mjs —
 the same for a CLI program); capability machinery
 (write-grant, child-write-grant, cleanup-actions, session-shutdown); evidence
-(evidence-recorder — child → parent ledger under its grant's epoch; red-then-green-feedback —
-the in-flight I6 refusal and notice for the attempt the grant names, ADR-0124); review machinery
+(evidence-recorder — child → parent ledger under its grant's epoch; write-order-feedback —
+the in-flight refusal and notice of the order the grant's attempt owes, ADR-0124, ADR-0151); review machinery
 (review-capture, review-run-authority, trusted-review-witness); adapters
 (review-request-expansion and implementation-brief-expansion — spawn preparation expands
 both markers, in that order, in one all-or-nothing stage (spawn-marker-expansion) before

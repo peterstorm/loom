@@ -68,8 +68,8 @@ the operator that remediating had ended the scope.
 - **The State File.** A re-scope may name any reopening of its Wave that named the Task. The pairing rule must pair
   every grant after the first of each of the Task's reopenings with an escalation of that reopening's lineage, so a
   re-grant paid for by an earlier reopening's escalation does not parse, whatever the counts over the whole history.
-  A comments or refactor scope is backed when its reopening recorded its needs or any re-scope of it for the Task
-  did (`backsScope`).
+  A comments or refactor scope is backed when the last scope its reopening gave the Task, by its own needs or by a
+  re-scope (`latestScopeOf`), is of that kind (`scopeLinkError`, over `SCOPE_BACKING`).
 - **Operator hints.** The core decides a hint (`endedScopeHint`), and `endedScopeNote` renders it beside the
   `rescope-reopening` parser (`core/reopening-rescope.ts`). Its command comes from `reopeningRescopeCommand`, whose
   arguments `parseReopeningRescopeArgs` reads back. The implementation window carries the hint on each escalated Task

@@ -71,14 +71,14 @@ implementation write is noticed as soon as it is recorded, on both harnesses, th
   `engine/src/core/red-then-green-wording.ts`. The implementation brief and the in-flight feedback both import it,
   so the red step the brief describes and the red step a refusal asks for are spelled once. The decision module holds
   no text.
-- **One shell sequence for both harnesses.** `engine/src/handlers/red-then-green-feedback.ts` runs the whole guard:
-  `guardRedThenGreenCall` takes the pending call, resolves its attempt, reads the Task and the epoch, and decides,
-  returning `admit`, `refuse(message)` or `stand-down(reason)`. `watchRedThenGreenCall` reads the attempt before a
+- **One shell sequence for both harnesses.** `engine/src/handlers/write-order-feedback.ts` runs the whole guard:
+  `guardCallOrder` takes the pending call, resolves its attempt, reads the Task and the epoch, and decides,
+  returning `admit`, `refuse(message)` or `stand-down(reason)`. `watchCallOrder` reads the attempt before a
   recorded call's facts are appended and returns `watching` (a pure `noticeAfter`), `none` or `stand-down(reason)`.
   It watches only a tool that can mint a FileWrite or a TestRun (`mintsOrderFacts`, next to `writeFactsOf` in the
   minting rule). Each harness hands in how it names the attempt, and only translates the result.
 - **Claude Code.** A new PreToolUse hook, `guard-red-then-green`, runs on `Edit|Write|MultiEdit|Bash`. The attempt
-  is `claudeCallerRedThenGreenAttempt`. It attributes the caller exactly as the recorder will credit its facts, then
+  is `claudeCallerOrderAttempt`. It attributes the caller exactly as the recorder will credit its facts, then
   takes the attempt its implementation sidecar names. When no sidecar exists yet, it first binds the caller, as
   `block-direct-edits` does. A refusal blocks the call. `record-evidence` reads the epoch before it mints and returns
   the notice as PostToolUse `additionalContext`. Hooks on one event run in parallel, so only the recorder knows which

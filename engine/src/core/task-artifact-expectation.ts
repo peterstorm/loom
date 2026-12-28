@@ -69,8 +69,8 @@ export type ArtifactScopeSource = ArtifactExpectationSource &
  */
 export function taskArtifactScope(task: ArtifactScopeSource, testFileTask: NonEmpty<string> | null): ArtifactScopeInput {
   const scope = task.reopen_scope;
-  if (scope !== undefined) return reopenProofScope(scope);
-  if (testFileTask !== null) return { testFileTask };
+  if (scope !== undefined) return { proofScope: reopenProofScope(scope) };
+  if (testFileTask !== null) return { proofScope: { kind: "test-file-task", testFiles: testFileTask } };
   const declaredArtifactExpectation = taskArtifactExpectation(task);
   const mayChange = mayChangeFiles(task);
   return declaredArtifactExpectation === "changed" && mayChange.length > 0
@@ -121,19 +121,21 @@ export function proofArtifactChanges<Path extends string>(
   scope: ArtifactScopeInput,
   changes: ObservedArtifactChanges<Path>,
 ): readonly Path[] {
-  if (scope.testsOnly !== undefined) return changes.sinceReopen;
-  if (scope.commentsOnly !== undefined) return changes.beyondComments;
-  if (scope.refactor !== undefined) return changes.sinceReopen;
-  if (scope.testFileTask !== undefined) return changes.cumulative;
-  const expectation = scope.declaredArtifactExpectation;
-  switch (expectation) {
+  const judgedBy = scope.proofScope === undefined ? scope.declaredArtifactExpectation : scope.proofScope.kind;
+  switch (judgedBy) {
+    case "tests-only":
+    case "refactor":
+      return changes.sinceReopen;
+    case "comments-only":
+      return changes.beyondComments;
+    case "test-file-task":
     case "changed":
       return changes.cumulative;
     case "attested":
     case "preserved":
       return changes.attemptScope;
     default: {
-      const unreachable: never = expectation;
+      const unreachable: never = judgedBy;
       return unreachable;
     }
   }
