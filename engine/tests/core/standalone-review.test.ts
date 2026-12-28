@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EXTRACTION_SOURCE } from "../../src/core/accepted-source";
 import { legacyStandaloneContext, legacyFixtureReviewerProtocols, standaloneFixtureRegistration } from "../fixtures/standalone-reviewer-protocol";
 import { parsedAuthority } from "../../src/handlers/helpers/programs/registration";
 import type { IssuedStandaloneReviewerProtocol, ReviewerProtocolAuthorityResolver } from "../../src/core/review-output";
@@ -797,7 +798,7 @@ function completedRefutationPanel(
           verdict: "refuted",
           reasoning: `${lenses[index]} disproves ${finding.id}`,
         })),
-      }),
+      }), EXTRACTION_SOURCE,
     );
     expect(submitted.ok).toBe(true);
     if (!submitted.ok || submitted.value.recordedEvent === undefined) {

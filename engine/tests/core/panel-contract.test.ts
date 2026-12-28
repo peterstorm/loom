@@ -4,7 +4,6 @@ import {
   CODEBASE_FIT_CRITERION,
   PRIMARY_AXES,
   TESTABILITY_BARS,
-  admitJudgeVerdict,
   admitPanelRun,
   aggregateVerdicts,
   rankPanelVerdicts,
@@ -641,22 +640,6 @@ describe("admitPanelRun and its operations (pure run admission)", () => {
       .toEqual({ ok: false, failure: { contract: "interview authority", errors: ["interview.md and interview.json describe different validated constraints"] } });
     expect(admit({}, 1)).toMatchObject({ ok: false, failure: { contract: "panel lens selection" } });
     expect(admit({ manifestJson: manifestJson(["simplicity-first"]) })).toMatchObject({ ok: false, failure: { contract: "panel manifest" } });
-  });
-
-  it("admits a verdict only for a derived criterion and returns its canonical bytes", () => {
-    const run = admit();
-    if (!run.ok) throw new Error("fixture invalid");
-    const parsed = parseJudgeVerdict(verdict(), mintedCriterion("simplicity"), CANDIDATES);
-    if (!parsed.ok) throw new Error("fixture invalid");
-    expect(admitJudgeVerdict(run.value, "simplicity", verdict())).toEqual({ ok: true, value: serializeJudgeVerdict(parsed.value) });
-    // In the closed vocabulary but not derived by this digest, and outside it entirely.
-    for (const criterion of ["performance", "made up"]) {
-      expect(admitJudgeVerdict(run.value, criterion, verdict({ criterion }))).toEqual({ ok: false, failure: {
-        contract: "judge verdict",
-        errors: [`criterion must be one of the derived criteria: simplicity, pure functional core, ${CODEBASE_FIT_CRITERION}; received: ${criterion}`],
-      } });
-    }
-    expect(admitJudgeVerdict(run.value, "simplicity", "{")).toMatchObject({ ok: false, failure: { contract: "judge verdict" } });
   });
 
   it("ranks re-validated verdicts and returns a refusal, never a throw, for an incomplete set", () => {

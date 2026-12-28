@@ -76,7 +76,7 @@ import {
 } from "./tool-input";
 import {
   piSubagentLaunchSlot,
-  reservedReviewerEmissionLaunch,
+  reservedEmissionLaunch,
   type PiEmissionLaunchBridge,
   type PiEmissionLaunchExpectation,
 } from "./emission-launch-bridge";
@@ -308,7 +308,7 @@ async function reserveFromLedger(
       state.slot === replacement.slot ? replacement : state));
   };
   const emissionLaunchOf = (state: SpawnLifecycleState) =>
-    reservedReviewerEmissionLaunch(state.admission.emissionExpectation, event.input, state.slot);
+    reservedEmissionLaunch(state.admission.emissionExpectation, event.input, state.slot);
   // Every capability taken so far, and the run binding a debt record names.
   let claims: SpawnClaims = held;
   let orchestrationRunBinding: SessionRunBinding | null = null;

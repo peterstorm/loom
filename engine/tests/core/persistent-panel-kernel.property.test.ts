@@ -8,6 +8,7 @@
  * enumerates its whole outcome space; a three-verifier panel is sampled. (The
  * two-slot enumeration moved here from the deleted architecture panel, ADR-0030.)
  */
+import { EXTRACTION_SOURCE } from "../../src/core/accepted-source";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
@@ -70,7 +71,7 @@ function refutationDriver(lenses: readonly ("reproduction" | "intent" | "blast-r
     start: () => startPersistentRefutationPanel(fixture.authority),
     roster: fixture.authority.verifierRoster,
     attempt1: fixture.requests,
-    submit: (step, request, outcome) => submitRefutationVerdict(step.state, resolver, panelRequestIdentity(request), outcome === "accept" ? verdict(indexOf(request)) : "not json"),
+    submit: (step, request, outcome) => submitRefutationVerdict(step.state, resolver, panelRequestIdentity(request), outcome === "accept" ? verdict(indexOf(request)) : "not json", EXTRACTION_SOURCE),
     persist: (prefix) => persistPrefix(fixture.authority, prefix),
   };
 }

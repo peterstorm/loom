@@ -22,6 +22,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { observeVerificationGenerations } from "../../src/handlers/helpers/security-verification-proofs";
 import { PERSISTENT_SUBAGENT_STORES } from "../../src/config";
 import { parseVerificationVerdicts, type VerificationVerdict } from "../../src/core/security-adjudication";
 import { parseRegisteredSecurityVerificationProgram, parseVerificationResult } from "../../src/core/security-verification";
@@ -383,6 +384,8 @@ describe("what a ballot cannot be (ADR-0067 refusals)", () => {
     await fileSecondClaim(run);
     const stale = await run.invoke(["verify", "--from", plan.run]);
     expect(stale.error).toContain("audit findings changed since the verification run was issued");
+    expect((await resumeVerification(plan)).action).toMatchObject({ kind: "blocked", diagnostic: { kind: "security-verification-blocked",
+      message: expect.stringContaining("audit findings changed since the verification run was issued") } });
     expect(readVerdicts(run.out)).toEqual([]);
     // The audit now owes a run over both claims, under a different name.
     const next = await owedPlan(run);
@@ -404,6 +407,8 @@ describe("what a ballot cannot be (ADR-0067 refusals)", () => {
     expect(next.input.audit.ledgerDigest).not.toBe(plan.input.audit.ledgerDigest);
     expect(next.input.audit.findingsDigest).toBe(plan.input.audit.findingsDigest);
     expect(next.run).not.toBe(plan.run);
+    const observed = await observeVerificationGenerations(run.out);
+    expect(observed.ok ? observed.value.get(plan.run) : observed).toEqual({ state: "dead", reason: expect.stringMatching(/^it is blocked: audit .*changed/) });
     expect(next.input.generation).toBe(1);
     expect((await startVerification(next)).kind).toBe("spawn-batch");
   });
