@@ -16,7 +16,9 @@
  *     table (`security-audit-operations.ts`, `orchestration-operations.ts`): an
  *     operation whose `subagent` trait is `read-only` writes nothing and is
  *     allowed; every `parent-only` operation writes run state and is refused. An
- *     operation that is not statically one known name is refused too.
+ *     operation that is not statically one known name is refused too. So is a
+ *     whole helper only the operator's session runs (`PARENT_ONLY_HELPERS`):
+ *     `revise-contract` changes what every Task is measured against (ADR-0215).
  *  2. HARNESS ENTRYPOINTS. A Loom CLI hook route (`subagent-stop`,
  *     `post-tool-use`, … — the harness's job, never an agent's) and a nested
  *     harness (`claude`, `pi`, `npx|bunx|pnpm dlx` of either) are refused.
@@ -345,6 +347,10 @@ type LiteralFilesystem = LiteralContext["filesystem"];
 const AUTHORITY_HELPERS = ["security-audit", "orchestration"] as const;
 export type AuthorityHelper = (typeof AUTHORITY_HELPERS)[number];
 
+/** The helpers without operations that no subagent may run in any form. */
+const PARENT_ONLY_HELPERS = ["revise-contract"] as const;
+type ParentOnlyHelper = (typeof PARENT_ONLY_HELPERS)[number];
+
 /**
  * One helper's operation names, split by its table's `subagent` trait:
  * `readOnly` holds the `read-only` projections (they write nothing),
@@ -359,6 +365,7 @@ export type AuthorityHelperOperations = Readonly<Record<AuthorityHelper, HelperO
  *  reserved code unit. Never leaves the guard; `SubagentAuthorityRefusal` does. */
 type JudgedRefusal =
   | Readonly<{ rule: "authority-helper-operation"; segment: string; helper: AuthorityHelper | "unresolved"; operation: string | null }>
+  | Readonly<{ rule: "parent-only-helper"; segment: string; helper: ParentOnlyHelper }>
   | Readonly<{ rule: "authority-path-write"; segment: string; path: string }>
   | Readonly<{ rule: "unparseable-authority-command"; segment: string }>
   | Readonly<{ rule: "composed-problem-report"; segment: string }>
@@ -487,6 +494,14 @@ function helperInvocation(
     return { helper, operation: operation ?? null, verdict: operationVerdict(operations, helper, operation), rest };
   }
   return null;
+}
+
+/** The parent-only helper a simple command may run, or null: one it names
+ *  anywhere, or, on a typed line, one the shell may build at runtime where the
+ *  helper's name goes. Later runtime words are a named helper's arguments. */
+function parentOnlyHelperOf(head: string, args: readonly string[], mode: ScopeMode): ParentOnlyHelper | null {
+  const calls = helperCalls(head, args, mode);
+  return PARENT_ONLY_HELPERS.find((helper) => calls.some(({ name }, index) => namesLiteral(name, helper, index === 0 ? mode : "script"))) ?? null;
 }
 
 /** The helper that prints a Problem Report's receipt (ADR-0178). */
@@ -1533,15 +1548,15 @@ function fedPrograms(site: SegmentSite, scope: PathScope, filesystem: LiteralFil
 /** Engine modules whose import would let code write audit or orchestration
  *  authority without the CLI. */
 const ENGINE_AUTHORITY_MODULE =
-  /handlers\/helpers\/(?:security-audit|orchestration|programs)|handlers\/subagent-stop|handlers\/post-tool-use|handler-routes|orchestration\/(?:capture-attestation-store|security-audit-run-registry|run-directory-handle|harness-capture-runtime|session-run-bindings)/;
+  /handlers\/helpers\/(?:security-audit|orchestration|programs|revise-contract)|handlers\/subagent-stop|handlers\/post-tool-use|handler-routes|orchestration\/(?:capture-attestation-store|security-audit-run-registry|run-directory-handle|harness-capture-runtime|session-run-bindings)/;
 
 /** The words interpreter code spells, whatever quotes, commas or brackets separate them. */
 const codeWords = (code: string): readonly string[] => code.split(/[^A-Za-z0-9_./@:-]+/).filter((token) => token !== "");
 
 /** Why interpreter code may write authority, or null: a literal `helper
  *  security-audit|orchestration <op>` invocation of a write (or unknown)
- *  operation, a CLI entry point followed by a hook route, or an import of an
- *  engine authority module. */
+ *  operation, one of a parent-only helper, a CLI entry point followed by a hook
+ *  route, or an import of an engine authority module. */
 function codeAuthorityReason(code: string, context: LiteralContext): string | null {
   const tokens = codeWords(code);
   for (let index = 0; index < tokens.length; index++) {
@@ -1553,6 +1568,8 @@ function codeAuthorityReason(code: string, context: LiteralContext): string | nu
         return `the code invokes \`helper ${helper}${operation === undefined ? "" : ` ${operation}`}\``;
       }
     }
+    const parentOnly = PARENT_ONLY_HELPERS.find((name) => name === tokens[index + 1]);
+    if (token === "helper" && parentOnly !== undefined) return `the code invokes \`helper ${parentOnly}\``;
     if (CLI_ENTRY.test(headBase(token)) && context.hookRoutes.has(tokens[index + 1] ?? "")) {
       return `the code invokes the Loom hook entrypoint \`${tokens[index + 1]}\``;
     }
@@ -1922,6 +1939,8 @@ function judgeSegment(
       refusal: { rule: "authority-helper-operation", segment, helper: invocation.helper, operation: invocation.operation },
     };
   }
+  const parentOnly = parentOnlyHelperOf(head, args, scope.mode);
+  if (parentOnly !== null) return { kind: "refused", refusal: { rule: "parent-only-helper", segment, helper: parentOnly } };
   if (runsProblemReport(head, args, scope.mode)) return { kind: "refused", refusal: { rule: "composed-problem-report", segment } };
 
   const redirectTouch = redirectTargets(segment)
@@ -2017,7 +2036,7 @@ export function decideProtectedPathWrite(command: string, context: ProtectedPath
   const path = match(decision.refusal)
     .with({ rule: P.union("authority-path-write", "unreadable-script") }, (refusal) => refusal.path)
     .with(
-      { rule: P.union("authority-helper-operation", "unparseable-authority-command", "composed-problem-report", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code") },
+      { rule: P.union("authority-helper-operation", "parent-only-helper", "unparseable-authority-command", "composed-problem-report", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code") },
       () => null,
     )
     .exhaustive();
@@ -2259,6 +2278,8 @@ function renderAuthorityChange(
         ? `\`helper ${named}\` was invoked without a statically known read-only operation.`
         : `\`helper ${named} ${operation}\` is not a read-only operation; only the parent session runs it.`;
     })
+    .with({ rule: "parent-only-helper" }, ({ helper }) =>
+      `\`helper ${helper}\` is the operator's; only the parent session runs it.`)
     .with({ rule: "authority-path-write" }, ({ path }) =>
       `The command may write ${path}, an authority path of a security-audit run or a protected Loom directory.`)
     .with({ rule: "unparseable-authority-command" }, () =>

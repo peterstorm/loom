@@ -40,6 +40,7 @@ import {
   removeDirectoryFileNoFollow,
   removeRunFileNoFollow,
   renameDirectoryFileNoFollow,
+  statDirectoryEntryNoFollow,
   type AnchoredDirectory,
   withAnchoredDirectoryLock,
   writeDirectoryFileAtomicNoFollow,
@@ -175,6 +176,17 @@ describe("reads refuse to follow a planted symlink", () => {
     expect(() => readRunFileNoFollow(join(root, "run", "receipts", "receipt.json")))
       .toThrow(/ELOOP|too many symbolic|ENOTDIR/i);
   });
+
+  it("statDirectoryEntryNoFollow describes the link itself, and a regular file with its mode", inFreshRun((run, path) => {
+    writeFileSync(join(path, "file"), "bytes");
+    chmodSync(join(path, "file"), 0o640);
+    symlinkSync(join(path, "file"), join(path, "link"));
+
+    const file = statDirectoryEntryNoFollow(run, "file");
+    expect([file.isFile(), file.mode & 0o777]).toEqual([true, 0o640]);
+    const link = statDirectoryEntryNoFollow(run, "link");
+    expect([link.isFile(), link.isSymbolicLink()]).toEqual([false, true]);
+  }));
 
   it("still reads a real regular file at the same path", () => {
     const root = workspace();
@@ -620,6 +632,7 @@ describe("a failure names the path, never the descriptor it went through", () =>
     ["walking to an absent directory", (run) => { openDirectoryNoFollow(join(run, "blocked", "absent", "deeper")); }, "blocked/absent"],
     ["opening an absent child", inRun((run) => { openChildDirectoryNoFollow(run, "absent"); }), "absent"],
     ["reading an absent file", (run) => { readRunFileNoFollow(join(run, "absent")); }, "absent"],
+    ["describing an absent entry", inRun((run) => { statDirectoryEntryNoFollow(run, "absent"); }), "absent"],
     ["writing over a directory", (run) => writeRunFileNoFollow(join(run, "blocked"), "x"), "blocked"],
     ["claiming a taken name", (run) => writeRunFileExclusiveNoFollow(join(run, "blocked"), "x"), "blocked"],
     ["replacing a directory", inRun((run) => writeDirectoryFileAtomicNoFollow(run, "blocked", "x")), "blocked"],

@@ -1,20 +1,22 @@
 /**
- * The one no-clobber skeleton writer (AD-12, INV-3 owner). Every engine byte
- * that reaches a repository source file — a spawn skeleton, a contract stub,
- * a refreshed skeleton — goes through `createSkeleton` or `refreshSkeleton`;
- * no other module calls `writeFileSync`, `renameSync` or `linkSync` on a
- * skeleton path.
+ * The one no-clobber writer of repository source files (AD-12, INV-3 owner).
+ * Every engine byte that reaches one goes through it: a spawn skeleton or a
+ * contract stub through `createSkeleton`, a refreshed skeleton through
+ * `refreshSkeleton`, a contract file a Contract Revision patches or puts back
+ * through `replaceRevisedFile` (ADR-0215). No other module calls
+ * `writeFileSync`, `renameSync` or `linkSync` on such a path.
  *
- * Both refuse, as values:
+ * All refuse, as values:
  * - a path that is not canonical and repository-relative (`not-repo-relative`);
- * - a path an Acceptance Freeze covers (`frozen-path`, NFR-010/NFR-011);
+ * - a path an Acceptance Freeze covers (`frozen-path`, NFR-010/NFR-011), except
+ *   through `replaceRevisedFile`;
  * - a path with any symlinked ancestor below the repository root
  *   (`symlinked-ancestor`): an `lstat` walk that follows no component, then
  *   every directory is opened through the anchored no-follow primitives, so a
  *   component swapped after the walk fails the write instead of redirecting it.
  *
- * Both first write the bytes, complete and with the skeleton mode, to a
- * prepared name beside the target, then publish them under the target name
+ * All first write the bytes, complete and with the file's mode, to a prepared
+ * name beside the target, then publish them under the target name
  * with one syscall, and remove the prepared name whatever happened.
  *
  * `createSkeleton` never replaces anything (FR-011): an existing leaf of any
@@ -36,6 +38,9 @@
  * the name) is lost. Closing it would take an atomic exchange
  * (`renameat2(RENAME_EXCHANGE)`) and a verified swap back, which Node does
  * not expose.
+ *
+ * `replaceRevisedFile` is that same replacement, for the one operation a frozen
+ * path admits: only `revision-writes.ts` imports it.
  *
  * Each file is complete or absent (NFR-021): bytes only ever appear under the
  * target name through one link or one rename. A prepared name that cannot be
@@ -62,6 +67,7 @@ import {
   removeDirectoryFileNoFollow,
   renameDirectoryFileNoFollow,
   resolveBaseDirectory,
+  statDirectoryEntryNoFollow,
   writeDirectoryFileAtomicModeNoFollow,
   type AnchoredDirectory,
 } from "../utils/no-follow-fs";
@@ -251,20 +257,21 @@ export function withPreparedNameLeft(result: SkeletonWriteResult, prepared: stri
 }
 
 /**
- * Write `bytes` to a prepared name beside the target (complete, with the
- * skeleton mode), let `publish` put them under the target name, then remove
- * the prepared name whatever happened.
+ * Write `bytes` to a prepared name beside the target (complete, with `mode`),
+ * let `publish` put them under the target name, then remove the prepared name
+ * whatever happened.
  */
 function publishPrepared(
   parent: AnchoredDirectory,
   leaf: string,
   bytes: string,
+  mode: number,
   publish: (prepared: string) => SkeletonWriteResult,
 ): SkeletonWriteResult {
   const prepared = preparedName(leaf);
   let result: SkeletonWriteResult;
   try {
-    writeDirectoryFileAtomicModeNoFollow(parent, prepared, bytes, SKELETON_MODE);
+    writeDirectoryFileAtomicModeNoFollow(parent, prepared, bytes, mode);
     result = publish(prepared);
   } catch (error) {
     result = ioFailed(error);
@@ -280,7 +287,7 @@ function publishPrepared(
 /** Write `bytes` at `path` only if nothing is there: `written`, or `exists`. */
 export function createSkeleton(root: string, path: string, bytes: string, frozen: ReadonlySet<string>): SkeletonWriteResult {
   return guarded(root, path, frozen, (leaf) => (leaf === "absent" ? null : EXISTS), (parent, leaf) =>
-    publishPrepared(parent, leaf, bytes, (prepared) => {
+    publishPrepared(parent, leaf, bytes, SKELETON_MODE, (prepared) => {
       try {
         linkDirectoryFileNoFollow(parent, prepared, leaf);
       } catch (error) {
@@ -289,6 +296,20 @@ export function createSkeleton(root: string, path: string, bytes: string, frozen
       return written(bytes);
     }));
 }
+
+/** What a replacement refuses before it prepares anything: a target that is no regular file. */
+const onlyRegularFile = (leaf: "absent" | "file" | "other"): SkeletonWriteResult | null => {
+  if (leaf === "file") return null;
+  return refused(leaf === "absent" ? "absent" : "not-a-regular-file");
+};
+
+/** The replacement both `refreshSkeleton` and `replaceRevisedFile` make: digest read last, right before the rename. */
+const replaceWhile = (parent: AnchoredDirectory, leaf: string, expectedSha256: string, bytes: string, mode: number): SkeletonWriteResult =>
+  publishPrepared(parent, leaf, bytes, mode, (prepared) => {
+    if (sha256Bytes(readDirectoryFileNoFollow(parent, leaf)) !== expectedSha256) return MODIFIED;
+    renameDirectoryFileNoFollow(parent, prepared, leaf);
+    return written(bytes);
+  });
 
 /**
  * Replace the file at `path` with `bytes` only while its bytes digest to
@@ -303,14 +324,20 @@ export function refreshSkeleton(
   bytes: string,
   frozen: ReadonlySet<string>,
 ): SkeletonWriteResult {
-  const onLeaf = (leaf: "absent" | "file" | "other"): SkeletonWriteResult | null =>
-    leaf === "absent" ? refused("absent") : leaf === "other" ? refused("not-a-regular-file") : null;
-  return guarded(root, path, frozen, onLeaf, (parent, leaf) =>
-    publishPrepared(parent, leaf, bytes, (prepared) => {
-      if (sha256Bytes(readDirectoryFileNoFollow(parent, leaf)) !== expectedSha256) return MODIFIED;
-      renameDirectoryFileNoFollow(parent, prepared, leaf);
-      return written(bytes);
-    }));
+  return guarded(root, path, frozen, onlyRegularFile, (parent, leaf) => replaceWhile(parent, leaf, expectedSha256, bytes, SKELETON_MODE));
+}
+
+/** No path is closed to a revision's own writes. */
+const NOTHING_FROZEN: ReadonlySet<string> = new Set();
+
+/**
+ * `refreshSkeleton` for the one operation that may write a frozen path, a
+ * Contract Revision that applies a patch (ADR-0215), and for putting back what
+ * it wrote. The file need not be the engine's, so it keeps its permission bits.
+ */
+export function replaceRevisedFile(root: string, path: string, expectedSha256: string, bytes: string): SkeletonWriteResult {
+  return guarded(root, path, NOTHING_FROZEN, onlyRegularFile, (parent, leaf) =>
+    replaceWhile(parent, leaf, expectedSha256, bytes, statDirectoryEntryNoFollow(parent, leaf).mode & 0o777));
 }
 
 /** `; its prepared name … was left behind (…)` for a leftover, else nothing. */

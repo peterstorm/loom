@@ -149,7 +149,9 @@ reviews are byte-identical to what they were.
    failure. Task byte-scope proof already stops a task writing a path outside
    its `file_list`, and only the contract task lists the frozen paths.
 6. **Contract Revision** is the one way to change frozen bytes: the operator
-   edits them and runs `helper revise-contract --contract CT-n --reason "…"`.
+   gives `helper revise-contract --contract CT-n --reason "…" --apply <patch>`
+   the change, which it checks before it writes, or edits the files outside the
+   harness and runs it without `--apply` ([ADR-0215](adr/ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md)).
    It is refused while a Wave Gate is live, before the freeze, before the
    contract Wave completes, while implementation is reserved, and once the last
    Wave has completed. It re-stamps the bytes, clears the roster so the next
