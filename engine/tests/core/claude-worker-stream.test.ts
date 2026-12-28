@@ -71,7 +71,9 @@ describe("the name of an error", () => {
 describe("one line", () => {
   it("counts thinking as an answer begun, and says nothing for lines it does not read", () => {
     expect(parseClaudeLine('{"type":"system","subtype":"thinking_tokens"}')).toEqual({ kind: "assistant", steps: [], contextTokens: null });
-    for (const line of ["", "[claude-code:unrecognized_model] x", "[]", "null", '{"type":"system","subtype":"init"}', '{"type":"rate_limit_event"}']) {
+    // What a tool gave comes in the name of the user. Several calls of one message have only these lines between them.
+    expect(parseClaudeLine('{"type":"user","message":{"content":[]}}')).toEqual({ kind: "assistant", steps: [], contextTokens: null });
+    for (const line of ['{"type":"system","subtype":"api_retry"}', "", "[claude-code:unrecognized_model] x", "[]", "null", '{"type":"system","subtype":"init"}', '{"type":"rate_limit_event"}']) {
       expect(parseClaudeLine(line)).toBeNull();
     }
   });

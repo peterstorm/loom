@@ -1,8 +1,11 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAgyTestEnv } from "../fixtures/agy-test-env";
 import { initAgyGitWorkspace } from "../fixtures/agy-git-workspace";
+import { gitResult } from "../fixtures/git-repository";
 import { withAgyWorkerWorkspace } from "../../../pi/agy-workspace";
 
 const env = createAgyTestEnv();
@@ -55,6 +58,19 @@ describe("withAgyWorkerWorkspace", () => {
     expect(existsSync(join(repo, ".agents", "hooks.json"))).toBe(true);
     expect(existsSync(join(repo, ".agents", "skills", "keep", "SKILL.md"))).toBe(true);
     expect(existsSync(join(repo, "AGENTS.md"))).toBe(true);
+  }, 30_000);
+
+  it("takes its copy away also when the process ends during the work", () => {
+    const repo = tempDir();
+    initAgyGitWorkspace(repo);
+    const parent = join(tempDir(), "parent.ts");
+    writeFileSync(parent, `import { withAgyWorkerWorkspace } from ${JSON.stringify(fileURLToPath(new URL("../../../pi/agy-workspace.ts", import.meta.url)))};
+      await withAgyWorkerWorkspace(${JSON.stringify(repo)}, async ({ worktreeRoot }) => { console.log(worktreeRoot); process.exit(3); });`);
+    const ended = spawnSync("bun", [parent], { encoding: "utf8", timeout: 20_000 });
+    expect(ended).toMatchObject({ status: 3, stderr: "" });
+    expect(ended.stdout.trim()).toContain("loom-isolated-worktree-");
+    expect(existsSync(ended.stdout.trim())).toBe(false);
+    expect(gitResult(repo, ["worktree", "list", "--porcelain"]).stdout.match(/^worktree /gm)).toHaveLength(1);
   }, 30_000);
 
   it("maps a workspace subdirectory to the same relative worktree cwd even when it is empty", async () => {

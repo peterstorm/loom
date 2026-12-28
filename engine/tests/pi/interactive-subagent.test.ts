@@ -409,6 +409,16 @@ setInterval(() => {}, 1000);
     expect(performance.now() - began).toBeLessThan(6_000);
   });
 
+  it("counts no time in which it waits for the user against its limit, and ends a child that takes longer by itself", async () => {
+    const run = (answerAfterMs: number, script: string) => runInteractiveSubagent({
+      agent: "arch-interviewer-agent", task: "interview", cwd: ROOT, packageRoot: ROOT, piAgentDir: prepareAgentDir(),
+      relay: async (request) => { await new Promise((next) => setTimeout(next, answerAfterMs)); return { type: "extension_ui_response", id: request.id, value: "Typed" }; },
+    }, { runtimeLimitMs: 1_500, spawnChild: () => spawn(process.execPath, ["-e", script], { cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"] }) });
+    const [waited, slow] = await Promise.all([run(2_500, fakeRpcChildScript), run(0, "setInterval(() => {}, 1000)")]);
+    expect(waited).toMatchObject({ exitCode: 0, stopReason: "stop" });
+    expect(slow).toMatchObject({ exitCode: 1, stopReason: "error", errorMessage: "the interview took longer than 1.5 seconds beside the time it waited for you" });
+  });
+
   it("fails instead of falling back to PATH when the active Pi entry point disappears", async () => {
     const piAgentDir = prepareAgentDir();
     const previousScript = process.argv[1];

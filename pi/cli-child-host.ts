@@ -7,6 +7,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import type { CliBackend } from "../engine/src/core/cli-backend";
 import { outsideWork } from "../engine/src/core/cli-child-dialect";
 import { childMessages } from "../engine/src/core/cli-child-record";
@@ -29,16 +30,11 @@ const END_MS = 8_000;
 const NO_LIMIT = 2 ** 31 - 1;
 const LIMITS: CliLimits = Object.freeze({ firstAnswerMs: NO_LIMIT, silenceMs: NO_LIMIT, totalMs: NO_LIMIT, finishMs: 5_000 });
 
-/** Passes each line on to the parent. What a program prints after its result does not take that back. */
-function passingOn(lineShows: CliChildProgram["lineShows"]): (line: string) => CliLineShows {
-  let isOver = false;
-  return (line) => {
-    process.stdout.write(`${line}\n`);
-    const shows = lineShows(line);
-    isOver ||= shows === "finished";
-    return isOver ? "finished" : shows;
-  };
-}
+/** Passes each line on to the parent. */
+const passingOn = (lineShows: CliChildProgram["lineShows"]) => (line: string): CliLineShows => {
+  process.stdout.write(`${line}\n`);
+  return lineShows(line);
+};
 
 /** The project `root` belongs to; for an implementer null outside an attempt's own worktree. */
 function projectOf(root: string, work: CliChildJob["work"]): string | null {
@@ -61,7 +57,8 @@ function launchable<T>(launch: () => T): DomainResult<T, string> {
   }
 }
 
-async function runJob(job: CliChildJob): Promise<CliChildReport> {
+/** The run, until `stopping` says that the parent wants none any more. A program that runs by then hears that itself. */
+async function runJob(job: CliChildJob, stopping: AbortSignal): Promise<CliChildReport> {
   const { backend, work, task, systemPrompt, cwd, directory } = job;
   process.chdir(cwd);
   const root = process.cwd();
@@ -74,6 +71,9 @@ async function runJob(job: CliChildJob): Promise<CliChildReport> {
   try {
     const bridge = await openCliChildBridge(within(work, session.judge), dialect, directory);
     try {
+      // A signal is heard only once the event loop turns.
+      await setImmediate();
+      if (stopping.aborted) return { kind: "fault", reason: "the run was stopped before it began" };
       const prompt = [asked, ...session.notes].join("\n\n");
       const launched = launchable(() => launch({ job, root, project, prompt, hookCommand: bridge.hookCommand }));
       if (!launched.ok) return { kind: "unable", reason: launched.error };
@@ -100,12 +100,16 @@ async function runJob(job: CliChildJob): Promise<CliChildReport> {
  * claims are released. A program that does not end is not left running, also when the
  * parent is gone by then.
  */
-process.on("SIGTERM", () => { setTimeout(() => process.kill(-process.pid, "SIGKILL"), END_MS).unref(); });
+const stopping = new AbortController();
+process.on("SIGTERM", () => {
+  stopping.abort();
+  setTimeout(() => process.kill(-process.pid, "SIGKILL"), END_MS).unref();
+});
 
 const report = await (async (): Promise<CliChildReport> => {
   try {
     const job = parseCliChildJob(JSON.parse(readFileSync(0, "utf8")));
-    return job.ok ? await runJob(job.value) : { kind: "fault", reason: job.error };
+    return job.ok ? await runJob(job.value, stopping.signal) : { kind: "fault", reason: job.error };
   } catch (cause) {
     return { kind: "fault", reason: describeCause(cause) };
   }

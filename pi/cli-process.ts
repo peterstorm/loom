@@ -6,14 +6,17 @@
  * will never answer looks like one that is thinking. The caller says what each
  * line shows (`onLine`); a run in which the model has not begun within
  * `firstAnswerMs` is stopped as `unanswered`, which is the backend's failure. A
- * run that goes quiet later is stopped as `silent`, and one that gave its result
- * and stays is ended without a word, since the result is what counts.
+ * run that goes quiet later is stopped as `silent`, also when it only says that it
+ * tries again, and one that gave its result and stays is ended without a word,
+ * since the result is what counts. A program that prints without end is stopped as
+ * `overflow`, before what it printed is too much for this process.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { countDown } from "./run-clock";
 
 /** Why this module stopped the process itself. */
-export type CliStop = "aborted" | "unanswered" | "silent" | "deadline";
+export type CliStop = "aborted" | "unanswered" | "silent" | "deadline" | "overflow";
 
 /** What one line of output shows: that the model is at work, that the run gave its result, or neither. */
 export type CliLineShows = "nothing" | "answering" | "finished";
@@ -26,7 +29,7 @@ export type CliLimits = Readonly<{
   finishMs: number;
 }>;
 
-/** A child of Pi has no limit at all; these only end a run that is no longer doing anything. */
+/** A child of the launcher has no limit at all; these only end a run that is no longer doing anything. */
 export const CLI_LIMITS: CliLimits = Object.freeze({ firstAnswerMs: 180_000, silenceMs: 600_000, totalMs: 3_600_000, finishMs: 10_000 });
 
 export type CliProcessEnd = Readonly<{
@@ -55,6 +58,8 @@ export type CliProcessRequest = Readonly<{
   sharesGroup?: boolean;
   /** The program has work outside its group that only it can end: it is asked to and gets the time, also when this process ends first. */
   endsItsOwn?: boolean;
+  /** How much of its output is kept, in characters. A program that prints more is stopped. */
+  maxOutput?: number;
   /** One complete line of output. */
   onLine: (line: string) => CliLineShows;
 }>;
@@ -63,6 +68,17 @@ export type CliProcessRequest = Readonly<{
 const KILL_GRACE_MS = 2_000;
 /** The same for one that has work of its own to end first. */
 const OWN_END_GRACE_MS = 10_000;
+
+/** Far above what a run was ever seen to print, and half of what one string can hold. */
+const MAX_OUTPUT = 256 * 1024 * 1024;
+
+/** How much of each end of a long complaint is kept: one program names the cause first, another last. */
+const KEPT_COMPLAINT = 128 * 1024;
+const LEFT_OUT = "\n[…]\n";
+
+/** `text` without its middle once that is long, so that adding to it again and again stays cheap. */
+const withoutMiddle = (text: string): string =>
+  text.length <= 4 * KEPT_COMPLAINT ? text : `${text.slice(0, KEPT_COMPLAINT)}${LEFT_OUT}${text.slice(-KEPT_COMPLAINT)}`;
 
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   try {
@@ -120,7 +136,8 @@ function stopListeningWhenIdle(): void {
 
 /** Listens before the program starts: a Ctrl-C between the two would end Pi and leave the program running. */
 function startWorker<Child extends ChildProcess>(lastSignal: NodeJS.Signals, start: () => Child): Child {
-  if (running.size === 0) process.on("exit", killRunning);
+  // Before what a run leaves on disk is taken away: the program still writes there.
+  if (running.size === 0) process.prependListener("exit", killRunning);
   // First in line, and again after a Ctrl-C that Pi survived while a worker was still ending.
   process.off("SIGINT", onInterrupt).prependListener("SIGINT", onInterrupt);
   try {
@@ -139,33 +156,20 @@ function forgetWorker(child: ChildProcess): void {
 }
 
 type RunGuard = Readonly<{
-  /** Output arrived, and this is what the run has shown so far. */
-  heard: (shown: CliLineShows) => void;
+  /** A line arrived that shows this. The first that gives the result has the last word. */
+  heard: (shows: CliLineShows) => void;
+  stop: (reason: CliStop) => void;
   /** Why the guard stopped the process, or null when it did not. Ends the guard. */
   release: () => CliStop | null;
 }>;
 
 const NEVER_WAITED = (): number => 0;
-/** The shortest pause before a limit that has not passed yet is looked at again. */
-const LOOK_AGAIN_MS = 250;
-
-/** Calls `expire` once `limitMs` have passed in which the program did not wait for the user, unless it is cancelled first. */
-function countDown(limitMs: number, waitedMs: () => number, expire: () => void): () => void {
-  const [began, waitedBefore] = [performance.now(), waitedMs()];
-  const look = (): void => {
-    const waited = waitedMs() - waitedBefore;
-    const left = limitMs - (performance.now() - began - waited);
-    if (left <= 0) return expire();
-    timer = setTimeout(look, Math.max(left, LOOK_AGAIN_MS));
-  };
-  let timer = setTimeout(look, limitMs);
-  return () => clearTimeout(timer);
-}
 
 /** Stops the process on the caller's abort and at each limit, once: a request first, then by force. */
 function guardRun(child: ChildProcess, { signal, limits, waitedMs = NEVER_WAITED, endsItsOwn }: CliProcessRequest): RunGuard {
   let stopped: CliStop | "finished" | null = null;
   let killTimer: NodeJS.Timeout | undefined;
+  let isOver = false;
   let stopQuiet = (): void => undefined;
   const stop = (reason: CliStop | "finished"): void => {
     if (stopped !== null) return;
@@ -178,11 +182,13 @@ function guardRun(child: ChildProcess, { signal, limits, waitedMs = NEVER_WAITED
   const stopDeadline = countDown(limits.totalMs, waitedMs, () => stop("deadline"));
   signal?.addEventListener("abort", onAbort, { once: true });
   return Object.freeze({
-    heard: (shown) => {
-      if (shown === "nothing") return;
+    stop,
+    heard: (shows) => {
+      if (shows === "nothing" || isOver) return;
+      isOver = shows === "finished";
       stopFirstAnswer();
       stopQuiet();
-      stopQuiet = shown === "finished" ? countDown(limits.finishMs, waitedMs, () => stop("finished")) : countDown(limits.silenceMs, waitedMs, () => stop("silent"));
+      stopQuiet = isOver ? countDown(limits.finishMs, waitedMs, () => stop("finished")) : countDown(limits.silenceMs, waitedMs, () => stop("silent"));
     },
     release: () => {
       clearTimeout(killTimer);
@@ -216,17 +222,13 @@ export function runCliProcess(request: CliProcessRequest): Promise<CliProcessEnd
     return Promise.resolve(Object.freeze({ stdout: "", stderr: "", exitCode: null, exitSignal: null, spawnError: null, stopped: "aborted" }));
   }
   return new Promise((resolve) => {
-    const { command, args, cwd, env, input = "", sharesGroup = false, endsItsOwn = false } = request;
+    const { command, args, cwd, env, input = "", sharesGroup = false, endsItsOwn = false, maxOutput = MAX_OUTPUT } = request;
     const child = startWorker(endsItsOwn ? "SIGTERM" : "SIGKILL", () => spawn(command, [...args], { cwd, env: { ...env }, stdio: ["pipe", "pipe", "pipe"], detached: !sharesGroup && process.platform !== "win32" }));
     const guard = guardRun(child, request);
     let stdout = "";
     let stderr = "";
-    let shown: CliLineShows = "nothing";
     let pipeTimer: NodeJS.Timeout | undefined;
-    const lines = lineReader((line) => {
-      const said = request.onLine(line);
-      if (said !== "nothing") shown = said;
-    });
+    const lines = lineReader((line) => guard.heard(request.onLine(line)));
     const settle = (end: Pick<CliProcessEnd, "exitCode" | "exitSignal" | "spawnError">): void => {
       clearTimeout(pipeTimer);
       forgetWorker(child);
@@ -239,11 +241,15 @@ export function runCliProcess(request: CliProcessRequest): Promise<CliProcessEnd
     child.stdin.on("error", () => undefined);
     child.stdin.end(input);
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      if (stdout.length + chunk.length > maxOutput) {
+        guard.stop("overflow");
+        child.stdout.destroy();
+        return;
+      }
       stdout += chunk;
       lines.add(chunk);
-      guard.heard(shown);
     });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = withoutMiddle(stderr + chunk); });
     child.on("exit", () => {
       // What the program left behind in its group must not outlive it. What left the group too may hold the pipes open for ever.
       signalGroup(child, "SIGKILL");

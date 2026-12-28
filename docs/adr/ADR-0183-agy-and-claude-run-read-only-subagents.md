@@ -59,7 +59,8 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
 - **The operator keeps a share.** Once subagents find 80% of the week of the Claude plan used, `claude` counts as out until
   the week resets. `PI_CLAUDE_WEEKLY_SHARE` changes the percentage.
 - **A program that hangs.** Both retry a full server without a word. A run that shows no answer in 3 minutes is stopped and
-  recorded as an outage. Silence of 10 minutes, or an hour in all, stops it as the task's failure. A Pi that ends, also by
+  recorded as an outage. Silence of 10 minutes, or an hour in all, stops it as the task's failure,
+  and so does more output than Pi can hold. A line that only says that the program tries again does not end the silence. A Pi that ends, also by
   Ctrl-C, kills the workers it still has.
 - **An outage is dated by the program, within reason.** A reset more than 8 days ahead is not believed, as in ADR-0180. When
   no quota group names the model, `agy` counts as out only once every group is spent.

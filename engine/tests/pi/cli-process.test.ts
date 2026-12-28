@@ -50,6 +50,26 @@ describe("running a CLI worker's process", () => {
     expect((await run(`setInterval(() => console.log("a"), 20)`, { limits: { ...AMPLE, totalMs: 500 } })).stopped).toBe("deadline");
   });
 
+  it("counts a line that shows nothing for no sign of life, also after the model began", async () => {
+    const script = `console.log("a"); setInterval(() => console.log("retrying"), 20)`;
+    const end = await run(script, { onLine: (line) => line === "a" ? "answering" : "nothing", limits: { ...AMPLE, silenceMs: 400 } });
+    expect(end.stopped).toBe("silent");
+  });
+
+  it("stops one that prints more than is kept, and keeps what came before", async () => {
+    const end = await run(`const more = () => { while (process.stdout.write("x".repeat(99) + "\\n")); process.stdout.once("drain", more); }; more()`, { maxOutput: 300_000 });
+    expect(end.stopped).toBe("overflow");
+    expect(end.stdout.length).toBeGreaterThan(0);
+    expect(end.stdout.length).toBeLessThanOrEqual(300_000);
+  });
+
+  it("keeps the start and the end of what a program complains about, however long that is", async () => {
+    const { stderr } = await run(`process.stderr.write("the cause\\n" + "y".repeat(5_000_000) + "\\nthe last word\\n")`);
+    expect(stderr.startsWith("the cause\n")).toBe(true);
+    expect(stderr.endsWith("\nthe last word\n")).toBe(true);
+    expect(stderr.length).toBeLessThan(1_000_000);
+  });
+
   it("leaves no timer behind, whichever limit ended the run", async () => {
     const timers = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
     const stopped = async () => (await run("setTimeout(() => {}, 60_000)", { limits: { ...AMPLE, firstAnswerMs: 300 } })).stopped;
@@ -81,6 +101,12 @@ describe("running a CLI worker's process", () => {
     const script = `console.log("result"); setInterval(() => {}, 1000)`;
     const end = await run(script, { onLine: () => "finished", limits: { ...AMPLE, finishMs: 200 } });
     expect(end).toMatchObject({ stopped: null, spawnError: null, exitCode: null, stdout: "result\n" });
+  });
+
+  it.each(["nothing", "answering", "finished"] as const)("ends one in time that prints on after its result, though that shows %s", async (more) => {
+    const script = `console.log("result"); setInterval(() => console.log("more"), 20)`;
+    const end = await run(script, { onLine: (line) => line === "result" ? "finished" : more, limits: { ...AMPLE, finishMs: 300 } });
+    expect(end).toMatchObject({ stopped: null, exitCode: null });
   });
 
   it("reads a line of many megabytes in time that grows with its length", async () => {

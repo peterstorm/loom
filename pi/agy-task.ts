@@ -9,7 +9,7 @@
  * whose receipt must show that no other tool ran (`pi/agy-worker-receipt.ts`).
  */
 
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { agyOutage } from "../engine/src/core/agy-quota";
@@ -31,6 +31,7 @@ import { isUnable, judgedEnd, runCliChild } from "./cli-child";
 import { cliEnvironment, runCliProcess } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief, type CliWorkerBrief } from "./cli-worker-brief";
 import { isGrantSpent, QUESTION_NOTE, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
+import { inRunFolder } from "./run-folder";
 
 /** Deny rules win over allow rules, so MCP is allowed for the worker's own server and otherwise left unanswered, which headless `agy` refuses. */
 export const READ_ONLY_AGY_SETTINGS = Object.freeze({
@@ -99,16 +100,11 @@ async function outageAfter({ blame, error, reported }: AgyWorkerResult, end: Cli
   return outage ?? (silent ? heldOutage("not answering", Date.now()) : null);
 }
 
-async function withSettingsFile<T>(use: (path: string) => Promise<T>): Promise<T> {
-  const directory = mkdtempSync(join(tmpdir(), "loom-agy-worker-settings-"));
-  try {
-    const path = join(directory, "settings.json");
-    writeFileSync(path, JSON.stringify(READ_ONLY_AGY_SETTINGS), { mode: 0o600 });
-    return await use(path);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
+const withSettingsFile = <T>(use: (path: string) => Promise<T>): Promise<T> => inRunFolder("loom-agy-worker-settings", (directory) => {
+  const path = join(directory, "settings.json");
+  writeFileSync(path, JSON.stringify(READ_ONLY_AGY_SETTINGS), { mode: 0o600 });
+  return use(path);
+});
 
 /** Tells each tool call once: `agy` repeats a step's event while it runs. */
 function stepReader(onStep: (step: CliStep) => void, toRealPaths: (text: string) => string): (progress: AgyProgress) => void {
