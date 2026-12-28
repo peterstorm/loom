@@ -19,7 +19,7 @@ import {
   qualifyPiIssuedReviewRequest,
   type PiIssuedReviewRequestClass,
 } from "../../../pi/review-run-authority";
-import { piIssuedReviewerCaptureObservation } from "../../../pi/review-capture";
+import { piIssuedCaptureObservation } from "../../../pi/review-capture";
 import type { AdmittedSpawnItem } from "../../src/core/spawn-admission";
 import {
   expectedSpawnEmissionCapability,
@@ -32,6 +32,7 @@ import {
   cellSchemaDigest, mintedBindingFor, OBSERVED_REQUEST_ID, REVIEWER_V2_CELL, REVIEWER_V3_CELL, REVIEWER_V4_CELL,
 } from "../fixtures/emission-registry-cells";
 import { withEnvOverlaySync } from "../fixtures/env-overlay";
+import { mintEmissionBinding } from "../fixtures/issued-emission";
 import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 
 const issuedLookupContext = (() => {
@@ -122,7 +123,7 @@ describe("Pi issued-request classification under a registered review facade", ()
     role: "review-verifier-agent",
   } as const;
 
-  it("admits independently published refutation children of standalone and Wave programs as extraction-only until they carry their own descriptor", () => {
+  it("admits independently published refutation children of standalone and Wave programs under the panel's own verdict claim", () => {
     const programs = [
       {
         kind: "standalone-review" as const,
@@ -145,11 +146,11 @@ describe("Pi issued-request classification under a registered review facade", ()
       expect(classified.ok, program.kind).toBe(true);
       if (!classified.ok) continue;
       expect(classified.value).toEqual({
-        kind: "refutation-panel-extraction",
+        kind: "refutation-panel-emission",
         claim: {
           requestId,
           contextDigest: issuedLookupContext,
-          producerKind: "reviewer-payload",
+          producerKind: "refutation-verdict",
           version: "v1",
         },
       });
@@ -247,12 +248,12 @@ describe("the production issued-review capture decision", () => {
     );
     if (!classified.ok) throw new Error(classified.error.message);
 
-    const observation = piIssuedReviewerCaptureObservation(classified.value, finalMessages);
+    const observation = piIssuedCaptureObservation(classified.value, finalMessages);
     expect(observation.kind).toBe("unavailable");
     if (observation.kind === "unavailable") {
       expect(observation.reason).toBe("emission-binding");
       expect(observation.message).toContain("schema-digest-mismatch");
-      expect(observation.message).toContain("issued reviewer emission binding is unavailable");
+      expect(observation.message).toContain("issued emission binding is unavailable");
       expect(Buffer.byteLength(observation.message, "utf8")).toBeLessThan(1_000);
     }
   });
@@ -265,7 +266,7 @@ describe("the production issued-review capture decision", () => {
     );
     if (!classified.ok) throw new Error(classified.error.message);
 
-    const observation = piIssuedReviewerCaptureObservation(classified.value, finalMessages);
+    const observation = piIssuedCaptureObservation(classified.value, finalMessages);
     expect(observation.kind).toBe("candidates");
     if (observation.kind === "candidates") {
       expect(observation.candidates).toEqual([{
@@ -430,45 +431,29 @@ describe("qualified published Pi request routes bind descriptor admission indepe
     }
   });
 
-  it("keeps an older refutation-panel request extraction-only even on the qualified desktop route", () => {
+  it("requires a refutation verifier's own descriptor on the qualified route, whatever reviewer protocol its review registered", () => {
+    const requestId = mintedBindingFor(REVIEWER_V2_CELL, "req-t5-refutation-route").requestId;
     const request = {
-      runId: "run.t5-old-refutation-route",
-      requestId: mintedBindingFor(REVIEWER_V2_CELL, "req-t5-old-refutation-route").requestId,
-      contextDigest: issuedLookupContext,
-      program: "refutation-panel",
-      role: "review-verifier-agent",
+      runId: "run.t5-refutation-route", requestId, contextDigest: issuedLookupContext, program: "refutation-panel", role: "review-verifier-agent",
     } as const;
-    const program = reviewPrograms[0]!.program;
-    const classified = classifyPiIssuedReviewRequest(request.runId, program, request);
-    if (!classified.ok) throw new Error(classified.error.message);
-    expect(classified.value.kind).toBe("refutation-panel-extraction");
-    const authority = qualifiedAuthority(
-      classified.value,
-      request.role,
-      DESKTOP_VLLM_ROUTE.provider,
-      DESKTOP_VLLM_ROUTE.model,
-    );
-    expect(authority.route).toMatchObject({ kind: "extraction-only" });
-    expect(admissionFor(authority, request.role)).toEqual({
-      ok: true,
-      expectation: { kind: "no-emission-tool" },
-    });
+    const verdictBinding = mintEmissionBinding({ requestId, kind: "refutation-verdict", version: "v1" });
+    for (const program of [...reviewPrograms.map(({ program }) => program), { kind: "standalone-review" as const, schemaVersion: 1 as const }]) {
+      const classified = classifyPiIssuedReviewRequest(request.runId, program, request);
+      if (!classified.ok) throw new Error(classified.error.message);
+      const authority = qualifiedAuthority(classified.value, request.role, DESKTOP_VLLM_ROUTE.provider, DESKTOP_VLLM_ROUTE.model);
+      expect(authority.route).toEqual({ kind: "emission", binding: verdictBinding, contextDigest: issuedLookupContext });
+      expect(admissionFor(authority, request.role)).toMatchObject({ ok: false, refusal: { code: "descriptor-missing" } });
+      expect(admissionFor(authority, request.role, renderEmissionDescriptor(verdictBinding, issuedLookupContext)))
+        .toMatchObject({ ok: true, expectation: { kind: "emission-enabled", binding: verdictBinding } });
+      // The review's reviewer contract is not the verifier's: its descriptor is refused.
+      const reviewerBinding = mintEmissionBinding({ requestId, kind: "reviewer-payload", version: "v2" });
+      expect(admissionFor(authority, request.role, renderEmissionDescriptor(reviewerBinding, issuedLookupContext)).ok).toBe(false);
 
-    const descriptorBinding = issueEmissionBinding({
-      requestId: request.requestId,
-      kind: "reviewer-payload",
-      version: "v2",
-    });
-    if (!descriptorBinding.ok) throw new Error(descriptorBinding.error.message);
-    const forgedUpgrade = admissionFor(
-      authority,
-      request.role,
-      renderEmissionDescriptor(descriptorBinding.value, request.contextDigest),
-    );
-    expect(forgedUpgrade.ok).toBe(false);
-    if (!forgedUpgrade.ok) {
-      expect(forgedUpgrade.refusal).toMatchObject({ code: "extraction-upgrade", basis: { kind: "extraction-only-route" } });
-      expect(spawnEmissionRefusalMessage(forgedUpgrade.refusal)).toContain("independently issued route is extraction-only");
+      const cloud = qualifiedAuthority(classified.value, request.role, "openai-codex", "gpt-6-sol");
+      expect(cloud.route).toMatchObject({ kind: "extraction-only" });
+      expect(admissionFor(cloud, request.role)).toEqual({ ok: true, expectation: { kind: "no-emission-tool" } });
+      expect(admissionFor(cloud, request.role, renderEmissionDescriptor(verdictBinding, issuedLookupContext)))
+        .toMatchObject({ ok: false, refusal: { code: "extraction-upgrade" } });
     }
   });
 

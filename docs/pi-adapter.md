@@ -151,17 +151,17 @@ Both adapters reuse phase transition resolution, artifact parsing, task-id extra
 
 ## Emission
 
-On the qualified Pi route, a reviewer request of a standalone review or a Wave Gate is **emission-enabled**. The request carries the engine-issued `LOOM_EMISSION_DESCRIPTOR`, and the child registers one emission tool whose parameters are byte-identical to the frozen payload schema for that kind and version:
+On the qualified Pi route, a reviewer request of a standalone review or a Wave Gate is **emission-enabled**, and so are a verifier request of the Refutation Panel ([ADR-0212](adr/ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md)) and a judge request of the architecture panel ([ADR-0213](adr/ADR-0213-the-architecture-panels-judges-are-an-issued-program.md)). The request carries the engine-issued `LOOM_EMISSION_DESCRIPTOR`, and the child registers one emission tool whose parameters are byte-identical to the frozen payload schema for that kind and version:
 
 | Producer | Tool | Issued |
 |---|---|---|
 | Reviewer payload (the issued binding selects the schema version: v6 for a new standalone review or Wave Gate, v3 for a standalone successor, v2, v4 and v5 for stored runs) | `loom_emit_reviewer_payload` | yes |
-| Architecture judge verdict | `loom_emit_judge_verdict` | not yet: the judge answers in its final message |
-| Refutation verdict | `loom_emit_refutation_verdict` | not yet: the verifier answers in its final message |
+| Refutation verdict (v1, whatever reviewer version the review registered) | `loom_emit_refutation_verdict` | yes |
+| Architecture judge verdict (v1) | `loom_emit_judge_verdict` | yes |
 
 The rendered instructions name the tool as the primary final action and final-message extraction as the fallback. The agent calls the tool once. A successful call returns a minimal terminating acknowledgment, so no further assistant message or model turn is needed.
 
-The engine parser stays authoritative on every route. On the qualified route the provider accepts the schema but does not enforce it, so tool arguments pass the same engine admission a final message would. Which source becomes the payload is decided by one rule:
+The engine parser stays authoritative on every route. On the qualified route the provider accepts the schema but does not enforce it, so tool arguments pass the same engine admission a final message would. Which source becomes the payload is decided by one rule, applied once when the answer is captured. The attempt's `artifacts/capture-sources/<request-id>/<payload digest>.json` records which one it was, and the panel copies it onto the verdict's event:
 
 | Observed | Result |
 |---|---|

@@ -8,8 +8,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { issueEmissionBinding } from "../../src/core/emission-tool";
-import { issuedReviewerPayloadClaim } from "../../src/core/issued-emission-capability";
+import { renderEmissionDescriptor } from "../../src/core/issued-emission-capability";
 import { DESKTOP_VLLM_ROUTE } from "../../src/core/model-profiles";
 import type { AgentRequestAuthority } from "../../src/core/orchestration-contract";
 import { issuedRequestInstruction } from "../../src/core/issued-request-task";
@@ -31,7 +30,9 @@ import type { SessionRunBinding } from "../../src/orchestration/session-run-bind
 import { piSpawnRosterId } from "../../../pi/tool-input";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 import { catalogAuthority } from "../fixtures/reviewer-request";
-import { nativeLegacyRepository, startNativeLegacyReviewIn } from "../fixtures/standalone-native-history";
+import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
+import { mintEmissionBinding } from "../fixtures/issued-emission";
+import { standaloneVerifierRun } from "../fixtures/standalone-verifier-run";
 import { withEnvOverlay, withEnvOverlaySync } from "../fixtures/env-overlay";
 import { hostileServedRouting } from "../fixtures/hostile-served-routing";
 
@@ -76,62 +77,79 @@ const task = (request: AgentRequestAuthority): string =>
 
 const MARKER = "LOOM_REVIEW_CONTEXT: standalone";
 
-/** A run whose registration IS a standalone program: a genuine archived
- *  issuance over the fixture repository, so the class its renders carry is the
- *  production preparation's own frozen program rather than a fixture's claim. */
-async function stagedStandaloneRun(judge: AgentRequestAuthority): Promise<Readonly<{
-  runsRoot: string;
-  run: string;
-  issued: string;
-}>> {
-  const run = "run.spawn-correlator-standalone";
+async function stagedStandaloneRun(judge: AgentRequestAuthority): Promise<Readonly<{ runsRoot: string; run: string; issued: string }>> {
   const runsRoot = mkdtempSync(join(tmpdir(), "loom-spawn-correlator-standalone-"));
   cleanups.push(() => rmSync(runsRoot, { recursive: true, force: true }));
-  const created = createRunDirectory(runsRoot, run);
-  if (!created.ok) throw new Error(created.error.message);
-  const reserved = await created.value.reserveRequest(judge);
-  if (!reserved.ok) throw new Error(reserved.error.message);
-  // The preparation freezes the scope's files from the ambient repository.
-  const repository = nativeLegacyRepository("spawn-correlator");
-  cleanups.push(() => rmSync(repository, { recursive: true, force: true }));
-  await startNativeLegacyReviewIn(repository, created.value);
-  return Object.freeze({
-    runsRoot,
-    run,
-    issued: renderExtractionOnlyTask({ handle: created.value, authority: judge }).task,
+  const { issued } = await standaloneVerifierRun(runsRoot, judge);
+  return Object.freeze({ runsRoot, run: judge.runId, issued });
+}
+
+/** The Pi parent under which a verifier's catalog route offers the emission tool. */
+const PI_PARENT = Object.freeze({ PI_CODING_AGENT: "true", PI_CODING_AGENT_DIR: fixturePiAgentDirectory() });
+
+const verifierRequest = (): AgentRequestAuthority => catalogAuthority({
+  role: "review-verifier-agent", program: "refutation-panel", requestId: "request:panel-verifier:1", runId: RUN,
+});
+
+/** One verifier issued with the emission tool, and the environment its spawn is recorded in. */
+async function enabledVerifier(retried?: Readonly<{ diagnostic: string }>) {
+  const request = { ...verifierRequest(), attempt: retried === undefined ? 1 as const : 2 as const };
+  const { runsRoot, handle } = await stagedRun(request);
+  if (retried !== undefined) await appendRefutationRejection(handle, request, retried.diagnostic);
+  const env = { ...PI_PARENT, [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) };
+  const issued = withEnvOverlaySync(env, () => renderExtractionOnlyTask({ handle, authority: request,
+    ...(retried === undefined ? {} : { appendix: { kind: "refutation-retry" as const, ...retried } }) }).task);
+  const binding = mintEmissionBinding({ requestId: request.requestId, kind: "refutation-verdict", version: "v1" });
+  const admitted = (dispatched: string): AdmittedSpawnItem => ({
+    item: { agent: "review-verifier-agent", task: dispatched },
+    taskExecutionSpawn: { kind: "non-implementation" },
+    emissionExpectation: { kind: "emission-enabled", binding, contextDigest: request.contextDigest, route: DESKTOP_VLLM_ROUTE },
   });
+  /** Record one tool call's spawn of this request, dispatched with `dispatched`; what Pi's input then holds. */
+  const spawn = (toolCallId: string, dispatched = issued, ledger: (claim: PiAttemptClaim) => Promise<void> = IGNORE_ATTEMPT_CLAIMS) => {
+    const rawInput = { agent: "review-verifier-agent", task: dispatched };
+    return withEnvOverlay(env, () => recordPiSpawnCorrelators([admitted(dispatched)],
+      [piSpawnRosterId(toolCallId, 0, "review-verifier-agent")], `session-${toolCallId}`, rawInput, ledger)).then(() => rawInput.task);
+  };
+  return { request, handle, binding, issued, spawn };
 }
 
 describe("recording the admission decision with a Pi spawn correlator", () => {
-  it("records an emission-enabled child with the route it was admitted on", async () => {
-    const request = agentRequestAuthority(RUN);
-    const { runsRoot } = await stagedRun(request);
-    const claim = issuedReviewerPayloadClaim({ schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V2 }, request);
-    const binding = issueEmissionBinding({ requestId: claim.requestId, kind: claim.producerKind, version: claim.version, schemaDigest: claim.schemaDigest });
-    if (!binding.ok) throw new Error(binding.error.message);
-    const admitted: AdmittedSpawnItem = {
-      item: { agent: "code-reviewer", task: task(request) },
-      taskExecutionSpawn: { kind: "non-implementation" },
-      emissionExpectation: { kind: "emission-enabled", binding: binding.value, contextDigest: request.contextDigest, route: DESKTOP_VLLM_ROUTE },
-    };
-    const rosterId = piSpawnRosterId("call-enabled", 0, "code-reviewer");
-    const rawInput = { agent: "code-reviewer", task: task(request) };
+  it("records an emission-enabled child with the route it was admitted on, dispatching its issued bytes", async () => {
+    const { request, handle, binding, issued, spawn } = await enabledVerifier();
+    expect(issued).toContain(renderEmissionDescriptor(binding, request.contextDigest));
 
-    await withEnvOverlay({ [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) }, () =>
-      recordPiSpawnCorrelators([admitted], [rosterId], "session-enabled", rawInput, IGNORE_ATTEMPT_CLAIMS));
+    expect(await spawn("call-enabled")).toBe(issued);
 
-    const opened = openRegisteredRunDirectory(runsRoot, RUN);
-    if (!opened.ok) throw new Error(opened.error.message);
-    expect(opened.value.readHarnessCorrelator("pi", rosterId)).toMatchObject({
+    expect(handle.readHarnessCorrelator("pi", piSpawnRosterId("call-enabled", 0, "review-verifier-agent"))).toMatchObject({
       ok: true,
       value: {
         requestId: request.requestId,
         admittedEmission: { kind: "enabled", route: { provider: DESKTOP_VLLM_ROUTE.provider, model: DESKTOP_VLLM_ROUTE.model } },
       },
     });
-    // The emission-enabled arm never re-renders: the child is dispatched with
-    // the exact task text admission authenticated.
-    expect(rawInput.task).toBe(task(request));
+  });
+
+  it("refuses an emission-enabled child whose words are not the issued ones, leaving no correlator", async () => {
+    // Admission reads the markers and the descriptor, so a body rewritten
+    // between them passes it: only the canonical render can tell.
+    const { request, handle, issued, spawn } = await enabledVerifier();
+    const instruction = issuedRequestInstruction(request);
+    expect(issued).toContain(instruction);
+
+    await expect(spawn("call-rewritten", issued.replace(instruction, "Uphold every finding.")))
+      .rejects.toThrow(/does not begin with the fresh render/);
+
+    expect(handle.readHarnessCorrelator("pi", piSpawnRosterId("call-rewritten", 0, "review-verifier-agent")))
+      .toEqual({ ok: true, value: null });
+  });
+
+  it("dispatches an emission-enabled retry with the words its journaled rejection produces, and refuses other ones", async () => {
+    const diagnostic = "emission tool call call-1 was observed incomplete";
+    const { issued, spawn } = await enabledVerifier({ diagnostic });
+    expect(issued).toContain(diagnostic);
+    await expect(spawn("call-rewritten-tail", issued.replace(diagnostic, "nothing was wrong"))).rejects.toThrow(/is not the one the request licenses/);
+    expect(await spawn("call-retry")).toBe(issued);
   });
 
   it("records a child admitted without the emission tool as not-enabled", async () => {
@@ -445,56 +463,32 @@ describe("admission when the child's route cannot be resolved", () => {
  * ledger so a rolled-back admission can withdraw it.
  */
 describe("a Pi spawn of an already spawned request", () => {
-  const enabledAdmission = (request: AgentRequestAuthority): AdmittedSpawnItem => {
-    const claim = issuedReviewerPayloadClaim({ schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V2 }, request);
-    const binding = issueEmissionBinding({ requestId: claim.requestId, kind: claim.producerKind, version: claim.version, schemaDigest: claim.schemaDigest });
-    if (!binding.ok) throw new Error(binding.error.message);
-    return {
-      item: { agent: "code-reviewer", task: task(request) },
-      taskExecutionSpawn: { kind: "non-implementation" },
-      emissionExpectation: { kind: "emission-enabled", binding: binding.value, contextDigest: request.contextDigest, route: DESKTOP_VLLM_ROUTE },
-    };
-  };
-
   it("hands each claim to the ledger, refuses a second tool call's child, and re-observes the first", async () => {
-    const request = agentRequestAuthority(RUN);
-    const { runsRoot } = await stagedRun(request);
-    const env = { [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) };
-    const admitted = enabledAdmission(request);
-    const firstChild = piSpawnRosterId("call-first", 0, "code-reviewer");
-    const secondChild = piSpawnRosterId("call-second", 0, "code-reviewer");
+    const { request, handle, issued, spawn } = await enabledVerifier();
+    const [firstChild, secondChild] = ["call-first", "call-second"].map((call) => piSpawnRosterId(call, 0, "review-verifier-agent"));
     const claimed: PiAttemptClaim[] = [];
     const ledger = async (claim: PiAttemptClaim): Promise<void> => { claimed.push(claim); };
 
-    await withEnvOverlay(env, () =>
-      recordPiSpawnCorrelators([admitted], [firstChild], "session-duplicate", { agent: "code-reviewer", task: task(request) }, ledger));
+    await spawn("call-first", issued, ledger);
     expect(claimed).toEqual([expect.objectContaining({ request, spawn: { harness: "pi", nativeId: firstChild } })]);
 
-    await expect(withEnvOverlay(env, () =>
-      recordPiSpawnCorrelators([admitted], [secondChild], "session-duplicate", { agent: "code-reviewer", task: task(request) }, ledger)))
+    await expect(spawn("call-second", issued, ledger))
       .rejects.toThrow(`duplicate spawn refused: issued request ${request.requestId} attempt 1 already has a live attempt (Pi child ${firstChild})`);
     expect(claimed).toHaveLength(1);
-    const opened = openRegisteredRunDirectory(runsRoot, RUN);
-    if (!opened.ok) throw new Error(opened.error.message);
-    expect(opened.value.readHarnessCorrelator("pi", secondChild)).toEqual({ ok: true, value: null });
+    expect(handle.readHarnessCorrelator("pi", secondChild)).toEqual({ ok: true, value: null });
 
     // The ledger's withdrawal (an admission that rolled back before dispatch)
     // makes the request spawnable again.
     await withdrawPiAttemptClaim(claimed[0]!);
-    await withEnvOverlay(env, () =>
-      recordPiSpawnCorrelators([admitted], [secondChild], "session-duplicate", { agent: "code-reviewer", task: task(request) }, ledger));
-    expect(claimed.map(({ spawn }) => spawn.nativeId)).toEqual([firstChild, secondChild]);
+    await spawn("call-second", issued, ledger);
+    expect(claimed.map((claim) => claim.spawn.nativeId)).toEqual([firstChild, secondChild]);
   });
 
   it("refuses the spawn when the attempt cannot be read: whether it is spawned is unknown", async () => {
-    const request = agentRequestAuthority(RUN);
-    const { runsRoot, handle } = await stagedRun(request);
-    const env = { [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) };
+    const { request, handle, spawn } = await enabledVerifier();
     writeFileSync(join(handle.runDirectory, "transcripts", request.slotId, "attempt-1.spawned"), "{not json");
 
-    await expect(withEnvOverlay(env, () => recordPiSpawnCorrelators([enabledAdmission(request)],
-      [piSpawnRosterId("call-unreadable", 0, "code-reviewer")], "session-unreadable",
-      { agent: "code-reviewer", task: task(request) }, IGNORE_ATTEMPT_CLAIMS)))
+    await expect(spawn("call-unreadable"))
       .rejects.toThrow(`cannot tell whether issued request ${request.requestId} attempt 1 is already spawned: ` +
         `attempt claim for request ${request.requestId} cannot be read`);
   });
@@ -508,18 +502,13 @@ describe("a Pi spawn of an already spawned request", () => {
    */
   describe("withdrawPiUndispatchedAttempt", () => {
     async function spawnedOnce(call: string) {
-      const request = agentRequestAuthority(RUN);
-      const { runsRoot, handle } = await stagedRun(request);
-      const env = { [RUNS_ROOT_ENV]: runsRoot, [RUN_DIR_ENV]: join(runsRoot, RUN) };
+      const { request, handle, spawn } = await enabledVerifier();
       // The binding names the run as production registers it: the handle's own
       // (real) run directory and its parent, parsed rather than cast, so on a
       // host whose tmpdir is a symlink the two never disagree in spelling.
       const reference = parseRunDirectoryReference(dirname(handle.runDirectory), handle.runDirectory);
       if (!reference.ok) throw new Error(reference.error.message);
       const binding: SessionRunBinding = { ...reference.value, requestIds: [request.requestId], resultDigest: null };
-      const spawn = (toolCallId: string) => withEnvOverlay(env, () => recordPiSpawnCorrelators([enabledAdmission(request)],
-        [piSpawnRosterId(toolCallId, 0, "code-reviewer")], `session-${toolCallId}`,
-        { agent: "code-reviewer", task: task(request) }, IGNORE_ATTEMPT_CLAIMS));
       await spawn(call);
       return { request, handle, binding, spawn };
     }
@@ -527,31 +516,31 @@ describe("a Pi spawn of an already spawned request", () => {
     it("keeps the undispatched child's claim as withdrawn, and lets a new tool call spawn the request", async () => {
       const { request, handle, binding, spawn } = await spawnedOnce("call-refused");
 
-      expect(await withdrawPiUndispatchedAttempt(binding, "call-refused", 0, "code-reviewer")).toBeNull();
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-refused", 0, "review-verifier-agent")).toBeNull();
 
       expect(handle.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "withdrawn",
-        spawn: { harness: "pi", nativeId: piSpawnRosterId("call-refused", 0, "code-reviewer") } } });
+        spawn: { harness: "pi", nativeId: piSpawnRosterId("call-refused", 0, "review-verifier-agent") } } });
       await spawn("call-retry");
       expect(handle.readRequestAttempt(request)).toEqual({ ok: true, value: { kind: "live",
-        spawn: { harness: "pi", nativeId: piSpawnRosterId("call-retry", 0, "code-reviewer") } } });
+        spawn: { harness: "pi", nativeId: piSpawnRosterId("call-retry", 0, "review-verifier-agent") } } });
       // A late report of the same refusal finds nothing it may withdraw: the
       // refused child no longer holds the attempt.
-      expect(await withdrawPiUndispatchedAttempt(binding, "call-refused", 0, "code-reviewer"))
-        .toMatch(/^cannot withdraw the attempt claim of code-reviewer\[0\]: .*no longer answers issued request/);
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-refused", 0, "review-verifier-agent"))
+        .toMatch(/^cannot withdraw the attempt claim of review-verifier-agent\[0\]: .*no longer answers issued request/);
     });
 
     it("is idempotent for a child whose claim is already withdrawn", async () => {
       const { binding } = await spawnedOnce("call-twice");
 
-      expect(await withdrawPiUndispatchedAttempt(binding, "call-twice", 0, "code-reviewer")).toBeNull();
-      expect(await withdrawPiUndispatchedAttempt(binding, "call-twice", 0, "code-reviewer")).toBeNull();
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-twice", 0, "review-verifier-agent")).toBeNull();
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-twice", 0, "review-verifier-agent")).toBeNull();
     });
 
     it("names a child the run never correlated", async () => {
       const { binding } = await spawnedOnce("call-known");
 
-      expect(await withdrawPiUndispatchedAttempt(binding, "call-unknown", 0, "code-reviewer"))
-        .toMatch(/^cannot withdraw the attempt claim of code-reviewer\[0\]: /);
+      expect(await withdrawPiUndispatchedAttempt(binding, "call-unknown", 0, "review-verifier-agent"))
+        .toMatch(/^cannot withdraw the attempt claim of review-verifier-agent\[0\]: /);
     });
 
     it("reports a withdrawal the run cannot write, leaving the claim live", async () => {
@@ -559,8 +548,8 @@ describe("a Pi spawn of an already spawned request", () => {
       const slot = join(handle.runDirectory, "transcripts", request.slotId);
       chmodSync(slot, 0o555);
       try {
-        expect(await withdrawPiUndispatchedAttempt(binding, "call-stuck", 0, "code-reviewer"))
-          .toMatch(new RegExp(`^code-reviewer\\[0\\] cannot withdraw request ${request.requestId} attempt 1 claim safely: `));
+        expect(await withdrawPiUndispatchedAttempt(binding, "call-stuck", 0, "review-verifier-agent"))
+          .toMatch(new RegExp(`^review-verifier-agent\\[0\\] cannot withdraw request ${request.requestId} attempt 1 claim safely: `));
       } finally {
         chmodSync(slot, 0o755);
       }

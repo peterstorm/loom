@@ -51,7 +51,6 @@ const TEMPLATE_AGENT: Readonly<Record<string, string>> = {
   "phase-decompose.md": "decompose-agent",
   "phase-arch-interview.md": "arch-interviewer-agent",
   "phase-arch-design.md": "arch-designer-agent",
-  "phase-arch-judge.md": "arch-judge-agent",
   "phase-arch-finalize.md": "architecture-agent",
 };
 

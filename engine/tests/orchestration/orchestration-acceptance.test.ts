@@ -49,6 +49,7 @@ import {
   REQUIRED_CHARACTER_REDUCTION,
 } from "./benchmark-fixtures";
 import { LOCAL_PI_BINDING, RETIRED_CLOUD_PI_BINDING } from "../fixtures/local-pi-binding";
+import { storedCaptureSource } from "../fixtures/stored-capture-source";
 
 const cleanup: string[] = [];
 
@@ -1650,20 +1651,18 @@ describe("the engine capture seam selects the canonical emission source", () => 
   const captureEmission = (
     staged: StagedWaveRun,
     frames: readonly unknown[],
-    candidates: readonly FinalPayloadCandidate[],
+    finalMessage: Parameters<typeof captureEmissionObservation>[1],
   ): Promise<Awaited<ReturnType<typeof captureHarnessResult>>> =>
     captureHarnessResult({
       harness: "pi",
       runsRoot: staged.runsRoot,
       runDirectory: staged.directory,
       nativeId: "pi-native-emission",
-      observe: () => captureEmissionObservation(frames as never, candidates),
+      observe: () => captureEmissionObservation(frames as never, finalMessage),
     });
 
   const sourceRecord = (staged: StagedWaveRun): Record<string, unknown> | null => {
-    const read = staged.handle.readArtifactBytes(`capture-sources/${staged.request.requestId}.json`, 16_384);
-    if (!read.ok) throw new Error(read.error.message);
-    return read.value === null ? null : JSON.parse(Buffer.from(read.value).toString("utf-8")) as Record<string, unknown>;
+    return storedCaptureSource(staged.handle, staged.request.requestId) as Record<string, unknown> | null;
   };
 
   it("captures a tool-only reviewer v2 emission payload and publishes its accepted-source record", async () => {
@@ -1745,6 +1744,19 @@ describe("the engine capture seam selects the canonical emission source", () => 
     const rejected = staged.handle.readCaptureRejection(staged.request);
     expect(rejected.ok).toBe(true);
     if (rejected.ok) expect(rejected.value).toContain("ambiguous-emission-call");
+  });
+
+  it("names an unreadable transcript beside the refusal it caused, and not where the tool's payload was accepted", async () => {
+    const problem = "message 2 is not a Pi message";
+    const unreadable = { kind: "unreadable", problem } as const;
+    const silent = await captureEmission(await stagedWaveRun(), [], unreadable);
+    expect(silent).toMatchObject({ kind: "terminal-rejection",
+      message: expect.stringMatching(new RegExp(`; the independent transcript scan also refused: ${problem}$`)) });
+
+    const answered = await stagedWaveRun();
+    const outcome = await captureEmission(answered, [completeFrame(answered.request, "call-valid", reviewerV2Arguments())], unreadable);
+    expect(outcome.kind).toBe("captured");
+    expect(sourceRecord(answered)).toMatchObject({ source: "emission-tool", toolCallId: "call-valid" });
   });
 
   it("refuses a misbound emission call before schema selection and terminalises the attempt", async () => {
@@ -1962,9 +1974,7 @@ describe("the engine capture seam selects the canonical emission source", () => 
       if (outcome.kind !== "captured") return;
       expect(outcome.receipt.byteLength).toBe(Buffer.byteLength(text, "utf-8"));
       // No selection decision ran: no source record on the extraction baseline.
-      const read = staged.handle.readArtifactBytes(`capture-sources/${staged.request.requestId}.json`, 16_384);
-      expect(read.ok).toBe(true);
-      if (read.ok) expect(read.value).toBeNull();
+      expect(storedCaptureSource(staged.handle, staged.request.requestId)).toBeNull();
     });
 
     it("represents an unclassifiable line as an incomplete frame instead of provable absence (AD-8)", () => {

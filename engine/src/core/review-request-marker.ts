@@ -79,8 +79,8 @@ export function renderReviewRequestMarker(requestId: RequestId): string {
  * Whether `authority`'s task may travel as its marker: only when a spawn
  * boundary can recompose the WHOLE text from the run. Attempt 1 always can. An
  * attempt-2 retry can when its appendix's words are a run-directory fact (Wave
- * reviewer, Refutation Panel verifier, standalone reviewer). A spec-check or
- * security-verifier retry cannot: its diagnostic is a decision under state a
+ * reviewer, Refutation Panel verifier, standalone reviewer). A spec-check,
+ * security-verifier or judge retry cannot: its diagnostic is a decision under state a
  * spawn boundary may not re-read, so only its frame is knowable there, and its
  * text keeps travelling in full.
  *
@@ -103,7 +103,7 @@ export function reviewRequestMarkerLicense(authority: AgentRequestAuthority): Re
     canonicalRecord({ kind: "unlicensed" as const, reason: `request ${authority.requestId} (attempt 2) ${why}` });
   return match(appendix)
     .with("wave-reviewer-retry", "refutation-retry", "standalone-retry", "standalone-restart", (observed) => licensed(observed))
-    .with("spec-check-retry", "security-verifier-retry", (license) =>
+    .with("spec-check-retry", "security-verifier-retry", "panel-judge-retry", (license) =>
       unlicensed(`carries a ${license} appendix whose diagnostic a spawn boundary cannot re-read`))
     .with(null, () => unlicensed("belongs to a program that licenses no retry"))
     .exhaustive();

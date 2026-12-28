@@ -63,6 +63,11 @@ export const emissionRouteFor = (
   contextDigest: ContextDigest = CONTEXT_DIGEST,
 ): IssuedSpawnEmissionRoute => Object.freeze({ kind: "emission", binding, contextDigest });
 
+/** The route of a request whose child has no emission tool. */
+export const EXTRACTION_ROUTE: IssuedSpawnEmissionRoute = Object.freeze({
+  kind: "extraction-only", reason: "the fixture's request is issued without a tool",
+});
+
 /** Legal issued-claim construction follows the production ADT: v1 carries no
  *  digest; every later version requires the binding's frozen digest. */
 export const claimOf = (
