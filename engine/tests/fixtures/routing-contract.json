@@ -131,6 +131,7 @@
     { "name": "a model without a provider", "targets": { "one": { "model": "/b", "thinkingLevel": "high" } } }
   ],
   "validPolicies": [
+    { "name": "classes that share a provider or an id, and no model", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["a/b", "*/d"], "other": ["a/c", "e/b"] }, "rules": [] } },
     { "name": "no targets", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": {}, "rules": [] } },
     { "name": "a model of any provider, and an id with a slash", "policy": { "schemaVersion": 1, "defaultClass": "cloud", "modelClasses": { "local": ["*/a", "openrouter/qwen/qwen4"] }, "rules": [] } }
   ],
