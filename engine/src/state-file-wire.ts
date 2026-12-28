@@ -3009,8 +3009,8 @@ function scopeLinkError(
 /**
  * Why a comments-only scope's file lists are not the frozen classification's,
  * as a suffix of its label, or null. A settled Proof records only its
- * implementation files, so test files are compared only where the claim names
- * them, as a live scope does.
+ * implementation files, so test files are compared only while the Task still
+ * carries its live scope.
  */
 function commentsOnlySplitError(
   parsed: ParsedTask,
@@ -3021,7 +3021,7 @@ function commentsOnlySplitError(
   if (era.kind === "not-owed") return " names no frozen Test-File Classification to split its file_list";
   const frozen = classifyTaskFiles(parsed.file_list ?? [], era.testFiles, undefined, declaredAsGone(parsed));
   return canonicalStructuralEquals(frozen.implementationFiles, claimed.implementationFiles) &&
-      (!("testFiles" in claimed) || canonicalStructuralEquals(frozen.testFiles, claimed.testFiles))
+      (parsed.reopen_scope === undefined || canonicalStructuralEquals(frozen.testFiles, parsed.reopen_scope.testFiles))
     ? null
     : "'s implementation and test files are not the frozen Test-File Classification of its file_list";
 }
