@@ -1,18 +1,20 @@
 /**
- * The ONE reviewer-route derivation both shells consume (render and capture):
- * eligibility, the registration's protocol projection, and the route. The
- * render path's descriptor and the capture runtime's selection binding are
- * this module's output, so pinning it pins their agreement.
+ * What an issued request's child owes the engine through an emission tool, as
+ * both shells derive it (render and capture): the producer kind, the
+ * registration's protocol projection, and the claim the route is qualified
+ * from. Pinning them here pins the two shells' agreement.
  */
 
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
-  issuedReviewerEmissionRoute,
+  emissionProducerOf,
+  issuedProducerClaim,
   projectRegisteredReviewerProtocol,
-  reviewerEmissionEligible,
   type IssuedReviewerProtocol,
-} from "../../src/core/reviewer-emission-route";
+} from "../../src/core/request-emission-route";
+import { qualifyIssuedSpawnEmissionRoute, type ChildLaunchRoute } from "../../src/core/issued-emission-capability";
+import type { PayloadProducerKindName } from "../../src/core/agent-catalog-projections";
 import { issueEmissionBinding } from "../../src/core/emission-tool";
 import { REVIEWER_PROTOCOL_V2 } from "../../src/core/reviewer-contract";
 import { STANDALONE_REVIEWER_PROTOCOL_V3 } from "../../src/core/standalone-lineage-contract";
@@ -41,14 +43,47 @@ const V1: IssuedReviewerProtocol = { schemaVersion: 1 };
 const V2: IssuedReviewerProtocol = { schemaVersion: 2, reviewerProtocol: REVIEWER_PROTOCOL_V2 };
 const V3: IssuedReviewerProtocol = { schemaVersion: 3, reviewerProtocol: STANDALONE_REVIEWER_PROTOCOL_V3 };
 
-describe("reviewerEmissionEligible", () => {
-  it("admits exactly the reviewer roles on standalone-review and wave-gate requests", () => {
+/** The route both shells qualify for a request that owes `producer`. */
+const routeOf = (
+  producer: PayloadProducerKindName,
+  protocol: IssuedReviewerProtocol | null,
+  authority: AgentRequestAuthority,
+  piParent: boolean,
+  child: ChildLaunchRoute | null = null,
+) => {
+  const claim = issuedProducerClaim(producer, protocol, authority);
+  if (claim === null) throw new Error(`a ${producer} request must have a claim here`);
+  return qualifyIssuedSpawnEmissionRoute(claim, authority, piParent, child);
+};
+
+describe("emissionProducerOf", () => {
+  it("names a reviewer payload for exactly the reviewer roles on standalone-review and wave-gate requests", () => {
     for (const role of STANDALONE_REVIEWER_ROLES) {
-      expect(reviewerEmissionEligible({ role, program: "standalone-review" })).toBe(true);
-      expect(reviewerEmissionEligible({ role, program: "wave-gate" })).toBe(true);
-      expect(reviewerEmissionEligible({ role, program: "refutation-panel" } as never)).toBe(false);
+      expect(emissionProducerOf({ role, program: "standalone-review" })).toBe("reviewer-payload");
+      expect(emissionProducerOf({ role, program: "wave-gate" })).toBe("reviewer-payload");
+      expect(emissionProducerOf({ role, program: "refutation-panel" })).toBeNull();
     }
-    expect(reviewerEmissionEligible({ role: "spec-check-invoker", program: "wave-gate" } as never)).toBe(false);
+  });
+
+  it("names a refutation verdict for the panel's verifier alone, and only on a panel request", () => {
+    const role = "review-verifier-agent";
+    expect(emissionProducerOf({ role, program: "refutation-panel" })).toBe("refutation-verdict");
+    for (const program of ["standalone-review", "wave-gate", "security-verification", "architecture-panel"] as const) {
+      expect(emissionProducerOf({ role, program }), program).toBeNull();
+    }
+  });
+
+  it("names a judge verdict for the architecture panel's judge alone, and only on that panel's request", () => {
+    const role = "arch-judge-agent";
+    expect(emissionProducerOf({ role, program: "architecture-panel" })).toBe("judge-verdict");
+    for (const program of ["standalone-review", "wave-gate", "security-verification", "refutation-panel"] as const) {
+      expect(emissionProducerOf({ role, program }), program).toBeNull();
+    }
+  });
+
+  it("names nothing for a request outside those contracts", () => {
+    expect(emissionProducerOf({ role: "spec-check-invoker", program: "wave-gate" })).toBeNull();
+    expect(emissionProducerOf({ role: "security-verifier-agent", program: "security-verification" })).toBeNull();
   });
 });
 
@@ -83,12 +118,12 @@ describe("projectRegisteredReviewerProtocol — only the frozen descriptors proj
   });
 });
 
-describe("issuedReviewerEmissionRoute", () => {
+describe("the issued route of a reviewer request", () => {
   it.each([["v2", V2, "wave-gate"], ["v3", V3, "standalone-review"]] as const)(
     "routes a %s reviewer on the qualified Pi route to the mint's own cell",
     (version, protocol, program) => {
       const authority = qualified({ program });
-      const route = issuedReviewerEmissionRoute(protocol, authority, true, null);
+      const route = routeOf("reviewer-payload", protocol, authority, true, null);
       expect(route.kind).toBe("emission");
       if (route.kind !== "emission") return;
       const minted = issueEmissionBinding({ requestId: authority.requestId, kind: "reviewer-payload", version });
@@ -99,7 +134,7 @@ describe("issuedReviewerEmissionRoute", () => {
   );
 
   it("keeps the archived schema-1 contract extraction-only even on the qualified route", () => {
-    expect(issuedReviewerEmissionRoute(V1, qualified(), true, null).kind).toBe("extraction-only");
+    expect(routeOf("reviewer-payload", V1, qualified(), true, null).kind).toBe("extraction-only");
   });
 
   it("derives one answer for render and capture when model routing inherits the parent model", () => {
@@ -107,17 +142,17 @@ describe("issuedReviewerEmissionRoute", () => {
     // Both shells call this one function, so pinning the off-route arm here
     // pins their agreement: the task carries no descriptor AND capture expects
     // no emission call.
-    expect(issuedReviewerEmissionRoute(V2, qualified(), true, inherited)).toMatchObject({
+    expect(routeOf("reviewer-payload", V2, qualified(), true, inherited)).toMatchObject({
       kind: "extraction-only",
       reason: expect.stringContaining(`model routing launches this child on ${inherited.provider}/${inherited.model}`),
     });
     // Routing that resolves back onto the frozen route, and no routing
     // observation at all, both keep the emission arm.
-    expect(issuedReviewerEmissionRoute(V2, qualified(), true, Object.freeze({
+    expect(routeOf("reviewer-payload", V2, qualified(), true, Object.freeze({
       provider: CATALOG_PI.provider,
       model: CATALOG_PI.model,
     })).kind).toBe("emission");
-    expect(issuedReviewerEmissionRoute(V2, qualified(), true, null).kind).toBe("emission");
+    expect(routeOf("reviewer-payload", V2, qualified(), true, null).kind).toBe("emission");
   });
 
   it("never routes to emission without a Pi parent or off the qualified route (a retired binding), for any issued protocol", () => {
@@ -128,7 +163,7 @@ describe("issuedReviewerEmissionRoute", () => {
       fc.constantFrom(...RETIRED_PI),
       (protocol, piParent, onQualifiedRoute, retired) => {
         const authority = onQualifiedRoute ? qualified() : request(retired);
-        const route = issuedReviewerEmissionRoute(protocol, authority, piParent, null);
+        const route = routeOf("reviewer-payload", protocol, authority, piParent, null);
         const emission = route.kind === "emission";
         // Emission requires BOTH a Pi parent and the qualified route, and a
         // current (v2/v3) contract; the route is never refused for a reviewer.
@@ -136,5 +171,30 @@ describe("issuedReviewerEmissionRoute", () => {
         expect(route.kind).not.toBe("refused");
       },
     ));
+  });
+});
+
+describe("the issued route of a refutation verifier request", () => {
+  const verifier = (pi: PiBinding = CATALOG_PI): AgentRequestAuthority =>
+    request(pi, { program: "refutation-panel", role: "review-verifier-agent" });
+
+  it("is the frozen verdict cell, whatever reviewer protocol the review was registered under", () => {
+    const authority = verifier();
+    const minted = issueEmissionBinding({ requestId: authority.requestId, kind: "refutation-verdict", version: "v1" });
+    if (!minted.ok) throw new Error(minted.error.message);
+    // The panel's contract is its own: even an archived schema-1 review, whose
+    // reviewers have no emission schema, issues its verifiers the verdict tool.
+    for (const protocol of [V1, V2, V3]) {
+      expect(routeOf("refutation-verdict", protocol, authority, true)).toEqual({
+        kind: "emission", binding: minted.value, contextDigest: authority.contextDigest,
+      });
+    }
+  });
+
+  it("is extraction-only without a Pi parent, off the qualified route, or when routing launches another model", () => {
+    const elsewhere = Object.freeze({ provider: "openai-codex", model: "gpt-6-sol" });
+    expect(routeOf("refutation-verdict", V2, verifier(), false).kind).toBe("extraction-only");
+    expect(routeOf("refutation-verdict", V2, verifier(RETIRED_PI[0]!), true).kind).toBe("extraction-only");
+    expect(routeOf("refutation-verdict", V2, verifier(), true, elsewhere).kind).toBe("extraction-only");
   });
 });

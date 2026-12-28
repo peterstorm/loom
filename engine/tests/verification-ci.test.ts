@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPOSITORY } from "./fixtures/repository-roots";
 import { parseVerifySlice, verifySteps } from "../src/core/verify-slice";
+import { CHANGE_GATE_LONGEST_MS, CHANGE_GATE_TEST_TIMEOUT_MS } from "../src/orchestration/change-gate-runner";
 
 const workflow = readFileSync(join(REPOSITORY, ".github/workflows/ci.yml"), "utf8");
 const gate = readFileSync(join(REPOSITORY, ".github/workflows/change-gate.yml"), "utf8");
@@ -98,6 +99,16 @@ describe("CI verification contract", () => {
     expect(gate).toMatch(/set -euo pipefail\n\s+bun engine\/src\/cli\.ts helper change-check --base "origin\/\$BASE_REF" --title "\$PR_TITLE" 2>&1 \| tee "\$RUNNER_TEMP\/change-gate\.log"/);
     // A receipt inside the checkout would be part of the change the gate judges.
     expect(gate).toContain("LOOM_CHANGE_GATE_DIR: ${{ runner.temp }}/change-gate");
+  });
+
+  it("lets the gate reach its own limits before the job ends, so a slow run still leaves a receipt", () => {
+    const minutes = (ms: number) => ms / 60_000;
+    // Affected tests that pass take up to 30 minutes in CI, and slow runners have cut such runs off there.
+    expect(minutes(CHANGE_GATE_TEST_TIMEOUT_MS)).toBe(45);
+    // 20 minutes for installing, lint and typecheck.
+    expect(gate).toMatch(new RegExp(`^ {4}timeout-minutes: ${minutes(CHANGE_GATE_LONGEST_MS) + 20}$`, "m"));
+    expect(readFileSync(join(REPOSITORY, "docs/verification.md"), "utf8"))
+      .toContain(`A test run that is still going after ${minutes(CHANGE_GATE_TEST_TIMEOUT_MS)} minutes`);
   });
 
   it("gives the gate the runtimes and the sandbox the Linux verify leg has", () => {

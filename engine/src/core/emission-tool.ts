@@ -65,7 +65,7 @@ export type EmissionSchemaVersion = "v2" | "v3" | "v4" | "v5" | "v6" | "v1";
 /** The closed vocabulary as data, for boundary parses of untrusted claimed
  *  version strings (the mint refuses a non-member before any registry lookup).
  *  Its consumers are `issueEmissionBinding`'s boundary parse here and the
- *  panel verdict source record parse (panel-verdict-source), which admits a
+ *  recorded source's parse (accepted-source), which admits a
  *  durable record's schema version through the same vocabulary. */
 export const EMISSION_SCHEMA_VERSIONS: readonly EmissionSchemaVersion[] = Object.freeze(["v2", "v3", "v4", "v5", "v6", "v1"]);
 
@@ -564,11 +564,8 @@ export type IssuedEmissionBinding = Readonly<{
 }> & IssuedEmissionBindingMint;
 
 /**
- * The path-refined binding view. `selectCanonicalPayload` takes the
- * reviewer-payload refinement and `selectVerdictSource` the verdict-kind
- * refinement, so a binding minted for one ingestion path cannot be passed to
- * the other without a cast — the path scoping is a type fact, never a runtime
- * check the caller could forget.
+ * The binding a typed caller's literal kind refines to: what the mint returns,
+ * so a caller that asked for one kind holds that kind without a cast.
  */
 export type IssuedEmissionBindingOf<K extends PayloadProducerKindName> = IssuedEmissionBinding &
   Readonly<{ kind: Readonly<{ kind: K }> }>;

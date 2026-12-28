@@ -14,9 +14,13 @@
 
 import type { AdmittedSpawnItem, SpawnAdmissionPorts } from "../engine/src/core/spawn-admission";
 import { createHash } from "node:crypto";
+import { match } from "ts-pattern";
 import {
+  issuedJudgeVerdictClaim,
+  issuedRefutationVerdictClaim,
   issuedReviewerPayloadClaim,
   qualifyIssuedSpawnEmissionRoute,
+  type IssuedProducerClaim,
   type IssuedSpawnEmissionAuthority,
 } from "../engine/src/core/issued-emission-capability";
 import type { LoomAgentName } from "../engine/src/core/model-profiles";
@@ -39,8 +43,7 @@ import {
   renderIssuedRequestHead,
   type ReviewRequestExpansion,
 } from "../engine/src/handlers/helpers/programs";
-import { appendixText } from "../engine/src/core/issued-request-task";
-import { securityVerifierRetryAppendixFrame, specCheckRetryAppendixFrame } from "../engine/src/core/reviewer-retry";
+import { appendixText, frameOnlyAppendixFrame } from "../engine/src/core/issued-request-task";
 import {
   issuedTaskForDispatch,
   parseIssuedTaskIdentity,
@@ -208,8 +211,13 @@ export type PiIssuedReviewRequestClass =
       claim: ReturnType<typeof issuedReviewerPayloadClaim>;
     }>
   | Readonly<{
-      kind: "refutation-panel-extraction";
-      claim: ReturnType<typeof issuedReviewerPayloadClaim>;
+      kind: "refutation-panel-emission";
+      claim: IssuedProducerClaim;
+    }>
+  /** An `architecture-panel` judge request (ADR-0213). */
+  | Readonly<{
+      kind: "architecture-panel-emission";
+      claim: IssuedProducerClaim;
     }>
   /** A `security-verification` verifier request (ADR-0067): extraction-only,
    *  its result parsed by the program itself, never an emission tool. */
@@ -221,11 +229,9 @@ export type PiIssuedReviewRequestClass =
 /**
  * Classify one exactly reserved request against its enclosing registered
  * review program. A refutation panel is a child program of standalone-review
- * or wave-gate, not a second facade registration. Until that child request
- * carries its own issued emission descriptor, its authenticated capability is
- * deliberately represented by the archived no-schema claim: the parent gate
- * therefore preserves final-message extraction and cannot infer a tool from
- * the verifier Agent's broader catalog eligibility.
+ * or wave-gate, not a second facade registration: its verifier owes the panel's
+ * own verdict, whatever reviewer protocol the review was registered under
+ * (ADR-0212).
  */
 export function classifyPiIssuedReviewRequest(
   registeredRunId: string,
@@ -243,8 +249,8 @@ export function classifyPiIssuedReviewRequest(
   }
   if (request.program === "refutation-panel" && request.role === "review-verifier-agent") {
     return success({
-      kind: "refutation-panel-extraction",
-      claim: issuedReviewerPayloadClaim({ schemaVersion: 1 }, request),
+      kind: "refutation-panel-emission",
+      claim: issuedRefutationVerdictClaim(request),
     });
   }
   return failure({ message: `request ${request.requestId} has no matching registered review program` });
@@ -266,6 +272,20 @@ export function classifyPiSecurityVerificationRequest(
   return request.program === "security-verification" && request.role === "security-verifier-agent"
     ? success({ kind: "security-verification-extraction", claim: issuedReviewerPayloadClaim({ schemaVersion: 1 }, request) })
     : failure({ message: `request ${request.requestId} is not a security-verification verifier request` });
+}
+
+/** Classify a request of a registered `architecture-panel` run (ADR-0213): only
+ *  that run's own judges belong to it, and each owes the panel's verdict. */
+export function classifyPiPanelJudgeRequest(
+  registeredRunId: string,
+  request: PiIssuedReviewRequest,
+): DomainResult<PiIssuedReviewRequestClass, Readonly<{ message: string }>> {
+  if (request.runId !== registeredRunId) {
+    return failure({ message: `request ${request.requestId} belongs to another orchestration run` });
+  }
+  return request.program === "architecture-panel" && request.role === "arch-judge-agent"
+    ? success({ kind: "architecture-panel-emission", claim: issuedJudgeVerdictClaim(request) })
+    : failure({ message: `request ${request.requestId} is not an architecture-panel judge request` });
 }
 
 type PublishedPiReviewRouteAuthority = Readonly<{
@@ -359,12 +379,14 @@ export function authenticatePiIssuedReviewRequest(
     return Object.freeze({ kind: "unclaimed-program" as const, registration: stored.value });
   }
   const program = registration.program;
-  if (program.kind !== "wave-gate" && program.kind !== "standalone-review" && program.kind !== "security-verification") {
-    return Object.freeze({ kind: "other-program" as const });
-  }
-  const classified = program.kind === "security-verification"
-    ? classifyPiSecurityVerificationRequest(handle.runId, request)
-    : classifyPiIssuedReviewRequest(handle.runId, program, request);
+  const classified = match(program)
+    .returnType<ReturnType<typeof classifyPiIssuedReviewRequest> | null>()
+    .with({ kind: "wave-gate" }, { kind: "standalone-review" }, (review) => classifyPiIssuedReviewRequest(handle.runId, review, request))
+    .with({ kind: "security-verification" }, () => classifyPiSecurityVerificationRequest(handle.runId, request))
+    .with({ kind: "architecture-panel" }, () => classifyPiPanelJudgeRequest(handle.runId, request))
+    .with({ kind: "remediation" }, { kind: "standalone-disposition" }, () => null)
+    .exhaustive();
+  if (classified === null) return Object.freeze({ kind: "other-program" as const });
   if (!classified.ok) return Object.freeze({ kind: "unclassified" as const, message: classified.error.message });
   // Reservation and registration do not issue a spawn. The exact immutable
   // publication receipt must independently authenticate this same authority.
@@ -519,22 +541,16 @@ export async function recordPiSpawnCorrelators(
     const judged = judgeSpawn(handle, request, observedSpawn(spawn));
     if (!judged.ok) throw new Error(judged.error);
     if (judged.value.kind === "refused") throw new Error(judged.value.message);
-    // Emission admission already authenticated this exact task's issuance
-    // markers and descriptor. Re-rendering through the durable fallback here
-    // could erase a descriptor selected by an explicit transport-route adapter;
-    // extraction-only tasks retain the canonical re-render, and the engine's own
+    // Emission admission authenticated this task's markers and descriptor, not
+    // its words, so every request passes the canonical re-render. The engine's own
     // issued bytes are dispatched VERBATIM when the render reproduces their head
     // — publication's `Review Task T1.` binding (which the capture matcher
     // re-derives from the child's echo) sits inside that head, and an attempt-2
     // retry appendix follows it. A divergence is REFUSED here, never silently
     // substituted: dispatching the fresh render would prompt the child with text
     // the engine never reserved, surfacing later as an unattributable capture.
-    const expectation = admission.emissionExpectation;
-    const dispatched = expectation.kind === "emission-enabled"
-      ? item.task
-      : await extractionOnlyDispatch(handle, request, issued, item.task);
-    resolved.push({ request, expectation, spawn });
-    canonicalTasks.push(dispatched);
+    resolved.push({ request, expectation: admission.emissionExpectation, spawn });
+    canonicalTasks.push(await provenDispatch(handle, request, issued, item.task));
     consumed.add(request.requestId);
   }
   // PASS 2 — every dispatch decision held: record the admission decisions. The
@@ -560,7 +576,7 @@ export async function recordPiSpawnCorrelators(
   return runBinding;
 }
 
-/** The task an extraction-only Pi child is dispatched with: the engine's issued
+/** The task a request-bound Pi child is dispatched with: the engine's issued
  *  bytes, once the fresh render and the licensed tail proof establish they are
  *  the engine's own.
  *
@@ -571,7 +587,7 @@ export async function recordPiSpawnCorrelators(
  *  the tail by `licensedDispatchAppendix`, never by re-rendering attempt 2 and
  *  hoping both sides remembered the same reason. The tail proof differs by
  *  license: the journal-backed and packet-backed programs prove the record's
- *  WORDS; the two frame-only licenses (spec-check, security verifier) prove the
+ *  WORDS; the frame-only licenses (spec-check, security verifier, judge) prove the
  *  licensed frame around one line instead, because their rejection is a
  *  decision under state this boundary may not re-read.
  *
@@ -583,7 +599,7 @@ export async function recordPiSpawnCorrelators(
  *  render no longer begins it — instead of being adopted as canonical under a
  *  classification the registration does not grant. The retry appendix's schema
  *  version is read from that same registration, for the same reason. */
-async function extractionOnlyDispatch(
+async function provenDispatch(
   handle: RunDirHandle,
   request: AgentRequestAuthority,
   issued: readonly AgentRequestAuthority[],
@@ -621,7 +637,8 @@ async function extractionOnlyDispatch(
  * retry packet, the Refutation Panel's journal event. A spec-check rejection is
  * a decision under the Wave's epoch floor (the project state file) and a
  * security verifier's is a parse of its parent-supplied brief — neither is a
- * fact this spawn boundary may re-read — so those two license their FRAME, and
+ * fact this spawn boundary may re-read — so those two license their FRAME, as an
+ * architecture judge's does (a parse against the panel run's own files), and
  * the check proves the frame around one line of facts it cannot name.
  *
  * Absence is a refusal, never a weaker check: a retry with no durable rejection
@@ -643,7 +660,7 @@ async function licensedDispatchAppendix(
   if (value.kind === "frame-only") {
     return success({
       kind: "frame-only",
-      frame: value.license === "spec-check-retry" ? specCheckRetryAppendixFrame() : securityVerifierRetryAppendixFrame(),
+      frame: frameOnlyAppendixFrame(value.license, route),
     });
   }
   // The observed rejection FACT becomes the licensed words through the core's

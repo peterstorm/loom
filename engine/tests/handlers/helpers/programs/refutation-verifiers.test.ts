@@ -16,6 +16,7 @@ import { prepareRefutationVerifiers } from "../../../../src/handlers/helpers/pro
 import { publishLegacyInitialBatch } from "../../../../src/handlers/helpers/programs/request-publication";
 import { createRunDirectory, type RunDirHandle } from "../../../../src/orchestration/run-directory-handle";
 import { RETIRED_REFUTATION_PI_BINDING as RETIRED } from "../../../fixtures/local-pi-binding";
+import { EXTRACTION_ROUTE } from "../../../fixtures/issued-emission";
 import { value } from "../../../fixtures/parse-result";
 import { nativeLegacyRepository, startNativeLegacyReviewIn } from "../../../fixtures/standalone-native-history";
 
@@ -189,7 +190,7 @@ describe("a re-issued refutation retry names its journaled rejection", () => {
     expect(observed.ok).toBe(true);
     if (!observed.ok) return;
     const [task] = executableRefutationRequests(handle, [retry], observed.value);
-    expect(task?.task.endsWith(`\n${frameText(refutationRetryAppendixFrame(), PANEL_REJECTION)}`)).toBe(true);
+    expect(task?.task.endsWith(`\n${frameText(refutationRetryAppendixFrame(EXTRACTION_ROUTE), PANEL_REJECTION)}`)).toBe(true);
     expect(task?.task).toContain(PANEL_REJECTION);
     expect(task?.task).not.toContain("its verdict payload could not be parsed");
   });

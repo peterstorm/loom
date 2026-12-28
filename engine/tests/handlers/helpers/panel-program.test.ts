@@ -120,7 +120,7 @@ describe("the architecture panel journal", () => {
       .toEqual({ ok: false, error: shape });
   });
 
-  it.each<ArchitectureEngineOperation>(["architecture-prepare-candidates", "architecture-prepare-judges", "architecture-aggregate"])(
+  it.each<ArchitectureEngineOperation>(["architecture-prepare-candidates", "architecture-prepare-judges", "architecture-judge", "architecture-aggregate"])(
     "reads a journalled %s engine-outcome, carrying its error text",
     (operationId) => {
       expect(parseArchitecturePanelJournal({
@@ -310,7 +310,7 @@ describe("a printed panel spawn batch is sized to its parent harness (loom#368, 
     const started = startArchitectureDispatchProgram(parsedArchitectureInput);
     if (!started.ok || started.value.action?.type !== "spawn-batch") throw new Error("the start must issue a spawn batch");
     const [template] = started.value.action.requests;
-    const ids = Array.from({ length: 9 }, (_, index) => `architecture:judge:${index + 1}`);
+    const ids = Array.from({ length: 9 }, (_, index) => `architecture:candidate:${index + 1}`);
     const wide = {
       ...started.value,
       action: { ...started.value.action, requests: ids.map((id) => ({ ...template, id })) as [typeof template, ...(typeof template)[]] },

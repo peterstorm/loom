@@ -26,8 +26,9 @@
 #      missing a designer that never ran.
 #   9. `criteria` DERIVES the judge criteria from the validated digest — the
 #      orchestrator never chooses them.
-#  10. `verdict` canonicalizes one judge's output per criterion, and REJECTS a
-#      criterion the digest does not derive and a judge that skipped candidates.
+#  10. `helper orchestration start architecture-panel` issues one judge per derived
+#      criterion, `submit` hands each its answer, and `resume` writes the verdict
+#      files; a judge that skipped candidates is asked again, not counted.
 #  11. `aggregate` re-reads every verdict from disk and ranks, and REJECTS a
 #      verdict in the wrong slot or a panel with a missing verdict.
 #
@@ -35,8 +36,8 @@
 # already drives each operation through this same CLI: that test hand-builds an
 # independent fixture per operation, so it cannot catch a step whose canonical
 # OUTPUT is not valid INPUT to the next. Here the chain composes for real —
-# `interview.json` is the stdout of `interview`, the `--criterion` flags are the
-# stdout of `criteria`, and each `verdict-N.json` is the stdout of `verdict`.
+# `interview.json` is the stdout of `interview`, and each `verdict-N.json` is what
+# the judging run wrote.
 # That seam is what `commands/loom.md` walks an orchestrator across, and it is
 # the one thing neither the unit tests nor the prose drift-guards can prove.
 #
@@ -316,9 +317,9 @@ fi
 # through the real CLI — but it hand-builds an independent fixture for each one.
 # That cannot catch a step whose canonical output is not valid input to the next
 # step, which is exactly the seam `commands/loom.md` walks an orchestrator
-# across. Here `interview.json` IS the stdout of `interview`, the `--criterion`
-# flags ARE the stdout of `criteria`, and each `verdict-N.json` IS the stdout of
-# `verdict`. Nothing is hand-written that the engine can produce.
+# across. Here `interview.json` IS the stdout of `interview`, and each
+# `verdict-N.json` IS what the judging run wrote. Nothing is hand-written that the
+# engine can produce.
 
 RUNS_ROOT="$TMP/.claude/architecture/panel-runs"
 RUN_DIR="$RUNS_ROOT/run.smoke"
@@ -327,7 +328,7 @@ DESIGNERS=3
 CONTRACT_ERR="$TMP/last-contract.err"
 CONTRACT_OUT="$TMP/last-contract.out"
 
-mkdir -p "$RUN_DIR/candidates" "$RUN_DIR/verdicts"
+mkdir -p "$RUN_DIR/candidates" "$RUN_DIR/verdicts" "$RUN_DIR/judge-runs"
 
 # Run a panel-contract helper; echo the exit code. stdout/stderr land in files
 # so a caller can assert on canonical output AND tell a contract rejection from
@@ -444,7 +445,7 @@ if [ "$rc" != "0" ]; then
   bad "criteria failed on a validated run: $(tr '\n' ' ' < "$CONTRACT_ERR")"
   CRITERIA=()
 else
-  # Read the criteria the ENGINE derived, and drive the judges off them. The
+  # Read the criteria the ENGINE derived, to answer each judge on its own. The
   # orchestrator never chooses these — that is the whole point of deriving them.
   # `mapfile` is bash 4+; macOS ships bash 3.2, so read line-by-line instead —
   # the assertion below catches an empty or short read just as loudly.
@@ -459,8 +460,27 @@ else
   fi
 fi
 
-# ── 10. verdict: one judge per criterion, through the contract ────────────────
-echo "[10] panel-contract verdict: judge output canonicalized per criterion"
+# ── 10. judging: one issued judge per criterion ───────────────────────────────
+echo "[10] orchestration start architecture-panel: judges issued, answered and written"
+
+# Run the judging façade as a plain terminal would: no harness announced, so
+# nothing registers a session for this fixture.
+JUDGING_ARGS=(--runs-root "$RUN_DIR/judge-runs" --run "$RUN_DIR/judge-runs/run.smoke")
+judging() {
+  local input="${PANEL_STDIN:-}" rc=0
+  printf '%s' "$input" \
+    | ( cd "$TMP" && env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u PI_CODING_AGENT -u PI_SESSION_ID \
+        LOOM_SUBAGENT_DIR="$TMP/bindings" bun "$CLI" helper orchestration "$@" ) >"$CONTRACT_OUT" 2>"$CONTRACT_ERR" || rc=$?
+  echo "$rc"
+}
+
+# Answer the request at $1 of the batch in $2 with the payload $3.
+answer_judge() {
+  local index="$1" batch="$2" payload="$3" field
+  field() { jq -r ".requests[$index].authority.$1" "$batch"; }
+  PANEL_STDIN="$payload" judging submit "${JUDGING_ARGS[@]}" \
+    --request "$(field requestId)" --slot "$(field slotId)" --attempt "$(field attempt)"
+}
 
 # $1 = criterion, $2..$4 = scores for the three candidates in LENSES order.
 # Rankings must be emitted in non-increasing score order, which is itself part
@@ -482,53 +502,56 @@ if [ "${#CRITERIA[@]}" = "3" ]; then
   # type-driven-fp wins two criteria and ties the third — a clear aggregate
   # winner, so the ranking assertion in step 11 is not decided by a tie-break.
   SCORES=("8 9 7" "6 9 7" "7 8 8")
-  slot=1
   chain_ok=1
-  for criterion in "${CRITERIA[@]}"; do
-    # shellcheck disable=SC2086
-    payload="$(judge_payload "$criterion" ${SCORES[$((slot-1))]})" \
-      || { echo "FATAL: jq failed building the judge payload for '$criterion'" >&2; exit 1; }
-    rc="$(PANEL_STDIN="$payload" contract verdict --criterion "$criterion" "${CONTRACT_ARGS[@]}")"
-    if [ "$rc" != "0" ]; then
-      bad "verdict rejected valid judge output for '$criterion': $(tr '\n' ' ' < "$CONTRACT_ERR")"
+  BATCH="$TMP/judges.json"
+  rc="$(PANEL_STDIN="$(jq -nc --arg m "$MANIFEST" --argjson n "$DESIGNERS" '{schemaVersion:1, manifest:$m, designers:$n}')" \
+    judging start architecture-panel "${JUDGING_ARGS[@]}")"
+  cp "$CONTRACT_OUT" "$BATCH"
+  if [ "$rc" = "0" ] && [ "$(jq -r '[.requests[].authority.role] | join(" ")' "$BATCH")" = "arch-judge-agent arch-judge-agent arch-judge-agent" ]; then
+    ok "one judge issued for each derived criterion"
+  else
+    bad "expected three issued judges, got exit $rc: $(tr '\n' ' ' < "$CONTRACT_ERR")"
+    chain_ok=0
+  fi
+
+  # The first judge ranks only one of three candidates. Counted, it would make the
+  # aggregate a partial vote that still ranks cleanly.
+  partial="$(jq -nc --arg c "${CRITERIA[0]}" --arg a "candidate-${LENSES[0]}.md" \
+    '{criterion:$c, rankings:[{candidate:$a, score:9, fatal_flaw:null, strongest_idea:"only one"}]}')"
+  if [ "$chain_ok" = "1" ]; then
+    for index in 0 1 2; do
+      # shellcheck disable=SC2086
+      payload="$(judge_payload "${CRITERIA[$index]}" ${SCORES[$index]})" \
+        || { echo "FATAL: jq failed building the judge payload for '${CRITERIA[$index]}'" >&2; exit 1; }
+      [ "$index" = "0" ] && payload="$partial"
+      rc="$(answer_judge "$index" "$BATCH" "$payload")"
+      [ "$rc" = "0" ] || { bad "submit refused judge $index: $(tr '\n' ' ' < "$CONTRACT_ERR")"; chain_ok=0; }
+    done
+    rc="$(judging resume "${JUDGING_ARGS[@]}")"
+    cp "$CONTRACT_OUT" "$BATCH"
+    if [ "$rc" = "0" ] && [ "$(jq -r '[.kind, (.requests | length), .requests[0].authority.attempt] | join(" ")' "$BATCH")" = "spawn-batch 1 2" ]; then
+      ok "judge that skipped candidates asked again, alone"
+    else
+      bad "expected one attempt-2 judge, got exit $rc: $(head -c 300 "$BATCH") $(tr '\n' ' ' < "$CONTRACT_ERR")"
       chain_ok=0
-      break
     fi
-    # Canonical stdout, not the raw payload — a judge's output reaches the
-    # aggregate ONLY through the contract that sanitized it.
-    cp "$CONTRACT_OUT" "$RUN_DIR/verdicts/verdict-$slot.json"
-    slot=$((slot+1))
-  done
-  [ "$chain_ok" = "1" ] && ok "three canonical verdicts written through the contract" || true
+  fi
+  if [ "$chain_ok" = "1" ]; then
+    # shellcheck disable=SC2086
+    rc="$(answer_judge 0 "$BATCH" "$(judge_payload "${CRITERIA[0]}" ${SCORES[0]})")"
+    rc="$(judging resume "${JUDGING_ARGS[@]}")"
+    if [ "$rc" = "0" ] && [ "$(jq -r '.kind' "$CONTRACT_OUT")" = "done" ] \
+      && [ "$(jq -r '[.[].criterion] | join(" ")' "$RUN_DIR/judge-runs/run.smoke/result.json")" = "${CRITERIA[*]}" ] \
+      && [ -s "$RUN_DIR/verdicts/verdict-3.json" ]; then
+      ok "three verdicts written in criterion order"
+    else
+      bad "the judging did not finish, exit $rc: $(tr '\n' ' ' < "$CONTRACT_ERR")"
+      chain_ok=0
+    fi
+  fi
 else
-  bad "skipping verdict chain — criteria step did not produce three criteria"
+  bad "skipping the judging — criteria step did not produce three criteria"
   chain_ok=0
-fi
-
-# A criterion this digest does not derive must be refused at the verdict step,
-# where the orchestrator can still fix it — not at aggregate, where the
-# diagnostic could not say which step lied.
-payload="$(judge_payload "elegance" 5 5 5)"
-rc="$(PANEL_STDIN="$payload" contract verdict --criterion "elegance" "${CONTRACT_ARGS[@]}")"
-if [ "$rc" = "0" ]; then
-  bad "verdict ACCEPTED a criterion the digest never derived"
-elif grep -q "judge verdict contract failed" "$CONTRACT_ERR"; then
-  ok "undeclared criterion REJECTED at the verdict step"
-else
-  bad "undeclared criterion failed, but not as a contract rejection"
-fi
-
-# A judge that scored only two of three candidates would make the aggregate a
-# partial vote that still ranks cleanly.
-payload="$(jq -nc --arg c "${CRITERIA[0]:-simplicity}" --arg a "candidate-${LENSES[0]}.md" \
-  '{criterion:$c, rankings:[{candidate:$a, score:9, fatal_flaw:null, strongest_idea:"only one"}]}')"
-rc="$(PANEL_STDIN="$payload" contract verdict --criterion "${CRITERIA[0]:-simplicity}" "${CONTRACT_ARGS[@]}")"
-if [ "$rc" = "0" ]; then
-  bad "verdict ACCEPTED a judge that skipped two candidates"
-elif grep -q "judge verdict contract failed" "$CONTRACT_ERR"; then
-  ok "judge that skipped candidates REJECTED"
-else
-  bad "judge that skipped candidates failed, but not as a contract rejection: $(tr '\n' ' ' < "$CONTRACT_ERR")"
 fi
 
 # ── 11. aggregate: re-read from disk and rank ─────────────────────────────────

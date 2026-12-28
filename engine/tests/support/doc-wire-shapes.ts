@@ -18,6 +18,7 @@ import { parseDispositionInput } from "../../src/core/advisory-disposition-recor
 import { prepareDefectFamilyAccounting } from "../../src/core/defect-family-accounting";
 import { parseImplementationBriefRequest } from "../../src/core/implementation-brief";
 import { CODEBASE_FIT_CRITERION, PANEL_LENSES, PRIMARY_AXES, candidateFilename, parseJudgeVerdict } from "../../src/core/panel-contract";
+import { parsePanelJudgingStart } from "../../src/core/panel-judging";
 import { parseArchitecturePanelJournal, reduceArchitectureProgram, startArchitectureDispatchProgram } from "../../src/core/panel-program";
 import { REVIEW_LENSES, parseRefutationVerdict, parseWaveFindingId } from "../../src/core/review-panel";
 import { parseReviewRequestMarker } from "../../src/core/review-request-marker";
@@ -240,6 +241,11 @@ export const WIRE_SHAPES: Readonly<Record<WireShapeId, WireShape>> = {
     format: "json",
     placeholders: NO_PLACEHOLDERS,
     parse: parseRegexRule,
+  },
+  "panel-judging-input": {
+    format: "json",
+    placeholders: { manifest: ".claude/specs/2026-12-28-panel/panel-runs/run-1/manifest.json" },
+    parse: (raw) => settle(parsePanelJudgingStart(raw)),
   },
   "refutation-verdict": {
     format: "json",

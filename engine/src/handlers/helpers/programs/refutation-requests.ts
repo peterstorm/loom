@@ -8,10 +8,31 @@ import { createHash } from "node:crypto";
 import { sameAgentRequestAuthority, type AgentRequestAuthority, type DomainResult, type PublicationAuthorityResolver, type SpawnRequest } from '../../../core/orchestration-contract';
 import { observeRefutationRetry } from './retry-appendix-observation';
 import type { PreparedVerifierRequest } from '../../../core/refutation-verifiers';
+import { panelError, persistentFailure, type PersistentPanelResult } from '../../../core/panel-authority';
+import { panelRequestIdentity, submitRefutationVerdict, type PersistentRefutationStep, type RefutationPanelState } from '../../../core/persistent-panel';
+import { readCaptureSource } from '../../../orchestration/capture-source-store';
 import type { RunDirHandle } from '../../../orchestration/run-directory-handle';
 import { durableCaptureRejection, durableRefutationRequests } from './durable-requests';
 import { publishLegacyInitialBatch } from './request-publication';
-import { renderExtractionOnlyBatch } from './spawn-task';
+import { renderIssuedRequestBatch } from './spawn-task';
+
+/**
+ * Submit the bytes a verifier attempt's capture stored, with the source capture
+ * accepted them from. A source record that cannot be read, or that describes
+ * other bytes, is damaged evidence: it blocks the drive and costs no attempt.
+ */
+export function submitCapturedRefutationVerdict(
+  handle: RunDirHandle,
+  state: RefutationPanelState,
+  resolver: PublicationAuthorityResolver,
+  request: SpawnRequest,
+  captured: Uint8Array,
+): PersistentPanelResult<PersistentRefutationStep> {
+  const source = readCaptureSource(handle, request.authority, captured);
+  return source.ok
+    ? submitRefutationVerdict(state, resolver, panelRequestIdentity(request), Buffer.from(captured).toString("utf8"), source.value)
+    : persistentFailure(panelError("invalid-authority", source.error));
+}
 
 export function executableRefutationRequests(
   handle: RunDirHandle,
@@ -20,8 +41,10 @@ export function executableRefutationRequests(
 ): readonly Readonly<SpawnRequest & { task: string }>[] {
   // Attempt 2 names its rejection as an appendix FACT: `appendixText` writes
   // the words, so the panel request and its retry cannot disagree about them.
-  const spawns = renderExtractionOnlyBatch(handle, requests.map(({ authority }) => ({
+  const spawns = renderIssuedRequestBatch(handle, requests.map(({ authority }) => ({
     authority,
+    // The panel's contract is its own, not the registration's reviewer protocol.
+    emissionAuthority: null,
     appendix: authority.attempt === 2
       ? { kind: 'refutation-retry' as const, diagnostic: observedRetryDiagnostic(authority, retryDiagnostics) }
       : { kind: 'none' as const },

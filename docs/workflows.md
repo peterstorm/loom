@@ -85,7 +85,7 @@ The plan defines boundaries, data flow, file structure, decisions, implementatio
 1. **Interview once.** `arch-interviewer-agent` writes a labeled digest. The panel contract rejects missing, duplicate, empty, or invalid fields.
 2. **Select distinct design lenses.** `simplicity-first` and `type-driven-fp` are baseline; sensitive boundaries, performance priority, and brownfield maturity influence additional lenses.
 3. **Design in parallel.** One `arch-designer-agent` writes one manifest-bound candidate per lens.
-4. **Judge in parallel.** Three `arch-judge-agent` requests each score every candidate against one criterion: the interview’s primary axis, its testability bar, and codebase fit plus effort.
+4. **Judge in parallel.** The `architecture-panel` program issues three `arch-judge-agent` requests. Each scores every candidate against one criterion: the interview’s primary axis, its testability bar, and codebase fit plus effort. A refused verdict is retried once, and a candidate that changes meanwhile stops the run ([ADR-0213](adr/ADR-0213-the-architecture-panels-judges-are-an-issued-program.md)).
 5. **Aggregate in code.** Verdicts must cover the exact candidate set. Ranking uses total, then ordered criterion scores, then lexical candidate filename.
 6. **Choose and finalize.** Ranking is a recommendation. The user still chooses; `architecture-agent` may graft compatible strongest ideas and records `AD-1: Approach selection (panel)`.
 
