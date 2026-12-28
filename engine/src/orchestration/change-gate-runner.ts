@@ -13,17 +13,15 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  affectedStepVerdict,
   affectedTestsPlan,
   affectedTestsVerdict,
   fixProofPlan,
-  fixProofStepVerdict,
   fixProofVerdict,
   mutationPlanFor,
-  mutationStepVerdict,
   mutationVerdict,
   NO_EXPECTED_RED,
   undecided,
+  wholeChangeSteps,
   type ChangeGateMode,
   type ChangeGateStep,
   type ChangeGateSteps,
@@ -67,8 +65,8 @@ const DIRECT_TESTS_PER_FILE = 24;
 
 /**
  * The test files a mutant meets before the wide run. The changed ones each pass
- * alone within the limit, and together may take as long as one wide run, so a
- * mutant they all let live costs at most twice what the wide run alone would.
+ * alone within the limit, and together take, unmutated, at most the longest one
+ * run may take.
  * Then come those of the `found` tests that import the mutated file. Their runs
  * come on top of that, up to their own budget.
  */
@@ -102,20 +100,20 @@ export type ChangeGateInput = Readonly<{
 }>;
 
 export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGateInput, ports: ChangeGatePorts): Promise<ChangeGateSteps> {
-  const timed = async <Step extends ChangeGateStep, Judged extends Readonly<{ verdict: StepVerdict }>>(
-    name: Step, judge: () => Promise<Judged>,
-  ): Promise<Readonly<{ record: StepRecord<Step>; judged: Judged | null }>> => {
+  const step = async <Step extends ChangeGateStep>(name: Step, judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepRecord<Step>> => {
     const started = ports.now();
-    const judged = await caught(judge);
-    const verdict = judged.ok ? judged.value.verdict : undecided(judged.error);
-    return { record: Object.freeze({ step: name, verdict, durationMs: ports.now() - started }), judged: judged.ok ? judged.value : null };
+    const verdict = await caught(judge);
+    return Object.freeze({ step: name, verdict, durationMs: ports.now() - started });
   };
-  const step = async <Step extends ChangeGateStep>(name: Step, judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepRecord<Step>> =>
-    (await timed(name, async () => ({ verdict: await judge() }))).record;
   const lint = await step("lint", () => ports.lint(root, scope.present));
   const typecheck = await step("typecheck", () => ports.typecheck(root, scope));
-  const { record: affected, judged } = await timed("affected-tests", () => affectedTests({ root, base, scope }, ports));
-  const found = judged?.found ?? [];
+  // What the affected run found by itself: the mutation step asks those tests too.
+  let found: readonly FoundTest[] = [];
+  const affected = await step("affected-tests", async () => {
+    const ran = await affectedTests({ root, base, scope }, ports);
+    found = ran.found;
+    return ran.verdict;
+  });
   const mutation = await step("mutation", async () => {
     const plan = mutationPlanFor(scope, affected.verdict);
     if (plan.kind === "settled") return plan.verdict;
@@ -132,14 +130,7 @@ export async function runChangeGateSteps({ root, base, mode, scope }: ChangeGate
     if (plan.kind === "settled") return plan.verdict;
     return fixProofVerdict(await ports.runTests({ root, base, runner: plan.runner, files: plan.tests, revert: plan.revert }));
   });
-  // Only now: a mutant is judged by the affected runner's own tests, whatever another toolchain leaves open.
-  return Object.freeze([
-    lint,
-    typecheck,
-    Object.freeze({ ...affected, verdict: affectedStepVerdict(scope, affected.verdict) }),
-    Object.freeze({ ...mutation, verdict: mutationStepVerdict(scope, mutation.verdict) }),
-    Object.freeze({ ...fixProof, verdict: fixProofStepVerdict(scope, fixProof.verdict) }),
-  ] as const);
+  return wholeChangeSteps(scope, [lint, typecheck, affected, mutation, fixProof]);
 }
 
 /** The affected tests' verdict, and the tests their run found by itself. */
@@ -152,12 +143,12 @@ async function affectedTests(
   return { verdict: affectedTestsVerdict(run), found: foundTestsOf(run, plan.files, plan.runner.cwd) };
 }
 
-/** What `judge` returned, or the reason a step that threw is undecided. */
-async function caught<T>(judge: () => Promise<T>): Promise<DomainResult<T, string>> {
+/** What `judge` returned; a step that threw is undecided, and names the cause. */
+async function caught(judge: () => StepVerdict | Promise<StepVerdict>): Promise<StepVerdict> {
   try {
-    return success(await judge());
+    return await judge();
   } catch (cause) {
-    return failure(`the step failed while it ran: ${describeCause(cause)}`);
+    return undecided(`the step failed while it ran: ${describeCause(cause)}`);
   }
 }
 

@@ -55,9 +55,9 @@ about the mutants still open. A failing test settles a mutant. Anything else lea
   stops starting runs. It never has to hold a run's limit: with 11 files it is 54 seconds and a trial's limit is 60, and
   the first files would never be asked while the 10 minutes stay unused. A test that passed its trial is always asked
   about one mutant. So while the stage has time for one trial and one mutant's run, no file is refused for its share.
-- **One file's missing answer does not end the step.** Once the whole affected run of a file gives none, the result is
-  undecided, and no other file gets that run. The files after it still meet the changed tests and the direct ones, so
-  the receipt says which of their mutants are killed.
+- **One file's missing answer does not end the step.** Once a file could not be decided, the result is undecided, and no
+  other file gets the whole affected run. The files after it still meet the changed tests and the direct ones, so the
+  receipt says which of their mutants are killed. A file another toolchain owns meets neither, so it is not run then.
 - **The receipt.** When the step passes or cannot decide, it names each mutant that one test file killed alone, with that
   file, and every reason a direct test was not asked or its answer not counted: no test imports the file, a file or
   tsconfig could not be read while looking, the test does not pass alone, its run was stopped or failed to run, no time

@@ -451,7 +451,7 @@ describe("taskMutationResult", () => {
 
 describe("taskMutationResultOf", () => {
   it("is clean when the tests killed a mutant and none survived, and counts the invalid ones apart", () => {
-    const runs: TaskMutantRun[] = [{ mutant: mutant(IMPL, 2), outcome: "killed" }, { mutant: mutant(IMPL, 5), outcome: "invalid" }];
+    const runs: TaskMutantRun[] = [{ mutant: mutant(IMPL, 2), outcome: "killed", by: null },{ mutant: mutant(IMPL, 5), outcome: "invalid" }];
     expect(taskMutationResultOf(runs, 11)).toEqual({ kind: "clean", killed: 1, invalid: 1, candidates: 11 });
     expect(taskMutationResultOf([], 0)).toEqual({ kind: "no-mutants" });
   });
@@ -469,14 +469,14 @@ describe("taskMutationResultOf", () => {
   });
 
   it("is unavailable, naming why, when its tally cannot be a result", () => {
-    const result = taskMutationResultOf([{ mutant: mutant(IMPL, 2), outcome: "killed" }], 0);
+    const result = taskMutationResultOf([{ mutant: mutant(IMPL, 2), outcome: "killed", by: null }], 0);
     expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringContaining("the run's tally is inconsistent") });
   });
 
   it("names every survivor, and marks the ones no test ran for", () => {
     const runs: TaskMutantRun[] = [
       { mutant: mutant(IMPL, 2), outcome: "survived" },
-      { mutant: mutant(IMPL, 5), outcome: "killed" },
+      { mutant: mutant(IMPL, 5), outcome: "killed", by: null },
       { mutant: mutant("src/audit.ts", 9, "comparison-flip"), outcome: "untested" },
     ];
     const result = taskMutationResultOf(runs, 3);
@@ -498,9 +498,9 @@ describe("taskMutationResultOf", () => {
 describe("taskMutationStopped", () => {
   it("decides nothing, and names each mutant already judged by what became of it, survivors first", () => {
     const judged: TaskMutantRun[] = [
-      { mutant: mutant(IMPL, 2), outcome: "killed" },
+      { mutant: mutant(IMPL, 2), outcome: "killed", by: "src/ledger.test.ts" },
       { mutant: mutant(IMPL, 5), outcome: "survived" },
-      { mutant: mutant(IMPL, 7, "comparison-flip"), outcome: "killed" },
+      { mutant: mutant(IMPL, 7, "comparison-flip"), outcome: "killed", by: null },
       { mutant: mutant("src/audit.ts", 9), outcome: "untested" },
       { mutant: mutant("src/audit.ts", 11), outcome: "invalid" },
     ];

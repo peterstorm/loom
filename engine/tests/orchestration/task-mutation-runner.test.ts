@@ -191,7 +191,12 @@ describe("runFileMutantsQuickFirst", () => {
       // The affected run holds every quick test, so it kills what one of them kills, and else breaks where one of them breaks.
       const wide = FILE.mutants.map((_mutant, index) => ["kills", "breaks"].find((said) => rows.some((row) => row[index] === said)) ?? "lives");
       // Alone, that run names no killer; every outcome is the same.
-      expect(await quickFirst(rows.map(port), port(wide))).toMatchObject(await quickFirst([], port(wide)));
+      const outcomes = async (quick: readonly Port[]) => {
+        const ran = await quickFirst(quick, port(wide));
+        if (!ran.ok) throw new Error(ran.error.reason);
+        return ran.value.map(({ mutant, outcome }) => ({ mutant, outcome }));
+      };
+      expect(await outcomes(rows.map(port))).toEqual(await outcomes([]));
     }));
   });
 
@@ -266,11 +271,30 @@ describe("runFileMutantsQuickFirst", () => {
       .toEqual({ ok: false, error: { reason, judged: [{ mutant: first, outcome: "killed", by: "q" }], letLive: others } });
   });
 
+  it("keeps what the quick runs settled, and let live, before one of them throws, and asks nobody else about the file", async () => {
+    const [second, third] = others;
+    if (second === undefined || third === undefined) throw new Error("the fixture file holds several mutants");
+    // It kills the first mutant, lets the second live and throws over the third.
+    const quick = scripted((_variant, launch) => {
+      if (launch === 2) throw new Error("the disk is full");
+      return launch === 0 ? KILLED : GREEN;
+    });
+    const wide = killsAll();
+    const answer = await runFileMutantsQuickFirst({
+      quick: [{ path: "q", run: quick.run, limitMs: 1_000 }], affected: wide.run, direct: () => { throw new Error("not asked"); },
+    }, FILE, SOURCE, NO_CONTRACTS, AMPLE(wide));
+    expect(answer).toEqual({ ok: false, error: {
+      reason: "the check failed while it ran: the disk is full", judged: [{ mutant: first, outcome: "killed", by: "q" }], letLive: [second],
+    } });
+    expect([quick.variants.length, wide.variants]).toEqual([3, []]);
+  });
+
   it("keeps the mutants judged before the deadline", async () => {
     const port = scripted((variant) => variant.kind === "baseline" ? GREEN : KILLED, 1_000);
     expect(await runFileMutants(port.run, FILE, SOURCE, NO_CONTRACTS, port.budget(4_000, 1_000))).toEqual({ ok: false, error: {
       reason: expect.stringContaining("cannot hold another run"),
-      judged: FILE.mutants.slice(0, 3).map((mutant) => ({ mutant, outcome: "killed" })),
+      // The affected run names no test.
+      judged: FILE.mutants.slice(0, 3).map((mutant) => ({ mutant, outcome: "killed", by: null })),
       letLive: [],
     } });
   });
@@ -326,11 +350,14 @@ describe("the limits runs get (ADR-0172)", () => {
     const admitted = await admitQuickTests(
       [{ path: "a", use: (unmutatedMs: number) => unmutatedMs, runAlone: async () => { clock += 700; return GREEN; } }],
       NO_CONTRACTS, { limitMs: 1_000, togetherMs: 1_500, untilMs: 60_000, now: () => clock });
-    expect(admitted).toEqual({ admitted: [700], leftOut: [], deferred: [] });
+    expect(admitted).toEqual({ admitted: [700], leftOut: [] });
   });
 });
 
 describe("admitQuickTests", () => {
+  /** A test left out by what it did, and one that only time kept out. */
+  const refused = (path: string, reason: unknown) => ({ path, reason, deferred: false });
+  const deferred = (path: string, reason: unknown) => ({ path, reason, deferred: true });
   /** Candidates that each need `ms` of one shared clock and then leave `run`; one still running at its limit is stopped there. `untilMs` counts from the start. */
   const admit = async (tests: readonly Readonly<{ path: string; ms: number; run?: MatrixTestRun }>[], limitMs = 1_000, untilMs = 60_000) => {
     const start = 1_000_000;
@@ -351,14 +378,15 @@ describe("admitQuickTests", () => {
       { path: "slow", ms: 500 }, { path: "red", ms: 1, run: KILLED }, { path: "empty", ms: 1, run: reported([]) }, { path: "unread", ms: 1, run: NO_REPORT }, { path: "late", ms: 1_001 }, { path: "fast", ms: 10 },
     ])).toMatchObject({
       admitted: ["fast", "slow"],
-      leftOut: ["red (fails alone)", "empty (runs no test alone)", expect.stringMatching(/^unread \(.*report/), "late (still running alone after 1000 ms)"],
-      deferred: [],
+      leftOut: [
+        refused("red", "fails alone"), refused("empty", "runs no test alone"), refused("unread", expect.stringContaining("report")), refused("late", "still running alone after 1000 ms"),
+      ],
     });
   });
 
   it("admits no more than fit together", async () => {
     expect(await admit([{ path: "a", ms: 900 }, { path: "b", ms: 500 }, { path: "c", ms: 950 }, { path: "d", ms: 100 }]))
-      .toMatchObject({ admitted: ["d", "b", "a"], leftOut: ["c (faster ones fill the 1500 ms)"], deferred: ["c"] });
+      .toMatchObject({ admitted: ["d", "b", "a"], leftOut: [deferred("c", "faster ones fill the 1500 ms")] });
   });
 
   it("tries each test briefly before it gives any the whole limit, so slow ones cannot keep a fast one from being tried", async () => {
@@ -366,8 +394,9 @@ describe("admitQuickTests", () => {
     // One after another at the whole limit, the slow three would leave no time for the fast one.
     expect(await admit([...slow, { path: "fast", ms: 50 }], 1_000, 3_000)).toEqual({
       admitted: ["fast"],
-      leftOut: ["s3 (still running alone after 167 ms, and no time to try it longer)", "s1 (still running alone after 1000 ms)", "s2 (still running alone after 1000 ms)"],
-      deferred: ["s3"],
+      leftOut: [
+        deferred("s3", "still running alone after 167 ms, and no time to try it longer"), refused("s1", "still running alone after 1000 ms"), refused("s2", "still running alone after 1000 ms"),
+      ],
       tried: [["s1", 167], ["s2", 167], ["s3", 167], ["fast", 167], ["s1", 1_000], ["s2", 1_000]],
       elapsedMs: 2_551,
     });
@@ -386,8 +415,8 @@ describe("admitQuickTests", () => {
   it("tries none once the time left cannot hold it", async () => {
     const [a, b] = [{ path: "a", ms: 600 }, { path: "b", ms: 100 }];
     // At 333 ms the first round, which ends halfway, cannot hold its 167 ms limit; at 334 ms it holds one trial. Neither leaves room for the whole limit.
-    expect(await admit([a, b], 1_000, 333)).toEqual({ admitted: [], leftOut: ["a (no time to try it alone)", "b (no time to try it alone)"], deferred: ["a", "b"], tried: [], elapsedMs: 0 });
-    expect(await admit([a, b], 1_000, 334)).toMatchObject({ tried: [["a", 167]], leftOut: ["b (no time to try it alone)", "a (still running alone after 167 ms, and no time to try it longer)"] });
+    expect(await admit([a, b], 1_000, 333)).toEqual({ admitted: [], leftOut: [deferred("a", "no time to try it alone"), deferred("b", "no time to try it alone")], tried: [], elapsedMs: 0 });
+    expect(await admit([a, b], 1_000, 334)).toMatchObject({ tried: [["a", 167]], leftOut: [deferred("b", "no time to try it alone"), deferred("a", "still running alone after 167 ms, and no time to try it longer")] });
   });
 
   it("property: the trials never outlast the time they are given, and each test is admitted or said why not", async () => {
@@ -395,7 +424,7 @@ describe("admitQuickTests", () => {
     await fc.assert(fc.asyncProperty(tests, fc.integer({ min: 6, max: 2_000 }), fc.integer({ min: 0, max: 10_000 }), async (candidates, limitMs, untilMs) => {
       const { admitted, leftOut, tried, elapsedMs } = await admit(candidates, limitMs, untilMs);
       expect(elapsedMs).toBeLessThanOrEqual(untilMs);
-      expect([...admitted, ...leftOut.map((why) => why.split(" ")[0])].toSorted()).toEqual(candidates.map(({ path }) => path).toSorted());
+      expect([...admitted, ...leftOut.map(({ path }) => path)].toSorted()).toEqual(candidates.map(({ path }) => path).toSorted());
       expect(tried.every(([, allowedMs]) => allowedMs <= limitMs)).toBe(true);
     }));
   });

@@ -108,8 +108,9 @@ export type ChangeScope = Readonly<{
   mutable: readonly string[];
   /**
    * Everything handed to the affected runner: changed source, tests and test
-   * support beneath its cwd. When source or test support is gone, no runner
-   * can say which tests it affects, so every test file beneath the cwd is here.
+   * support beneath its cwd that it owns (ADR-0207); the others are in
+   * `otherToolchains`. When source or test support is gone, no runner can say
+   * which tests it affects, so every test file it owns beneath the cwd is here.
    */
   affecting: readonly string[];
   runner: ChangeRunner;
@@ -293,7 +294,7 @@ export function mutationPlanFor(
     : { kind: "run", runners: runner.runners, fileRunner: runner.fileRunner, mutable: files, tests };
 }
 
-/** A verdict that is no list of survivors ends with what the test files run alone said (ADR-0208). */
+/** A pass and an undecided verdict end with what the test files run alone said (ADR-0208). */
 export function mutationVerdict(result: TaskMutationResult, evidence: MutationEvidence = NO_MUTATION_EVIDENCE): StepVerdict {
   const withEvidence = (text: string): string => [text, ...mutationEvidenceText(evidence)].join("; ");
   return match(result)
@@ -314,7 +315,7 @@ export function fixProofPlan(
   if (runner.kind === "undeclared") return settled(notOwed(runner.reason));
   const files = nonEmpty(tests);
   return files === null
-    ? settled(failed(["no test file changed, so nothing proves the fix"]))
+    ? settled(failed(["no test file the affectedRunner runs changed, so none of its tests proves the fix"]))
     : { kind: "run", runner: runner.runners.affectedRunner, tests: files, revert: code };
 }
 
@@ -336,7 +337,9 @@ export function fixProofVerdict(run: MatrixTestRun): StepVerdict {
 /**
  * `verdict` as `unrun`, the files another toolchain owns, leaves it: nobody ran
  * their tests, so it is undecided unless there are none. What the step did
- * answer stays in the reason, the test that killed each mutant included.
+ * answer stays in the reason: the test that killed each mutant, or why the
+ * affected runner's own tests prove no fix. Only a not-owed reason is dropped,
+ * since the step is owed over `unrun`.
  */
 function leftOpenBy(unrun: readonly string[], verdict: StepVerdict): StepVerdict {
   if (unrun.length === 0) return verdict;
@@ -344,22 +347,39 @@ function leftOpenBy(unrun: readonly string[], verdict: StepVerdict): StepVerdict
     .returnType<readonly string[]>()
     .with({ kind: "passed" }, ({ detail }) => [detail])
     .with({ kind: "undecided" }, ({ reason }) => [reason])
-    .with({ kind: "failed" }, { kind: "not-owed" }, () => [])
+    .with({ kind: "failed" }, ({ findings }) => findings)
+    .with({ kind: "not-owed" }, () => [])
     .exhaustive();
   return undecided([...said, `the Change Gate runs only the affectedRunner, and another toolchain owns ${unrun.join(", ")}`].join("; "));
 }
 
 /** The affected tests' verdict for the whole change. A failure stands whatever the other toolchains' tests would say. */
-export const affectedStepVerdict = ({ otherToolchains }: ChangeScope, verdict: StepVerdict): StepVerdict =>
+const affectedStepVerdict = ({ otherToolchains }: ChangeScope, verdict: StepVerdict): StepVerdict =>
   verdict.kind === "failed" ? verdict : leftOpenBy(otherToolchains.affecting, verdict);
 
 /** The mutation verdict for the whole change. A survivor stands, and nothing is owed while the check is switched off. */
-export const mutationStepVerdict = ({ otherToolchains, runner }: ChangeScope, verdict: StepVerdict): StepVerdict =>
+const mutationStepVerdict = ({ otherToolchains, runner }: ChangeScope, verdict: StepVerdict): StepVerdict =>
   verdict.kind === "failed" || (runner.kind === "declared" && runner.mutation === "off") ? verdict : leftOpenBy(otherToolchains.mutable, verdict);
 
 /** The fix proof's verdict for the whole change. One failing test proves a fix, so a pass stands; a missing proof may lie in a test nobody ran. */
-export const fixProofStepVerdict = ({ otherToolchains }: ChangeScope, verdict: StepVerdict): StepVerdict =>
+const fixProofStepVerdict = ({ otherToolchains }: ChangeScope, verdict: StepVerdict): StepVerdict =>
   verdict.kind === "passed" || verdict.kind === "not-owed" ? verdict : leftOpenBy(otherToolchains.tests, verdict);
+
+/**
+ * The steps as they stand for the whole change, from what each said of the
+ * affected runner's own files: none passes over another toolchain's in silence.
+ * It takes all five at once because the mutation step must be planned on what
+ * the affected tests themselves said, not on what this makes of it.
+ */
+export function wholeChangeSteps(scope: ChangeScope, [lint, typecheck, affected, mutation, fixProof]: ChangeGateSteps): ChangeGateSteps {
+  return Object.freeze([
+    lint,
+    typecheck,
+    Object.freeze({ ...affected, verdict: affectedStepVerdict(scope, affected.verdict) }),
+    Object.freeze({ ...mutation, verdict: mutationStepVerdict(scope, mutation.verdict) }),
+    Object.freeze({ ...fixProof, verdict: fixProofStepVerdict(scope, fixProof.verdict) }),
+  ] as const);
+}
 
 // ---------------------------------------------------------------------------
 // The outcome and the receipt

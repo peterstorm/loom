@@ -58,6 +58,27 @@ export const runnerOf = (runners: DeclaredRunners | undefined, path: string): Af
 /** `runnerOf` for runners that can run tests: every path then has one. */
 export const owningRunner = (runners: RunnableRunners, path: string): AffectedRunner => toolchainOf(runners, path)?.runner ?? runners.affectedRunner;
 
+/**
+ * Who may be asked about the mutants of one file: always its own runner, over
+ * the tests that runner owns. A `primary` file, the `affectedRunner`'s, first
+ * meets the tests that are run alone (ADR-0208); a `toolchain` file has nobody
+ * else to ask.
+ */
+export type MutationAskers = Readonly<{ kind: "primary" | "toolchain"; runner: AffectedRunner; tests: readonly string[] }>;
+
+/**
+ * Whether the `affectedRunner` owns `path`. What runs one test alone works from
+ * where that runner does, so it may run only such a test, about only such a file.
+ */
+export const isPrimary = (runners: RunnableRunners, path: string): boolean => ownerOf(runners, path) === null;
+
+/** Who may be asked about the mutants of `path`, given the change's `tests`. */
+export const mutationAskers = (runners: RunnableRunners, tests: readonly string[], path: string): MutationAskers => Object.freeze({
+  kind: isPrimary(runners, path) ? "primary" : "toolchain",
+  runner: owningRunner(runners, path),
+  tests: ownedBy(runners, ownerOf(runners, path), tests),
+});
+
 /** `files` as one run per owner of any of them, in the order each owner first appears. */
 export function toolchainRuns(runners: RunnableRunners, files: NonEmpty<string>): NonEmpty<ToolchainRun> {
   const runFrom = (path: string): ToolchainRun => {

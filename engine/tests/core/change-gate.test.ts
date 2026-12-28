@@ -7,7 +7,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  affectedStepVerdict,
   affectedTestsPlan,
   affectedTestsVerdict,
   changeDigest,
@@ -15,16 +14,16 @@ import {
   changeGateReceipt,
   changeScopeOf,
   fixProofPlan,
-  fixProofStepVerdict,
   fixProofVerdict,
   lintVerdict,
   mutationPlanFor,
-  mutationStepVerdict,
   mutationVerdict,
   renderChangeGate,
   titleDeclaresFix,
   typecheckVerdict,
+  wholeChangeSteps,
   type ChangedPath,
+  type ChangeScope,
   type ChangeGateStep,
   type ChangeGateSteps,
   type CheckedProject,
@@ -183,6 +182,20 @@ describe("a change that holds files of another toolchain (loom#322)", () => {
   const scopeOf = (...paths: readonly string[]) => changeScopeOf(present(...paths), [], mixedManifest());
   const both = scopeOf(JAVA, SCRIPT, SCRIPT_TEST);
   const naming = (...paths: readonly string[]) => expect.stringMatching(new RegExp(`runs only the affectedRunner.*${paths.join(", ")}$`));
+  /** What each step says of the whole change once every one of them said `verdict` of the affected runner's own files. */
+  const whole = (scope: ChangeScope, verdict: StepVerdict): readonly StepVerdict[] => {
+    const record = <Step extends ChangeGateStep>(step: Step): StepRecord<Step> => ({ step, verdict, durationMs: 7 });
+    const steps = wholeChangeSteps(scope, [record("lint"), record("typecheck"), record("affected-tests"), record("mutation"), record("fix-proof")]);
+    expect(steps.map(({ step, durationMs }) => [step, durationMs])).toEqual(["lint", "typecheck", "affected-tests", "mutation", "fix-proof"].map((step) => [step, 7]));
+    return steps.map((step) => step.verdict);
+  };
+  const affectedStepVerdict = (scope: ChangeScope, verdict: StepVerdict) => whole(scope, verdict)[2];
+  const mutationStepVerdict = (scope: ChangeScope, verdict: StepVerdict) => whole(scope, verdict)[3];
+  const fixProofStepVerdict = (scope: ChangeScope, verdict: StepVerdict) => whole(scope, verdict)[4];
+
+  it("leaves lint and typecheck as they are: they judge every toolchain's files", () => {
+    for (const verdict of [PASSED, FAILED, NOT_OWED, UNDECIDED]) expect(whole(both, verdict).slice(0, 2)).toEqual([verdict, verdict]);
+  });
 
   it("never hands them to the affected runner", () => {
     expect(both).toMatchObject({ affecting: [JAVA], mutable: [JAVA], tests: [], code: [JAVA, SCRIPT] });
@@ -220,8 +233,10 @@ describe("a change that holds files of another toolchain (loom#322)", () => {
   });
 
   it("lets one of their tests stand as a fix proof nobody ran, never as one that is missing", () => {
-    expect(fixProofPlan("fix", both)).toMatchObject({ kind: "settled", verdict: { kind: "failed" } });
-    expect(fixProofStepVerdict(both, FAILED)).toEqual({ kind: "undecided", reason: naming(SCRIPT_TEST) });
+    expect(fixProofPlan("fix", both)).toEqual({ kind: "settled", verdict: { kind: "failed", findings: ["no test file the affectedRunner runs changed, so none of its tests proves the fix"] } });
+    // Why the affected runner's own tests prove nothing stays in the reason.
+    expect(fixProofStepVerdict(both, { kind: "failed", findings: ["proves nothing", "at all"] }))
+      .toEqual({ kind: "undecided", reason: `proves nothing; at all; the Change Gate runs only the affectedRunner, and another toolchain owns ${SCRIPT_TEST}` });
     expect(fixProofStepVerdict(both, PASSED)).toBe(PASSED);
     expect(fixProofStepVerdict(both, NOT_OWED)).toBe(NOT_OWED);
     expect(fixProofStepVerdict(scopeOf(JAVA, SCRIPT), FAILED)).toBe(FAILED);
@@ -230,7 +245,7 @@ describe("a change that holds files of another toolchain (loom#322)", () => {
   it("changes no verdict of a change that holds none of them", () => {
     for (const scope of [scopeOf(JAVA, "scripts/README.md"), changeScopeOf(present("src/a.ts", "src/a.test.ts"), [], mutationManifest())]) {
       for (const verdict of [PASSED, FAILED, NOT_OWED, UNDECIDED]) {
-        expect([affectedStepVerdict(scope, verdict), mutationStepVerdict(scope, verdict), fixProofStepVerdict(scope, verdict)]).toEqual([verdict, verdict, verdict]);
+        expect(whole(scope, verdict)).toEqual([verdict, verdict, verdict, verdict, verdict]);
       }
     }
   });

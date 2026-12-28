@@ -6,7 +6,7 @@ import { nonEmpty } from "../../src/core/orchestration-contract";
 import { frozenNonTestFiles, renderTaskScopeProblem } from "../../src/core/task-scope-rules";
 import { engineRunnable } from "../../src/core/test-evidence-authority";
 import { isTestFile, testFileClassOf, testFileRuleOf } from "../../src/core/test-file-classification";
-import { describeOwner, ownedBy, ownerOf, runnableRunners, runnerOf, toolchainRuns } from "../../src/core/toolchains";
+import { describeOwner, isPrimary, mutationAskers, ownedBy, ownerOf, runnableRunners, runnerOf, toolchainRuns } from "../../src/core/toolchains";
 import { defaultVerificationManifest, parseFrozenVerificationManifest } from "../../src/core/verification-manifest";
 import { canonicalizeManifestSource, frozenReportPaths, manifestExecutables, manifestReportPaths } from "../../src/core/verification-manifest-install";
 import { present } from "../fixtures/parse-result";
@@ -192,6 +192,14 @@ describe("who owns a file", () => {
     expect(ownedBy(manifest, null, files)).toEqual([JAVA_TEST]);
     expect(ownedBy(undefined, null, files)).toEqual(files);
     expect([describeOwner(scripts), describeOwner(null)]).toEqual(["the runner of the toolchain `scripts`", "the affectedRunner"]);
+  });
+
+  it("lets only the affectedRunner's files meet the tests run alone, and gives every file its own runner over that runner's tests", () => {
+    const runners = present("the runners of the mixed manifest", runnableRunners(mixedManifest()) ?? undefined);
+    const tests = [SCRIPT_TEST, JAVA_TEST];
+    expect(mutationAskers(runners, tests, "src/main/java/a/Alert.java")).toEqual({ kind: "primary", runner: MAVEN, tests: [JAVA_TEST] });
+    expect(mutationAskers(runners, tests, "scripts/loom-maven-tests.ts")).toEqual({ kind: "toolchain", runner: BUN, tests: [SCRIPT_TEST] });
+    expect(tests.map((path) => isPrimary(runners, path))).toEqual([false, true]);
   });
 
   it("splits files into one run per owner, losing and repeating none", () => {

@@ -10,7 +10,8 @@ import { NO_EXPECTED_RED } from "../../src/core/change-gate";
 import { MUTANT_CAP_PER_CHANGE } from "../../src/core/owner-verification/mutation-plan";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
 import { taskMutationDuty } from "../../src/core/task-mutation-check";
-import { runChangedLineMutation, type ChangedLineMutation } from "../../src/orchestration/task-mutation-runner";
+import type { DirectTests } from "../../src/orchestration/direct-test-stage";
+import { runChangedLineMutation, type ChangedLineMutation, type MutationOrder } from "../../src/orchestration/task-mutation-runner";
 import { RUN_ROOT } from "../fixtures/mocha-report";
 import { junitReport, mutationManifest } from "../fixtures/task-mutation";
 import { cleanupTaskMutationRepos, GUARDED_IMPL, LEDGER, ledgerRunner, taskMutationRepo } from "../fixtures/task-mutation-repo";
@@ -41,6 +42,12 @@ type Step = Readonly<{
 
 const importing = (...files: readonly string[]): string => files.map((file) => `import "./${file.slice("src/".length)}";`).join("\n");
 
+/** The Change Gate's own limits, the direct tests found by the affected run and what one case sets otherwise. */
+const orderAsking = (direct: Partial<DirectTests>, togetherMs = 300_000): MutationOrder => ({
+  kind: "quick-tests-first", fileRunner: ledgerRunner(), quickLimitMs: 60_000, togetherMs,
+  direct: { found: [], trialLimitMs: 60_000, budgetMs: 600_000, perFile: 24, ...direct },
+});
+
 /** Run the step; its answer, and every launch in order: a test's path, or `wide` with the mutated file. */
 async function step({ mutated, tests, others = {}, wide = () => TIMED_OUT, overrides = {} }: Step) {
   const at = taskMutationRepo({ tests: "none" });
@@ -54,10 +61,7 @@ async function step({ mutated, tests, others = {}, wide = () => TIMED_OUT, overr
   const asked = new Map<string, number>();
   const answer = await runChangedLineMutation({
     root: at.root, subject: "the change", base: duty.startSha, runners: { affectedRunner: ledgerRunner() }, mutable: mutated, tests: [], expectation: NO_EXPECTED_RED,
-    order: {
-      kind: "quick-tests-first", fileRunner: ledgerRunner(), quickLimitMs: 60_000, togetherMs: 300_000,
-      direct: { found: Object.keys(tests).map((path) => ({ path, tookMs: null })), trialLimitMs: 60_000, budgetMs: 600_000, perFile: 24 },
-    },
+    order: orderAsking({ found: Object.keys(tests).map((path) => ({ path, tookMs: null })) }),
     mutantCap: MUTANT_CAP_PER_CHANGE, longestRunMs: 300_000, budgetMs: 1_800_000, now: () => ms, ...overrides,
   }, async (_workspace, command, variant) => {
     const target = command.args[1] ?? "";
@@ -96,6 +100,19 @@ describe("the direct tests of a change to several files", () => {
     expect(result).toMatchObject({ reason: expect.stringMatching(/; killed: src\/fileb\.mjs/) });
     expect(launches.filter((launch) => launch.startsWith("wide"))).toEqual([`wide ${first}`]);
     expect(launches).toContain(testOf(third));
+  });
+
+  it("names what the changed tests let live in every file, and each file's own stop, once the first one's affected run gives no answer", async () => {
+    const [first = "", second = ""] = FILES;
+    const changed = "src/changed.test.mjs";
+    const { result, launches } = await step({
+      mutated: [first, second], tests: { [changed]: { text: "export const changed = 1;", says: lives } }, overrides: { tests: [changed], order: orderAsking({}) },
+    });
+    if (result.kind !== "unavailable") throw new Error("no affected run answered");
+    expect(result.reason).toContain(`the unmutated run of ${first} could not be observed`);
+    expect(result.reason).toContain(`; ${second} got no affected run after that`);
+    expect(result.reason).toMatch(/let live by the changed tests asked first[^;]*: src\/filea\.mjs:2:[^;]*, src\/fileb\.mjs:2:/);
+    expect(launches.filter((launch) => launch.startsWith("wide"))).toEqual([`wide ${first}`]);
   });
 
   it("goes to no later file once that run gives no answer, when it is the only run there is to ask", async () => {
@@ -140,13 +157,20 @@ describe("beside a second toolchain, whose files only its own runner may run (AD
   it("gives the toolchain's test none of a file's places", async () => {
     // Neither is named after the file, so the toolchain's, the faster one, would come first.
     const own = "src/rules.test.mjs";
-    const direct = { found: [{ path: toolTest, tookMs: 1 }, { path: own, tookMs: 2 }], trialLimitMs: 60_000, budgetMs: 600_000, perFile: 1 };
     const { evidence, launches } = await step({
       mutated: [file], tests: { [toolTest]: { text: 'import "../src/filea.mjs";', says: kills }, [own]: { text: importing(file), says: kills } },
-      overrides: { runners, order: { kind: "quick-tests-first", fileRunner: ledgerRunner(), quickLimitMs: 60_000, togetherMs: 300_000, direct } },
+      overrides: { runners, order: orderAsking({ found: [{ path: toolTest, tookMs: 1 }, { path: own, tookMs: 2 }], perFile: 1 }) },
     });
     expect(new Set(launches)).toEqual(new Set([own]));
     expect(evidence.notAsked).toEqual([]);
+  });
+
+  it("goes past the toolchain's file once an earlier one could not be decided, and on to the next that a direct test can judge", async () => {
+    const [first = "", second = ""] = FILES;
+    const { result, evidence, launches } = await step({ mutated: [first, tool, second], tests: { [testOf(second)]: { text: importing(second), says: kills } }, overrides: { runners } });
+    expect(launches.filter((launch) => launch.startsWith("wide"))).toEqual([`wide ${first}`]);
+    expect(result).toMatchObject({ kind: "unavailable", reason: expect.not.stringContaining(tool) });
+    expect(new Set(evidence.kills.map(({ mutant }) => mutant.path))).toEqual(new Set([second]));
   });
 
   it("takes no turn from another file for the toolchain's", async () => {
@@ -218,7 +242,7 @@ describe("the reasons no direct test was asked", () => {
       // A sixth of this holds one short trial, which the first test uses up.
       overrides: {
         tests: ["src/a.test.mjs", "src/b.test.mjs"], budgetMs: 120_000,
-        order: { kind: "quick-tests-first", fileRunner: ledgerRunner(), quickLimitMs: 60_000, togetherMs: 60_000, direct: { found: [], trialLimitMs: 60_000, budgetMs: 600_000, perFile: 24 } },
+        order: orderAsking({}, 60_000),
       },
     });
     expect(new Set(evidence.kills.map(({ by }) => by))).toEqual(new Set(["src/b.test.mjs"]));
