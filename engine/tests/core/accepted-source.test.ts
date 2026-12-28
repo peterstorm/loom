@@ -64,6 +64,8 @@ describe("parseAcceptedSource", () => {
       { ...tool, emissionSchemaVersion: "v99" }, { ...tool, schemaDigest: "not-a-digest" },
       { source: "extraction", toolCallId: "call-1" }, { source: "extraction", emissionRefusal: null },
       { source: "extraction", emissionRefusal: { code: "x" } }, { source: "extraction", emissionRefusal: { code: "", message: "m" } },
+      { source: "extraction", emissionRefusal: { code: "x", message: "" } }, { source: "extraction", emissionRefusal: { code: "x", message: "m", extra: 1 } },
+      { source: "extraction", emissionRefusal: { code: "x", message: "m" }, extra: 1 },
     ]) expect(parseAcceptedSource(malformed).ok, JSON.stringify(malformed)).toBe(false);
   });
 });

@@ -70,6 +70,15 @@ describe("capture-source records", () => {
     expect(await publish("call-1", damaged)).toMatchObject({ ok: false, error: expect.stringContaining("is not JSON") });
   });
 
+  it("neither writes nor reads a record over its bound", async () => {
+    const handle = runDirectory();
+    expect(await publishCaptureSource(handle, REQUEST, "pi", emissionSource("c".repeat(16_384)), payloadOf("{}")))
+      .toEqual({ ok: false, error: "capture-source record exceeds the 16384-byte publication bound" });
+    expect(readCaptureSource(handle, REQUEST, captured("{}"))).toEqual({ ok: true, value: EXTRACTION_SOURCE });
+    storeRaw(handle, "{}", " ".repeat(16_385));
+    expect(readCaptureSource(handle, REQUEST, captured("{}"))).toMatchObject({ ok: false, error: expect.stringContaining("16384") });
+  });
+
   it("leaves a later child of the attempt free of the record an ended one left behind", async () => {
     // The ended child's bytes were never stored: its record was written first.
     const handle = runDirectory();
