@@ -20,7 +20,7 @@ import {
 } from "../../src/core/orchestration-contract";
 import { parseWaveFindingId, type BriefFinding, type ReviewLens, type WaveFindingId } from "../../src/core/review-panel";
 import { lowerModelProfile, resolveModelProfile } from "../../src/core/model-profiles";
-import { value } from "../fixtures/parse-result";
+import { refusal, value } from "../fixtures/parse-result";
 
 /**
  * The slot-to-lens refusals of the refutation panel authority: a slot the
@@ -121,19 +121,45 @@ describe("a restarted verifier (ADR-0204)", () => {
   });
 });
 
+describe("a verifier of a lens the engine no longer has", () => {
+  const RETIRED = "retired-lens";
+  const UNKNOWN_LENS = "refutation lenses contain an unknown review lens";
+  /** The panel with its second lens retired, that lens's slot and requests under `slot` and `requests`. */
+  function refusalOf(slot: string, requests: string): string {
+    const { verifierSlots: [first], ...panel } = panelInput();
+    const slotId = value(parseSlotId(slot));
+    const second = value(parseAgentRosterSlot(attemptAuthority(panel.runId, slotId, `${requests}:1`, 1), attemptAuthority(panel.runId, slotId, `${requests}:2`, 2)));
+    return refusal(parseRefutationPanelAuthority({ ...panel, lenses: ["reproduction", RETIRED], verifierSlots: [first, second] })).message;
+  }
+
+  it("is refused for its lens alone under the ordinal identity it was issued with", () => {
+    expect(refusalOf("verifier:2", "run.refutation.slot-binding:verifier:2")).toBe(UNKNOWN_LENS);
+  });
+
+  it("is refused for its identity as well under any other", () => {
+    expect(refusalOf("verifier:3", "run.refutation.slot-binding:verifier:3"))
+      .toBe(`${UNKNOWN_LENS}; verifier slot 2 for "${RETIRED}" has non-canonical slot/request identity`);
+  });
+});
+
 describe("refutation panel authority slot binding refuses an unbound slot", () => {
-  const refutation = refutationAuthority();
-  const lastVerifier = refutation.verifierRoster.orderedSlots[1]!.slotId;
+  // Made in each test: a panel that cannot be made then fails that test, not the loading of the file.
+  const bound = () => {
+    const refutation = refutationAuthority();
+    return { refutation, lastVerifier: refutation.verifierRoster.orderedSlots[1]!.slotId };
+  };
 
   it("binds every rostered slot to its positional lens", () => {
+    const { refutation, lastVerifier } = bound();
     expect(boundRefutationLens(refutation, lastVerifier)).toEqual({ ok: true, value: refutation.lenses[1] });
   });
 
   it("refuses a slot the roster does not hold", () => {
-    expectBindingRefusal(boundRefutationLens(refutation, unknownSlot), "is bound to no refutation lens");
+    expectBindingRefusal(boundRefutationLens(bound().refutation, unknownSlot), "is bound to no refutation lens");
   });
 
   it("refuses a rostered slot whose ordinal lies past the paired lenses", () => {
+    const { refutation, lastVerifier } = bound();
     expectBindingRefusal(boundRefutationLens({ ...refutation, lenses: [refutation.lenses[0]] }, lastVerifier), "is bound to no refutation lens");
   });
 });

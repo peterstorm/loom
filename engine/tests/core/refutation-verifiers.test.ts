@@ -213,14 +213,14 @@ describe("decideRefutationVerifiers: issuance and history agree", () => {
 });
 
 describe("withVerifierRestarts: the panel in force (ADR-0204)", () => {
-  /** A recorded restart of `prepared`'s slot at `index`; `requestId` and `packetOf` change what it records of its requests. */
+  /** A recorded restart of `prepared`'s slot at `index`; `requestId` changes what it records of its requests, and `packetsOf` whose packets each attempt asks. */
   function restartOf(
     prepared: RefutationVerifierPreparation,
     index: number,
-    { requestId = (id: string) => id, packetOf = index }: Readonly<{ requestId?: (id: string) => string; packetOf?: number }> = {},
+    { requestId = (id: string) => id, packetsOf = [index, index] }: Readonly<{ requestId?: (id: string) => string; packetsOf?: readonly [number, number] }> = {},
   ): SlotRestart {
     const replaced = prepared.refutationAuthority.verifierRoster.orderedSlots[index]!;
-    const asked = [prepared.packets[packetOf]!, prepared.retryInputs[packetOf]!.packet] as const;
+    const asked = [prepared.packets[packetsOf[0]]!, prepared.retryInputs[packetsOf[1]]!.packet] as const;
     const named = value(restartedSlotIdentities(replaced, [replaced.attempts[0].contextDigest, replaced.attempts[1].contextDigest]));
     const contexts = asked.map((packet, attempt) => value(reissuedContextPacket(packet, value(parseRequestId(named[attempt]!.requestId)))).digest);
     const [first, retry] = value(restartedSlotIdentities(replaced, [contexts[0]!, contexts[1]!]));
@@ -267,8 +267,10 @@ describe("withVerifierRestarts: the panel in force (ADR-0204)", () => {
       [restartOf(prepared, 0), restartOf(prepared, 0)]],
     ["its requests are not that verifier's", "invalid-recorded-slot",(prepared: RefutationVerifierPreparation) =>
       [restartOf(prepared, 0, { requestId: (id) => `other-${id}` })]],
-    ["it was asked something else", "record-differs", (prepared: RefutationVerifierPreparation) =>
-      [restartOf(prepared, 0, { packetOf: 1 })]],
+    ["its first attempt was asked something else", "record-differs", (prepared: RefutationVerifierPreparation) =>
+      [restartOf(prepared, 0, { packetsOf: [1, 0] })]],
+    ["its retry was asked something else", "record-differs", (prepared: RefutationVerifierPreparation) =>
+      [restartOf(prepared, 0, { packetsOf: [0, 1] })]],
   ] as const)("refuses a recorded restart when %s", (_label, kind, restarts) => {
     const prepared = decided(NONE);
     expect(withVerifierRestarts(prepared, restarts(prepared))).toMatchObject({ ok: false, error: { kind } });

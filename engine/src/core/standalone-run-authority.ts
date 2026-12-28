@@ -5,15 +5,33 @@
  *
  * Pure module: no I/O, no clock, no randomness.
  */
-import type { DomainResult, PublicationAuthorityResolver } from "./orchestration-contract";
+import { canonicalStructuralEquals, type DomainResult, type PublicationAuthorityResolver } from "./orchestration-contract";
 import { failure, success } from "./orchestration-contract/identity";
 import { reduceStandaloneReviewMachine, type StandaloneReviewMachineState, type StandaloneReviewerProtocolResolver } from "./standalone-review";
 import { parseStandaloneReviewMachineState } from "./standalone-review-checkpoint";
 import type { FrozenStandaloneReviewAuthority } from "./standalone-review-model";
+import type { StandaloneReviewKind } from "./standalone-review-scope";
 import { restartsOf, withSlotRestarts, type SlotRestart } from "./standalone-slot-restart";
 
 /** What a run was registered with. It never changes, so it is not what a restarted run is under; that is `standaloneRunAuthority`. */
 export type RegisteredStandaloneAuthority = Readonly<{ registered: FrozenStandaloneReviewAuthority }>;
+
+/** What a successor's start prepared its run to be: its scope and kind, and the Context Packets of each slot's two attempts. */
+export type SuccessorPreparation = Readonly<{
+  runId: string;
+  files: readonly string[];
+  kind: StandaloneReviewKind;
+  contexts: readonly Readonly<{ attempts: readonly string[] }>[];
+}>;
+
+/** Whether a successor's run was registered as it was prepared. It asks the frozen roster on purpose: the packets were prepared before any restart. */
+export const registeredAsPrepared = (
+  { registered: { runId, scope, reviewMetadata, roster } }: RegisteredStandaloneAuthority,
+  prepared: SuccessorPreparation,
+): boolean => canonicalStructuralEquals(
+  [runId, scope, reviewMetadata.requestedKinds, roster.orderedSlots.map(({ attempts }) => attempts.map(({ contextDigest }) => contextDigest))],
+  [prepared.runId, prepared.files, [prepared.kind], prepared.contexts.map(({ attempts }) => attempts)],
+);
 
 /** What a run is under now, and the last restart of a reviewer with what the run was under before it. */
 export type StandaloneRunAuthority = Readonly<{

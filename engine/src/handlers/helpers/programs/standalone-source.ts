@@ -33,7 +33,7 @@ import type { ContextPacketPurpose } from "../../../core/context-packet-decoder"
 import { admitAnchoredRunAuthority, chargePredecessorBytes, enterPredecessorRun, predecessorAttemptRoster, predecessorContextLabel,
   predecessorFrozenSourceText, predecessorReadBound, predecessorTraversal, resumeAfterChildWalk,
   type PredecessorTraversal } from "../../../core/standalone-predecessor-chain";
-import type { RegisteredStandaloneAuthority } from "../../../core/standalone-run-authority";
+import { registeredAsPrepared, type RegisteredStandaloneAuthority } from "../../../core/standalone-run-authority";
 import { readStandaloneReviewedSource, replayStandaloneCliCaptures } from "./standalone-evidence";
 import { readRunBytesNoFollow } from "../../../utils/no-follow-fs";
 import { openRegisteredRunDirectory, type RunDirHandle } from "../../../orchestration/run-directory-handle";
@@ -196,12 +196,8 @@ async function successorAuthorityWithin(handle: RunDirHandle, registration: Regi
   const { walked: preparation, traversal: remaining } = prepared.value;
   const authority = parsedAuthority(registration, preparation.prepared);
   if (!authority.ok) return authority;
-  // The frozen roster on purpose: the contexts were prepared for the slots as they were registered.
-  const { registered } = authority.value;
-  if (registered.runId !== handle.runId || !canonicalStructuralEquals(registered.scope, registration.input.files) ||
-      !canonicalStructuralEquals(registered.reviewMetadata.requestedKinds, [registration.input.kind]) ||
-      registered.roster.orderedSlots.some((slot, index) => slot.attempts.some((request, attempt) =>
-        request.contextDigest !== preparation.contexts[index]?.attempts[attempt]))) {
+  const { files, kind } = registration.input;
+  if (!registeredAsPrepared(authority.value, { runId: handle.runId, files, kind, contexts: preparation.contexts })) {
     return { ok: false as const, message: "successor source/roster/context bytes differ from frozen registration" };
   }
   return { ok: true as const, value: { walked: Object.freeze({ ...preparation, authority: authority.value }), traversal: remaining } };
