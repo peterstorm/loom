@@ -4,6 +4,7 @@
 Accepted (2026-12-26). Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which limits a CLI backend to
 Agents with reading tools alone, and [ADR-0184](ADR-0184-claude-runs-implementers.md) and
 [ADR-0186](ADR-0186-agy-runs-implementers.md), which judge the calls of implementers alone.
+Amended by [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md): Agents that write a planning document run there too.
 
 ## Context
 A reviewer reads its frozen packet with a command, and Loom admits its result only when the printed pages show that it was
@@ -48,7 +49,7 @@ issued request of a reviewer or of the spec check.**
 - **The answer is text.** A request rendered for a Pi model that answers through a tool is still refused here. Loom renders
   the request for the route it chose, so this happens only when the route changed in between.
 - **Still on Pi models:** the hunters and the critic of a security audit when their request is issued, a phase that writes
-  its document, and any Agent outside Loom's implementers that has a tool to write with.
+  its document (until [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md)), and any Agent outside Loom's implementers that has a tool to write with.
 
 ## Consequences
 - `/backends review only claude` reviews on Claude, and a review by a second vendor's model is a row away.

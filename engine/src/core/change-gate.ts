@@ -13,6 +13,7 @@
 
 import { match } from "ts-pattern";
 import { emptyAcceptanceExpectation } from "./acceptance-contract";
+import { mutationEvidenceText, NO_MUTATION_EVIDENCE, type MutationEvidence } from "./direct-tests";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { describeStoppedRun, isStoppedRun } from "./owner-verification/outcome";
 import type { MatrixTestRun } from "./owner-verification/types";
@@ -26,7 +27,7 @@ import {
 } from "./task-mutation-check";
 import { taskRecordDigest, type ObservedTaskFile, type TaskRecordDigest } from "./task-record";
 import { ENGINE_DEFAULT_TEST_FILES, testFileClassOf } from "./test-file-classification";
-import { ownerOf } from "./toolchains";
+import { ownerOf, runnableRunners, type RunnableRunners } from "./toolchains";
 import type { TypeCheckOutcome, TypeDiagnostic } from "./type-diagnostics";
 import {
   taskMutationCheckSetting,
@@ -78,7 +79,7 @@ export type ChangedPath = Readonly<{ path: string; standing: "file" | "gone" }>;
 
 /** How the project runs the tests a change affects, and one test file by itself, or why the gate cannot. */
 export type ChangeRunner =
-  | Readonly<{ kind: "declared"; runner: AffectedRunner; fileRunner: FileRunner; mutation: TaskMutationCheckSetting }>
+  | Readonly<{ kind: "declared"; runners: RunnableRunners; fileRunner: FileRunner; mutation: TaskMutationCheckSetting }>
   | Readonly<{ kind: "undeclared"; reason: string }>;
 
 /**
@@ -136,7 +137,8 @@ export function changeScopeOf(
   const testFiles = era.kind === "not-owed" ? ENGINE_DEFAULT_TEST_FILES : era.testFiles;
   const classOf = (path: string) => testFileClassOf(path, testFiles);
   const isCode = (path: string): boolean => isMutableSource(path) && classOf(path) === "implementation";
-  const runner = manifest?.affectedRunner;
+  const runners = manifest === null ? null : runnableRunners(manifest);
+  const runner = runners?.affectedRunner;
   const paths = changed.map(({ path }) => path);
   const inStanding = (standing: ChangedPath["standing"]) => changed.filter((file) => file.standing === standing).map(({ path }) => path);
   const present = inStanding("file");
@@ -161,9 +163,9 @@ export function changeScopeOf(
       mutable: presentElsewhere.filter(isCode),
       tests: presentElsewhere.filter((path) => classOf(path) === "test"),
     },
-    runner: runner === undefined
+    runner: runners === null
       ? { kind: "undeclared", reason: "the verification manifest declares no affectedRunner" }
-      : { kind: "declared", runner, fileRunner: fileRunnerOf(runner, manifest?.acceptanceRunner), mutation: taskMutationCheckSetting(manifest ?? undefined) },
+      : { kind: "declared", runners, fileRunner: fileRunnerOf(runners.affectedRunner, manifest?.acceptanceRunner), mutation: taskMutationCheckSetting(manifest ?? undefined) },
   });
 }
 
@@ -252,7 +254,7 @@ export function affectedTestsPlan({ runner, affecting }: ChangeScope): StepPlan<
   const files = nonEmpty(affecting);
   return files === null
     ? settled(notOwed("the change leaves no source or test file to run beneath the runner's cwd"))
-    : { kind: "run", runner: runner.runner, files };
+    : { kind: "run", runner: runner.runners.affectedRunner, files };
 }
 
 /**
@@ -273,27 +275,35 @@ export const affectedTestsVerdict = (run: MatrixTestRun): StepVerdict => match(c
   .with({ kind: "unobservable" }, ({ reason }) => undecided(reason))
   .exhaustive();
 
-/** Mutants are judged by tests that pass unmutated, so nothing is mutated once the affected tests did not. */
+/**
+ * Mutants are judged by tests that pass unmutated, so nothing is mutated once
+ * the affected tests did not. `runners` holds every declared one, so the step
+ * can tell which of the tests it finds another toolchain owns.
+ */
 export function mutationPlanFor(
   { runner, mutable, tests }: ChangeScope,
   affected: StepVerdict,
-): StepPlan<{ runner: AffectedRunner; fileRunner: FileRunner; mutable: NonEmpty<string>; tests: readonly string[] }> {
+): StepPlan<{ runners: RunnableRunners; fileRunner: FileRunner; mutable: NonEmpty<string>; tests: readonly string[] }> {
   if (runner.kind === "undeclared") return settled(notOwed(runner.reason));
   if (runner.mutation === "off") return settled(notOwed("the verification manifest sets taskMutationCheck to off"));
   const files = nonEmpty(mutable);
   if (files === null) return settled(notOwed("no implementation source changed beneath the runner's cwd"));
   return affected.kind === "failed" || affected.kind === "undecided"
     ? settled(undecided("the affected tests did not pass, so no mutant can be judged"))
-    : { kind: "run", runner: runner.runner, fileRunner: runner.fileRunner, mutable: files, tests };
+    : { kind: "run", runners: runner.runners, fileRunner: runner.fileRunner, mutable: files, tests };
 }
 
-export const mutationVerdict = (result: TaskMutationResult): StepVerdict => match(result)
-  .with({ kind: "no-mutants" }, () => notOwed("no changed line holds a mutation site"))
-  .with({ kind: "clean" }, ({ killed, candidates }) => passed(`${killed} mutant(s) killed, of ${candidates} site(s) on changed lines`))
-  .with({ kind: "survivors" }, ({ survivors: [first, ...rest] }) => failed([renderTaskSurvivor(first), ...rest.map(renderTaskSurvivor)]))
-  .with({ kind: "inconclusive" }, ({ invalid }) => undecided(`all ${invalid} mutant(s) only broke test collection or ran no test`))
-  .with({ kind: "unavailable" }, ({ reason }) => undecided(reason))
-  .exhaustive();
+/** A verdict that is no list of survivors ends with what the test files run alone said (ADR-0208). */
+export function mutationVerdict(result: TaskMutationResult, evidence: MutationEvidence = NO_MUTATION_EVIDENCE): StepVerdict {
+  const withEvidence = (text: string): string => [text, ...mutationEvidenceText(evidence)].join("; ");
+  return match(result)
+    .with({ kind: "no-mutants" }, () => notOwed("no changed line holds a mutation site"))
+    .with({ kind: "clean" }, ({ killed, candidates }) => passed(withEvidence(`${killed} mutant(s) killed, of ${candidates} site(s) on changed lines`)))
+    .with({ kind: "survivors" }, ({ survivors: [first, ...rest] }) => failed([renderTaskSurvivor(first), ...rest.map(renderTaskSurvivor)]))
+    .with({ kind: "inconclusive" }, ({ invalid }) => undecided(withEvidence(`all ${invalid} mutant(s) only broke test collection or ran no test`)))
+    .with({ kind: "unavailable" }, ({ reason }) => undecided(withEvidence(reason)))
+    .exhaustive();
+}
 
 export function fixProofPlan(
   mode: ChangeGateMode,
@@ -305,7 +315,7 @@ export function fixProofPlan(
   const files = nonEmpty(tests);
   return files === null
     ? settled(failed(["no test file changed, so nothing proves the fix"]))
-    : { kind: "run", runner: runner.runner, tests: files, revert: code };
+    : { kind: "run", runner: runner.runners.affectedRunner, tests: files, revert: code };
 }
 
 /**
@@ -323,11 +333,20 @@ export function fixProofVerdict(run: MatrixTestRun): StepVerdict {
     .exhaustive();
 }
 
-/** `verdict` as `unrun`, the files another toolchain owns, leaves it: nobody ran their tests, so it is undecided unless there are none. */
+/**
+ * `verdict` as `unrun`, the files another toolchain owns, leaves it: nobody ran
+ * their tests, so it is undecided unless there are none. What the step did
+ * answer stays in the reason, the test that killed each mutant included.
+ */
 function leftOpenBy(unrun: readonly string[], verdict: StepVerdict): StepVerdict {
   if (unrun.length === 0) return verdict;
-  const reason = `the Change Gate runs only the affectedRunner, and another toolchain owns ${unrun.join(", ")}`;
-  return undecided(verdict.kind === "undecided" ? `${verdict.reason}; ${reason}` : reason);
+  const said = match(verdict)
+    .returnType<readonly string[]>()
+    .with({ kind: "passed" }, ({ detail }) => [detail])
+    .with({ kind: "undecided" }, ({ reason }) => [reason])
+    .with({ kind: "failed" }, { kind: "not-owed" }, () => [])
+    .exhaustive();
+  return undecided([...said, `the Change Gate runs only the affectedRunner, and another toolchain owns ${unrun.join(", ")}`].join("; "));
 }
 
 /** The affected tests' verdict for the whole change. A failure stands whatever the other toolchains' tests would say. */

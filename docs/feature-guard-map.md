@@ -60,12 +60,12 @@ Two persistence domains carry all authority:
 | `machines/` | 7 Guarded Skill Machines (code-implementer, distill, frontend, java-test, security, security-hunter, ts-test) + ledger description | 8 files |
 | `hooks/` | hooks.json (Claude Code bindings) + 22 shell shims | 27 files |
 | `engine/` | The engine: about 880 src files / 223k lines TS; `engine/tests/` holds about 1330 TS files / 349k lines (fixtures and helpers included) | — |
-| `pi/` | Pi adapter: about 63 modules / 18k lines | — |
+| `pi/` | Pi adapter: about 71 modules / 18k lines | — |
 | `probes/` | Frozen feasibility evidence (emission readiness barrier, emission qualification, Antigravity CLI) | 306 files |
 | `scripts/` | sync-pi-agents, stamp-wire-contract, smoke suites, security sandbox, calibration runner | 13 files |
 | `calibration/` | Model-calibration corpus + grammar-constrained-decoding pilot (preregistrations, windows, blinded assessments) | 85 files |
 | `artifacts/tests/` | Shell-level integration suites (hook gaps, task-graph validation, smoke-deterministic-core) | 8 scripts |
-| `docs/` | 234 docs incl. **205 ADRs** (index test-enforced) | — |
+| `docs/` | 238 docs incl. **209 ADRs** (index test-enforced) | — |
 
 ---
 
@@ -392,9 +392,9 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-command.ts` / `shell-command-head.ts` | segment splitting (an `&` or `\|` binds to a redirect only after a `>` the walk read unquoted: `>&`, `>\|`; `readShellOperator` owns that walk for the splitter and the heredoc group walk alike), tokenizer (`( ) { }` standalone so compound syntax never hides a head), wrapper unwrap (`sudo env timeout …`), the read-only head | truncated-body analysis; `echo \>& rm <state>` read as one `echo` |
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
-| `shell-inline-program.ts` | THE one reader of an interpreter's inline programs, by its own option grammar (`InlineGrammar`: clusters, attached and repeated programs, letters that take values; ADR-0150) | `perl -lne`, `python3 -Sc`, `bash -ec`, `perl -e a -e b` read as no program: friction on a brace regex, and code never judged (#315) |
+| `shell-inline-program.ts` | THE one table of interpreters and the one reading of an invocation (`readInterpreter`): every program it may run (`ProgramSource`: inline, file, module, stdin), by its own option grammar (`InlineGrammar`; ADR-0150, ADR-0209); where shells or versions differ, each way is followed | `perl -lne`, `python3 -Sc`, `bash -ec`, `perl -e a -e b` read as no program: friction on a brace regex, and code never judged (#315); three lists of interpreters and a second flag scan for stdin (#388) |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory | guards missing brace/class/parameter spellings of a path |
-| `shell-path-pieces.ts` | where a path may hide in a word or a token of code, and whether the shell globs it there (`PieceExpansion`: a whole word is `globbed`, text inside one or code is `embedded`) | a Javadoc `/**` inside a quoted script read as a glob reaching `/tmp` (#378) |
+| `shell-path-pieces.ts` | where a path may hide in a word or a token of code, and whether the shell globs it there (`PieceExpansion`: a whole word is `globbed`, text inside one or code is `embedded`); the one text for every spelling of a path (`lexicalPath`) | a Javadoc `/**` inside a quoted script read as a glob reaching `/tmp` (#378) |
 | `shell-write-targets.ts` | the ledger-side reader: redirect targets (`redirectTargetsOf`: by kind, valued by the normalizer), `tee`, `mv`/`git mv`/`cp` destinations (device streams never targets) | evidence missing writes the guard would see |
 
 `tests/core/guard-state-file-walkers.test.ts` pins the walker contracts so any future
@@ -417,8 +417,8 @@ that code hands a known expanding call (`glob.glob("/t*")`, `code-pattern-expand
 reaches as a globbed piece does (loom#418). A redirect
 fused to the word before it is a write. A here-document is classified by what reads it
 (`HeredocBody` in `shell-heredoc.ts`): shell text, an interpreter's code (its `program`
-judged by `judgeCode`, never as shell lines), or data. An interpreter's inline programs are read by its own option
-grammar (`shell-inline-program.ts`, ADR-0150), judged as code, and their words are never path arguments of the segment.
+judged by `judgeCode`, never as shell lines), or data. Which commands are interpreters, their inline programs and whether
+they run their stdin come from one table (`shell-inline-program.ts`, ADR-0209). Inline programs are judged as code, and their words are never path arguments of the segment.
 A refusal names the rule that matched.
 The sole bare `helper report-problem` invocation passes before any of this, since its quoted statement is
 prose and no path (`isProblemReportCommand`, ADR-0178). Any other command that runs it, also through a wrapper,
@@ -1385,9 +1385,9 @@ roster-provability checks.
 
 ## 7. How Loom tests its own determinism
 
-- **About 1160 executed test files** (326k lines of TS under `engine/tests/`,
+- **About 1160 executed test files** (364k lines of TS under `engine/tests/`,
   fixtures and helpers included) — most under `engine/tests/`
-  (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 65,
+  (by directory, about: core 480, handlers 240, pi 70, linter 45, orchestration 75,
   utils 40, machine 35, acceptance 20, security 23, …)
   and 25 under `calibration/` and `probes/`, which the Vitest include set adds
   (`*.test.ts` plus the probes' `*.test.mjs`).
@@ -1396,7 +1396,7 @@ roster-provability checks.
 - **Property tests** (fast-check) over the shell grammar and parsers — the class of
   bug that killed rounds 15–24 is now mechanically explored, not just exemplified.
 - **Byte-compare pins**: machine pins, generated modules, wire-contract stamps.
-- **Doc tests**: the ADR index table (205 ADRs) is derived and verified; wire examples in docs
+- **Doc tests**: the ADR index table (209 ADRs) is derived and verified; wire examples in docs
   are validated against the real schemas (`doc-wire-examples.test.ts`).
 - **Smoke suites**: panel mode, orchestration facades, Pi resources, task-graph
   validation — real CLI processes, not mocks.
@@ -1761,7 +1761,7 @@ grandfathered-spawn-model.ts — grandfathered spawn-model authorization ·
 guarded-locations.ts — the guarded directories as one domain value ·
 guard-state-file.ts — the deny-by-default state-path Bash policy ·
 harness-capture/-resources/-tool-call.ts — capture rules, resource rendering, tool-call adapters ·
-i6-restore-scope.ts — the I6 repair: its plan (which implementation files it restores from the start commit, deletes or leaves alone, decided from the proof baseline), its one Bash call and the brief's words for it (ADR-0158) ·
+i6-restore-scope.ts — the I6 repair: its plan (which implementation files it restores from the start commit, deletes or leaves alone, decided from the proof baseline), its one Bash call and the brief's words for it (ADR-0158), and which files hold an unsettled predecessor's work (ADR-0210) ·
 implementation-* (application/binding/brief/completion/evidence/lifecycle/retry/window) — the attempt lifecycle: binding, briefs, completion aggregate, evidence precedence, retry admission, window policy ·
 invariant-id.ts — the branded Invariant id (INV-3) ·
 issued-emission-capability.ts — the emission capability contract ·
@@ -1981,8 +1981,8 @@ task-addition-operations, plan-edit-removals (the repository read a plan edit ow
 
 ## Appendix C — `pi/` module-by-module
 
-extension.ts (registration shell, about 780 ln); CLI backends (ADR-0183: cli-worker-port,
-cli-worker, cli-worker-brief, cli-process — the port the `subagent` launcher runs them through;
+extension.ts (registration shell, about 780 ln); child-end-report (ADR-0211); CLI backends (ADR-0183: cli-worker-port,
+cli-worker, cli-worker-brief, cli-process, run-clock, run-folder, process-end — the port the `subagent` launcher runs them through, and what ends a run and clears up after it;
 claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worker-search.mjs,
 agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
 ADR-0184, ADR-0186, ADR-0192: cli-task-run, cli-child, cli-child-host — the process in which a `claude` or `agy` stands in for a Pi implementer or reviewer,

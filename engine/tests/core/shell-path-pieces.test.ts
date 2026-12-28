@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { codeTokens, wordPieces, type PathPiece } from "../../src/core/shell-path-pieces";
+import { codeTokens, lexicalPath, wordPieces, type PathPiece } from "../../src/core/shell-path-pieces";
 
 const globbed = (text: string): PathPiece => ({ text, expansion: "globbed" });
 const embedded = (text: string): PathPiece => ({ text, expansion: "embedded" });
@@ -45,6 +45,29 @@ describe("a token of code is never globbed by the shell", () => {
 
   it("code splits into the tokens that may name a path, punctuation dropped", () => {
     expect(codeTokens("shutil.rmtree('/a/b') // x\na / b")).toEqual(["shutil.rmtree", "/a/b", "x", "a", "b"]);
+  });
+});
+
+describe("lexicalPath gives every spelling of a path one text", () => {
+  it.each([
+    ["a//b", "a/b"],
+    ["a/./b", "a/b"],
+    ["a/x/../b", "a/b"],
+    ["/dev/x/../fd/3", "/dev/fd/3"],
+    ["a/..", ""],
+    // A climb out of the working directory is kept, however long.
+    ["..", ".."],
+    ["../../b", "../../b"],
+    ["a/../../b", "../b"],
+  ])("%s reads %s", (path, read) => {
+    expect(lexicalPath(path)).toBe(read);
+  });
+
+  it("changes nothing in a path it has read", () => {
+    const path = fc.array(fc.constantFrom("a", "b", ".", "..", ""), { maxLength: 8 }).map((parts) => parts.join("/"));
+    fc.assert(fc.property(path, (text) => {
+      expect(lexicalPath(lexicalPath(text))).toBe(lexicalPath(text));
+    }));
   });
 });
 

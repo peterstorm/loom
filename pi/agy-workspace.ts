@@ -6,16 +6,19 @@
  * workspace hook, plugin, MCP, agent, rule, skill, workflow and prompt entries
  * are stripped from that disposable copy before the worker starts. The caller's
  * workspace is never mutated, and the worktree is removed whatever the worker
- * does. One that cannot be removed does not cost the worker's answer.
+ * does, also when this process ends first. One that cannot be removed does not
+ * cost the worker's answer.
  */
 
 import { chmodSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { RepositoryRelativePath } from "../engine/src/core/completion-suite";
 import { parseReviewPath } from "../engine/src/core/review-packet";
+import { removeWorktree } from "../engine/src/orchestration/main-tree-copy";
 import { withIsolatedWorktree } from "../engine/src/orchestration/owner-mutation-workspace";
 import { resolveCanonicalGitRepositoryRoot, type WorkspaceDigestFailure } from "../engine/src/utils/workspace-digest";
 import { stripWorkspaceAgentHooks } from "./agy-worker";
+import { undoneAtExit } from "./run-folder";
 
 const describeWorkspaceFailure = (error: WorkspaceDigestFailure): string =>
   "message" in error && typeof error.message === "string" ? error.message : error.kind;
@@ -86,16 +89,23 @@ export async function withAgyWorkerWorkspace<T>(
     { repositoryRoot: root.value, runnerCwd },
     async (worktreeRoot) => {
       const workerCwd = runnerCwd === "." ? worktreeRoot : join(worktreeRoot, ...runnerCwd.split("/"));
-      try {
-        mkdirSync(workerCwd, { recursive: true });
-        const stripped = stripCustomizationsAlong(worktreeRoot, workerCwd);
-        used.push(await use(Object.freeze({ workerCwd, worktreeRoot, stripped })));
-      } finally {
+      const makeRemovable = (): void => {
         try {
           openFolders(worktreeRoot);
         } catch {
           // The removal that follows says what it could not take away.
         }
+      };
+      const remove = (): void => {
+        makeRemovable();
+        removeWorktree(root.value, worktreeRoot);
+      };
+      try {
+        mkdirSync(workerCwd, { recursive: true });
+        const stripped = stripCustomizationsAlong(worktreeRoot, workerCwd);
+        used.push(await undoneAtExit(remove, () => use(Object.freeze({ workerCwd, worktreeRoot, stripped }))));
+      } finally {
+        makeRemovable();
       }
     },
   );

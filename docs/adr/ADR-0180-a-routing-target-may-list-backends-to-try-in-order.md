@@ -5,6 +5,7 @@ Accepted (2026-12-25). Amends [ADR-0023](ADR-0023-pi-runs-local-only-and-release
 there is no fallback route. There is still none that Loom picks by itself; the operator may now write one.
 Amended by [ADR-0191](ADR-0191-the-operator-chooses-backends-by-kind-of-work.md): the session's choice is set by kind of work and
 by Agent, may name a backend the list does not hold, and applies to every rule.
+Amended by [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md): `agy` and `claude` have a launcher. Amended by [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md): an outage may be of one model.
 
 ## Context
 A Pi child launched on the one local server or not at all. When that server was down, every spawn was refused, also in a
@@ -36,7 +37,8 @@ launch route. When none is, the batch is refused and every backend's reason is n
   of two proofs. A provider that some target is `served` by must serve that very model now. Any other provider must have
   a login Pi saved, in `auth.json` or as a key in `models.json`. A key found only in the environment is not a saved login.
 - **Outages** are recorded by the launcher in the file backend-outages.json, in the cache folder of the Pi agent directory, each with the
-  time it ends, for every provider that failed. Loom only reads them. A file or an entry that does not parse is no outage, and neither is one that ends more than
+  time it ends, for every provider that failed, or for one model of it
+  ([ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md)). Loom only reads them. A file or an entry that does not parse is no outage, and neither is one that ends more than
   eight days from now: a wrong clock or unit must not take a backend away for years. The cost is one launch that fails.
 - **The session's choice** is the launcher's `/backends` command, held in `PI_BACKENDS_SESSION`: the entry to try first,
   and the entries to leave out. It changes the order of a list and never adds to it.
@@ -58,7 +60,7 @@ launch route. When none is, the batch is refused and every backend's reason is n
   asking Loom. `LOOM_ROUTE_GATE=strict` therefore binds the first launch only. A Task that carries a write grant is not
   started again, since its first child spent the grant: it fails, and Loom issues it anew.
 - A backend that is up but answers badly is not passed over. That is the Task's failure, not the backend's.
-- Loom does not yet record which backend answered in the review evidence. A Refutation Panel that falls back to the model
+- Until [ADR-0195](ADR-0195-a-run-records-which-model-answered.md) Loom did not record which backend answered in the review evidence. A Refutation Panel that falls back to the model
   that wrote the review is therefore visible in the spawn's display and result only.
-- `agy` and `claude` may be written in a list today. Pi holds no login for them, so they are passed over until they get a
-  launcher of their own.
+- `agy` and `claude` may be written in a list, and are passed over where [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md) and its successors do not
+  send the work to them.

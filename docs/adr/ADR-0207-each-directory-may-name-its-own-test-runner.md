@@ -45,7 +45,10 @@ Adding the suffix to the list would only have moved the failure: Maven would hav
      toolchain's file, a passing run is recorded as an Open Stop Check that names the file
      ([ADR-0171](ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md)), never as a pass. Settlement still asks
      for that file's own run.
-  2. The Change Gate runs the `affectedRunner` alone, and leaves its test steps undecided over the others' files.
+  2. The Change Gate runs the `affectedRunner` alone, and leaves its test steps undecided over the others' files. What a
+     step did answer stays in its reason. The tests it asks alone about a mutant
+     ([ADR-0208](ADR-0208-a-mutant-meets-the-tests-that-import-its-file-before-the-whole-affected-run.md)) are the
+     `affectedRunner`'s only.
   3. The `acceptanceRunner` stays one for the project, so an Acceptance Contract's tests must be files it runs.
   4. `helper suggest-affected-runner` suggests the `affectedRunner` only; the operator writes the `toolchains`.
 - Two toolchains that share one directory cannot be told apart. Give one of them a directory of its own.

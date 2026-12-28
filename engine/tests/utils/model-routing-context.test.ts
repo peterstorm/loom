@@ -83,6 +83,10 @@ describe("model routing context shell", () => {
       expect(parentModelRefFromEnv({ PI_PROVIDER: "a/b", PI_MODEL: "m" })).toBeNull();
       expect(parentModelRefFromEnv({ PI_PROVIDER: " a", PI_MODEL: "m" })).toBeNull();
     });
+
+    it("keeps an id with a slash in it whole", () => {
+      expect(parentModelRefFromEnv({ PI_PROVIDER: "openrouter", PI_MODEL: "qwen/qwen4" })).toEqual({ provider: "openrouter", model: "qwen/qwen4" });
+    });
   });
 
   describe("loadModelRoutingConfig", () => {

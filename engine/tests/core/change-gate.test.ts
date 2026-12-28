@@ -155,7 +155,7 @@ describe("the plans", () => {
   ])("tries one test file with %s", (_which, cwd, path) => {
     const declared = mutationManifest({ cwd: "engine", ...(cwd === null ? {} : { acceptanceRunner: { ...ACCEPTANCE_RUNNER, cwd } }) });
     const plan = mutationPlanFor(changeScopeOf(present("engine/src/a.ts"), [], declared), PASSED);
-    expect(plan).toMatchObject({ kind: "run", runner: { report: { path: AFFECTED_REPORT } }, fileRunner: { report: { path } } });
+    expect(plan).toMatchObject({ kind: "run", runners: { affectedRunner: { report: { path: AFFECTED_REPORT } } }, fileRunner: { report: { path } } });
     expect(plan.kind === "run" && "cwd" in plan.fileRunner).toBe(false);
   });
 
@@ -205,6 +205,18 @@ describe("a change that holds files of another toolchain (loom#322)", () => {
     expect(mutationStepVerdict(scopeOf(JAVA, SCRIPT_TEST), PASSED)).toBe(PASSED);
     const off = changeScopeOf(present(SCRIPT), [], mixedManifest({ taskMutationCheck: "off" }));
     expect(mutationStepVerdict(off, NOT_OWED)).toBe(NOT_OWED);
+  });
+
+  it("keeps what the step did answer before what it leaves open, so the receipt still names the test behind a kill", () => {
+    const passed = { kind: "passed", detail: "3 killed; by a.test.ts" } as const;
+    expect(mutationStepVerdict(both, passed)).toEqual({ kind: "undecided", reason: `3 killed; by a.test.ts; the Change Gate runs only the affectedRunner, and another toolchain owns ${SCRIPT}` });
+    expect(mutationStepVerdict(both, NOT_OWED)).toEqual({ kind: "undecided", reason: `the Change Gate runs only the affectedRunner, and another toolchain owns ${SCRIPT}` });
+  });
+
+  it("tells the mutation step every declared runner, so it knows whose test it finds", () => {
+    expect(mutationPlanFor(both, PASSED)).toMatchObject({
+      kind: "run", mutable: [JAVA], runners: { affectedRunner: { executable: "mvn" }, toolchainRunners: [{ directory: "scripts", runner: { executable: "bun" } }] },
+    });
   });
 
   it("lets one of their tests stand as a fix proof nobody ran, never as one that is missing", () => {
@@ -290,6 +302,15 @@ describe("the verdicts", () => {
     expect(mutationVerdict(talliedResult({ candidates: 0 }))).toMatchObject({ kind: "not-owed" });
     expect(mutationVerdict(talliedResult({ invalid: 2, candidates: 2 }))).toMatchObject({ kind: "undecided" });
     expect(mutationVerdict(taskMutationUnavailable("no worktree"))).toEqual({ kind: "undecided", reason: "no worktree" });
+  });
+
+  it("mutation: a pass and an open step end with what the test files run alone said, and no answer changes for it", () => {
+    const evidence = { kills: [{ by: "a.test.ts", mutant: { path: "a.ts", line: 2, column: 3 } }], notAsked: ["b.test.ts (fails alone)"] };
+    const said = "; killed by one test file run alone: a.test.ts (a.ts:2:3); what the tests that import a mutated file could not say alone: b.test.ts (fails alone)";
+    expect(mutationVerdict(talliedResult({ killed: 3, candidates: 9 }), evidence)).toEqual({ kind: "passed", detail: `3 mutant(s) killed, of 9 site(s) on changed lines${said}` });
+    expect(mutationVerdict(taskMutationUnavailable("no worktree"), evidence)).toEqual({ kind: "undecided", reason: `no worktree${said}` });
+    expect(mutationVerdict(talliedResult({ invalid: 2, candidates: 2 }), evidence)).toMatchObject({ kind: "undecided", reason: expect.stringContaining(said) });
+    expect(mutationVerdict(talliedResult({ candidates: 0 }), evidence)).toEqual(mutationVerdict(talliedResult({ candidates: 0 })));
   });
 });
 

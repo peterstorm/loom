@@ -184,6 +184,21 @@ describe("helper change-check", () => {
     expect(new Set(weak.slice(5))).toEqual(new Set([wide]));
   });
 
+  it("asks an unchanged test that imports the changed file before the wider run, and the receipt names it (loom#559)", async () => {
+    const log = join(tempDir("loom-change-gate-log-"), "runs");
+    // Runs what it is given, and every test that imports it, as a related-tests runner does.
+    const related = `import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");
+const given = process.argv.slice(2);
+process.argv.push(...readdirSync(".").filter((file) => file.endsWith(".test.mjs") && given.some((path) => readFileSync(file, "utf8").includes('"./' + path + '"'))));
+${RUNNER}`;
+    const repo = repository({ ...LEDGER, "runner.mjs": related, "rules.test.mjs": STRONG_TEST }, { "ledger.mjs": FIXED });
+    expect(await repo.check()).toEqual({ kind: "passthrough" });
+    // The affected-tests step; the weak test named after the file, alone and over three mutants; the strong one, alone and over what that let live. No wider run.
+    expect(readFileSync(log, "utf-8").trim().split("\n")).toEqual(["ledger.mjs", ...Array.from({ length: 4 }, () => "ledger.test.mjs"), "rules.test.mjs", "rules.test.mjs"]);
+    expect(repo.printed.join("")).toMatch(/mutation .* passed: 3 mutant\(s\) killed.*; killed by one test file run alone: .*rules\.test\.mjs \(ledger\.mjs:2:3\)/);
+  });
+
   it("asks the changed tests with the acceptance runner, which runs exactly the file it is given", async () => {
     const log = join(tempDir("loom-change-gate-log-"), "runs");
     const report = ".loom/completion-reports/acceptance.junit.xml";

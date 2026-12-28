@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_WORKER_RECEIPT_FILE, AGY_WORKER_RECEIPT_MAX_BYTES } from "../../src/core/agy-worker-receipt";
-import type { CliStep } from "../../src/core/cli-backend";
+import { NO_CLAUDE_RUN } from "../../src/core/claude-worker-stream";
+import { CLI_BACKENDS, type CliStep } from "../../src/core/cli-backend";
 import { writeGrantMarker } from "../../src/core/pi-write-grant-marker";
 import { cliWorkerResult } from "../../src/core/worker-result";
 import { programPath } from "../../src/utils/cli-login";
@@ -14,8 +15,10 @@ import { agyWorkerResult, promptArgument } from "../../../pi/agy-worker";
 import { AGY_WORKER_RECEIPT_DIR_ENV } from "../../../pi/agy-worker-boundary";
 import { AGY_WORKER_RECEIPT_FAILURE_PREFIX, runAgyWorkerWithReceipt } from "../../../pi/agy-worker-receipt";
 import { withLeftover } from "../../../pi/agy-task";
+import { claudeEnd } from "../../../pi/claude-task";
+import { CLI_CHILD_LIMITS } from "../../../pi/cli-child";
 import { CLI_LIMITS } from "../../../pi/cli-process";
-import { runCliWorker, type CliWorkerRequest } from "../../../pi/cli-worker";
+import { defaultLimits, runCliWorker, type CliWorkerRequest } from "../../../pi/cli-worker";
 import { LOOM_CLI_WORKER_CHANNEL, registerCliWorkerPort, type CliWorkerPort } from "../../../pi/cli-worker-port";
 import { initAgyGitWorkspace } from "../fixtures/agy-git-workspace";
 import { createAgyTestEnv } from "../fixtures/agy-test-env";
@@ -76,6 +79,21 @@ describe("a task on either backend", () => {
 });
 
 describe("a program that goes wrong", () => {
+  it.each([
+    ["claude", "CLAUDE_BIN", { type: "assistant", message: { content: [] } }, { type: "system", subtype: "api_retry" }],
+    ["agy", "AGY_BIN", { event: "step_update", step_update: { step_type: "agent_response" } }, { event: "step_update", step_update: { step_type: "error_message" } }],
+  ] as const)("is stopped as quiet when %s only says that it tries again", async (backend, variable, first, again) => {
+    const program = join(env.tempDir(), "retrying.mjs");
+    writeFileSync(program, `#!${process.execPath}\nconst say = (line) => console.log(JSON.stringify(line)); say(${JSON.stringify(first)}); setInterval(() => say(${JSON.stringify(again)}), 20);`, { mode: 0o755 });
+    env.setEnv(variable, program);
+    expect(await runCliWorker(request({ backend }), { ...CLI_LIMITS, silenceMs: 500, totalMs: 15_000 })).toMatchObject({ outcome: "timed-out", errorMessage: `${backend} went quiet and was stopped`, outage: null });
+  });
+
+  it("is stopped when claude prints more than is kept, which is the task's failure", () => {
+    const end = { stdout: "", stderr: "", exitCode: null, exitSignal: "SIGTERM", spawnError: null, stopped: "overflow" } as const;
+    expect(claudeEnd({ run: NO_CLAUDE_RUN, end })).toEqual({ kind: "failed", outcome: "failed", error: "claude printed more than Loom keeps and was stopped" });
+  });
+
   it.each([["agy", agy, "AGY_TOOL_OK"], ["claude", claude, "CLAUDE_OK"]] as const)("after its answer does not cost %s that answer", async (_backend, run, answer) => {
     expect(await run("exit-badly")).toMatchObject({ outcome: "success", answer, outage: null, backendFailed: false });
     const began = Date.now();
@@ -101,6 +119,14 @@ describe("a program that goes wrong", () => {
   });
 });
 
+describe("the time a task may take", () => {
+  it.each(CLI_BACKENDS)("is a Pi child's on %s once its calls are judged, and otherwise a reader's", (backend) => {
+    expect(defaultLimits({ kind: "judged", work: "implement" }, backend)).toBe(CLI_CHILD_LIMITS[backend]);
+    expect(defaultLimits({ kind: "plain" }, backend)).toBe(CLI_LIMITS);
+    expect(CLI_CHILD_LIMITS[backend].totalMs).toBeGreaterThan(CLI_LIMITS.totalMs);
+  });
+});
+
 describe("a task on claude", () => {
   it("runs read-only in the real folder, signed in as the operator, and answers", async () => {
     env.setEnv("ANTHROPIC_API_KEY", "not-for-the-worker");
@@ -114,6 +140,8 @@ describe("a task on claude", () => {
     expect(systemPrompt).toMatch(/^SYSTEM PROMPT\n\nYour tools are Read, Grep and Glob/);
     expect(optionOf(args, "--tools")).toBe("Read,Grep,Glob");
     expect(optionOf(args, "--effort")).toBe("high");
+    // Whatever else it asks for is refused, and nobody is asked.
+    expect([optionOf(args, "--permission-mode"), optionOf(args, "--permission-prompts")]).toEqual(["dontAsk", "none"]);
     for (const flag of ["--safe-mode", "--restricted", "--strict-mcp-config", "--no-session-persistence"]) expect(args).toContain(flag);
     expect(args).not.toContain("--json-schema");
     expect(names).not.toContain("ANTHROPIC_API_KEY");
@@ -340,6 +368,7 @@ describe("the port", () => {
     for (const noise of [null, "connect", { kind: "connect" }, { kind: "other", respond: () => { throw new Error("answered"); } }]) events.emit(LOOM_CLI_WORKER_CHANNEL, noise);
     const port = connect(events)!;
     expect(port.refusal({ agent: "scout", tools: ["read"], task: "x" })).toBeNull();
+    const reader = [{ agent: "scout", tools: ["read"], task: "x" }, { backend: "agy", cwd: "/repo" }] as const;
     const scout = { agent: "scout", tools: ["bash"], task: "x" };
     expect(port.refusal(scout)).toBeNull();
     expect(port.refusal({ ...scout, tools: ["bash", "edit"] })).toContain("may use edit");
@@ -353,6 +382,7 @@ describe("the port", () => {
     expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("your own global customizations");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     expect(port.refusal(scout, { backend: "agy", cwd: "/repo" })).toContain("your own global customizations");
+    expect(port.refusal(...reader)).toContain("your own global customizations");
     // A look that fails says so of that backend, and leaves the others alone.
     rmSync(own, { recursive: true });
     const agents = join(process.env.HOME!, ".agents");
@@ -367,6 +397,7 @@ describe("the port", () => {
     symlinkSync(programPath("bun", process.env)!, join(onlyBun, "bun"));
     env.setEnv("PATH", onlyBun);
     expect(port.refusal(comparing, { backend: "agy", cwd: "/repo" })).toContain("needs node");
+    expect(port.refusal(...reader)).toContain("runs on node, and there is none in PATH");
     expect([port.refusal(comparing, { backend: "claude", cwd: "/repo" }), port.refusal(scout, { backend: "agy", cwd: "/repo" })]).toEqual([null, null]);
     env.setEnv("PATH", "/nowhere");
     expect([port.refusal(scout), port.refusal(scout, { backend: "claude", cwd: "/repo" })]).toEqual([expect.stringContaining("needs bun"), expect.stringContaining("needs bun")]);

@@ -175,7 +175,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0159](ADR-0159-a-reopen-scope-ended-by-escalation-can-be-restored.md) | A reopen scope ended by escalation can be restored | Accepted (2026-12-21) | amends ADR-0093, ADR-0149, ADR-0151 |
 | [ADR-0160](ADR-0160-the-disposition-records-its-fix-round.md) | The disposition records its Fix Round | Accepted (2026-12-21) | part two of loom#412 |
 | [ADR-0161](ADR-0161-the-convergence-report-carries-its-weak-evidence.md) | The convergence report carries its weak evidence | Accepted (2026-12-21) | closes loom#415; amends ADR-0157, ADR-0160 |
-| [ADR-0162](ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md) | The Change Gate checks any diff, without a TaskGraph | Accepted (2026-12-21) | part one of loom#420; amended by ADR-0163 and ADR-0165 |
+| [ADR-0162](ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md) | The Change Gate checks any diff, without a TaskGraph | Accepted (2026-12-21) | part one of loom#420; amended by ADR-0163, ADR-0165 and ADR-0208 |
 | [ADR-0163](ADR-0163-a-remediation-installs-only-what-the-change-gate-judged.md) | A remediation installs only what the Change Gate judged | Accepted (2026-12-22) | part two of loom#420; amends ADR-0162; amended by ADR-0165 |
 | [ADR-0164](ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md) | A Task settles only when its changed files pass lint | Accepted (2026-12-22) | lint half of loom#321; extends ADR-0130 |
 | [ADR-0165](ADR-0165-every-pull-request-passes-the-change-gate.md) | Every pull request passes the Change Gate | Accepted (2026-12-22) | part three of loom#420; amends ADR-0162 and ADR-0163 |
@@ -220,3 +220,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0204](ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md) | An exhausted standalone review is restarted in its own run | Accepted (2026-12-27) | closes loom#350; exception to ADR-0089 |
 | [ADR-0206](ADR-0206-a-packet-the-engine-cannot-read-costs-the-reviewer-no-attempt.md) | A packet the engine cannot read costs the reviewer no attempt | Accepted (2026-12-27) | part of loom#489; amends ADR-0182 |
 | [ADR-0207](ADR-0207-each-directory-may-name-its-own-test-runner.md) | Each directory may name its own test runner | Accepted (2026-12-28) | part of loom#322; extends ADR-0025, ADR-0071, ADR-0175 |
+| [ADR-0208](ADR-0208-a-mutant-meets-the-tests-that-import-its-file-before-the-whole-affected-run.md) | A mutant meets the tests that import its file before the whole affected run | Accepted (2026-12-28) | closes loom#559; amends ADR-0162 |
+| [ADR-0209](ADR-0209-one-table-says-how-each-interpreter-reads-its-words.md) | One table says how each interpreter reads its words | Accepted (2026-12-28) | closes loom#388; amends ADR-0147, ADR-0150 |
+| [ADR-0210](ADR-0210-an-attempt-that-finds-a-predecessors-work-is-shown-how-to-prove-it.md) | An attempt that finds a predecessor's work is shown how to prove it | Accepted (2026-12-28) | part of loom#251; extends ADR-0158 |
+| [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md) | An outage may be of one model, and the launcher keeps them all | Accepted (2026-12-28) | amends ADR-0180, ADR-0184, ADR-0198 |

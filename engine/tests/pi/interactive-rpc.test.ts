@@ -69,6 +69,20 @@ describe("strict LF JSONL framing", () => {
     expect(decoder.finish()).toEqual({ ok: false, error: "Pi RPC stream ended with an unterminated frame" });
   });
 
+  it("takes the last event of a long run, which repeats every message of it", () => {
+    const line = JSON.stringify({ type: "agent_end", messages: Array.from({ length: 200 }, () => ({ role: "toolResult", content: "é".repeat(50_000) })) });
+    const bytes = Buffer.from(`${line}\n`);
+    const decoder = new StrictLfJsonlDecoder();
+    const lines: string[] = [];
+    for (let at = 0; at < bytes.length; at += 65_536) {
+      const decoded = decoder.push(bytes.subarray(at, at + 65_536));
+      if (!decoded.ok) throw new Error(decoded.error);
+      lines.push(...decoded.value);
+    }
+    expect(lines).toEqual([line]);
+    expect(parsePiRpcLine(line)).toMatchObject({ ok: true, value: { kind: "event", type: "agent_end" } });
+  });
+
   it("rejects an oversized unterminated remainder after a complete frame", () => {
     const decoder = new StrictLfJsonlDecoder();
     const decoded = decoder.push(Buffer.from(
