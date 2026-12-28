@@ -91,8 +91,8 @@ Concrete shape:
   validation rejects a call before `execute`, Pi feeds the failure back as an
   error tool result and re-prompts (the in-child validation-retry loop seen during
   qualification). That call stays in the transcript as an emission observation.
-  The transcript adapter (`pi/transcript-adapter.ts`) records it as a complete,
-  request-bound observation. It is never reclassified as absence. Selection under
+  The transcript adapter (`pi/transcript-adapter.ts`) records it as a failed,
+  request-bound call. It is never reclassified as absence. Selection under
   ADR-0018/ADR-0019 decides the attempt outcome.
 - **Extraction stays required.** Termination is only an optimization. Zero emission
   calls fall through to the unchanged final-message extraction (ADR-0019 containment

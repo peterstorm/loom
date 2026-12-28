@@ -13,6 +13,8 @@ import { WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
 import { KNOWN_HANDLERS, piRuntimeHandshakeRequired } from "../../../src/handler-routes";
 import { StateManager } from "../../../src/state-manager";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { committedRepository } from "../../fixtures/git-repository";
+import { graphOfUnknownProject, recordSpecAs, unknownProjectOf } from "../../fixtures/graph-project";
 import { guardDecision } from "../../fixtures/guard-decision";
 import { specDefining } from "../../fixtures/spec-index-fixture";
 import { taskFixture } from "../../fixtures/task-lifecycle";
@@ -24,7 +26,9 @@ const AFTER = BEFORE.replace("FR-001: System MUST satisfy FR-001", "FR-001: Syst
 const ADDED = specDefining(["FR-001", "FR-002"], ["AS-001"]);
 
 const cleanup: string[] = [];
+const originalCwd = process.cwd();
 afterEach(() => {
+  process.chdir(originalCwd);
   vi.unstubAllEnvs();
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
@@ -125,6 +129,46 @@ describe("amend-spec helper", () => {
     expect((await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", REASON])).kind).toBe("passthrough");
     expect(readFileSync(specFile, "utf8")).toBe(AFTER);
     expect(new StateManager(statePath).load().spec_amendments).toHaveLength(1);
+  });
+
+  it("reads and writes a relative spec in the graph's project when run in another repository that holds one of the same name (loom#484)", async () => {
+    const { statePath, specFile, proposedFile } = fixture(AFTER);
+    recordSpecAs(statePath, "spec/spec.md");
+    const elsewhere = committedRepository(canonicalTempDir("loom-amend-elsewhere-"), { "spec/spec.md": "# Another specification\n" });
+    cleanup.push(elsewhere);
+    process.chdir(elsewhere);
+    vi.stubEnv("CLAUDE_PROJECT_DIR", elsewhere);
+
+    const result = await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", REASON]);
+
+    expect(result.kind, result.kind === "error" ? result.message : "").toBe("passthrough");
+    expect(readFileSync(specFile, "utf8")).toBe(AFTER);
+    expect(readFileSync(join(elsewhere, "spec/spec.md"), "utf8")).toBe("# Another specification\n");
+    expect(new StateManager(statePath).load().spec_amendments?.[0]).toMatchObject({ rewritten: ["FR-001"] });
+  });
+
+  it("reads a relative --from where the operator runs it, not in the graph's project, which holds another file of that name (loom#484)", async () => {
+    const { specFile } = fixture(ADDED);
+    const desk = canonicalTempDir("loom-amend-desk-");
+    cleanup.push(desk);
+    writeFileSync(join(desk, "proposed.md"), AFTER);
+    process.chdir(desk);
+
+    const result = await createAmendSpecHandler(quiescentActivity)("", ["--from", "proposed.md", "--reason", REASON]);
+
+    expect(result.kind, result.kind === "error" ? result.message : "").toBe("passthrough");
+    expect(readFileSync(specFile, "utf8")).toBe(AFTER);
+  });
+
+  it("refuses, naming the cause and writing nothing, when the graph's project cannot be known (loom#484)", async () => {
+    const { statePath, specFile, proposedFile } = fixture(AFTER);
+    const unknown = graphOfUnknownProject(JSON.parse(readFileSync(statePath, "utf8")));
+    cleanup.push(unknown.dir);
+    vi.stubEnv("LOOM_STATE_PATH", unknown.statePath);
+
+    expect(await createAmendSpecHandler(quiescentActivity)("", ["--from", proposedFile, "--reason", REASON]))
+      .toEqual({ kind: "error", message: expect.stringContaining(`amend-spec: ${unknownProjectOf(unknown.statePath)}`) });
+    expect(readFileSync(specFile, "utf8")).toBe(BEFORE);
   });
 
   it("changes nothing when the spec already holds the proposed text", async () => {

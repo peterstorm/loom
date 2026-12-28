@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { existsSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { describe, it, expect, vi } from "vitest";
+import { mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import validateTaskExecution from "../../../src/handlers/pre-tool-use/validate-task-execution";
@@ -8,8 +8,11 @@ import validateTemplateSubstitution from "../../../src/handlers/pre-tool-use/val
 import validateAgentModel from "../../../src/handlers/pre-tool-use/validate-agent-model";
 import validateAgentSkill from "../../../src/handlers/pre-tool-use/validate-agent-skill";
 import { FAIL_CLOSED_ROUTES } from "../../../src/handler-routes";
-import { TASK_GRAPH_PATH } from "../../../src/config";
 import type { HookHandler } from "../../../src/types";
+
+const graph = await vi.hoisted(async () => (await import("../../fixtures/own-task-graph")).ownTaskGraph());
+// The gates here run without a graph; a test that needs one writes it.
+rmSync(graph);
 
 /**
  * Round-17/18: the Task-spawn gates must fail CLOSED on malformed hook input.
@@ -62,7 +65,6 @@ describe("spawn-gate handlers — malformed stdin fails CLOSED", () => {
   });
 
   it("validate-agent-model rejects graphless Loom model inheritance", async () => {
-    if (existsSync(TASK_GRAPH_PATH)) return;
     const priorHome = process.env.HOME;
     const home = join(tmpdir(), `graphless-model-policy-${process.pid}-${Date.now()}`);
     mkdirSync(join(home, ".claude", "agents"), { recursive: true });
@@ -167,11 +169,7 @@ describe("spawn-gate handlers — malformed stdin fails CLOSED", () => {
 
   for (const [name, handler] of orchestrationGated) {
     it(`${name}: unparseable stdin with a task graph present → block`, async () => {
-      const created = !existsSync(TASK_GRAPH_PATH);
-      if (created) {
-        mkdirSync(dirname(TASK_GRAPH_PATH), { recursive: true });
-        writeFileSync(TASK_GRAPH_PATH, "{}");
-      }
+      writeFileSync(graph, "{}");
       try {
         const result = await handler("{not json", []);
         expect(result.kind).toBe("block");
@@ -179,12 +177,11 @@ describe("spawn-gate handlers — malformed stdin fails CLOSED", () => {
           expect(result.message).toContain("malformed hook input");
         }
       } finally {
-        if (created) rmSync(TASK_GRAPH_PATH, { force: true });
+        rmSync(graph);
       }
     });
 
     it(`${name}: unparseable stdin with NO task graph → allow (not orchestrating)`, async () => {
-      if (existsSync(TASK_GRAPH_PATH)) return; // can't assert the no-graph path
       const result = await handler("{not json", []);
       expect(result.kind).toBe("allow");
     });

@@ -61,7 +61,7 @@ export function write(root: string, path: string, contents: string): void {
  * every file committed in one commit under the fixed fixture identity. What a
  * suite seeds stays its own; how it is committed lives here once.
  */
-export function committedRepository(root: string, files: Readonly<Record<string, string>>, message = "fixture"): string {
+export function committedRepository<Root extends string>(root: Root, files: Readonly<Record<string, string>>, message = "fixture"): Root {
   for (const [path, contents] of Object.entries(files)) write(root, path, contents);
   git(root, ["init", "-q"]);
   git(root, ["add", "-A"]);

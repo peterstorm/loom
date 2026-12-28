@@ -1895,7 +1895,7 @@ describe("the engine capture seam selects the canonical emission source", () => 
       expect(emissionToolFamily(42)).toEqual({ kind: "unrelated" });
     });
 
-    it("projects complete frames only for successfully executed calls, and refuses-class frames otherwise", () => {
+    it("projects complete frames only for successfully executed calls, a failed frame for a failed one, and incomplete frames otherwise", () => {
       const lines = [
         JSON.stringify({ message: { role: "assistant", content: [
           { type: "tool_use", id: "tu-ok", name: REVIEWER_TOOL, input: { schemaVersion: 2, kind: "standalone-review", findings: [] } },
@@ -1920,7 +1920,9 @@ describe("the engine capture seam selects the canonical emission source", () => 
       expect(frames.some((frame) => frame.kind === "complete" && frame.call.toolCallId !== "tu-ok")).toBe(false);
       const incomplete = frames.filter((frame): frame is Extract<EmissionCallFrame, { kind: "incomplete" }> => frame.kind === "incomplete");
       const reasons = incomplete.map(({ reason }) => reason);
-      expect(reasons.some((reason) => reason.includes("tu-failed") && reason.includes("failed"))).toBe(true);
+      expect(frames.filter((frame) => frame.kind === "failed")).toMatchObject([
+        { call: { requestId: "request:reviewer:1", toolCallId: "tu-failed", version: "v2", arguments: { schemaVersion: 2 } }, reason: expect.stringContaining("tu-failed failed") },
+      ]);
       expect(reasons.some((reason) => reason.includes("tu-noresult") && reason.includes("no finalized tool result"))).toBe(true);
       expect(reasons.some((reason) => reason.includes("without a recoverable tool-call identity"))).toBe(true);
       expect(reasons.some((reason) => reason.includes("loom_emit_unknown_future_kind") && reason.includes("no frozen registry producer kind"))).toBe(true);

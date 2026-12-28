@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import amendSpecTrace, { createAmendSpecTraceHandler } from "../../../src/handlers/helpers/amend-spec-trace";
 import { parseSpec } from "../../../src/core/parse-spec";
 import { installWaveGateRegistration } from "../../../src/core/wave-gate-registration";
@@ -10,6 +10,8 @@ import { StateManager, parseTaskGraph } from "../../../src/state-manager";
 import type { TaskGraph } from "../../../src/types";
 import { AMENDMENT_SPEC } from "../../fixtures/amendment-spec";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { applyEnvOverlayUntilRestored, withEnvOverlay } from "../../fixtures/env-overlay";
+import { graphOfUnknownProject, repositoryElsewhere, unknownProjectOf } from "../../fixtures/graph-project";
 import { appearsUnderTheLock } from "../../fixtures/subagent-activity";
 import { activeWaveGateFixture, completedWaveGateFixture, taskFixture } from "../../fixtures/task-lifecycle";
 import { WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
@@ -22,15 +24,11 @@ if (!parsedSpec.ok) throw new Error("fixture spec must parse");
 const FR_002_HASH = parsedSpec.value.frs[1]!.contentHash;
 
 const cleanup: string[] = [];
-let inheritedEnvironment: readonly (readonly [string, string | undefined])[] = [];
-beforeEach(() => {
-  inheritedEnvironment = ["LOOM_STATE_PATH", "LOOM_SUBAGENT_DIR"].map((key) => [key, process.env[key]] as const);
-});
+const originalCwd = process.cwd();
+const restores: (() => void)[] = [];
 afterEach(() => {
-  for (const [key, value] of inheritedEnvironment) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
+  process.chdir(originalCwd);
+  for (const restore of restores.splice(0).reverse()) restore();
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
@@ -66,10 +64,9 @@ function fixture(overrides: Partial<TaskGraph> = {}): Fixture {
     ...overrides,
   }));
   chmodSync(statePath, 0o444);
-  process.env.LOOM_STATE_PATH = statePath;
   const subagents = join(root, "subagents");
   mkdirSync(subagents);
-  process.env.LOOM_SUBAGENT_DIR = subagents;
+  restores.push(applyEnvOverlayUntilRestored({ LOOM_STATE_PATH: statePath, LOOM_SUBAGENT_DIR: subagents }));
   return { root, statePath, runsRoot };
 }
 
@@ -115,6 +112,27 @@ describe("amend-spec-trace helper", () => {
     const committed = readFileSync(statePath, "utf8");
     expect((await amendSpecTrace(input(["FR-002"]), [])).kind).toBe("passthrough");
     expect(readFileSync(statePath, "utf8")).toBe(committed);
+  });
+
+  it("reads a relative spec in the graph's project when run in another repository that holds one of the same name (loom#484)", async () => {
+    const { statePath } = fixture({ spec_file: "spec.md" });
+    const elsewhere = repositoryElsewhere("plan.md");
+    cleanup.push(elsewhere);
+    process.chdir(elsewhere);
+
+    const result = await withEnvOverlay({ CLAUDE_PROJECT_DIR: elsewhere }, () => amendSpecTrace(input(["FR-002"]), []));
+
+    expect(result.kind, result.kind === "error" ? result.message : "").toBe("passthrough");
+    expect(new StateManager(statePath).load().tasks[2]).toMatchObject({ spec_anchor_hashes: { "FR-002": FR_002_HASH } });
+  });
+
+  it("refuses, naming the cause, when the graph's project cannot be known (loom#484)", async () => {
+    const { statePath } = fixture();
+    const unknown = graphOfUnknownProject(JSON.parse(readFileSync(statePath, "utf8")));
+    cleanup.push(unknown.dir);
+
+    expect(await withEnvOverlay({ LOOM_STATE_PATH: unknown.statePath }, () => amendSpecTrace(input(["FR-002"]), [])))
+      .toEqual({ kind: "error", message: expect.stringContaining(unknownProjectOf(unknown.statePath)) });
   });
 
   it("refuses without writing while a project-bound subagent is active", async () => {

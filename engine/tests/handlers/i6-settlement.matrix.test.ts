@@ -78,6 +78,7 @@ import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
 import { SUBAGENT_DIR } from "../../src/config";
 import type { ImplementationAuthorityObservation } from "../../src/implementation-attempt-sidecar";
 import { recordedTaskGraphPath } from "../fixtures/claude-implementation-attempt";
+import type { ResolvedBaseDirectory } from "../../src/utils/no-follow-fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { classifiedFiles } from "../fixtures/classified-files";
 import { declaredDeletionRoots } from "../fixtures/declared-deletion-roots";
@@ -850,7 +851,7 @@ describe("the implementation brief states I6 up front and names the repair on re
       }
     };
 
-    function inRepository(body: (repository: string) => void): void {
+    function inRepository(body: (repository: ResolvedBaseDirectory) => void): void {
       const repository = canonicalTempDir("loom-i6-restore-");
       try {
         body(repository);

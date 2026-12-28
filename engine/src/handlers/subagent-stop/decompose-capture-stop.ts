@@ -24,10 +24,10 @@ import {
 import { parseFinalPayload, type FinalPayloadCandidate } from "../../core/harness-capture";
 import { nonEmptyOf, type NonEmpty } from "../../core/orchestration-contract/identity";
 import type { Phase, TaskGraph } from "../../types";
-import { admitCollectedDecomposition, observedPlanDigest, observeRecordedPlan, type PlanObservation } from "../helpers/decompose-admission";
-import { observePopulationAuthority } from "../helpers/population-authority";
+import { admitCollectedDecomposition, observedPlanDigest, observeGraphPlan, type GraphPlan } from "../helpers/decompose-admission";
+import { observePopulationManifest } from "../helpers/population-authority";
 import { probeCollection, type ProbeCollection } from "../../orchestration/test-collection-probe";
-import { productionModelBindingDeps, type PlanBindingDeps } from "../helpers/validate-model-bindings";
+import type { GraphBindingDeps } from "../helpers/validate-model-bindings";
 
 /** The TaskGraph store both harnesses hand the capture. */
 export type DecomposeCaptureStore = Readonly<{
@@ -69,7 +69,7 @@ export type DecomposeStopArgs = Readonly<{
   /** `handed-back` when the agent already ended (a Claude SubagentHandback, any Pi result): it cannot be held open. */
   liveness: AgentLiveness;
   now: string;
-  bindingDeps?: PlanBindingDeps;
+  bindingDepsOf?: GraphBindingDeps;
   probe?: ProbeCollection;
 }>;
 
@@ -81,13 +81,13 @@ type Admitted = Readonly<{ ok: true; value: JudgedAnswer }> | Readonly<{ ok: fal
 
 const answerRefused = (defects: NonEmpty<string>): Admitted => ({ ok: true, value: { ok: false, defects } });
 
-async function admitAnswer(plan: PlanObservation, args: DecomposeStopArgs, bindingDeps: PlanBindingDeps): Promise<Admitted> {
+async function admitAnswer(graphPlan: GraphPlan, args: DecomposeStopArgs): Promise<Admitted> {
   if (!args.answer.ok) return answerRefused(nonEmptyOf(args.answer.defect));
   const reply = parseDecomposeAnswer(args.answer.text);
   if (!reply.ok) return answerRefused(nonEmptyOf(reply.defect));
-  const authority = observePopulationAuthority(args.statePath);
-  if (!authority.ok) return { ok: false, cause: authority.error };
-  const admission = await admitCollectedDecomposition(reply.value, { plan, population: authority.value, bindingDeps }, args.probe ?? probeCollection);
+  const manifest = observePopulationManifest(graphPlan.project);
+  if (!manifest.ok) return { ok: false, cause: manifest.error };
+  const admission = await admitCollectedDecomposition(reply.value, { ...graphPlan, manifest: manifest.value }, args.probe ?? probeCollection);
   return match(admission)
     .with({ kind: "admitted" }, ({ reply: admitted, notices }): Admitted => ({ ok: true, value: { ok: true, digest: admitted.digest, notices } }))
     .with({ kind: "refused" }, ({ defects }) => answerRefused(defects))
@@ -110,13 +110,12 @@ export async function captureDecomposeStop(args: DecomposeStopArgs): Promise<Dec
     return failed(`cannot read the TaskGraph: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (state.current_phase !== "decompose") return { kind: "not-in-decompose", phase: state.current_phase };
-  const bindingDeps = args.bindingDeps ?? productionModelBindingDeps;
-  const plan = observeRecordedPlan(state, bindingDeps.readPlan);
-  if (plan.kind === "unavailable") return failed(plan.cause);
-  const admitted = await admitAnswer(plan, args, bindingDeps);
+  const graphPlan = observeGraphPlan(state, args.statePath, args.bindingDepsOf);
+  if (!graphPlan.ok) return failed(graphPlan.error);
+  const admitted = await admitAnswer(graphPlan.value, args);
   if (!admitted.ok) return failed(admitted.cause);
   const notices = admitted.value.ok ? admitted.value.notices : [];
-  const stop = { agentId: args.agentId, liveness: args.liveness, planSha256: observedPlanDigest(plan), admission: admitted.value };
+  const stop = { agentId: args.agentId, liveness: args.liveness, planSha256: observedPlanDigest(graphPlan.value.plan), admission: admitted.value };
   let recorded: Recorded;
   try {
     // Decided from the record read under the lock, so a concurrent stop's attempt is counted.

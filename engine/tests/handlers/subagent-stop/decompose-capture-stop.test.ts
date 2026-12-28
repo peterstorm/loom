@@ -24,17 +24,20 @@ import {
 } from "../../../src/core/decompose-capture";
 import { artifactDigestOfBytes } from "../../../src/core/digest";
 import type { JsonValue } from "../../../src/core/review-packet";
-import { productionModelBindingDeps } from "../../../src/handlers/helpers/validate-model-bindings";
+import { modelBindingDepsAt } from "../../../src/handlers/helpers/validate-model-bindings";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 import type { TaskGraph } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { graphOfUnknownProject, repositoryElsewhere, unknownProjectOf } from "../../fixtures/graph-project";
 import { AFFECTED_RUNNER } from "../../fixtures/stop-check-runners";
 import { collectingAllBut, collectionUndetermined } from "../../fixtures/test-collection";
 import { decomposeAgentId, MISSING_DEPENDS_ON, singleTaskPayload } from "../../fixtures/decompose-capture";
 
 let dirs: string[] = [];
+const originalCwd = process.cwd();
 
 afterEach(() => {
+  process.chdir(originalCwd);
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   dirs = [];
   delete process.env.CLAUDE_PROJECT_DIR;
@@ -201,12 +204,39 @@ describe("captureDecomposeStop", () => {
     const { store, current } = memoryStore(graph);
     const outcome = await captureDecomposeStop({
       store, statePath, agentId: A1, answer: text(payload(plan)), liveness: LIVE, now: "2026-12-06T00:00:00.000Z",
-      bindingDeps: { ...productionModelBindingDeps, readPlan: () => ({ ok: false, error: "EACCES" }) },
+      bindingDepsOf: ({ root }) => ({ ...modelBindingDepsAt(root), readPlan: () => ({ ok: false, error: "EACCES" }) }),
     });
     expect(outcome).toEqual({
       kind: "failed",
       message: `decompose capture failed: cannot read the run's plan '${plan}': EACCES; nothing was recorded, so populate-task-graph will refuse`,
     });
+    expect(current().decompose_capture).toBeUndefined();
+  });
+
+  it("reads the plan, manifest and files of the graph's project when it runs in another repository with files at the same paths (loom#484)", async () => {
+    const { plan, statePath, graph, planDigest } = project();
+    const { store, current } = memoryStore({ ...graph, plan_file: "plan.md" });
+    const elsewhere = repositoryElsewhere("plan.md");
+    dirs.push(elsewhere);
+    process.chdir(elsewhere);
+    process.env.CLAUDE_PROJECT_DIR = elsewhere;
+
+    await stop(store, statePath, text({ ...singleTaskPayload(plan, {}), plan_file: "plan.md" }));
+    expect(current().decompose_capture).toMatchObject({ kind: "refused", planSha256: planDigest });
+
+    expect((await stop(store, statePath, text({ ...payload(plan), plan_file: "plan.md" }))).kind).toBe("admitted");
+  });
+
+  it("records nothing, naming the cause, when the graph's project cannot be known (loom#484)", async () => {
+    const { plan, graph } = project();
+    const { store, current } = memoryStore(graph);
+    const unknown = graphOfUnknownProject(graph);
+    dirs.push(unknown.dir);
+
+    const outcome = await stop(store, unknown.statePath, text(payload(plan)));
+
+    expect(outcome.kind).toBe("failed");
+    expect(messageOf(outcome)).toContain(`decompose capture failed: ${unknownProjectOf(unknown.statePath)}`);
     expect(current().decompose_capture).toBeUndefined();
   });
 });
@@ -241,6 +271,33 @@ describe("captureDecomposeStop asks whether the affected runner collects the dec
     expect(messageOf(outcome)).toContain(`Task T1 (Wave 1) declares the test file \`${TEST}\`, which the project's affectedRunner does not collect`);
     expect(record).toMatchObject({ kind: "refused", defects: [expect.stringContaining(TEST)] });
     expect(asked).toEqual([[TEST]]);
+  });
+
+  it("asks it in the graph's project, wherever the process runs (loom#484)", async () => {
+    const made = runnerProject();
+    const elsewhere = repositoryElsewhere("plan.md");
+    dirs.push(elsewhere);
+    process.chdir(elsewhere);
+    const { probe } = collectingAllBut();
+    const roots: string[] = [];
+
+    await capture(made, (root, collecting, files) => {
+      roots.push(root);
+      return probe(root, collecting, files);
+    }, singleTaskPayload(made.plan, NEW_TESTS));
+
+    expect(roots).toEqual([dirname(made.plan)]);
+  });
+
+  it("records nothing, naming the cause, when the project's manifest cannot be frozen", async () => {
+    const made = runnerProject();
+    writeFileSync(join(dirname(made.plan), ".loom", "verification-manifest.json"), "{not-json");
+
+    const { outcome, record } = await capture(made, collectingAllBut().probe, singleTaskPayload(made.plan, NEW_TESTS));
+
+    expect(outcome.kind).toBe("failed");
+    expect(messageOf(outcome)).toContain("decompose capture failed: Verification manifest authority unavailable: ");
+    expect(record).toBeUndefined();
   });
 
   it("admits what the runner collects, and carries a notice when that could not be told", async () => {

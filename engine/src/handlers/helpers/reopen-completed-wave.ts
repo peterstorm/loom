@@ -14,6 +14,7 @@ import {
 } from "../../core/task-revalidation";
 import { redThenGreenScope } from "../../core/proof-obligations";
 import { observeReviewedWorkspace } from "./reviewed-workspace";
+import { requireGraphProject } from "../../orchestration/graph-project";
 import { openRunDirectory } from "../../orchestration/run-directory-handle";
 import { readWaveReviewContext, waveReviewView, type WaveReviewContextAuthority } from "../../core/wave-review-authority";
 import type { HookHandler, Task, TaskGraph, WaveReopeningAudit } from "../../types";
@@ -151,7 +152,8 @@ export function deriveWaveReopeningProof(
   });
 }
 
-function packetReopeningProof(graph: TaskGraph, request: ReopenRequest, runsRoot: string): WaveReopeningProof {
+/** The proof of `graph`, the State File at `statePath`, over its packets under `runsRoot` and the bytes of its own project. */
+function packetReopeningProof(graph: TaskGraph, request: ReopenRequest, runsRoot: string, statePath: string): WaveReopeningProof {
   const opened = openRunDirectory(runsRoot, request.runId);
   if (!opened.ok) throw new Error(`cannot open completed Wave Run Directory: ${opened.error.message}`);
   const issued = opened.value.readIssuedRequests();
@@ -165,7 +167,7 @@ function packetReopeningProof(graph: TaskGraph, request: ReopenRequest, runsRoot
     if (parsed.kind === "corrupt") throw new Error(`immutable Review Packet context is corrupt: ${parsed.message}`);
     if (parsed.kind === "loaded") contexts.push(parsed.value);
   }
-  return deriveWaveReopeningProof(graph, request, contexts, observeReviewedWorkspace);
+  return deriveWaveReopeningProof(graph, request, contexts, (tasks) => observeReviewedWorkspace(tasks, requireGraphProject(statePath).root));
 }
 
 export function reopenCompletedWave(
@@ -317,7 +319,7 @@ const handler: HookHandler = async (stdin, args) => {
     const committed = await commitCompletedWaveReopening(
       manager,
       request,
-      (locked, lockedRequest) => packetReopeningProof(locked, lockedRequest, runsRoot),
+      (locked, lockedRequest) => packetReopeningProof(locked, lockedRequest, runsRoot, manager.getPath()),
     );
     return { kind: "passthrough", systemMessage: waveReopeningMessage(request.wave, committed) };
   } catch (error) {

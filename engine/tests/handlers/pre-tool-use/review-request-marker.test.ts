@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRequestAuthority, RequestId } from "../../../src/core/orchestration-contract";
 import { expectedSpawnModel } from "../../../src/core/model-profiles";
 import {
@@ -59,7 +59,6 @@ import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { catalogAuthority } from "../../fixtures/reviewer-request";
 import { EMPTY_TREE, parentAnnouncement } from "../../fixtures/facade-parent";
 import { stageReviewRequestRun, wiredSpawnVetoRoutes, writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
-import { whileOrchestrating } from "../../fixtures/orchestration-armed";
 import {
   issueWaveBatchFixture,
   packetOf,
@@ -67,6 +66,9 @@ import {
   reviewGraphFixture,
   waveRegistrationFixture,
 } from "../../fixtures/wave-review-issuance";
+
+// The skill veto is armed only while a graph exists where the engine looked at import.
+await vi.hoisted(async () => (await import("../../fixtures/own-task-graph")).ownTaskGraph());
 
 const SESSION = "5f0c3a1e-2b4d-4c6e-8f10-123456789abc";
 const RUN = "run.claude-review-request";
@@ -382,7 +384,7 @@ describe("every spawn veto's hook route judges the expanded review request", () 
       activeGraph();
       const { run, authority } = await publishedWaveRequest("expandable", "spec-check-invoker", null);
       await bind(run, [authority.requestId], WAVE_RUN);
-      expect(await whileOrchestrating(handler)(stdinOf(renderReviewRequestMarker(authority.requestId), "spec-check-invoker"), [])).not.toMatchObject({ kind: "block" });
+      expect(await handler(stdinOf(renderReviewRequestMarker(authority.requestId), "spec-check-invoker"), [])).not.toMatchObject({ kind: "block" });
     },
   );
 
@@ -391,7 +393,7 @@ describe("every spawn veto's hook route judges the expanded review request", () 
     const { run, authority } = await publishedWaveRequest("skill", "spec-check-invoker", null);
     await bind(run, [authority.requestId], WAVE_RUN);
     expect(authority.requiredSkill).toBe("spec-check");
-    const skill = whileOrchestrating(VETO_ROUTES.find(([name]) => name === "validate-agent-skill")![1]);
+    const skill = VETO_ROUTES.find(([name]) => name === "validate-agent-skill")![1];
     expect(await skill(stdinOf(renderReviewRequestMarker(authority.requestId), "spec-check-invoker"), [])).toEqual({ kind: "allow" });
     // Control: a one-line prompt that is not a marker names no Skill and is refused.
     expect(await skill(stdinOf(`Check the Wave against ${authority.requestId}`, "spec-check-invoker"), [])).toMatchObject({

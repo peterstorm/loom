@@ -108,7 +108,7 @@ import { match, P } from "ts-pattern";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { recordReadCoverageObservation, runReadCoverage } from "../../orchestration/standalone-read-coverage-evidence";
-import { readRunBytesNoFollow, resolveBaseDirectory } from "../../utils/no-follow-fs";
+import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { dirname, join, resolve } from "node:path";
 import { changeGateReceiptDir, observeTaskGraphProjectBoundary, SUBAGENT_DIR, TASK_GRAPH_PATH } from "../../config";
 import { remediationGateOver } from "../../orchestration/change-gate-evidence";
@@ -161,7 +161,6 @@ import type {
   ActiveWaveGateRegistration,
   HookHandler,
   HookResult,
-  Task,
   TaskGraph,
   WaveCompletionResultObservation,
 } from "../../types";
@@ -179,8 +178,8 @@ import {
   type LoomStatusDocument,
   type StatusDeps,
 } from "../../core/loom-status";
-import { inspectFilePresence, loadPlanModelsSource } from "./wave-gate-observers";
-import { observeReviewedWorkspace } from "./reviewed-workspace";
+import { gateObserversIn } from "./wave-gate-observers";
+import { observeGraphProject } from "../../orchestration/graph-project";
 import {
   observeCurrentWaveCompletionResult,
   observeCurrentWaveWorkspace,
@@ -414,21 +413,12 @@ function usage(): HookResult {
 
 
 /**
- * The real filesystem seams status reads through. The reviewed-workspace
- * observer reads the TaskGraph's own project, the bytes a Wave Gate re-proves,
- * so a paused gate's status never reports accepted review evidence as
- * unobservable. A Git failure, or a project root that cannot be resolved
- * (ADR-0116), throws inside the observer, and the check reports that
- * fail-closed.
+ * The real filesystem seams status reads through: the Wave Gate's own
+ * observers, over the TaskGraph's project, observed once. A project that
+ * cannot be known (Git failed, or its root cannot be resolved, ADR-0116) is no
+ * crash here: each observer reports it when asked, and its check fails closed.
  */
-function statusGateDeps(statePath: string): GateDeps {
-  return Object.freeze({
-    loadPlanModels: loadPlanModelsSource,
-    filePresence: inspectFilePresence,
-    reviewedWorkspace: (tasks: readonly Task[]) =>
-      observeReviewedWorkspace(tasks, resolveBaseDirectory(observeTaskGraphProjectBoundary(statePath).root)),
-  });
-}
+const statusGateDeps = (statePath: string): GateDeps => gateObserversIn(observeGraphProject(statePath));
 
 // ---------------------------------------------------------------------------
 // status

@@ -153,7 +153,7 @@ judged. None of these modules re-reads the plan.
 - The plan's single "owner-verification-infrastructure" failure ships as three named kinds: `plan-unreadable`,
   `plan-malformed` and `plan-drift`. Each has its own remedy row in `docs/verification.md` (§ owner verification).
 - The gate reads the plan directly (`readFileSync` plus `parsePlanModels`) rather than through
-  `loadPlanModelsSource`, so that each failure keeps its own kind.
+  the Lifecycle check's observer (`gateObserversIn`), so that each failure keeps its own kind.
 - The owner run also reports an owner path that is not a file in the workspace as `plan-drift`
   (`engine/src/orchestration/owner-verification-runner.ts`). The path comes from the stamp, so its absence means
   the stamp names a path the Wave no longer has, and the drift remedy (restore, or re-populate) is the right
