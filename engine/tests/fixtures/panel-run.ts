@@ -1,8 +1,9 @@
 /** One architecture panel run on disk, as the interview and the designers leave it before its judges. */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { candidateFilename, parseInterviewDigest } from "../../src/core/panel-contract";
 import type { PanelJudgingStart } from "../../src/core/panel-judging";
+import { canonicalTempDir } from "./canonical-temp-dir";
 import { committedRepository } from "./git-repository";
 
 const PANEL_DIGEST = [
@@ -56,6 +57,21 @@ export function writePanelRun(project: string): PanelRunFixture {
   return { directory, input: { schemaVersion: 1, manifest: `${PANEL_RUN}/manifest.json`, designers: LENSES.length },
     runsRoot: join(directory, "judge-runs"), run: "run-1" };
 }
+
+export type PanelProject = Readonly<{ project: string; panel: PanelRunFixture; close: () => void }>;
+
+/** A new project holding the panel run, made the working directory until it is closed. */
+export function openPanelProject(): PanelProject {
+  const home = process.cwd();
+  const project = canonicalTempDir("loom-panel-judging-");
+  const panel = writePanelRun(project);
+  process.chdir(project);
+  return { project, panel, close: () => { process.chdir(home); rmSync(project, { recursive: true, force: true }); } };
+}
+
+/** The panel's `n`th verdict file, as `aggregate` finds it. */
+export const verdictFile = (panel: PanelRunFixture, n: number): unknown =>
+  JSON.parse(readFileSync(join(panel.directory, "verdicts", `verdict-${n}.json`), "utf8"));
 
 /** A whole verdict on `criterion`, best candidate first. */
 export const judgeVerdict = (criterion: string, candidates: readonly string[] = PANEL_CANDIDATES) => ({

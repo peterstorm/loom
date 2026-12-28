@@ -193,7 +193,9 @@ describe("architecture panel program", () => {
     const judging = enterJudges();
     expect(judging.state.stage).toBe("judges");
     expect(reduceArchitectureProgram(judging.state, engineSucceeded("architecture-aggregate")).ok).toBe(false);
-    expect(reduceArchitectureProgram(judging.state, spawnSucceeded("architecture:judge:1")).ok).toBe(false);
+    expect(reduceArchitectureProgram(judging.state, spawnSucceeded("architecture:judge:1"))).toEqual({
+      ok: false, error: { kind: "unexpected-event", panel: "architecture", stage: "judges" },
+    });
     expect(value(reduceArchitectureProgram(judging.state, engineSucceeded("architecture-judge"))).state.stage).toBe("aggregate");
   });
 
