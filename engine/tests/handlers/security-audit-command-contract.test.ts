@@ -76,13 +76,13 @@ describe("the operations table of docs/security-audit.md", () => {
       .filter(([, traits]) => traits.runtimeSkew === "available")
       .map(([operation]) => operation)
       .sort();
-    // The guide says "`status`, `findings` and `nonce` are read-only … and stay
+    // The guide says "`status`, `findings`, `nonce` and `critic-brief` are read-only … and stay
     // available while the Pi runtime is skewed". If the traits change, that
     // sentence is wrong, and an operator recovering from a skew is exactly who
     // reads it.
-    expect(available).toEqual(["findings", "nonce", "status"]);
+    expect(available).toEqual(["critic-brief", "findings", "nonce", "status"]);
     const prose = operatorGuide.replace(/\s+/g, " ");
-    expect(prose).toContain("`status`, `findings` and `nonce` are read-only");
+    expect(prose).toContain("`status`, `findings`, `nonce` and `critic-brief` are read-only");
     expect(prose).toContain("stay available while the Pi runtime is skewed");
     for (const operation of Object.keys(SECURITY_AUDIT_OPERATIONS)) {
       if (available.includes(operation)) continue;

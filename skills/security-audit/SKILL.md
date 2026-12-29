@@ -103,8 +103,10 @@ validation reserve. The payload example is in the doc's
 ## Phases
 
 `start` freezes the revision and records the units. `assign` and `submit` move
-one unit through one hunter. The coverage critic checks the wave, and
-`merge-critic` and `defer` settle what hunters did not. `status` prints the
+one unit through one hunter. The coverage critic checks the wave from the brief
+`critic-brief` prints, and `merge-critic` and `defer` settle what hunters did not. `publish` needs the critic's
+answer about the last hunt, or a `waive-critic` that says why there is none and
+makes the run `incomplete`. `status` prints the
 `security-verification` run the settled wave owes; its verifier spawns cast the
 ballots and `verify --from` imports them. `findings` and `publish` adjudicate
 each claim as `confirmed`, `needs_validation` or `rejected`, and `disposition`
@@ -123,9 +125,9 @@ runs the proof under `unshare` with a read-only target, no network, and
 demonstrated impact, no severity.
 
 **Coverage theatre.** A run that ran out of budget and reports "no critical
-findings" is lying by omission. `coverageComplete` requires every unit settled;
-`coverageSettled` allows deferrals but not silence. Both are computed, not
-claimed.
+findings" is lying by omission. A run is `complete` only when every unit is settled,
+none is deferred, and the critic's current answer is that no work remains.
+`coverageSettled` allows deferrals but not silence. Both are computed, not claimed.
 
 ## Finding trichotomy
 
@@ -172,7 +174,7 @@ Read it before the first operation. This is only the order.
    spawn one hunter with the owner id `assign` printed, and `submit` the JSON it
    returns. A hunter cannot compute the nonce its sandbox receipt is bound to;
    the parent runs `nonce` and puts the output in the brief, unchanged.
-4. Continue in the order Phases gives: critic and `merge-critic`, `defer`
+4. Continue in the order Phases gives: `critic-brief`, critic and `merge-critic`, `defer`
    (`--cause` one of the closed budget tokens, `--reason` the prose),
    `status` and the verification run it prints, `verify --from`, `findings`,
    `publish`, `disposition`, and `status` once more.

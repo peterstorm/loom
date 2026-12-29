@@ -13,9 +13,10 @@
  * added to it (ADR-0214). An implementation agent whose attempt works in a
  * worktree of its own (ADR-0167) is started in one, which Claude Code makes.
  *
- * Its shim (`validate-task-execution.sh`) runs this gate under a TaskGraph, or
- * for a payload that mentions a marker. Any other spawn is judged by no gate:
- * `state-answer-format` adds the format there and enforces nothing.
+ * The gate runs under a TaskGraph, or for a payload that mentions a marker. Any
+ * other spawn is judged by no gate: `state-answer-format` adds the format there
+ * and enforces nothing. The script (`validate-task-execution.sh`) chooses so
+ * where it can rule a TaskGraph out, and the hook route below everywhere else.
  *
  * Before any veto or reservation it refuses a duplicate spawn (loom#258): a
  * prompt naming an issued request that already has a live, captured or
@@ -24,7 +25,9 @@
  */
 
 import { preToolUseRewriteResult, type HookHandler } from "../../types";
-import { failClosedGuard } from "./pre-tool-use-input";
+import { runtimeTaskGraphExists } from "../../config";
+import { failClosedGuard, parsePreToolUseInput } from "./pre-tool-use-input";
+import stateAnswerFormat from "./state-answer-format";
 import { registerTaskExecutionBatch } from "../task-execution";
 import { classifyTaskExecutionSpawn } from "../../core/validate-task-execution";
 import type { ImplementationAttemptAuthority } from "../../core/implementation-completion";
@@ -33,7 +36,7 @@ import { claudeAgentTypeRefusal } from "../../core/model-profiles";
 import { CLAUDE_SPAWN_TOOLS, SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { firstSpawnVeto, SPAWN_VETOES } from "./spawn-vetoes";
 import type { SpawnVetoEntry } from "./spawn-veto-entry";
-import { expandSpawnMarkers, SPAWN_MARKER_EXPANDERS, spawnVetoPayloads, type SpawnMarkerExpanders } from "./spawn-markers";
+import { expandSpawnMarkers, mentionsSpawnMarker, SPAWN_MARKER_EXPANDERS, spawnVetoPayloads, type SpawnMarkerExpanders } from "./spawn-markers";
 import { parseSessionId, type SessionId } from "../../machine/evidence";
 import { findSandbox, unconfinedNotice } from "../../orchestration/bash-confinement";
 import { recordUnconfinedReport, sessionShellsFault } from "../../orchestration/session-bash-environment";
@@ -101,4 +104,17 @@ export function createValidateTaskExecutionHandler(
   });
 }
 
-export default createValidateTaskExecutionHandler();
+const gate = createValidateTaskExecutionHandler();
+
+/**
+ * The hook route: the gate, for a spawn a TaskGraph governs and for one that
+ * mentions a marker. Its script starts it wherever it cannot rule a graph out,
+ * so the route asks, and any other spawn is only told its answer format, as the
+ * script would have had it. A payload that does not parse is the gate's to refuse.
+ */
+const route: HookHandler = async (stdin, args) =>
+  mentionsSpawnMarker(stdin) || parsePreToolUseInput(stdin) instanceof Error || runtimeTaskGraphExists()
+    ? gate(stdin, args)
+    : stateAnswerFormat(stdin, args);
+
+export default route;

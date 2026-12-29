@@ -65,6 +65,7 @@ import { isRepoRelativePlanPath, normalizePlanPath } from "./plan-path-match";
 import { COVERABLE_ANCHOR } from "./acceptance-contract";
 import { RUNTIME_SEAM_SYMBOL, type RuntimeSeam } from "./acceptance-contract/model";
 import { concatNonEmpty, nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract";
+import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { parseExportBindings } from "./skeleton/bindings";
 import type { ExportBindingsDeclaration } from "./skeleton/types";
 
@@ -172,13 +173,13 @@ function section(markdown: string, heading: string): Section | null {
 }
 
 /** Split a section body into `### ` blocks whose heading matches `{prefix}-N: title` */
-function idBlocks(body: string, prefix: string): { id: string; title: string; block: string }[] {
+function idBlocks(body: string, prefix: string): { id: string; title: string; block: string; from: number; to: number }[] {
   const headingRe = new RegExp(`^###\\s+(${prefix}-\\d+):\\s*(.+)$`, "gm");
   const matches = [...body.matchAll(headingRe)];
   return matches.map((m, i) => {
-    const start = (m.index ?? 0) + m[0].length;
-    const end = i + 1 < matches.length ? matches[i + 1].index : body.length;
-    return { id: m[1], title: m[2].trim(), block: body.slice(start, end) };
+    const start = m.index + m[0].length;
+    const to = i + 1 < matches.length ? matches[i + 1].index : body.length;
+    return { id: m[1], title: m[2].trim(), block: body.slice(start, to), from: m.index, to };
   });
 }
 
@@ -688,6 +689,39 @@ export function parsePlanModels(markdown: string): PlanModels {
   ];
 
   return { lifecycles, pipeline, invariants, contracts, strays };
+}
+
+/** Whether `stray` may stand for a lifecycle that no block shows. */
+const mayHideLifecycle = (stray: Stray): boolean =>
+  match(stray)
+    .with({ kind: "unterminated-fence" }, () => true)
+    .with({ kind: "near-miss-heading" }, ({ heading }) => /^##\s+lifecycles?\b/i.test(heading))
+    .with({ kind: "empty-section" }, { kind: "bad-block-grammar" }, ({ section: declared }) => declared === "Lifecycles")
+    .with({ kind: "misplaced-heading" }, { kind: "misplaced-label" }, ({ home }) => home === "Lifecycles")
+    .exhaustive();
+
+/** One `### LC-N: <Title>` block as the plan's author wrote it, heading and fenced charts included. */
+export type PlanLifecycleBlock = Readonly<{ id: string; title: string; text: string }>;
+
+/**
+ * The plan's lifecycle blocks for a reader, in plan order: the blocks
+ * `parsePlanModels` finds, with their text taken from the plan itself, since
+ * a state chart may stand in a fence. A plan with a stray that may hide a
+ * lifecycle is refused, naming it: "no lifecycle" would be a guess.
+ */
+export function parsePlanLifecycleBlocks(markdown: string): DomainResult<readonly PlanLifecycleBlock[], string> {
+  const hiding = parsePlanModels(markdown).strays.filter(mayHideLifecycle);
+  if (hiding.length > 0) return failure(hiding.map(renderStray).join("; "));
+  const { text } = stripFences(markdown);
+  const lifecycles = section(text, "Lifecycles");
+  if (lifecycles === null) return success([]);
+  // Stripping keeps every line in its place, so a line number holds in both texts.
+  const lines = markdown.split("\n");
+  const lineAt = (offset: number): number => text.slice(0, lifecycles.start + offset).split("\n").length - 1;
+  return success(idBlocks(lifecycles.body, "LC").map(({ id, title, from, to }) => {
+    const end = lifecycles.start + to === text.length ? lines.length : lineAt(to);
+    return { id, title, text: lines.slice(lineAt(from), end).join("\n").trimEnd() };
+  }));
 }
 
 /** One `### AD-N: <Title>` block of the plan's `## Architectural Decisions`. */

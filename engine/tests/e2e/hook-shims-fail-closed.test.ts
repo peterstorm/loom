@@ -27,7 +27,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ORCHESTRATION_RUNS_SUFFIX } from "../../src/machine/evidence";
+import { ORCHESTRATION_RUNS_SUFFIX, TASK_GRAPH_POINTER_SUFFIX } from "../../src/machine/evidence";
 
 const SCRIPTS = join(__dirname, "../../../hooks/scripts");
 const ENFORCE = join(SCRIPTS, "enforce-phase-tools.sh");
@@ -68,8 +68,9 @@ function runShim(
 ): ShimResult {
   // Build the env explicitly so CLAUDE_PLUGIN_ROOT can be genuinely ABSENT,
   // not empty — the shim tests `-z`, but absence is the real-world drift.
-  // CLAUDE_PROJECT_DIR is stripped too: graph presence must be under the
-  // test's control, never inherited from the invoking session.
+  // LOOM_STATE_PATH is stripped too, and the shim starts in a directory with no
+  // graph: graph presence must be under the test's control, never inherited
+  // from the invoking session or this checkout.
   const base: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (
@@ -85,6 +86,7 @@ function runShim(
     if (v !== undefined) base[k] = v;
   }
   const result = spawnSync("bash", [script], {
+    cwd: graphlessProjectDir(),
     env: base,
     input,
     encoding: "utf-8",
@@ -194,7 +196,7 @@ describe("record-evidence.sh — fail-open, never silent", () => {
   });
 });
 
-/** A CLAUDE_PROJECT_DIR with no task graph in it. */
+/** A project with no task graph in it. */
 function graphlessProjectDir(): string {
   return tempDir();
 }
@@ -202,7 +204,6 @@ function graphlessProjectDir(): string {
 describe("guard-state-file.sh — runs on binding-without-graph, fails CLOSED on runtime drift", () => {
   it("no graph + no bindings → exit 0 fast path (no runtime needed at all)", () => {
     const { status, stderr } = runShim(GUARD, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: tempDir(), // empty: no *.machine anywhere
     });
     expect(stderr).toBe("");
@@ -213,7 +214,6 @@ describe("guard-state-file.sh — runs on binding-without-graph, fails CLOSED on
     const dir = tempDir();
     writeFileSync(join(dir, "shim-test.machine"), "a-1\tcode-implementer-agent\t1\n");
     const { status, stderr } = runShim(GUARD, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: dir,
     });
     expect(stderr).toContain("CLAUDE_PLUGIN_ROOT unset");
@@ -224,7 +224,6 @@ describe("guard-state-file.sh — runs on binding-without-graph, fails CLOSED on
     const dir = tempDir();
     writeFileSync(join(dir, "shim-test.machine"), "a-1\tcode-implementer-agent\t1\n");
     const { status, stderr } = runShim(GUARD, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: dir,
       CLAUDE_PLUGIN_ROOT: "/tmp/fake-plugin-root",
       PATH: bunlessPath(),
@@ -314,7 +313,6 @@ describe("mark-subagent-active.sh — engine-owned ENOENT-only graph decision", 
 describe("cleanup-stale-subagents.sh — fails OPEN loudly (SessionStart must never block)", () => {
   it("no graph + empty subagent dir → exit 0 fast path, quiet (nothing to sweep)", () => {
     const { status, stderr } = runShim(CLEANUP, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: tempDir(),
     });
     expect(stderr).toBe("");
@@ -325,7 +323,6 @@ describe("cleanup-stale-subagents.sh — fails OPEN loudly (SessionStart must ne
     const dir = tempDir();
     writeFileSync(join(dir, "shim-test.machine"), "a-1\tcode-implementer-agent\t1\n");
     const { status, stderr } = runShim(CLEANUP, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: dir,
     });
     expect(stderr).toContain("stale sweep skipped");
@@ -336,7 +333,6 @@ describe("cleanup-stale-subagents.sh — fails OPEN loudly (SessionStart must ne
     const dir = tempDir();
     writeFileSync(join(dir, "shim-test.machine"), "a-1\tcode-implementer-agent\t1\n");
     const { status, stderr } = runShim(CLEANUP, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: dir,
       CLAUDE_PLUGIN_ROOT: "/tmp/fake-plugin-root",
       PATH: bunlessPath(),
@@ -349,7 +345,6 @@ describe("cleanup-stale-subagents.sh — fails OPEN loudly (SessionStart must ne
 describe("dispatch.sh — runs on binding-without-graph, fails OPEN loudly on runtime drift", () => {
   it("no graph + no bindings → exit 0 skip, quiet", () => {
     const { status, stderr } = runShim(DISPATCH, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: tempDir(),
     });
     expect(stderr).toBe("");
@@ -360,7 +355,6 @@ describe("dispatch.sh — runs on binding-without-graph, fails OPEN loudly on ru
     const dir = tempDir();
     writeFileSync(join(dir, "shim-test.machine"), "a-1\tcode-implementer-agent\t1\n");
     const { status, stderr } = runShim(DISPATCH, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: dir,
     });
     expect(stderr).toContain("bindings may leak");
@@ -371,7 +365,6 @@ describe("dispatch.sh — runs on binding-without-graph, fails OPEN loudly on ru
     const dir = tempDir();
     writeFileSync(join(dir, `shim-test${ORCHESTRATION_RUNS_SUFFIX}`), "{}");
     const { status, stderr } = runShim(DISPATCH, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: dir,
     });
     // Reaching the runtime check (CLAUDE_PLUGIN_ROOT unset) proves the skip did not fire;
@@ -384,7 +377,6 @@ describe("dispatch.sh — runs on binding-without-graph, fails OPEN loudly on ru
     const dir = tempDir();
     writeFileSync(join(dir, `shim-test${ORCHESTRATION_RUNS_SUFFIX}`), "{}");
     const { status, stderr } = runShim(DISPATCH, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: dir,
       CLAUDE_PLUGIN_ROOT: "/tmp/fake-plugin-root",
       PATH: bunlessPath(),
@@ -393,17 +385,16 @@ describe("dispatch.sh — runs on binding-without-graph, fails OPEN loudly on ru
     expect(status).toBe(1);
   });
 
-  it("matches run bindings with exactly the engine's registry suffix (the shim and the writer cannot drift)", () => {
+  it("matches graph pointers and run bindings with exactly the engine's suffixes (the shim and the writers cannot drift)", () => {
     const body = readFileSync(DISPATCH, "utf-8");
     const globs = [...body.matchAll(/"\$\{SUBAGENT_DIR\}"\/\*(\.[^ \]&]+)/g)].map((m) => m[1]);
-    expect(globs.filter((suffix) => suffix !== ".machine")).toEqual([ORCHESTRATION_RUNS_SUFFIX, ORCHESTRATION_RUNS_SUFFIX]);
+    expect(globs.filter((suffix) => suffix !== ".machine")).toEqual([TASK_GRAPH_POINTER_SUFFIX, ORCHESTRATION_RUNS_SUFFIX, ORCHESTRATION_RUNS_SUFFIX]);
   });
 
   it("no graph + binding present + bun not found on PATH → exit 0 WITH a 'bindings may leak' note", () => {
     const dir = tempDir();
     writeFileSync(join(dir, "shim-test.machine"), "a-1\tcode-implementer-agent\t1\n");
     const { status, stderr } = runShim(DISPATCH, {
-      CLAUDE_PROJECT_DIR: graphlessProjectDir(),
       LOOM_SUBAGENT_DIR: dir,
       CLAUDE_PLUGIN_ROOT: "/tmp/fake-plugin-root",
       PATH: bunlessPath(),

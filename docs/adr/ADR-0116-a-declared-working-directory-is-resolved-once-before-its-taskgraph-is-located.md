@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-12-02). Amends ADR-0115 ("Symlinked paths and the refusal drain"). "Comparing supplied paths" was
 added the same day, after macOS CI on PR #303, and extended to settlement after review ("Settlement", below).
+Amended by [ADR-0220](ADR-0220-a-hook-script-only-rules-a-taskgraph-out.md): with no declared directory the graph's own
+project is used, not `CLAUDE_PROJECT_DIR`.
 
 ## Context
 `StateManager` holds the State File's parent to the strict no-follow rule: a path with a symlinked component is
@@ -86,7 +88,7 @@ the subagent directory once, and everything below it is held to the strict rule 
   - `registerTaskExecutionBatch` and `rollbackTaskExecutionRegistration` share `spawnTaskGraph`, which takes the
     runtime graph when no cwd is declared and the declared graph otherwise, on the same typed channel. Either
     refusal blocks both with its reason. Registration roots its repository baseline at the resolved base too, and
-    rollback discards distill snapshots from it.
+    rollback discards distill snapshots from it. With no declared cwd both use the graph's own project (ADR-0220).
   - Pi's `observeSpawnBatchGraph` returns `DomainResult<SpawnBatchGraph, SpawnBatchGraphRefusal>`: an observed graph
     (`runtime` or `spawn`), or a refusal (`diverged`, `unresolvable-cwd`, `git-unobservable`). `prepareSpawnBatch`
     blocks every refusal by its reason and matches the observed graph exhaustively, so a new variant cannot fall
@@ -96,7 +98,8 @@ the subagent directory once, and everything below it is held to the strict rule 
     process runs in another, so nothing in `pi/` asks `taskGraphPath()`. The direct-edit check, the state-file
     guard, the resume text and `/loom-status` read it. A batch observed as `runtime` registers there, its rollback
     goes there, and `StateManager.fromLocalSession` falls back to it when the session has no pointer. Claude Code
-    keeps `taskGraphPath()`: each of its hooks is a new process, started in the session's current directory.
+    keeps `taskGraphPath()`: each of its hooks is a new process, started in the session's current directory. The
+    scripts that start those processes only rule a graph out from there (ADR-0220).
 - `resolveRepositoryRoot` (`engine/src/utils/git.ts`) returns a `ResolvedBaseDirectory`. It resolves
   `CLAUDE_PROJECT_DIR` through the same parse, and parses Git's own `--show-toplevel` answer through it too. Before,
   its roots reached `inspectRepositoryPath` unresolved, and its canonical-root re-check refused a symlinked project
@@ -147,7 +150,7 @@ Every path that reaches a TaskGraph locator, `StateManager`, or a strict root ch
 | Caller | Path source | Verdict |
 | --- | --- | --- |
 | `locateRuntimeTaskGraph` → `taskGraphPath()`, `TASK_GRAPH_PATH`, every helper's `statePath` | `process.cwd()` | physical already; now through `locateDeclaredTaskGraph`, and a removed cwd is a named refusal |
-| `registerTaskExecutionBatch`, `rollbackTaskExecutionRegistration` | spawn's declared cwd (Pi `piSpawnCwd`) | fixed: one typed channel in `spawnTaskGraph` |
+| `registerTaskExecutionBatch`, `rollbackTaskExecutionRegistration` | spawn's declared cwd (Pi `piSpawnCwd`), else the graph's project (`CLAUDE_PROJECT_DIR` until ADR-0220) | fixed: one typed channel in `spawnTaskGraph` |
 | `observeSpawnBatchGraph` (Pi) | each item's cwd, the batch cwd, `ctx.cwd` | fixed: through `locateDeclaredTaskGraph`; every refusal refuses the batch |
 | `sessionTaskGraphPath` → Pi's tool-call guards, resume text, `/loom-status`, `StateManager.fromLocalSession` | `ctx.cwd` (the process's directory until loom#573) | fixed: through `locateDeclaredTaskGraph` |
 | `renderTaskImplementationBrief`, Pi write grant `taskGraphPath`, Pi pointer binding | the observed graph path | fixed transitively: the observation is canonical |
@@ -156,7 +159,7 @@ Every path that reaches a TaskGraph locator, `StateManager`, or a strict root ch
 | `repositoryContext(cwd)` | spawn cwd, `CLAUDE_PROJECT_DIR`, `process.cwd()` | unchanged: Git answers the root physically |
 | `launchTaskGraphPath` (engine launcher) | `process.cwd()` | unchanged: physical, and it reads with `readFileSync`, not a no-follow reader |
 | `observeSubagentAuthorityContext` (Claude hook stdin `cwd`, Pi `ctx.cwd`) | hook input | unchanged: already canonicalised (`canonicalCwd`) |
-| `block-direct-edits` (hook stdin `cwd`, `CLAUDE_PROJECT_DIR`) | hook input | unchanged: already canonicalised (`canonicalEditTargets`, `canonicalWritePath`) |
+| `block-direct-edits` (hook stdin `cwd`; the graph's project, `CLAUDE_PROJECT_DIR` until ADR-0220) | hook input | unchanged: already canonicalised (`canonicalEditTargets`, `canonicalWritePath`) |
 | `rules-gate` `filesystemPorts`, `lint-coverage`, `type-diagnostics` | hook input, Pi `ctx.cwd` | unchanged: `realpath` or following reads, no strict reader |
 | `agent-transcript-path` | `CLAUDE_PROJECT_DIR` | unchanged: already `realpath`s it |
 | `LOOM_STATE_PATH` | operator override | deliberately strict, see above |

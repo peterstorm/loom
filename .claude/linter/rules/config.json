@@ -367,6 +367,12 @@
           ],
           "reason": "the coverage ledger, seeds, unit results and critic result are parsed by strict zod schemas; CoverageUnit is derived from them"
         },
+        "engine/src/core/security-critic-standing.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "critic.json is parsed by one strict zod schema; CriticRecord is derived from it (ADR-0218)"
+        },
         "engine/src/core/security-adjudication.ts": {
           "allow": [
             "zod/v4"

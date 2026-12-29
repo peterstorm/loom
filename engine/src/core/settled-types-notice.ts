@@ -26,11 +26,15 @@ function revisedPath({ previous, paths }: ContractRevision, path: string): boole
   return digestIn(previous) !== digestIn(paths);
 }
 
+/** The last Contract Revision that changed the bytes at `path`, if one did. */
+export const lastRevisionOf = ({ revisions }: Pick<AcceptanceContract, "revisions">, path: string): ContractRevision | undefined =>
+  revisions.findLast((revision) => revisedPath(revision, path));
+
 /** The contract's settled types file and the last Contract Revision that changed it, or no line while it has none. */
 function settledTypesLine(contract: AcceptanceContract): readonly string[] {
   const path = settledTypesPath(contract);
   if (path === null) return [];
-  const last = contract.revisions.findLast((revision) => revisedPath(revision, path));
+  const last = lastRevisionOf(contract, path);
   const changed = last === undefined ? "" : `, last changed by Contract Revision ${last.revision}`;
   return [`- \`${path}\` (${contract.id}: ${contract.title}; frozen${changed})`];
 }
