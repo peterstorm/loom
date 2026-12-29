@@ -46,6 +46,9 @@ const TESTS: FrozenTestFiles = Object.freeze({
 });
 const isSource = (path: string): boolean => testFileClassOf(path, TESTS) === "implementation";
 
+/** Whether neither end of the import is a test. */
+export const joinsSources = ({ from, to }: FileImport): boolean => isSource(from) && isSource(to);
+
 /** The part each file is in. Files are their place in the list, and parts are numbered from 0. */
 type Cut = readonly number[];
 /** Files that change parts together, and the weight that no longer crosses once they have. */
@@ -73,10 +76,10 @@ function tiesOf(files: readonly SizedFile[], imports: readonly FileImport[]): Ti
   const at = new Map(files.map(({ path }, index) => [path, index]));
   const ties = files.map(() => new Map<number, number>());
   const tie = (one: number, other: number, weight: number): void => { ties[one].set(other, (ties[one].get(other) ?? 0) + weight); };
-  for (const { from, to } of imports) {
-    const [importer, imported] = [at.get(from), at.get(to)];
+  for (const crossed of imports) {
+    const [importer, imported] = [at.get(crossed.from), at.get(crossed.to)];
     if (importer === undefined || imported === undefined) continue;
-    const weight = isSource(from) && isSource(to) ? SOURCE_IMPORT_WEIGHT : 1;
+    const weight = joinsSources(crossed) ? SOURCE_IMPORT_WEIGHT : 1;
     tie(importer, imported, weight);
     tie(imported, importer, weight);
   }

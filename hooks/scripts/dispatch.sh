@@ -1,9 +1,11 @@
 #!/bin/bash
-# SubagentStop dispatcher shim. Runs when a loom task graph is active OR any
-# machine binding exists — mirroring guard-state-file.sh: the dispatcher's
-# cleanup-subagent-flag must still unbind and clear the .active roster for a
-# gated session whose task graph was removed mid-run, or the leaked binding
-# stays fresh via session-activity TTL refresh and cross-credits later
+# SubagentStop dispatcher shim. Runs when a TaskGraph may govern the session
+# (session-graph.sh), or when the subagent directory holds any machine binding,
+# TaskGraph pointer or run binding. The last two are explained where they are
+# asked for. A machine binding is reason enough, as in guard-state-file.sh: the
+# dispatcher's cleanup-subagent-flag must still unbind and clear the .active
+# roster for a gated session whose task graph was removed mid-run, or the leaked
+# binding stays fresh via session-activity TTL refresh and cross-credits later
 # session evidence into a dead epoch.
 #
 # Failure policy: fail OPEN loudly (like record-evidence.sh) — SubagentStop
@@ -22,18 +24,22 @@ debug_log() {
 START=$(date +%s%N)
 debug_log "---$(date)--- START dispatch.sh PID=$$ PPID=$PPID CLAUDE_PROJECT_DIR=${CLAUDE_PROJECT_DIR:-unset}"
 
-GRAPH="${CLAUDE_PROJECT_DIR:-.}/.claude/state/active_task_graph.json"
+. "${BASH_SOURCE[0]%/*}/session-graph.sh"
 SUBAGENT_DIR="${LOOM_SUBAGENT_DIR:-/tmp/claude-subagents}"
 # A session run binding (`<session>.orchestration-runs.json`, published by the
 # orchestration façade) means a request-bound run — a standalone review, a
 # panel — may own this stop with NO task graph and NO machine binding. Skipping
 # it would strand the reserved slot: capture never runs and resume re-issues the
 # same batch forever.
-if [ ! -f "$GRAPH" ] && ! ls "${SUBAGENT_DIR}"/*.machine &>/dev/null \
+# A stop is settled in the graph its session's pointer names (`<session>.task_graph`),
+# written when the agent started. The session may work elsewhere by now, so a
+# pointer alone is reason enough to run.
+if no_session_graph && ! ls "${SUBAGENT_DIR}"/*.machine &>/dev/null \
+   && ! ls "${SUBAGENT_DIR}"/*.task_graph &>/dev/null \
    && ! ls "${SUBAGENT_DIR}"/*.orchestration-runs.json &>/dev/null; then
   END=$(date +%s%N)
   ELAPSED=$(( (END - START) / 1000000 ))
-  debug_log "  SKIPPED (no graph, no bindings, no run bindings) ${ELAPSED}ms"
+  debug_log "  SKIPPED (no graph, no bindings, no pointers, no run bindings) ${ELAPSED}ms"
   cat > /dev/null
   exit 0
 fi

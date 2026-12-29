@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import validateTaskExecution from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import validatePhaseOrder from "../../../src/handlers/pre-tool-use/validate-phase-order";
 import validateTemplateSubstitution from "../../../src/handlers/pre-tool-use/validate-template-substitution";
-import validateAgentModel from "../../../src/handlers/pre-tool-use/validate-agent-model";
+import { AGENT_MODEL_VETO } from "../../../src/handlers/pre-tool-use/validate-agent-model";
 import validateAgentSkill from "../../../src/handlers/pre-tool-use/validate-agent-skill";
 import { FAIL_CLOSED_ROUTES } from "../../../src/handler-routes";
 import type { HookHandler } from "../../../src/types";
@@ -13,6 +13,9 @@ import type { HookHandler } from "../../../src/types";
 const graph = await vi.hoisted(async () => (await import("../../fixtures/own-task-graph")).ownTaskGraph());
 // The gates here run without a graph; a test that needs one writes it.
 rmSync(graph);
+
+/** The model veto itself: its hook route asks for a graph first, and the whole gate runs it without one. */
+const validateAgentModel = AGENT_MODEL_VETO.handler;
 
 /**
  * Round-17/18: the Task-spawn gates must fail CLOSED on malformed hook input.

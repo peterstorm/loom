@@ -580,6 +580,29 @@ describe("fence normalisations (F)", () => {
     expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({ rule: "unreadable-script" });
   });
 
+  describe("a script that loads another nobody can read", () => {
+    const HOOK = "bun /opt/loom/engine/src/cli.ts subagent-stop dispatch";
+    /** What `bash s.sh` is refused for when the script holds `lines`. */
+    const refusedFor = (...lines: readonly string[]) => refusalOf("bash s.sh", context({
+      filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => (path === "/repo/s.sh" ? { kind: "text", text: `${lines.join("\n")}\n` } : FAKE_FILESYSTEM.readScript(path)) },
+    }));
+
+    it("is refused as the hook entrypoint it is, on its own line, in a pipe or through a further script", () => {
+      for (const line of [HOOK, `cat x | ${HOOK}`, "bash ./forged-hook.sh; echo helper"])
+        expect(refusedFor(". ./missing.sh", line), line).toMatchObject({ rule: "harness-hook-entrypoint" });
+      expect(refusedFor(`. ./missing.sh | ${HOOK}`)).toMatchObject({ rule: "harness-hook-entrypoint" });
+    });
+
+    it("is refused for the first script nobody could read whatever else it does, or does nothing else", () => {
+      for (const line of ["bash ./second.sh; echo helper","loom helper security-audit submit --out /x", "bash ./forge.sh; echo helper", `echo x > ${R}/verdicts.json`, "echo helper"])
+        expect(refusedFor(". ./missing.sh", line), line).toMatchObject({ rule: "unreadable-script", path: "/repo/missing.sh" });
+    });
+
+    it("changes nothing for a typed line: its first refusal stands", () => {
+      expect(refusalOf(`bash ./missing.sh; ${HOOK}`)).toMatchObject({ rule: "unreadable-script", path: "/repo/missing.sh" });
+    });
+  });
+
   it.each([
     ["python -c", "python3 -c \"import subprocess; subprocess.run(['loom', 'helper', 'security-audit', 'submit'])\""],
     ["node -e", "node -e \"require('child_process').execSync('loom helper orchestration submit --run r')\""],
