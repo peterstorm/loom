@@ -49,6 +49,7 @@ import { classifyReportTestcase, type AcceptanceExpectation, type ReportTestcase
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { oneLine } from "./json-escaped-bytes";
+import { failedExit, type RunnerExit } from "./owner-verification/outcome";
 import { attributeReportedFile } from "./report-file-attribution";
 import { classLevelErrorOf, describeClassLevelError, reportedException, type FailedReportTestcase, type JunitTestcasesResult } from "./structured-test-report";
 import { blocksRemainingLine } from "./task-record";
@@ -100,9 +101,9 @@ export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-e
  * it. A failure in the report explains the exit, an excused one included, so
  * what else such a run lost goes unseen (ADR-0028).
  */
-export function judgeFinishedRun(exitCode: number | null, projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed: ReadonlySet<string>): FinishedRunVerdict {
+export function judgeFinishedRun(exit: RunnerExit, projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed: ReadonlySet<string>): FinishedRunVerdict {
   const verdict = judgeAffectedRun(projection, expectation, stubbed);
-  return verdict.kind === "passed" && exitCode !== 0 ? freeze({ kind: "failed-exit", exitCode }) : verdict;
+  return verdict.kind === "passed" && failedExit(exit) !== null ? freeze({ kind: "failed-exit", exitCode: exit.exitCode }) : verdict;
 }
 
 /** The longest end of one output stream a note carries. */

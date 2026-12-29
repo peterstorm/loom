@@ -13,8 +13,9 @@
  *   base and the bytes of every declared file. The record a run writes carries
  *   it; a stop recomputes it, so a record of other bytes is `stale`.
  * - `classifyTaskBaseline` and `classifyTaskMutantRun`: what one runner
- *   execution says. A red or unobservable baseline is never a survivor: a
- *   sibling Task's half-written bytes make the whole run `unavailable`.
+ *   execution says, by its report and its exit. A red or unobservable baseline
+ *   is never a survivor: a sibling Task's half-written bytes, or a runner that
+ *   crashes unmutated, make the whole run `unavailable`.
  * - `taskMutationResult`: the one constructor of a run's result, which the
  *   tally of a run (`taskMutationResultOf`) and the record parser share. A
  *   result names what the run could judge: `clean` only when the tests killed
@@ -42,7 +43,7 @@ import { DECISION_RECORD_AGENT } from "./model-profiles";
 import { failure, isNonEmpty, mapNonEmpty, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { ownerLanguageOf } from "./owner-verification/language";
 import { TASK_MUTATION_OPERATORS, type TaskMutant } from "./owner-verification/mutation-plan";
-import { describeStoppedRun, isStoppedRun } from "./owner-verification/outcome";
+import { describeStoppedRun, failedExit, isStoppedRun } from "./owner-verification/outcome";
 import type { TaskMutationOperator } from "./owner-verification/types";
 import { contractTaskIdsOf } from "./owner-verification/obligations";
 import type { MatrixTestReport, MatrixTestRun } from "./owner-verification/types";
@@ -237,15 +238,20 @@ export type TaskBaseline =
 
 /**
  * What one mutant's run says. `invalid` is a mutant that only broke collection,
- * or ran no test: it is no evidence either way. A wider run that holds the same
- * tests meets the broken collection again, so the mutant cannot survive there,
- * though another test may kill it. A run of no test says nothing about a wider one.
+ * ran no test, or made the runner exit as failed with no test failing: it is no
+ * evidence either way. A wider run that holds the same tests meets the broken
+ * collection again, so the mutant cannot survive there, though another test may
+ * kill it. The other two say nothing about a wider run.
  */
 export type TaskMutantOutcome =
   | Readonly<{ kind: "killed" }>
   | Readonly<{ kind: "survived" }>
   | Readonly<{ kind: "invalid"; why: "collection-broke" | "ran-no-test" }>
+  | Readonly<{ kind: "invalid"; why: "exit-unexplained"; exit: string }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
+
+/** What an `invalid` mutant did, for every text that names one. */
+export const NO_EVIDENCE_TEXT = "broke test collection, ran no test, or made the runner exit as failed with no test failing";
 
 const unobservable = (reason: string): Readonly<{ kind: "unobservable"; reason: string }> => Object.freeze({ kind: "unobservable", reason });
 
@@ -258,21 +264,23 @@ function reportOf(run: Extract<MatrixTestRun, { kind: "exited" }>): DomainResult
   return report.kind === "unreadable" ? failure(`the runner's report could not be read: ${report.reason}`) : success(report);
 }
 
-/** A verdict on a report the judge could read. */
-type ReadVerdict = Exclude<AffectedRunVerdict, { kind: "unobservable" }>;
-
 /**
- * What every classifier reads first: the run was stopped at a limit, could not be
- * observed (no start, no readable report, a report the judge cannot read), or
- * its report's verdict. The report is judged by the affected stop check's own
- * judge, so a failure the Wave Gate excuses as expected RED is no failure
- * here either. A stop is left to the caller: a baseline and a mutant read it
- * oppositely.
+ * What both classifiers read, each in its own way: a baseline and a mutant take
+ * most of these oppositely. The report is judged by the affected stop check's
+ * own judge, so a failure the Wave Gate excuses as expected RED is no failure
+ * here either.
  */
 type JudgedRun =
+  /** The engine stopped the run at a limit. */
   | Readonly<{ kind: "stopped"; why: string }>
+  /** No start, no readable report, or a report the judge cannot read. */
   | Readonly<{ kind: "unobservable"; reason: string }>
-  | Readonly<{ kind: "judged"; verdict: ReadVerdict }>;
+  /** The report holds no testcase, whatever the exit: many runners exit as failed when they find no test. */
+  | Readonly<{ kind: "no-tests" }>
+  | Readonly<{ kind: "failed"; failures: NonEmpty<BlockingAffectedFinding> }>
+  /** Tests ran and none failed, yet the runner exited as failed (`exit`): it crashed, lost a test, or failed a check of its own. */
+  | Readonly<{ kind: "crashed"; exit: string }>
+  | Readonly<{ kind: "nothing-failed" }>;
 
 function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): JudgedRun {
   if (run.kind === "spawn-failed") return unobservable(`the runner could not start: ${run.message}`);
@@ -280,7 +288,14 @@ function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): Judg
   const report = reportOf(run);
   if (!report.ok) return unobservable(report.error);
   const verdict = judgeAffectedRun(parseJunitTestcasesUnder(report.value.bytes, report.value.runRoot), expectation, NO_RED_ASKED);
-  return verdict.kind === "unobservable" ? unobservable(verdict.reason) : Object.freeze({ kind: "judged", verdict });
+  if (verdict.kind === "unobservable") return unobservable(verdict.reason);
+  if (verdict.kind === "passed" && verdict.observed === "zero-tests") return Object.freeze({ kind: "no-tests" });
+  const failures = verdict.kind === "failing" ? failuresIn(verdict) : null;
+  if (failures !== null) return Object.freeze({ kind: "failed", failures });
+  // An excused failure is still a failure to the runner, so it explains the exit.
+  const excused = verdict.kind !== "passed" && verdict.excused.length > 0;
+  const exit = excused ? null : failedExit(run);
+  return Object.freeze(exit === null ? { kind: "nothing-failed" } : { kind: "crashed", exit });
 }
 
 /**
@@ -289,33 +304,23 @@ function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): Judg
  * its name or because it must be RED, but that is no failure of this run, and
  * no mutant was killed by it.
  */
-const failuresIn = ({ testcases }: Extract<ReadVerdict, { kind: "failing" }>): NonEmpty<BlockingAffectedFinding> | null =>
+const failuresIn = ({ testcases }: Extract<AffectedRunVerdict, { kind: "failing" }>): NonEmpty<BlockingAffectedFinding> | null =>
   nonEmpty(testcases.filter(({ kind, outcome }) => kind === "failing" || outcome === "failed"));
 
 const GREEN: TaskBaseline = Object.freeze({ kind: "green" });
 const UNTESTED: TaskBaseline = Object.freeze({ kind: "untested" });
 
-/** The baseline of one file. A stop leaves it unobservable: nothing it ran can be trusted. */
-export function classifyTaskBaseline(run: MatrixTestRun, expectation: AcceptanceExpectation): TaskBaseline {
-  const judged = judgedRun(run, expectation);
-  if (judged.kind === "stopped") return unobservable(`the unmutated run ${judged.why}`);
-  if (judged.kind === "unobservable") return judged;
-  const { verdict } = judged;
-  switch (verdict.kind) {
-    case "passed":
-      return verdict.observed === "zero-tests" ? UNTESTED : GREEN;
-    case "excused":
-      return GREEN;
-    case "failing": {
-      const failures = failuresIn(verdict);
-      return failures === null ? GREEN : Object.freeze({ kind: "red", failures: mapNonEmpty(failures, (finding) => renderBlockingAffectedFinding(finding)) });
-    }
-    default: {
-      const unreachable: never = verdict;
-      return unreachable;
-    }
-  }
-}
+/** The baseline of one file. A stop or a crash leaves it unobservable: nothing it ran can be trusted. */
+export const classifyTaskBaseline = (run: MatrixTestRun, expectation: AcceptanceExpectation): TaskBaseline =>
+  match(judgedRun(run, expectation))
+    .returnType<TaskBaseline>()
+    .with({ kind: "stopped" }, ({ why }) => unobservable(`the unmutated run ${why}`))
+    .with({ kind: "unobservable" }, (unread) => unread)
+    .with({ kind: "no-tests" }, () => UNTESTED)
+    .with({ kind: "failed" }, ({ failures }) => Object.freeze({ kind: "red", failures: mapNonEmpty(failures, (finding) => renderBlockingAffectedFinding(finding)) }))
+    .with({ kind: "crashed" }, ({ exit }) => unobservable(`no reported test failed, but ${exit}, so one may be missing from the report`))
+    .with({ kind: "nothing-failed" }, () => GREEN)
+    .exhaustive();
 
 /** Why one test file may not be asked about a mutant after `run`, its unmutated run alone within `limitMs`, or null when it passed. */
 export function refusalAlone(run: MatrixTestRun, limitMs: number, expectation: AcceptanceExpectation): string | null {
@@ -336,29 +341,19 @@ const RAN_NO_TEST: TaskMutantOutcome = Object.freeze({ kind: "invalid", why: "ra
 /**
  * One mutant's run, after a green baseline. A stop is a kill: the mutant
  * changed what the tests do. A run whose every failure is a collection error
- * (a class-level error among them), or that ran no testcase, is `invalid`.
+ * (a class-level error among them), or that ran no testcase, is `invalid`. So
+ * is a crash: no test asserted anything, but the run did not pass either.
  */
-export function classifyTaskMutantRun(run: MatrixTestRun, expectation: AcceptanceExpectation): TaskMutantOutcome {
-  const judged = judgedRun(run, expectation);
-  if (judged.kind === "stopped") return KILLED;
-  if (judged.kind === "unobservable") return judged;
-  const { verdict } = judged;
-  switch (verdict.kind) {
-    case "passed":
-      return verdict.observed === "zero-tests" ? RAN_NO_TEST : SURVIVED;
-    case "excused":
-      return SURVIVED;
-    case "failing": {
-      const failures = failuresIn(verdict);
-      if (failures === null) return SURVIVED;
-      return failures.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED;
-    }
-    default: {
-      const unreachable: never = verdict;
-      return unreachable;
-    }
-  }
-}
+export const classifyTaskMutantRun = (run: MatrixTestRun, expectation: AcceptanceExpectation): TaskMutantOutcome =>
+  match(judgedRun(run, expectation))
+    .returnType<TaskMutantOutcome>()
+    .with({ kind: "stopped" }, () => KILLED)
+    .with({ kind: "unobservable" }, (unread) => unread)
+    .with({ kind: "no-tests" }, () => RAN_NO_TEST)
+    .with({ kind: "failed" }, ({ failures }) => failures.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED)
+    .with({ kind: "crashed" }, ({ exit }) => Object.freeze({ kind: "invalid", why: "exit-unexplained", exit }))
+    .with({ kind: "nothing-failed" }, () => SURVIVED)
+    .exhaustive();
 
 // ---------------------------------------------------------------------------
 // One run's result
@@ -408,8 +403,8 @@ declare const TASK_MUTATION_RESULT: unique symbol;
  * What one `helper mutation-check` run found. `candidates` counts the mutation
  * sites on the Task's changed lines; the mutants selected from them are
  * `killed + invalid + survivors`, derived and never stored. `invalid` counts
- * the mutants that only broke collection or ran no test: no evidence either
- * way, so they are never survivors and never kills.
+ * the mutants that were no evidence either way (`TaskMutantOutcome`), so they
+ * are never survivors and never kills.
  * - `no-mutants`: no mutation site is on a changed line, so nothing was
  *   selected (and `candidates` is 0).
  * - `clean`: no survivor, and the tests killed at least one mutant.
@@ -702,7 +697,7 @@ export function taskMutationFinding(result: TaskMutationResult): TaskRecordFindi
 
 /** Why an inconclusive run judged nothing, as the helper and a stop note both say it. */
 const inconclusiveText = (invalid: number): string =>
-  `none of its ${invalid} mutant(s) could be judged, because each only broke test collection or ran no test`;
+  `none of its ${invalid} mutant(s) could be judged, because each only ${NO_EVIDENCE_TEXT}`;
 
 export function taskMutationStopVerdict(taskId: string, observation: TaskMutationObservation): TaskMutationStopVerdict {
   const noteOf = (why: string): string => `Task mutation check for ${taskId} did not decide (${why}); the stop proceeds`;
@@ -752,7 +747,7 @@ const ANSWER_SURVIVORS =
 
 /** The line naming the mutants that were no evidence, or nothing when there were none. */
 const invalidLines = (invalid: number): readonly string[] =>
-  invalid === 0 ? [] : [`${invalid} more mutant(s) only broke test collection or ran no test, so they are no evidence either way.`];
+  invalid === 0 ? [] : [`${invalid} more mutant(s) only ${NO_EVIDENCE_TEXT}, so they are no evidence either way.`];
 
 /** What `helper mutation-check` prints for one run. */
 export function renderTaskMutationReport(taskId: string, result: TaskMutationResult): string {

@@ -311,6 +311,12 @@ describe("the verdicts", () => {
     expect(fixProofVerdict(run).kind).toBe(fixProof);
   });
 
+  it("names the failed exit that no reported test explains, in both steps, also when no test ran", () => {
+    const named = { kind: "undecided", reason: expect.stringContaining("the runner exited with code 7 and signal null") };
+    const crashed = { ...reported(pass), exitCode: 7 };
+    expect([affectedTestsVerdict(crashed), fixProofVerdict(crashed), affectedTestsVerdict({ ...reported(), exitCode: 7 })]).toEqual([named, named, named]);
+  });
+
   it("mutation: survivors fail by name, and a run that judged nothing is undecided", () => {
     const survivor = {
       mutant: {

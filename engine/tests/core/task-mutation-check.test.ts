@@ -30,6 +30,7 @@ import {
   KILLING_TEST,
   mutantsByFile,
   namesakesFirst,
+  NO_EVIDENCE_TEXT,
   parseTaskMutationRecord,
   recordedTaskMutation,
   renderTaskMutationBlock,
@@ -222,8 +223,11 @@ describe("taskMutationDigest", () => {
   });
 });
 
-const exited = (bytes: Uint8Array | null): MatrixTestRun =>
-  ({ kind: "exited", exitCode: 1, signal: null, report: bytes === null ? { kind: "missing" } : { kind: "produced", bytes, runRoot: RUN_ROOT } });
+type RunnerExit = Pick<Extract<MatrixTestRun, { kind: "exited" }>, "exitCode" | "signal">;
+const CLEAN: RunnerExit = { exitCode: 0, signal: null };
+const CRASHED: RunnerExit = { exitCode: 1, signal: null };
+const exited = (bytes: Uint8Array | null, exit: RunnerExit = CLEAN): MatrixTestRun =>
+  ({ kind: "exited", ...exit, report: bytes === null ? { kind: "missing" } : { kind: "produced", bytes, runRoot: RUN_ROOT } });
 const passed = (name: string): JunitCase => ({ file: TEST, name, outcome: "passed" });
 const failed = (name: string): JunitCase => ({ file: TEST, name, outcome: "failed" });
 /** Vitest's synthetic testcase for a file that failed to load. */
@@ -276,6 +280,17 @@ describe("classifyTaskBaseline", () => {
     expect(classifyTaskMutantRun(unanchored("passed"), expectation)).toEqual({ kind: "survived" });
     expect(classifyTaskBaseline(unanchored("failed"), expectation)).toMatchObject({ kind: "red" });
     expect(classifyTaskMutantRun(unanchored("failed"), expectation)).toEqual({ kind: "killed" });
+
+    // loom#469: an excused failure explains a failed exit. A testcase the gate refuses for passing explains none, unless one beside it failed.
+    const [won, lost] = (["passed", "failed"] as const).map((outcome): JunitCase => ({ file: SURFACE.acceptance, name: "AS-001: one valid call wins", outcome }));
+    for (const [cases, baseline, mutant] of [
+      [[lost, passed("debits")], "green", "survived"],
+      [[won, passed("debits")], "unobservable", "invalid"],
+      [[{ ...won, name: "names no anchor" }, lost], "green", "survived"],
+    ] as const) {
+      const crashed = exited(junitReport(cases), CRASHED);
+      expect([classifyTaskBaseline(crashed, expectation).kind, classifyTaskMutantRun(crashed, expectation).kind]).toEqual([baseline, mutant]);
+    }
   });
 
   it("property: a baseline is red exactly when some testcase failed, whatever else passed", () => {
@@ -283,6 +298,37 @@ describe("classifyTaskBaseline", () => {
     fc.assert(fc.property(fc.uniqueArray(caseArb, { selector: ({ name }) => name, minLength: 1, maxLength: 4 }), (cases) => {
       const baseline = classifyTaskBaseline(exited(junitReport(cases.map(({ name, outcome }) => ({ file: TEST, name, outcome })))), NO_CONTRACTS);
       expect(baseline.kind).toBe(cases.some(({ outcome }) => outcome === "failed") ? "red" : "green");
+    }));
+  });
+});
+
+describe("a runner that exits as failed (loom#469)", () => {
+  const exits: readonly RunnerExit[] = [CRASHED, { exitCode: 134, signal: null }, { exitCode: null, signal: "SIGSEGV" }, { exitCode: 0, signal: "SIGKILL" }];
+
+  it.each(exits)("decides nothing when no reported test failed: %o", (exit) => {
+    const run = exited(junitReport([passed("debits")]), exit);
+    const how = `the runner exited with code ${exit.exitCode} and signal ${exit.signal}`;
+    expect(classifyTaskBaseline(run, NO_CONTRACTS))
+      .toEqual({ kind: "unobservable", reason: `no reported test failed, but ${how}, so one may be missing from the report` });
+    expect(classifyTaskMutantRun(run, NO_CONTRACTS)).toEqual({ kind: "invalid", why: "exit-unexplained", exit: how });
+  });
+
+  it("is judged by its report when no test ran: the file still counts as untested", () => {
+    for (const report of [junitReport([]), encode('<testsuite name="com.acme.EmptyTest" tests="0"/>')]) {
+      expect(classifyTaskBaseline(exited(report, CRASHED), NO_CONTRACTS)).toEqual({ kind: "untested" });
+      expect(classifyTaskMutantRun(exited(report, CRASHED), NO_CONTRACTS)).toEqual({ kind: "invalid", why: "ran-no-test" });
+    }
+  });
+
+  it("property: the exit matters only when tests ran and none failed", () => {
+    const outcomes = fc.array(fc.constantFrom<JunitCase["outcome"]>("passed", "failed"), { maxLength: 4 });
+    fc.assert(fc.property(outcomes, fc.constantFrom(...exits), (cases, exit) => {
+      const report = junitReport(cases.map((outcome, index) => ({ file: TEST, name: `case ${index}`, outcome })));
+      const [clean, crashed] = [exited(report), exited(report, exit)];
+      const matters = cases.length > 0 && !cases.includes("failed");
+      const read = (run: MatrixTestRun) => [classifyTaskBaseline(run, NO_CONTRACTS), classifyTaskMutantRun(run, NO_CONTRACTS)];
+      if (matters) expect(read(crashed)).toMatchObject([{ kind: "unobservable" }, { kind: "invalid" }]);
+      else expect(read(crashed)).toEqual(read(clean));
     }));
   });
 });
@@ -311,6 +357,7 @@ describe("refusalAlone", () => {
     ["fails", exited(junitReport([failed("debits")])), "fails alone"],
     ["runs nothing", exited(junitReport([])), "runs no test alone"],
     ["leaves no report", exited(null), expect.stringContaining("without writing its report")],
+    ["passes, though its runner exits as failed,", exited(junitReport([passed("debits")]), CRASHED), expect.stringContaining("exited with code 1")],
     ["is still running", { kind: "timed-out", elapsedMs: 7 }, "still running alone after 500 ms"],
   ])("says why a test that %s alone may not be asked, or nothing", (_how, run, refusal) => {
     expect(refusalAlone(run, 500, NO_CONTRACTS)).toEqual(refusal);
@@ -602,9 +649,9 @@ describe("taskRecordStanding and taskMutationStopVerdict", () => {
   it("never passes an inconclusive record: it is a note naming why the run judged nothing", () => {
     expect(taskMutationStopVerdict("T2", observedAs({ kind: "current", result: INCONCLUSIVE_RESULT }))).toEqual({
       kind: "note",
-      reason: "its last run was inconclusive: none of its 2 mutant(s) could be judged, because each only broke test collection or ran no test",
+      reason: `its last run was inconclusive: none of its 2 mutant(s) could be judged, because each only ${NO_EVIDENCE_TEXT}`,
       note: "Task mutation check for T2 did not decide (its last run was inconclusive: none of its 2 mutant(s) could be judged, " +
-        "because each only broke test collection or ran no test); the stop proceeds",
+        `because each only ${NO_EVIDENCE_TEXT}); the stop proceeds`,
     });
   });
 
@@ -655,15 +702,15 @@ describe("what the implementer reads", () => {
   it("names the invalid mutants of a clean run apart from the ones its tests killed", () => {
     expect(renderTaskMutationReport("T2", talliedResult({ killed: 1, invalid: 2, candidates: 6 })).split("\n")).toEqual([
       "Task mutation check for T2: clean — your tests killed all 1 mutant(s) they could judge (of 6 site(s) on changed lines).",
-      "2 more mutant(s) only broke test collection or ran no test, so they are no evidence either way.",
+      "2 more mutant(s) only broke test collection, ran no test, or made the runner exit as failed with no test failing, so they are no evidence either way.",
     ]);
   });
 
   it("reports a run whose every mutant was invalid as inconclusive, never as clean or killed", () => {
     const report = renderTaskMutationReport("T2", INCONCLUSIVE_RESULT);
     expect(report).toBe(
-      "Task mutation check for T2: inconclusive — none of its 2 mutant(s) could be judged, because each only broke test collection " +
-      "or ran no test (of 4 site(s) on changed lines). Check that your tests import the changed file and run. " +
+      "Task mutation check for T2: inconclusive — none of its 2 mutant(s) could be judged, because each only broke test collection, " +
+      "ran no test, or made the runner exit as failed with no test failing (of 4 site(s) on changed lines). Check that your tests import the changed file and run. " +
       "It did not decide and will not block your stop.");
     expect(report).not.toContain("clean");
     expect(report).not.toContain("killed");

@@ -76,6 +76,16 @@ export function describeStoppedRun(run: StoppedRun): string {
   return `exceeded its time limit after ${run.elapsedMs} ms${why}`;
 }
 
+/** How a runner that ended by itself exited. */
+export type RunnerExit = Readonly<{ exitCode: number | null; signal: string | null }>;
+
+/**
+ * How a runner that exited as failed did so, or null when it exited clean. It
+ * matters only beside a report that names no failure: one it names explains the exit.
+ */
+export const failedExit = ({ exitCode, signal }: RunnerExit): string | null =>
+  exitCode === 0 && signal === null ? null : `the runner exited with code ${String(exitCode)} and signal ${String(signal)}`;
+
 /** The one reading both classifiers share: the report first, the exit only for a passing report. */
 function readRun(run: MatrixTestRun, matrixTest: string): RunReading {
   return match(run)
@@ -119,9 +129,8 @@ function readReport(bytes: Uint8Array, runRoot: RunRoot, exitCode: number | null
   if (isNonEmpty(failures)) {
     return { kind: "failing", failures, nonCollection: failed.filter((testcase) => !isCollectionErrorTestcase(testcase)).map(reportTestcaseLabel) };
   }
-  return exitCode === 0 && signal === null
-    ? { kind: "passing" }
-    : infrastructure("exit-unexplained-by-report", `every testcase of ${matrixTest} passed, but the runner exited with code ${String(exitCode)} and signal ${String(signal)}`);
+  const exit = failedExit({ exitCode, signal });
+  return exit === null ? { kind: "passing" } : infrastructure("exit-unexplained-by-report", `every testcase of ${matrixTest} passed, but ${exit}`);
 }
 
 export const classifyMutantRun: ClassifyMutantRunFn = (run, matrixTest) =>

@@ -15,22 +15,23 @@ const reportOf = (outcomes: readonly ("passed" | "failed")[]) => parsed(
   `<testsuites><testsuite name="s" tests="${outcomes.length}">${
     outcomes.map((outcome, index) => `<testcase classname="src/a.test.ts" name="case ${index}">${outcome === "failed" ? "<failure/>" : ""}</testcase>`).join("")
   }</testsuite></testsuites>`);
-const failedExit = fc.constantFrom(1, 2, 7, 134, null);
+const CLEAN = { exitCode: 0, signal: null };
+const failures = fc.constantFrom(...[1, 2, 7, 134].map((exitCode) => ({ exitCode, signal: null })), { exitCode: null, signal: "SIGSEGV" }, { exitCode: 0, signal: "SIGKILL" });
 
 describe("judgeFinishedRun", () => {
   it("property: with a clean exit, or a failure in the report, the verdict is the report's", () => {
     const outcomes = fc.array(fc.constantFrom("passed" as const, "failed" as const), { maxLength: 4 });
-    fc.assert(fc.property(outcomes, failedExit, (cases, exitCode) => {
+    fc.assert(fc.property(outcomes, failures, (cases, exit) => {
       const report = reportOf(cases);
       const read = judgeAffectedRun(report, EXPECTATION, NO_RED_ASKED);
-      expect(judgeFinishedRun(0, report, EXPECTATION, NO_RED_ASKED)).toEqual(read);
-      expect(judgeFinishedRun(exitCode, report, EXPECTATION, NO_RED_ASKED)).toEqual(cases.includes("failed") ? read : { kind: "failed-exit", exitCode });
+      expect(judgeFinishedRun(CLEAN, report, EXPECTATION, NO_RED_ASKED)).toEqual(read);
+      expect(judgeFinishedRun(exit, report, EXPECTATION, NO_RED_ASKED)).toEqual(cases.includes("failed") ? read : { kind: "failed-exit", exitCode: exit.exitCode });
     }));
   });
 
   it("keeps an unreadable report unobservable, whatever the exit code", () => {
     const unreadable = parsed("not xml");
-    for (const exitCode of [0, 1]) expect(judgeFinishedRun(exitCode, unreadable, EXPECTATION, NO_RED_ASKED).kind).toBe("unobservable");
+    for (const exitCode of [0, 1]) expect(judgeFinishedRun({ ...CLEAN, exitCode }, unreadable, EXPECTATION, NO_RED_ASKED).kind).toBe("unobservable");
   });
 });
 

@@ -102,7 +102,7 @@ function sourceMutants(): FileMutants {
 const FILE = sourceMutants();
 const passing: JunitCase = { file: TEST_FILE, name: "debits", outcome: "passed" };
 const failing: JunitCase = { file: TEST_FILE, name: "refuses zero", outcome: "failed" };
-const reported = (cases: readonly JunitCase[]): MatrixTestRun =>
+const reported = (cases: readonly JunitCase[]): Extract<MatrixTestRun, { kind: "exited" }> =>
   ({ kind: "exited", exitCode: cases.some(({ outcome }) => outcome === "failed") ? 1 : 0, signal: null, report: { kind: "produced", bytes: junitReport(cases), runRoot: RUN_ROOT } });
 const GREEN = reported([passing]);
 const KILLED = reported([passing, failing]);
@@ -110,6 +110,8 @@ const KILLED = reported([passing, failing]);
 const BROKEN = reported([{ file: TEST_FILE, name: TEST_FILE, outcome: "failed" }]);
 const TIMED_OUT: MatrixTestRun = { kind: "timed-out", elapsedMs: 1_000 };
 const NO_REPORT: MatrixTestRun = { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } };
+/** Every reported test passed, and the runner still exited as failed. */
+const CRASHED: MatrixTestRun = { ...GREEN, exitCode: 1 };
 
 /** A runner port that answers each launch from `answer` and records the variant and the limit it was given; each launch takes `msPerRun`. */
 function scripted(answer: (variant: OwnerVariant, launch: number) => MatrixTestRun, msPerRun = 0) {
@@ -154,7 +156,19 @@ describe("runFileMutantsQuickFirst", () => {
     expect(killer.variants).toHaveLength(FILE.mutants.length);
   });
 
-  it.each<[string, MatrixTestRun]>([["gives no report", NO_REPORT], ["runs nothing", reported([])], ["lets it live", GREEN]])(
+  it("loom#469: a mutant that makes the runner exit as failed is no evidence, and the next one is still judged", async () => {
+    const wide = scripted((variant) => variant.kind === "baseline" ? GREEN : isFirst(variant) ? CRASHED : KILLED);
+    expect(await quickFirst([], wide)).toMatchObject({ ok: true, value: [{ mutant: first, outcome: "invalid" }, ...others.map((mutant) => ({ mutant, outcome: "killed" }))] });
+  });
+
+  it("loom#469: an unmutated run that exits as failed ends the check and says why, and no mutant is run", async () => {
+    const wide = scripted(() => CRASHED);
+    expect(await quickFirst([], wide)).toEqual({ ok: false, error: { judged: [], letLive: [], reason:
+      "the unmutated run of src/ledger.ts could not be observed: no reported test failed, but the runner exited with code 1 and signal null, so one may be missing from the report" } });
+    expect(wide.variants).toEqual([{ kind: "baseline" }]);
+  });
+
+  it.each<[string, MatrixTestRun]>([["gives no report", NO_REPORT], ["runs nothing", reported([])], ["lets it live", GREEN], ["exits as failed", CRASHED]])(
     "settles nothing by a quick run that %s", async (_label, answer) => {
       expect(await quickFirst([scripted(() => answer)], killsNone()))
         .toEqual(await runFileMutants(killsNone().run, FILE, SOURCE, NO_CONTRACTS, AMPLE(killsNone())));
@@ -221,7 +235,7 @@ describe("runFileMutantsQuickFirst", () => {
     } });
   });
 
-  it.each<[string, MatrixTestRun]>([["gives no report", NO_REPORT], ["runs nothing", reported([])]])(
+  it.each<[string, MatrixTestRun]>([["gives no report", NO_REPORT], ["runs nothing", reported([])], ["exits as failed", CRASHED]])(
     "never names a mutant as let live on the word of a quick run that %s, and still counts one another breaks on as invalid", async (_label, answer) => {
       const unsure = () => scripted(() => answer);
       const [breaks, unseen] = [() => scripted(() => BROKEN), scripted(() => TIMED_OUT)];

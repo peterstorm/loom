@@ -498,7 +498,7 @@ async function runAffected(
   if (outcome.report.kind !== "produced") return note("no-readable-report", noReportDetail(outcome.report, outcome, run));
   const read = readBack(ports, root, outcome.report);
   if (!read.ok) return note("no-readable-report", read.reason);
-  const verdict = judgeFinishedRun(outcome.exitCode, parseJunitTestcasesUnder(read.bytes, root), expectation, stubbed);
+  const verdict = judgeFinishedRun(outcome, parseJunitTestcasesUnder(read.bytes, root), expectation, stubbed);
   switch (verdict.kind) {
     case "passed":
       return Object.freeze({ kind: "passed", note: verdict.observed === "zero-tests" ? affectedNoteText(taskId, "zero-tests") : null });
