@@ -24,18 +24,16 @@ faux.setResponses(turns.map((turn) => turn.write === undefined
   ? fauxAssistantMessage([fauxText(turn.text)])
   : fauxAssistantMessage([fauxToolCall("write", turn.write)], { stopReason: "toolUse" })));
 
-const modelRuntime = await ModelRuntime.create({
-  authPath: join(agentDir, "auth.json"), modelsPath: null, modelsStorePath: join(agentDir, "models-store.json"), refreshOnCreate: false,
-});
+const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null });
 modelRuntime.registerNativeProvider(faux.provider);
 
 const runtime = await createAgentSessionRuntime(async ({ cwd, sessionManager, sessionStartEvent }) => {
   const services = await createAgentSessionServices({
     cwd, agentDir, modelRuntime,
-    settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }),
+    settingsManager: SettingsManager.inMemory(),
     resourceLoaderOptions: {
       additionalExtensionPaths: [extension], systemPrompt: `<!-- LOOM_PI_AGENT_ID:${agent} -->`,
-      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noContextFiles: true,
     },
   });
   return {
