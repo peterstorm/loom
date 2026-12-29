@@ -303,6 +303,12 @@ it.each(SOURCING_THE_HELPER)("%s starts the engine when it cannot load its helpe
   expect({ status, stdout }).toEqual({ status: 0, stdout: "engine started\n" });
 });
 
+// Bash 3.2, which macOS has, ends a script under `set -e` at a file it cannot source, whatever follows on the line.
+it.each(SOURCING_THE_HELPER)("%s sources the helper before a failure may end the script", (script) => {
+  const [before] = readFileSync(join(HOOK_SCRIPTS, script), "utf8").split("/session-graph.sh\"");
+  expect(before).not.toMatch(/^\s*set -\w*e/mu);
+});
+
 it("finds every script that sources the helper", () => {
   expect(SOURCING_THE_HELPER.toSorted()).toEqual([...SCRIPTS.map(([script]) => script), "cleanup-stale-subagents.sh", "dispatch.sh"].toSorted());
 });
