@@ -337,7 +337,8 @@ export function stopCheckBlockDecision<C extends StopCheckPayloads>(
 /** How a failing affected test's reported file maps to a declared repository
  *  path: through `attributeReportedFile` (INV-5), over the files the Task
  *  declared or changed. `outside` are the failing files the Task may not change
- *  (`outsideTests`, ADR-0178), which are marked. */
+ *  (`outsideTests`, ADR-0178), which are marked, and shown by their repository
+ *  path where they have one. */
 export type AffectedFileAttribution = Readonly<{
   declared: readonly string[];
   repositoryRoot: string | null;
@@ -385,7 +386,8 @@ function renderFailingFinding(finding: Extract<BlockingAffectedFinding, { kind: 
 /** What an agent does about an unanchored acceptance testcase: rename it, whatever its outcome. */
 const UNANCHORED_GUIDANCE =
   `Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails: ` +
-  `rename each one above that says so to hold one of the listed anchors as '${ANCHOR_FORM}', the id immediately followed by a colon.`;
+  `rename each one above that says so to hold one of the listed anchors as '${ANCHOR_FORM}', the id immediately followed by a colon. ` +
+  "If your Task does not write that acceptance file, leave it alone, say so and stop.";
 
 /** What an agent does about an acceptance testcase that is not RED when it must be. */
 const NOT_RED_GUIDANCE =
@@ -410,8 +412,14 @@ const SIBLING_GUIDANCE =
   "A file an unfinished Task may change can fail because of that Task. If your change is wrong, fix it. " +
   "If the file must follow your change, a `scope-need` report naming it goes to that Task; otherwise say so. Then stop.";
 
-const outsideMark = ({ unfinishedOwners }: OutsideTest): string =>
-  ` [outside your file list${unfinishedOwners.length === 0 ? "" : `; unfinished ${unfinishedOwners.join(", ")} may change it`}]`;
+/** What an agent does before it reports a file whose repository path the report does not settle. */
+const UNPLACED_GUIDANCE =
+  "A file that 'could not be placed' is shown as the test report names it. Find its path in the repository before you name it in a `scope-need` report.";
+
+const outsideMark = ({ kind, unfinishedOwners }: OutsideTest): string => {
+  const owners = unfinishedOwners.length === 0 ? "" : `; unfinished ${unfinishedOwners.join(", ")} may change it`;
+  return ` [outside your file list${kind === "unplaced" ? "; could not be placed in the repository" : ""}${owners}]`;
+};
 
 /** The affected check's part of a block message: what is failing, what fails
  *  without blocking, and what the agent may do about it. */
@@ -424,9 +432,9 @@ export function renderAffectedBlock(
 ): string {
   const { declared, repositoryRoot, outside } = attribution;
   const lines = testcases.map((testcase) => {
-    const marked = outside.find(({ reported }) => reported === testcase.file);
-    return `- ${renderBlockingAffectedFinding(testcase, attributeReportedFile(declared, testcase.file, repositoryRoot) ?? testcase.file)}` +
-      (marked === undefined ? "" : outsideMark(marked));
+    const marked = outside.find(({ names }) => names.includes(testcase.file));
+    const shown = marked?.kind === "placed" ? marked.path : attributeReportedFile(declared, testcase.file, repositoryRoot) ?? testcase.file;
+    return `- ${renderBlockingAffectedFinding(testcase, shown)}${marked === undefined ? "" : outsideMark(marked)}`;
   });
   return [
     "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed, or declared by your Task, are not as this Wave needs them.",
@@ -437,6 +445,7 @@ export function renderAffectedBlock(
     ...(testcases.some(({ kind }) => kind === "unexplained-red") ? ["", UNEXPLAINED_RED_GUIDANCE] : []),
     ...(outside.some(({ unfinishedOwners }) => unfinishedOwners.length === 0) ? ["", OUTSIDE_GUIDANCE] : []),
     ...(outside.some(({ unfinishedOwners }) => unfinishedOwners.length > 0) ? ["", SIBLING_GUIDANCE] : []),
+    ...(outside.some(({ kind }) => kind === "unplaced") ? ["", UNPLACED_GUIDANCE] : []),
     ...(excused.length === 0 ? [] : ["", AFFECTED_EXCUSED_HEADING, ...excused.map((testcase) => `- ${renderExcusedAcceptanceTestcase(testcase)}`)]),
     "",
     "Failures can also come from a sibling Task editing concurrently; if your own code is correct, say that and stop.",

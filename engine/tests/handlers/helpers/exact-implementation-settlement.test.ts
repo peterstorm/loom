@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { attemptRootAt } from "../../fixtures/attempt-code-root";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
@@ -226,9 +226,15 @@ describe("shared exact implementation settlement shell", () => {
       const unknown = settled();
       expect(unknown).toMatchObject({ kind: "applied", transition: { kind: "retry-required" } });
       expect(unknown).not.toHaveProperty("outsideTests");
-      const known = settled(["tests/scan.test.ts", "tests/ledger.test.ts", "tests/gone.test.ts"]);
-      expect(known).toEqual({ ...unknown, outsideTests: ["engine/tests/scan.test.ts"] });
-      expect(settled(["tests/ledger.test.ts"])).not.toHaveProperty("outsideTests");
+      const known = settled(["tests/scan.test.ts", "engine/tests/scan.test.ts", "tests/ledger.test.ts", "tests/gone.test.ts"]);
+      expect(known).toEqual({ ...unknown, outsideTests: [
+        { kind: "placed", path: "engine/tests/scan.test.ts", names: ["tests/scan.test.ts", "engine/tests/scan.test.ts"], unfinishedOwners: [] },
+        { kind: "unplaced", names: ["tests/gone.test.ts"], unfinishedOwners: [] },
+      ] });
+      expect(settled(["tests/ledger.test.ts", "../engine/tests/ledger.test.ts"])).not.toHaveProperty("outsideTests");
+      // A path whose presence cannot be observed (a link loop) may exist, so the name fits two files.
+      symlinkSync("tests", join(root, "tests"));
+      expect(settled(["tests/scan.test.ts"])).toMatchObject({ outsideTests: [{ kind: "unplaced", names: ["tests/scan.test.ts"] }] });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

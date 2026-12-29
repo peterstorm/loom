@@ -28,6 +28,9 @@ import { frozenDocument } from "../fixtures/manifest-documents";
 import { attemptedReopening, byId, REOPENED, reopeningGraph, reopeningOperations, reopenRequest } from "../fixtures/scoped-reopening";
 import type { DistillBaselineObservation } from "../../src/core/distill-baseline";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
+import type { OutsideTest } from "../../src/core/outside-tests";
+import { parseReviewPath } from "../../src/core/review-path";
+import { value } from "../fixtures/parse-result";
 import { DISTILL_VERIFICATION_POLICY } from "../../src/core/verification-policy";
 import { distillTaskFixture, observedEvidence, siblingTaskFixture, trustedPassEvidence } from "../fixtures/task-lifecycle";
 import { BUG, NO_REPORTS, recordOf } from "../fixtures/problem-report";
@@ -262,8 +265,12 @@ describe("settlementRemedy", () => {
         siblingTaskFixture({ id: "T3", status: "implemented", file_list: ["tests/fee.test.ts"] }),
       ],
     };
-    const remedy = (outsideTests: NonEmpty<string>, transition = failed(), state = WAVE) =>
+    const placed = (file: string): OutsideTest => ({ kind: "placed", path: value(parseReviewPath(file)), names: [file], unfinishedOwners: [] });
+    const unplaced = (name: string, ...unfinishedOwners: readonly string[]): OutsideTest => ({ kind: "unplaced", names: [name], unfinishedOwners });
+    const outsideRemedy = (outsideTests: NonEmpty<OutsideTest>, transition = failed(), state = WAVE) =>
       remedyApplied("T1", { ...applied(transition, state), outsideTests });
+    const remedy = ([first, ...rest]: NonEmpty<string>, transition = failed(), state = WAVE) =>
+      outsideRemedy([placed(first), ...rest.map(placed)], transition, state);
     const failedIn = (files: string) =>
       `Its tests failed in files T1 may not change: ${files}. If its change is wrong, the next attempt fixes that. If a test must admit the change: `;
 
@@ -296,9 +303,24 @@ describe("settlementRemedy", () => {
     });
 
     it("offers nothing for more files than a test's own list explains", () => {
-      const many = (count: number) => remedy(Array.from({ length: count }, (_, index) => `tests/n${index}.test.ts`) as unknown as NonEmpty<string>);
-      expect(many(10)).toContain("rescope-task");
-      expect(many(11)).toMatch(/^Its tests failed in files T1 may not change: tests\/n0\.test\.ts.* That many point at the change itself$/u);
+      const others = (count: number) => Array.from({ length: count }, (_, index) => `tests/n${index + 1}.test.ts`);
+      expect(remedy(["tests/n0.test.ts", ...others(9)])).toContain("rescope-task");
+      expect(remedy(["tests/n0.test.ts", ...others(10)])).toMatch(/^Its tests failed in files T1 may not change: tests\/n0\.test\.ts.*\. That many point at the change itself$/u);
+      // A name that could not be placed is a failing file all the same.
+      const mixed = outsideRemedy([placed("tests/n0.test.ts"), ...others(10).map((name) => unplaced(name))]) ?? "";
+      expect(mixed).toMatch(/\. That many point at the change itself$/u);
+      expect(mixed).not.toContain("rescope-task");
+    });
+
+    it("counts the names that could not be placed and says whose they may be, and puts none in a command", () => {
+      const message = outsideRemedy([placed("tests/scan.test.ts"), unplaced("tests/gone.test.ts"), unplaced("tests/x.test.ts", "T2", "T4")]);
+      expect(message).toBe(
+        "Its tests failed in files T1 may not change: tests/scan.test.ts. " +
+        "2 failing test file name(s) outside the list of T1 could not be placed in the repository, so no command is offered for them: " +
+        "tests/gone.test.ts, tests/x.test.ts (perhaps of T2 or T4). If its change is wrong, the next attempt fixes that. If a test must admit the change: " +
+        "helper orchestration rescope-task --task T1 --add-file 'tests/scan.test.ts' --reason '<why>'");
+      expect(outsideRemedy([unplaced("tests/gone.test.ts")])).toBe(
+        "1 failing test file name(s) outside the list of T1 could not be placed in the repository, so no command is offered for them: tests/gone.test.ts");
     });
 
     it("says nothing when the attempt did not fail for its tests, or no such file is known", () => {

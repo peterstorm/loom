@@ -39,6 +39,7 @@ import type { TaskGraph } from "../types";
 import type { ImplementationCompletionTransition } from "./implementation-completion";
 import { escalationRemedy } from "./implementation-window";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
+import type { OutsideTest } from "./outside-tests";
 import { samePlanPath } from "./plan-path-match";
 import type { CollectedReports } from "./problem-report-collection";
 import { settledReportsNotice } from "./problem-report-state";
@@ -60,7 +61,7 @@ export type AppliedSettlement = Readonly<{
   state: TaskGraph;
   transition: SettledTransition;
   reports: CollectedReports;
-  outsideTests?: NonEmpty<string>;
+  outsideTests?: NonEmpty<OutsideTest>;
 }>;
 
 type JudgedSettlement = Extract<SettledTransition, { basis: "judged" }>;
@@ -190,7 +191,7 @@ function outcomeRemedy(taskId: string, { state, transition }: AppliedSettlement)
     .exhaustive();
 }
 
-/** The most failing files a rescope is offered for. A change that breaks more tests than this is more likely wrong itself. */
+/** The most failing files any repair is offered for: a brief, a reopening or a rescope. A change that breaks more than this is more likely wrong itself. */
 const MAX_OFFERED_FILES = 10;
 
 const failedItsTests = ({ failures }: JudgedSettlement): boolean =>
@@ -211,6 +212,13 @@ function outsideTestRepairs(taskId: string, state: TaskGraph, files: readonly st
   return [...listed, ...(offer.kind === "addable" ? [offeredCommand(offer)] : []), ...offer.barred];
 }
 
+/** The failing names no repository path is known for, counted, with who may own each. No command names them. */
+function unplacedStatement(taskId: string, unplaced: readonly OutsideTest[]): string {
+  const named = unplaced.flatMap(({ names, unfinishedOwners }) =>
+    names.map((name) => (unfinishedOwners.length === 0 ? name : `${name} (perhaps of ${unfinishedOwners.join(" or ")})`)));
+  return `${named.length} failing test file name(s) outside the list of ${taskId} could not be placed in the repository, so no command is offered for them: ${nameRedFiles(named)}`;
+}
+
 /**
  * The failing test files a judged attempt may not change (ADR-0178), and how
  * each gets changed if it must be, or null when it did not fail for its tests
@@ -219,11 +227,17 @@ function outsideTestRepairs(taskId: string, state: TaskGraph, files: readonly st
  */
 function outsideTestsRemedy(taskId: string, { state, transition, outsideTests }: AppliedSettlement): string | null {
   if (outsideTests === undefined || !("basis" in transition) || transition.basis !== "judged" || !failedItsTests(transition)) return null;
-  const statement = `Its tests failed in files ${taskId} may not change: ${nameRedFiles(outsideTests)}. `;
-  return outsideTests.length > MAX_OFFERED_FILES
-    ? `${statement}That many point at the change itself`
-    : `${statement}If its change is wrong, the next attempt fixes that. If a test must admit the change: ` +
-      outsideTestRepairs(taskId, state, outsideTests).join("; ");
+  const files = outsideTests.flatMap((test) => (test.kind === "placed" ? [test.path] : []));
+  const unplaced = outsideTests.filter(({ kind }) => kind === "unplaced");
+  const tooMany = outsideTests.length > MAX_OFFERED_FILES;
+  return [
+    ...(files.length === 0 ? [] : [`Its tests failed in files ${taskId} may not change: ${nameRedFiles(files)}`]),
+    ...(unplaced.length === 0 ? [] : [unplacedStatement(taskId, unplaced)]),
+    ...(tooMany ? ["That many point at the change itself"] : []),
+    ...(tooMany || files.length === 0 ? [] : [
+      `If its change is wrong, the next attempt fixes that. If a test must admit the change: ${outsideTestRepairs(taskId, state, files).join("; ")}`,
+    ]),
+  ].join(". ");
 }
 
 /**

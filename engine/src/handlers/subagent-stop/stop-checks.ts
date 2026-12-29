@@ -473,7 +473,7 @@ function countingOtherToolchain(taskId: string, { otherToolchain }: OnAffected, 
 
 /** What the affected judge and renderer read from the TaskGraph for one Task. */
 type AffectedContext = Readonly<{
-  tasks: readonly Task[];
+  graph: TaskGraph;
   task: Task | undefined;
   expectation: AcceptanceExpectation;
   stubbed: ReadonlySet<string>;
@@ -482,7 +482,7 @@ type AffectedContext = Readonly<{
 async function runAffected(
   taskId: string,
   plan: OnAffected,
-  { tasks, task, expectation, stubbed }: AffectedContext,
+  { graph, task, expectation, stubbed }: AffectedContext,
   root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
@@ -517,7 +517,11 @@ async function runAffected(
       const attribution = Object.freeze({
         declared: [...(task?.file_list ?? []), ...affectedRunnerFiles(plan.command.cwd, plan.selections)],
         repositoryRoot: root,
-        outside: task === undefined ? [] : outsideTests(tasks, task, failed, root),
+        outside: task === undefined ? [] : outsideTests(graph, task, failed, {
+          repositoryRoot: root,
+          directories: [plan.command.cwd],
+          mayExist: (path) => ports.pathExists(root, path),
+        }),
       });
       return Object.freeze({
         kind: "failing",
@@ -759,7 +763,7 @@ async function runAffectedWithinBudget(
     return affectedNote(input.taskId, "budget-exhausted", `${Math.max(left, 0)} ms left, the runner needs ${plan.command.timeoutMs} ms`);
   }
   const context: AffectedContext = Object.freeze({
-    tasks: graph.tasks,
+    graph,
     task: graph.tasks.find(({ id }) => id === input.taskId),
     expectation: graphAcceptanceExpectation(graph, wave),
     stubbed: engineStubbedContracts(graph),

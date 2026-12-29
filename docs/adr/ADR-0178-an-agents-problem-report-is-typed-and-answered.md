@@ -126,9 +126,15 @@ change such a test must admit cannot repair it when the test file is not in its 
 any other, and the operator saw a failed attempt. Nothing said that a `scope-need` report or a re-scope was the way out.
 
 - **One decision.** `outsideTests` (`core/outside-tests.ts`) names the failing test files outside the Task's file list,
-  and for each the unfinished Tasks of the Wave that list it. The stop and the settlement both ask it.
-- **At the stop** the affected check marks each such file and says what to do: fix the change when it is wrong, else send
-  a `scope-need` report and stop. A file that an unfinished Task of the Wave lists is marked with that Task, because it
+  and for each the unfinished Tasks of the Wave that list it. The stop and the settlement both ask it, and both read
+  ownership from `fileOwners`.
+- **Decided on the repository path.** A report names a file from the directory its runner launched in, so one file has
+  many names, some with a leading `../`. Each name is read from the repository root and from the runner's directory (at
+  settlement, from the directory of every check and runner the manifest froze), then as the end of a path some Task
+  lists. The one reading that is present is the file. A name with a reading that is on the Task's own list is left out,
+  whatever is present.
+- **At the stop** the affected check marks each such file, shows it by its repository path, and says what to do: fix the
+  change when it is wrong, else send a `scope-need` report and stop. A file that an unfinished Task of the Wave lists is marked with that Task, because it
   may fail for that Task's work.
 - **At settlement**, when the attempt failed for its regression tests, the message names the files and how each gets
   changed: through the Task of the Wave that lists it, by the command a Problem Report gets, else with the
@@ -137,9 +143,11 @@ any other, and the operator saw a failed attempt. Nothing said that a `scope-nee
 - **No verdict moves.** The failure counts as before. Whether the change or the test is wrong is judged by the reader,
   so the message always names both.
 - **Silent rather than guessing.** Nothing is said for a Task without a file list, for a Distill Task, whose list the
-  engine derives, or for a run without per-file results. A reported name that could mean a listed file is left out. The
-  settlement also leaves out a name that fits no present file, or more than one, because its command must name a real
-  path. A JVM report names classes, so its files are marked at the stop only.
+  engine derives, for a run without per-file results, or for an absolute path outside the repository.
+- **A name that could not be placed is said, never guessed.** A name that fits no present file, or more than one, has no
+  path. The stop marks it so, with the unfinished Tasks it may belong to, and tells the agent to find the path before
+  reporting it. The settlement counts and lists it and puts it in no command. A JVM report names classes, so its files
+  are placed only when a Task lists the class's source file.
 
 Why not refuse the plan instead: whether a change adds an import, and whether a test holds a list, is not known when the
 plan is admitted. A check there would guess.

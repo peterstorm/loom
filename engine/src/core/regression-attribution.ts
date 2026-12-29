@@ -21,7 +21,7 @@ import type { TaskStatus } from "../types";
 import type { Evidence } from "../machine/types";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract";
 import { attributeReportedFile } from "./report-file-attribution";
-import type { TestFileResult } from "./structured-test-report";
+import { fileFailed } from "./structured-test-report";
 
 type TestRunFact = Extract<Evidence, { kind: "TestRun" }>;
 
@@ -46,8 +46,6 @@ export type RegressionAttribution =
   | Readonly<{ kind: "foreign-only"; foreign: NonEmpty<ForeignFailure> }>;
 
 const STANDS: RegressionAttribution = Object.freeze({ kind: "stands" });
-
-const fileFailed = ({ failed, collectionError }: TestFileResult): boolean => failed > 0 || collectionError;
 
 /** The files `run` reports failing, as its report names them, or null when it names none or recorded no per-file results. */
 export function failingFilesOf({ report }: TestRunFact): NonEmpty<string> | null {
@@ -85,16 +83,16 @@ export function attributeRegressionFailures(run: TestRunFact, scope: RegressionS
 export const describeForeignFailures = (foreign: NonEmpty<ForeignFailure>): string =>
   `failures attributed to unsettled Tasks: ${foreign.map(({ file, owners }) => `${file} (${owners.join(", ")})`).join(", ")}`;
 
-/**
- * Whether a status has settled its implementation. Keyed by every status, so a
- * new status does not compile until it is classified here.
- */
+/** Keyed by every status, so a new status does not compile until it is classified here. */
 const IMPLEMENTATION_SETTLED: Readonly<Record<TaskStatus, boolean>> = Object.freeze({
   pending: false,
   failed: false,
   implemented: true,
   completed: true,
 });
+
+/** Whether a Task of this status has settled its implementation. */
+export const settledItsImplementation = (status: TaskStatus): boolean => IMPLEMENTATION_SETTLED[status];
 
 type RosterTask = Readonly<{ id: string; wave: number; status: TaskStatus; file_list?: readonly string[] }>;
 
@@ -112,7 +110,7 @@ export function regressionScope(
   const own = new Set(settling.file_list ?? []);
   const owners = new Map<string, NonEmpty<string>>();
   for (const task of tasks) {
-    if (task.id === settling.id || task.wave !== settling.wave || IMPLEMENTATION_SETTLED[task.status]) continue;
+    if (task.id === settling.id || task.wave !== settling.wave || settledItsImplementation(task.status)) continue;
     for (const file of task.file_list ?? []) {
       if (own.has(file)) continue;
       const prior = owners.get(file);

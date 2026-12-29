@@ -30,7 +30,7 @@ import {
   type IsoInstant,
 } from "../../core/implementation-completion";
 import { nonEmpty, type DomainResult, type NonEmpty } from "../../core/orchestration-contract";
-import { outsideTests, reportedRepositoryPath, runnerDirectories } from "../../core/outside-tests";
+import { outsideTests, runnerDirectories } from "../../core/outside-tests";
 import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
 import { owedTestFilesPass, refactorScopeOfProof, type ProofEvaluationPolicy } from "../../core/proof-obligations";
 import { judgeDistillBaseline } from "../../core/distill-baseline";
@@ -51,7 +51,7 @@ import { observeContractTask } from "../../orchestration/contract-task-observati
 import type { AttemptCodeRoot } from "../../attempt-workspace";
 import type { ParsedTaskGraph } from "../../state-manager";
 import { describeCause } from "../../utils/describe-cause";
-import { observePathPresence } from "../../utils/path-presence";
+import { pathMayExist } from "../../utils/path-presence";
 import { canonicalRepositoryPaths } from "../../utils/repository-path";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import {
@@ -541,17 +541,19 @@ function installed({ state, facts, ports }: SettlementContext, settlement: Decid
 }
 
 /**
- * The failing test files `task` may not change, each by the path it has in the
- * attempt's tree (ADR-0178), or null for none. A file whose path cannot be
- * told is left out: a remedy must not name a guessed one.
+ * `application` with the failing test files its Task may not change, as the
+ * attempt's tree places them (ADR-0178). Only an applied settlement is
+ * reported on, so only one is looked into.
  */
-function observeOutsideTests({ state, task, facts, ports }: SettlementContext): NonEmpty<string> | null {
+function withOutsideTests(application: ReportedSettlementApplication, { state, task, facts, ports }: SettlementContext): ReportedSettlementApplication {
+  if (application.kind !== "applied") return application;
   const { root } = ports.repository;
-  const directories = runnerDirectories(state.verification_manifest);
-  const isPresent = (path: string): boolean => observePathPresence(join(root, path)).kind === "present";
-  return nonEmpty(outsideTests(state.tasks, task, facts.test?.failingFiles ?? [], root)
-    .map(({ reported }) => reportedRepositoryPath(reported, directories, root, isPresent))
-    .filter((path) => path !== null));
+  const outside = nonEmpty(outsideTests(state, task, facts.test?.failingFiles ?? [], {
+    repositoryRoot: root,
+    directories: runnerDirectories(state.verification_manifest),
+    mayExist: (path) => pathMayExist(join(root, path)),
+  }));
+  return outside === null ? application : Object.freeze({ ...application, outsideTests: outside });
 }
 
 /** Shared exact Claude/Pi shell. Transport adapters parse identity/transcripts
@@ -583,11 +585,7 @@ export function settleExactImplementation(
   const duty = redThenGreenDuty(task, state.verification_manifest);
   const context: SettlementContext = { state, task, duty, facts, ports };
   const settled = installed(context, isDistillTask(task) ? settleDistillAttempt(context, distillSnapshots) : observeAndSettle(context).settlement);
-  const application = withProblemReports(settled.application, facts.authority, facts.ledger);
-  const outside = observeOutsideTests(context);
-  return Object.freeze({
-    application: application.kind !== "applied" || outside === null ? application : Object.freeze({ ...application, outsideTests: outside }),
-  });
+  return Object.freeze({ application: withOutsideTests(withProblemReports(settled.application, facts.authority, facts.ledger), context) });
 }
 
 /**

@@ -65,6 +65,8 @@ import {
 } from "../../src/core/acceptance-contract";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
 import { readTestReport, reportTestcases, type JunitTestcasesResult } from "../../src/core/structured-test-report";
+import { parseReviewPath } from "../../src/core/review-path";
+import { value } from "../fixtures/parse-result";
 import { digest } from "../fixtures/acceptance-fixtures";
 import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
 
@@ -719,20 +721,32 @@ describe("renderAffectedBlock", () => {
     const SEND = "must admit your change, send a `scope-need` report naming the file, and stop.";
     const SIBLINGS = "a `scope-need` report naming it goes to that Task";
 
-    const unowned = shown({ reported: "src/audit.test.ts", unfinishedOwners: [] });
+    const FIND_IT = "Find its path in the repository before you name it";
+    const placed = { kind: "placed", path: value(parseReviewPath("web/src/audit.test.ts")), names: ["./src/audit.test.ts", "src/audit.test.ts"] } as const;
+
+    const unowned = shown({ ...placed, unfinishedOwners: [] });
     expect(unowned).toContain("- 'ledger > balances' (tests/ledger.test.ts) — failed: AssertionError: expected 1 to be 2\n");
-    expect(unowned).toContain("failed to collect: AssertionError: expected 1 to be 2 [outside your file list]\n");
+    // The repository path, which a `scope-need` report must name, not the report's own name.
+    expect(unowned).toContain("(web/src/audit.test.ts) — failed to collect: AssertionError: expected 1 to be 2 [outside your file list]\n");
     expect(unowned).toContain(SEND);
     expect(unowned).not.toContain(SIBLINGS);
+    expect(unowned).not.toContain(FIND_IT);
 
-    const owned = shown({ reported: "src/audit.test.ts", unfinishedOwners: ["T2", "T4"] });
+    const owned = shown({ ...placed, unfinishedOwners: ["T2", "T4"] });
     expect(owned).toContain("expected 1 to be 2 [outside your file list; unfinished T2, T4 may change it]\n");
     expect(owned).toContain(SIBLINGS);
     expect(owned).not.toContain(SEND);
 
+    const unplaced = shown({ kind: "unplaced", names: ["src/audit.test.ts"], unfinishedOwners: ["T2", "T4"] });
+    expect(unplaced).toContain("(src/audit.test.ts) — failed to collect: AssertionError: expected 1 to be 2 " +
+      "[outside your file list; could not be placed in the repository; unfinished T2, T4 may change it]\n");
+    expect(unplaced).toContain(SIBLINGS);
+    expect(unplaced).toContain(FIND_IT);
+
     expect(shown()).not.toContain("outside your file list");
     expect(shown()).not.toContain(SEND);
     expect(shown()).not.toContain(SIBLINGS);
+    expect(shown()).not.toContain(FIND_IT);
   });
 
   it("names each failing test with its file, attributing a runner-cwd path to the changed repository file", () => {
@@ -792,6 +806,7 @@ describe("renderAffectedBlock", () => {
       `- 'payload > FR-052, SC-010: one call wins' (${SURFACE.acceptance}) — names none of its file's declared anchors (AS-001, AS-002): ` +
       "the name must hold one of them immediately followed by a colon, '<ANCHOR>: …' (e.g. 'AS-001: …')");
     expect(message).toContain("Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails");
+    expect(message).toContain("If your Task does not write that acceptance file, leave it alone, say so and stop.");
     expect(renderAffectedBlock(failing, [], UNATTRIBUTED, "", 1)).not.toContain("Your Wave Gate refuses");
   });
 
