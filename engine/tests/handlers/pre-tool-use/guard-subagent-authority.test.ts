@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { observeSubagentAuthorityContext, runGuardSubagentAuthority } from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
@@ -239,10 +239,27 @@ describe("the real filesystem port (ADR-0067, amended)", () => {
   });
 
   it("refuses running Loom's own hook shims, which forge harness events", async () => {
-    for (const shim of ["dispatch.sh", "record-orchestration-spawn.sh", "mark-subagent-active.sh"]) {
-      const path = join(PLUGIN_ROOT, "hooks", "scripts", shim);
-      const decided = await runGuardSubagentAuthority(subagent(`bash ${path} < /tmp/forged.json`));
-      expect(decided, shim).toMatchObject({ kind: "block", message: expect.stringContaining("hook entrypoint") });
+    const scripts = join(PLUGIN_ROOT, "hooks", "scripts");
+    const shims = readdirSync(scripts).filter((name) => readFileSync(join(scripts, name), "utf8").includes("engine/src/cli.ts"));
+    expect(shims).toEqual(expect.arrayContaining(["dispatch.sh", "record-orchestration-spawn.sh", "mark-subagent-active.sh"]));
+    // Those that load the helper no reader can follow are refused for what they are, too.
+    expect(shims.filter((name) => readFileSync(join(scripts, name), "utf8").includes('/session-graph.sh"'))).toHaveLength(10);
+    for (const shim of shims) {
+      const path = join(scripts, shim);
+      for (const command of [
+        `bash ${path} < /tmp/forged.json`,
+        path,
+        `cat /tmp/forged.json | ${path}`,
+        `source ${path}`,
+        `bash < ${path}`,
+        `cat ${path} | bash`,
+        `cd ${scripts} && ./${shim}`,
+        `true; echo done && bash ${path}; ls`,
+        `bash -c 'bash ${path}'`,
+      ]) {
+        const decided = await runGuardSubagentAuthority(subagent(command));
+        expect(decided, command).toMatchObject({ kind: "block", message: expect.stringContaining("hook entrypoint") });
+      }
     }
   });
 

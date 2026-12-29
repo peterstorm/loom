@@ -1816,7 +1816,10 @@ function judgeReadings(written: ScopedLine, context: LiteralContext, scope: Path
 const namesAuthority = (text: string, everywhere: PathScope): boolean =>
   segmentTouches(text, everywhere) !== null || /security-audit|orchestration/.test(text);
 
+/** The first refusal of a line in one spelling. An unreadable script's says only what the guard could not see, so it is
+ *  held while the segments after it are judged: one of them may name what the line does. It is never dropped. */
 function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: LiteralContext): Judged {
+  let unreadable: Judged = null;
   // What the line does to the shell reaches its nested bodies too (`T=/tmp; echo $(rm -rf $T/x)`).
   for (const body of line.nested) {
     const judged = judgeLine(body, context, everywhere);
@@ -1840,6 +1843,10 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
     const facts: SegmentFacts[] = [];
     for (const { site, move, scope } of chain) {
       const fed = judgeFedPrograms(line, site, context, scope);
+      if (fed?.rule === "unreadable-script") {
+        unreadable ??= fed;
+        continue;
+      }
       if (fed !== null) return fed;
       const judged = judgeSegment(site, move, context, scope);
       if (judged.kind === "refused") return judged.refusal;
@@ -1855,7 +1862,7 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
       return { rule: "authority-path-write", segment: writer.segment, path: touched };
     }
   }
-  return null;
+  return unreadable;
 }
 
 /** Judge every program a segment is fed: shell text as lines of their own,

@@ -580,6 +580,12 @@ describe("fence normalisations (F)", () => {
     expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({ rule: "unreadable-script" });
   });
 
+  it("names what a line does over the script it could not read, and still refuses for the script alone", () => {
+    expect(verdict("bash ./missing.sh; ./forged-hook.sh")).toBe("harness-hook-entrypoint");
+    expect(verdict("bash ./missing.sh | loom helper security-audit submit --out /x")).toBe("authority-helper-operation");
+    expect(refusalOf("bash ./first.sh; bash ./second.sh; echo helper")).toMatchObject({ rule: "unreadable-script", path: "/repo/first.sh" });
+  });
+
   it.each([
     ["python -c", "python3 -c \"import subprocess; subprocess.run(['loom', 'helper', 'security-audit', 'submit'])\""],
     ["node -e", "node -e \"require('child_process').execSync('loom helper orchestration submit --run r')\""],
