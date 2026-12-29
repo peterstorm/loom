@@ -8,7 +8,9 @@
  * library's own result class), and is not judged.
  *
  * Its failure is READ when, somewhere it can still be a failure,
- *   - the whole value goes on: returned, passed, stored, spread; or
+ *   - the whole value goes on: returned, thrown, passed, stored, spread, put in
+ *     an object or a template (`value-use.ts`). A question about it (`!found`,
+ *     `found !== undefined`, `typeof found`) hands nothing on; or
  *   - any property but the tag and the payload (`value`, `data`) is read.
  * A read where the test has already proven success (the arm of a ternary, the
  * right of `&&`, the code after `if (!r.ok) return`) says nothing about the
@@ -24,9 +26,9 @@
  *     looked for (`rows.find((row) => !row.ok)`, `rows.every((row) => row.ok)`).
  *     One that picks only the successes settles nothing.
  *
- * A test that decides nothing where it stands is not judged: whoever gets its
- * answer is (`rows.filter((row) => row.ok)`, `const good = found.ok`). What is
- * then done with that answer is not followed.
+ * A test that decides nothing where it stands is not reported
+ * (`rows.filter((row) => row.ok)`, `const good = found.ok`), and neither is
+ * what is then done with its answer: the rule does not follow it.
  *
  * Text only, like every rule of the edit tier, and it errs toward silence:
  * where a stretch cannot be proven a success, a read in it counts.
@@ -40,10 +42,14 @@ import {
   CLOSERS,
   OPENERS,
   blockEnd,
-  isGrouping,
+  closeOf,
+  expressionStart,
+  groupStart,
+  isKey,
   isTernary,
+  isWordChar,
+  listItemEnd,
   matchAt,
-  nameBefore,
   placesOf,
   scan,
   significantBefore,
@@ -57,7 +63,8 @@ import {
   type ScriptText,
 } from "../script-text";
 import { endsInFailure, yieldsFailure } from "./own-failure";
-import { TAG_READ, isResultTag, type ResultTag } from "./result-tag";
+import { TAG_READ, isPayload, isResultTag, type ResultTag } from "./result-tag";
+import { goesOn, memberOwner, sameValue } from "./value-use";
 
 /** One Result whose failure is dropped. */
 export type UnreadResult = Readonly<{
@@ -87,12 +94,16 @@ type Use =
   | Readonly<{ kind: "method"; at: number }>
   | Readonly<{ kind: "whole"; at: number }>;
 
-/** What a success carries under these names, no failure does. */
-const PAYLOADS: ReadonlySet<string> = new Set(["value", "data"]);
-
 const TAG_READS = new RegExp(TAG_READ, "g");
 const MEMBER = /\s*\??\.\s*([A-Za-z_$][\w$]*)/y;
 const COMPARED_TO_BOOLEAN = /\s*(={2,3}|!={1,2})\s*(true|false)(?![\w$])/y;
+const COMPARED_FIRST = /(?<![\w$.])(true|false)\s*(={2,3}|!={1,2})\s*$/;
+/** The longest stretch searched for a boolean written first. */
+const COMPARED_WITHIN = 40;
+/** A comparison, white space and parentheses taken out. */
+const NULLNESS = /^([\w$]+)([=!]==?)([\w$]+)$/;
+const NOTHING: ReadonlySet<string> = new Set(["null", "undefined"]);
+const CLAUSE =/(?:case(?![\w$])\s*([^:{}()]*?)|default)\s*:/y;
 
 const within = (at: number, { start, end }: Extent): boolean => at >= start && at < end;
 
@@ -105,30 +116,34 @@ const leaves = (text: ScriptText, extent: Extent): boolean => waysOut(text, exte
 const past = (outcome: Outcome, operator: "&&" | "||"): Outcome =>
   operator === "&&" ? { ...outcome, whenFalse: "unknown" } : { ...outcome, whenTrue: "unknown" };
 
-/** Where the expression around `start` begins, at its own bracket depth: after an opener, a separator, an assignment or a `return`. */
-function expressionStart({ code, partner }: ScriptText, start: number): number {
-  for (let at = start - 1; at >= 0; at -= 1) {
-    const char = code.charAt(at);
-    if (char === "}" || OPENERS.includes(char) || ";,?:".includes(char)) return at + 1;
-    if (code.startsWith("=>", at)) return at + 2;
-    if (char === "=" && !"=!<>".includes(code.charAt(at - 1)) && code[at + 1] !== "=") return at + 1;
-    if (char === "n" && wordAt(code, at - 5, "return")) return at + 1;
-    if (CLOSERS.includes(char)) at = Math.max(partner[at], 0);
-  }
-  return 0;
+/** The operator past which `name` is known to hold something, because `operand` asked for that (`name !== null &&`, `!name ||`).
+ *  Null when the operand asks anything else. */
+function asksPresence(operand: string, name: string): "&&" | "||" | null {
+  const asked = operand.replace(/[\s()]/g, "");
+  if ([name, `!!${name}`, `Boolean${name}`].includes(asked)) return "&&";
+  if (asked === `!${name}`) return "||";
+  const [, left, operator = "", right] = NULLNESS.exec(asked) ?? [];
+  const isAbout = (left === name && NOTHING.has(right)) || (right === name && NOTHING.has(left));
+  const joins = operator.startsWith("!") ? "&&" : "||";
+  return isAbout ? joins : null;
 }
 
-/** The outcome of a condition once the operands written before `start` are taken into it. */
-function joinedToTheLeft(text: ScriptText, start: number, outcome: Outcome): Outcome {
+/** The outcome of a condition on `name` once the operands written before `start` are taken into it. One that only makes sure
+ *  `name` holds something changes nothing: where there is no Result, there is no failure. */
+function joinedToTheLeft(text: ScriptText, name: string, start: number, outcome: Outcome): Outcome {
   const { code, partner } = text;
   const from = expressionStart(text, start);
-  let joined = outcome;
+  const operators: { at: number; operator: "&&" | "||" }[] = [];
   for (let at = start - 1; at >= from; at -= 1) {
     if (CLOSERS.includes(code.charAt(at))) at = partner[at];
-    else if (code.startsWith("&&", at)) joined = past(joined, "&&");
-    else if (code.startsWith("||", at)) joined = past(joined, "||");
+    else if (code.startsWith("&&", at)) operators.push({ at, operator: "&&" });
+    else if (code.startsWith("||", at)) operators.push({ at, operator: "||" });
   }
-  return joined;
+  return operators.reduce((joined, { at, operator }, index) => {
+    const before = operators[index + 1];
+    const operand = code.slice(before === undefined ? from : before.at + 2, at);
+    return asksPresence(operand, name) === operator ? joined : past(joined, operator);
+  }, outcome);
 }
 
 /** The arms of the `if` / `while` whose condition closes at `close`: its branches, and what follows when one of them leaves. */
@@ -152,75 +167,126 @@ function branchArms(text: ScriptText, close: number, { whenTrue, whenFalse }: Ou
   ];
 }
 
+/** The clauses of the `switch` whose braces open at `open`: what each is entered for, and its statements. One with none shares the next one's. */
+function clausesOf(text: ScriptText, open: number): readonly Readonly<{ label: string; start: number; end: number }>[] {
+  const { code } = text;
+  const close = closeOf(text, open);
+  const labels: { label: string; from: number; start: number }[] = [];
+  for (let at = open + 1; at < close; at += 1) {
+    const label = isWordChar(code[at - 1]) ? null : matchAt(CLAUSE, code, at);
+    if (label !== null) labels.push({ label: label[1] ?? "default", from: at, start: at + label[0].length });
+    if (OPENERS.includes(code.charAt(at))) at = closeOf(text, at);
+  }
+  const endOf = (index: number): number => {
+    const end = labels[index + 1]?.from ?? close;
+    return end === close || code.slice(labels[index].start, end).trim() !== "" ? end : endOf(index + 1);
+  };
+  return labels.map(({ label, start }, index) => ({ label, start, end: endOf(index) }));
+}
+
+/** The arms of the `switch` whose head closes at `close`, on a tag: its clauses for `true` and `false`, and what follows when one of them leaves. */
+function switchArms(text: ScriptText, close: number, { whenTrue, whenFalse }: Outcome): readonly Arm[] {
+  const open = significantFrom(text.code, close + 1);
+  if (text.code[open] !== "{") return [];
+  const form = "statements";
+  const clauses = clausesOf(text, open);
+  const isListed = (side: string): boolean => clauses.some(({ label }) => label === side);
+  const rest = { start: closeOf(text, open) + 1, end: blockEnd(text, close) };
+  return clauses.flatMap(({ label, start, end }): readonly Arm[] => {
+    // A `default` is entered for the side no clause names.
+    const side = label === "default" && isListed("true") !== isListed("false") ? String(isListed("false")) : label;
+    if (side === "default") return [];
+    const [knows, others] = side === "true" ? [whenTrue, whenFalse] : [whenFalse, whenTrue];
+    const body = { start, end };
+    const isLeft = waysOut(text, body).every((way) => way.kind !== "falls-through" && !(way.kind === "breaks" && !way.labelled));
+    return [{ ...body, form, knows }, ...(isLeft ? [{ ...rest, form, knows: others } as const] : [])];
+  });
+}
+
 /** The two arms of the ternary whose `?` is at `question`. */
 function ternaryArms(text: ScriptText, question: number, { whenTrue, whenFalse }: Outcome): readonly Arm[] {
   const colon = ternaryColon(text, question);
   return [
     { start: question + 1, end: colon, form: "value", knows: whenTrue },
-    { start: colon + 1, end: scan(text, colon + 1, (at) => text.code[at] === ","), form: "value", knows: whenFalse },
+    { start: colon + 1, end: listItemEnd(text, colon + 1), form: "value", knows: whenFalse },
   ];
 }
 
 /**
- * Every stretch a condition decides, read on from `from`, just past the
- * operand whose outcome is known: the right side of each `&&` and `||`, a
+ * Every stretch a condition on `name` decides, read on from `from`, just past
+ * the operand whose outcome is known: the right side of each `&&` and `||`, a
  * ternary's arms, and through closing parentheses to the `if` they belong to.
  */
-function armsFrom(text: ScriptText, from: number, outcome: Outcome): readonly Arm[] {
+function armsFrom(text: ScriptText, name: string, from: number, outcome: Outcome): readonly Arm[] {
   const { code, partner } = text;
   const endsOperand = (at: number): boolean => code.startsWith("||", at) || isTernary(code, at) || ",:".includes(code.charAt(at));
   const at = scan(text, from, (offset) => code.startsWith("&&", offset) || code.startsWith("??", offset) || endsOperand(offset));
   const operator = (["&&", "||"] as const).find((candidate) => code.startsWith(candidate, at));
   if (operator !== undefined) {
     const knows = operator === "&&" ? outcome.whenTrue : outcome.whenFalse;
-    return [{ start: at + 2, end: scan(text, at + 2, endsOperand), form: "operand", knows }, ...armsFrom(text, at + 2, past(outcome, operator))];
+    return [{ start: at + 2, end: scan(text, at + 2, endsOperand), form: "operand", knows }, ...armsFrom(text, name, at + 2, past(outcome, operator))];
   }
   if (isTernary(code, at)) return ternaryArms(text, at, outcome);
   if (code[at] !== ")" || partner[at] === -1) return [];
   const open = partner[at];
-  if (["if", "while"].includes(wordEndingAt(code, significantBefore(code, open)))) return branchArms(text, at, outcome);
-  if (!isGrouping(code, open)) return [];
-  const negated = code[significantBefore(code, open)] === "!";
-  const grouped = negated ? { whenTrue: outcome.whenFalse, whenFalse: outcome.whenTrue } : outcome;
-  return armsFrom(text, at + 1, joinedToTheLeft(text, open, grouped));
+  const head = wordEndingAt(code, significantBefore(code, open));
+  if (head === "if" || head === "while") return branchArms(text, at, outcome);
+  if (head === "switch") return switchArms(text, at, outcome);
+  const group = groupStart(code, open);
+  return group === null ? [] : armsOfTest(text, name, { start: group, end: at + 1 }, outcome).arms;
 }
 
-/** The test of a name's tag, the name at `at` and the tag ending at `end`: which side it asks for, and the arms it decides. */
-function testOf(text: ScriptText, at: number, end: number): Pick<Test, "asks" | "arms"> {
+/** The arms decided by the boolean in the extent, which says of `name` what `outcome` holds, once its negations and a
+ *  comparison with `true` or `false` are taken in; and whether those turn it round. */
+function armsOfTest(text: ScriptText, name: string, { start, end }: Extent, outcome: Outcome):Readonly<{ isTurned: boolean; arms: readonly Arm[] }> {
   const { code } = text;
-  const compared = matchAt(COMPARED_TO_BOOLEAN, code, end);
-  let negations = compared !== null && (compared[1].startsWith("!") === (compared[2] === "true")) ? 1 : 0;
-  let start = at;
-  while (code[significantBefore(code, start)] === "!") {
-    start = significantBefore(code, start);
-    negations += 1;
-  }
-  const asks = negations % 2 === 0 ? "succeeded" : "failed";
-  const holds: Outcome = { whenTrue: asks, whenFalse: asks === "failed" ? "succeeded" : "failed" };
-  return { asks, arms: armsFrom(text, end + (compared?.[0].length ?? 0), joinedToTheLeft(text, start, holds)) };
+  const negated = negationStart(code, start);
+  const left = COMPARED_FIRST.exec(code.slice(Math.max(0, negated.start - COMPARED_WITHIN), negated.start));
+  const right = matchAt(COMPARED_TO_BOOLEAN, code, end);
+  const turns = [
+    negated.isTurned,
+    left !== null && left[2].startsWith("!") === (left[1] === "true"),
+    right !== null && right[1].startsWith("!") === (right[2] === "true"),
+  ].filter(Boolean).length;
+  const isTurned = turns % 2 === 1;
+  const holds = isTurned ? { whenTrue: outcome.whenFalse, whenFalse: outcome.whenTrue } : outcome;
+  return { isTurned, arms: armsFrom(text, name, end + (right?.[0].length ?? 0), joinedToTheLeft(text, name, negated.start, holds)) };
+}
+
+/** Where the `!`s before `start` begin, and whether they turn the answer round. */
+function negationStart(code: string, start: number): Readonly<{ start: number; isTurned: boolean }> {
+  const before = significantBefore(code, start);
+  if (code[before] !== "!") return { start, isTurned: false };
+  const outer = negationStart(code, before);
+  return { start: outer.start, isTurned: !outer.isTurned };
+}
+
+/** The test written in the extent, `name` and its tag: which side it asks for, and the arms it decides. */
+function testOf(text: ScriptText, name: string, tagged: Extent): Pick<Test, "asks" | "arms"> {
+  const { isTurned, arms } = armsOfTest(text, name, tagged, { whenTrue: "succeeded", whenFalse: "failed" });
+  return { asks: isTurned ? "failed" : "succeeded", arms };
 }
 
 // --- Uses ---
 
-/** Is the word ending at `end` a property's key, or the target of an assignment — a use of the name that reads nothing? */
-function readsNothing(code: string, at: number, end: number): boolean {
+/** Is the word ending at `end` the target of an assignment? */
+function isAssigned(code: string, end: number): boolean {
   const next = significantFrom(code, end);
-  const isKey = (code[next] === ":" || code.startsWith("?:", next)) && "{,;".includes(code.charAt(significantBefore(code, at)));
-  return isKey || (code[next] === "=" && code[next + 1] !== "=" && code[next + 1] !== ">");
+  return code[next] === "=" && code[next + 1] !== "=" && code[next + 1] !== ">";
 }
 
-/** The use of `name` at `at`, or null when the word there reads nothing. */
+/** The use of `name` at `at`, or null when the word there neither hands the value on nor reads a member of it. */
 function useAt(text: ScriptText, name: string, at: number): Use | null {
   const { code } = text;
   const end = at + name.length;
-  if (readsNothing(code, at, end)) return null;
-  const member = matchAt(MEMBER, code, end);
-  if (member === null) return { kind: "whole", at };
-  const stop = end + member[0].length;
+  const value = sameValue(text, { start: at, end });
+  const member = matchAt(MEMBER, code, value.end);
+  if (member === null) return goesOn(text, value) ? { kind: "whole", at } : null;
+  const stop = value.end + member[0].length;
   if (code[significantFrom(code, stop)] === "(") return { kind: "method", at };
   const [, property] = member;
   return isResultTag(property)
-    ? { kind: "test", at, tag: property, ...testOf(text, at, stop) }
+    ? { kind: "test", at, tag: property, ...testOf(text, name, { start: value.start, end: stop }) }
     : { kind: "property", at, property };
 }
 
@@ -232,7 +298,7 @@ const isProven = (at: number, arms: readonly Arm[]): boolean => arms.some((arm) 
 /** Does any use read the failure, where it can still be one? */
 const readsFailure = ({ uses, arms }: Judged): boolean =>
   uses.some((use) =>
-    (use.kind === "whole" || (use.kind === "property" && !PAYLOADS.has(use.property))) && !isProven(use.at, arms));
+    (use.kind === "whole" || (use.kind === "property" && !isPayload(use.property))) && !isProven(use.at, arms));
 
 /** Does every branch the failure can reach fail in its own words? */
 function failsInOwnWords(text: ScriptText, { arms }: Judged): boolean {
@@ -246,7 +312,8 @@ function failsInOwnWords(text: ScriptText, { arms }: Judged): boolean {
 /** Where the whole expression around `at` begins, out of the parentheses that only group it. */
 function wholeExpressionStart(text: ScriptText, at: number): number {
   const start = expressionStart(text, at);
-  return text.code[start - 1] === "(" && isGrouping(text.code, start - 1) ? wholeExpressionStart(text, start - 1) : start;
+  const group = text.code[start - 1] === "(" ? groupStart(text.code, start - 1) : null;
+  return group === null ? start : wholeExpressionStart(text, group);
 }
 
 /** Is the test itself what the function holding the Result returns, from whichever of its blocks? */
@@ -254,10 +321,9 @@ function answersCaller(text: ScriptText, { binding: { home }, tests }: Judged): 
   const { code, block } = text;
   const level = functionLevel(text, home);
   return tests.every(({ at, arms }) => {
-    if (arms.some(({ form }) => form !== "operand")) return false;
     const start = wholeExpressionStart(text, at);
     const returned = wordEndingAt(code, start - 1) === "return" && functionLevel(text, block[start - 1]) === level;
-    return returned || significantFrom(code, start) === home;
+    return arms.every(({ form }) => form === "operand") && (returned || significantFrom(code, start) === home);
   });
 }
 
@@ -266,17 +332,19 @@ type Bindings = ReadonlyMap<string, readonly Binding[]>;
 
 /** Every use of one binding, in source order. Only its scope is searched: a file holds hundreds of names, each used in one function. */
 function usesOf(text: ScriptText, bindings: Bindings, binding: Binding): readonly Use[] {
+  const { code } = text;
   const { name, scope } = binding;
   const visible = bindings.get(name) ?? [];
-  return placesOf(text.code, name, scope)
+  return placesOf(code, name, scope)
     .filter((at) => at !== binding.at && bindingAt(visible, at) === binding)
+    .filter((at) => !isKey(code, at, at + name.length) && !isAssigned(code, at + name.length))
     .flatMap((at) => useAt(text, name, at) ?? []);
 }
 
 /** Every tested name of the file with its uses. */
 function judgedNames(text: ScriptText, bindings: Bindings): readonly Judged[] {
   const tested = new Set([...text.code.matchAll(TAG_READS)].flatMap(({ index }) => {
-    const found = nameBefore(text.code, index);
+    const found = memberOwner(text, index);
     return (found === null ? undefined : bindingAt(bindings.get(found.name) ?? [], found.at)) ?? [];
   }));
   return [...tested].map((binding) => {
@@ -299,18 +367,22 @@ export function unreadResults(text: ScriptText): readonly UnreadResult[] {
   if (text.code.search(TAG_READS) === -1) return [];
   const byName = Map.groupBy(bindingsOf(text), ({ name }) => name);
   const judged = judgedNames(text, byName);
-  /** The binding of the collection a name is one element of; undefined for a name that is none. */
-  const collection = ({ binding }: Judged): Binding | undefined =>
-    bindingAt(byName.get(collectionOf(text, binding)?.name ?? "") ?? [], binding.at);
+  /** One key for each collection: its path, and where the path's first name is bound. Null for a name that is no element. */
+  const collectionKey = ({ binding }: Judged): string | null => {
+    const collection = collectionOf(text, binding);
+    return collection === null ? null : `${bindingAt(byName.get(collection.root) ?? [], binding.at)?.at ?? "unbound"}:${collection.path}`;
+  };
   const dropped = judged
     // A test that decides nothing here only asks: the answer goes to whoever asked.
     .filter((name) => name.arms.length > 0 && !readsFailure(name) && name.uses.every((use) => use.kind !== "method"))
     .filter((name) => !failsInOwnWords(text, name) && !answersCaller(text, name));
-  if (dropped.length === 0) return [];
-  // Holds no `undefined`: a name that is no element is never settled by another.
-  const settledCollections = new Set<Binding | undefined>(judged.filter((name) => settlesCollection(text, name)).flatMap((name) => collection(name) ?? []));
+  const settled: ReadonlySet<string> = new Set(judged.filter((name) => settlesCollection(text, name)).flatMap((name) => collectionKey(name) ?? []));
+  const isSettled = (name: Judged): boolean => {
+    const key = collectionKey(name);
+    return key !== null && settled.has(key);
+  };
   return dropped
-    .filter((name) => !settledCollections.has(collection(name)))
+    .filter((name) => !isSettled(name))
     .map(({ binding: { name }, tests: [{ at, tag }], arms }) => ({
       at,
       name,

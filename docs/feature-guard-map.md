@@ -2006,7 +2006,7 @@ script-bindings, script-flow, script-text, source-segments, starter-config, type
 config, exhaustive-discriminant-branching, fugue-generated-integrity,
 max-function-lines, no-cross-boundary-imports, no-dangling-doc-reference,
 no-duplicate-block, no-io-in-pure-modules, no-nested-ternary, no-unread-failure,
-no-wire-cast, own-failure, prefer-array-methods, result-tag, switch-totality, unread-results.
+no-wire-cast, own-failure, prefer-array-methods, result-tag, switch-totality, unread-results, value-use.
 
 **utils/** — no-follow-fs (anchored fs primitives, lowest shell layer), lock, path-presence
 (ENOENT-only absence), git* (command scope, execution policy, leaves, probe, spawn

@@ -424,6 +424,7 @@ Nobody downstream can tell that from the real thing.
 const found = lookUp(id);
 return found.ok ? found.value : [];
 if (!found.ok) return null;
+return found && found.ok ? found.value : [];    // asking whether it is there reads nothing
 try { load(); } catch { return null; }
 try { load(); } catch (error) { return null; }  // bound, never used
 await load().catch(() => null);
@@ -442,6 +443,16 @@ return found.ok && found.value.open;                        // the caller asked 
 rows.flatMap((row) => (row.ok ? [row.value] : []));         // beside a callback over `rows` that reads the failures
 ```
 
+The whole value is "passed on" when it goes somewhere: returned, thrown, yielded,
+handed to a call, stored, spread, or put in an object, an array or a template. A
+question about it (`!found`, `found !== undefined`, `typeof found`, `"value" in found`)
+is not reading it.
+
+This is a text heuristic that errs to silence. No report does not mean no failure
+is dropped. ADR-0223 lists what it cannot tell, and
+`engine/tests/linter/programmatic/no-unread-failure.spellings.test.ts` holds the
+spellings it is known to tell.
+
 "Still a failure" is told by shape: a `throw`, a value tagged `ok: false` or
 `success: false`, a call named like a failure (`err(…)`, `failure(…)`,
 `rejectOrder(…)`, `new OrderError(…)`, `Promise.reject(…)`), or a string of more
@@ -449,7 +460,9 @@ than one word. Every way out of the branch must be one: a branch that can fall
 off its end, `continue`, `break` or return something else is reported, and so is
 `return strict ? err(NO_ORDER) : []`. The string may be handed to the call that is
 returned (`return bad("no such order")`), unless that call writes a log: a method
-of `console` or a logger, or a function named like one (`log`, `warn`, `print`).
+of `console`, `stdout`, `stderr` or a logger, or a function whose name begins with
+`log`, `warn`, `info`, `debug`, `trace`, `print`, `report`, `show`, `track`,
+`capture` or `notify`.
 
 A list's successes pass only beside a callback that reads the failures or asks
 for one (`!row.ok`, or `rows.every((row) => row.ok)`), not beside
@@ -466,7 +479,8 @@ const cached = await readCache().catch(() => null);
 
 The comment stands on the line of the site, on its own line above it, or inside
 the branch that drops the failure. It speaks for that one place. A reason of fewer
-than three words is a violation, and so is a comment that excuses nothing.
+than three words of two or more letters is a violation, and so is a comment that
+excuses nothing.
 
 `unreadFailureBaseline` grandfathers pre-existing sites, keyed `path::name.ok`
 (or `.success`), `path::catch` for a clause, and `path::.catch()` or

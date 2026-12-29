@@ -24,8 +24,8 @@
  *   // unread-failure: a missing cache file only means a cold start
  *
  * on the line of the site, on its own line above it, or inside the branch that
- * drops the failure. A waiver of fewer than three words, and one that excuses
- * nothing, are violations themselves.
+ * drops the failure. A waiver of fewer than three words of two or more letters,
+ * and one that excuses nothing, are violations themselves.
  *
  * Not seen, because the rule reads TEXT with no type information:
  *   - a Result that is destructured (`const { ok, value } = …`), tested
@@ -46,14 +46,12 @@
 import { match } from "ts-pattern";
 import type { Violation } from "../types";
 import { makeViolation } from "../types";
-import { functionBody } from "../script-bindings";
+import { inlineFunction } from "../script-bindings";
 import {
-  closeOf,
-  expressionFrom,
+  isKey,
+  listItemEnd,
   located,
-  matchAt,
   placesOf,
-  scan,
   scriptText,
   significantBefore,
   significantFrom,
@@ -74,7 +72,7 @@ const MIN_REASON_WORDS = 3;
 
 export const FIX_HINT =
   "Read the failure — return it, pass it on, or name it in what you report — or, when dropping it is right, say why at " +
-  `the site: \`// ${MARKER} <reason, three words or more>\`. Pre-existing sites: \`lint-project --write-baseline\`.`;
+  `the site: \`// ${MARKER} <reason, three words of two or more letters>\`. Pre-existing sites: \`lint-project --write-baseline\`.`;
 
 export type UnreadFailureOptions = Readonly<{
   /** Grandfathered `path::name.ok` / `path::catch` / `path::.catch()` / `path::.then()` keys, one site each. */
@@ -110,15 +108,14 @@ const CATCH_CLAUSE = /(?<![\w$.])catch\s*[({]/g;
 const REJECTION_HANDLED = /\.\s*(catch|then)\s*\(/g;
 /** A caught name with nothing but its type beside it; a destructured error is read by its pattern. */
 const PLAIN_PARAMETER = /^\s*([A-Za-z_$][\w$]*)\s*(?::[^=]*)?$/;
-/** The head of an inline handler: its parameter list's `(`, or its one bare parameter and the arrow. */
-const INLINE_HANDLER = /\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?(?:(\()|([A-Za-z_$][\w$]*\s*)=>)/y;
 
-/** Is the parameter list between the brackets one whose error `body` never uses? */
+/** Is the parameter list between the brackets one whose error `body` never uses? A property's key spelled like it is no use.
+ *  A question about it is one: what it is an instance of is what a caught error says. */
 function ignoresParameter(code: string, parameters: Extent, body: Extent): boolean {
   const list = code.slice(parameters.start, parameters.end);
   if (list.trim() === "") return true;
-  const plain = PLAIN_PARAMETER.exec(list);
-  return plain !== null && placesOf(code, plain[1], body).length === 0;
+  const name = PLAIN_PARAMETER.exec(list)?.[1];
+  return name !== undefined && placesOf(code, name, body).every((at) => isKey(code, at, at + name.length));
 }
 
 /** Every `catch` clause that never uses what it caught. */
@@ -136,28 +133,12 @@ function droppedByClause(text: ScriptText): readonly Drop[] {
   });
 }
 
-/** The parameters and the body's start of the inline handler written from `from`, or null when a name or a value stands there. */
-function inlineHandler(text: ScriptText, from: number): Readonly<{ parameters: Extent; start: number }> | null {
-  const head = matchAt(INLINE_HANDLER, text.code, from);
-  if (head === null) return null;
-  const after = from + head[0].length;
-  if (head[1] === undefined) {
-    const arrow = after - "=>".length;
-    return { parameters: { start: arrow - head[2].length, end: arrow }, start: expressionFrom(text, after) };
-  }
-  const parameters = { start: after, end: text.partner[after - 1] };
-  const start = functionBody(text, parameters.end);
-  return start === null ? null : { parameters, start };
-}
-
 /** The body of the handler written from `from`, when it neither uses the rejection nor fails in its own words. */
 function droppingBody(text: ScriptText, from: number): Extent | null {
-  const handler = inlineHandler(text, from);
+  const handler = inlineFunction(text, from);
   if (handler === null) return null;
-  const { parameters, start } = handler;
-  const isBlock = text.code[start] === "{";
-  const body = { start, end: isBlock ? closeOf(text, start) + 1 : scan(text, start, (at) => text.code[at] === ",") };
-  const fails = isBlock ? endsInFailure(text, body) : yieldsFailure(text, body);
+  const { parameters, body } = handler;
+  const fails = text.code[body.start] === "{" ? endsInFailure(text, body) : yieldsFailure(text, body);
   return ignoresParameter(text.code, parameters, body) && !fails ? body : null;
 }
 
@@ -168,7 +149,7 @@ function droppedByPromise(text: ScriptText): readonly Drop[] {
     const open = found.index + found[0].length - 1;
     if (partner[open] === -1) return [];
     const isThen = found[1] === "then";
-    const before = isThen ? scan(text, open + 1, (at) => code[at] === ",") : open;
+    const before = isThen ? listItemEnd(text, open + 1) : open;
     const body = isThen && code[before] !== "," ? null : droppingBody(text, before + 1);
     return body === null ? [] : [{ at: found.index, holder: { kind: isThen ? "promise-then" : "promise-catch" }, failedArms: [body] }];
   });
@@ -247,7 +228,7 @@ const describe = (holder: FailureSource): string =>
 /** What is wrong with a waiver itself, or null. */
 function waiverProblem({ reasoned }: Waiver, excuses: boolean): string | null {
   if (!excuses) return `This \`${MARKER}\` comment excuses nothing: no failure is dropped here. Delete it, or move it to the site it speaks for.`;
-  return reasoned ? null : `This \`${MARKER}\` comment gives no reason. Say in three words or more why dropping the failure is right.`;
+  return reasoned ? null : `This \`${MARKER}\` comment gives no reason. Say in three words of two or more letters why dropping the failure is right.`;
 }
 
 export function handler(

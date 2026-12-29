@@ -13,14 +13,16 @@ import {
   countBefore,
   expressionFrom,
   isWordChar,
+  listItemEnd,
   matchAt,
   nameBefore,
+  receiverStart,
   scan,
   significantBefore,
   significantFrom,
   statementEnd,
+  ternaryQuestion,
   wordEndingAt,
-  wordStart,
   type Extent,
   type ScriptText,
 } from "./script-text";
@@ -40,8 +42,18 @@ const DECLARED = /(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g;
 const PARAMETER_NAME = /^\s*(?:(?:public|private|protected|readonly|override)\s+)*(?:\.\.\.)?([A-Za-z_$][\w$]*)/;
 /** Words before a `(` that is a statement's head, never a parameter list: the block after it is no function's. */
 export const STATEMENT_HEADS: ReadonlySet<string> = new Set(["if", "while", "for", "switch", "catch", "with", "await"]);
-/** `of rows)` after a loop's name. */
-const LOOPED_OVER = /\s+of\s+([A-Za-z_$][\w$]*)\s*\)/y;
+/** ` of ` after a loop's name. */
+const LOOPED = /\s+of(?![\w$])/y;
+/** What stands before a function's parameters. */
+const FUNCTION_HEAD = "(?:async(?![\\w$])\\s*)?(?:function(?![\\w$])\\s*[\\w$]*\\s*)?";
+/** An inline function up to its parameter list's `(`, or up to the arrow after its one bare parameter. */
+const INLINE_FUNCTION = new RegExp(`\\s*${FUNCTION_HEAD}(?:(\\()|([A-Za-z_$][\\w$]*\\s*)=>)`, "y");
+/** A method's call up to the first parameter of the function handed to it. */
+const HANDS_OVER = new RegExp(`(\\??\\.)\\s*([\\w$]+)\\s*(?:<[^()]*>\\s*)?\\(\\s*${FUNCTION_HEAD}\\(?\\s*$`);
+/** The longest stretch searched for such a call. */
+const HANDS_OVER_WITHIN = 200;
+/** A name and the members read from it, with nothing computed. */
+const PLAIN_PATH = /^[A-Za-z_$][\w$]*(?:\.[\w$]+)*$/;
 
 /** The offset where a function's body starts after the parameter list closing at `close`, or null when no function follows it. */
 export function functionBody(text: ScriptText, close: number): number | null {
@@ -58,14 +70,28 @@ export function functionBody(text: ScriptText, close: number): number | null {
     return typeArguments <= 0 && (code.startsWith("=>", at) || code[at] === "," || opensBody(at));
   };
   const next = significantFrom(code, close + 1);
+  if (code[next] === ":" && ternaryQuestion(text, next) !== -1) return null;
   const at = code[next] === ":" ? scan(text, next + 1, endsType) : next;
   if (code.startsWith("=>", at)) return expressionFrom(text, at + 2);
   return code[at] === "{" ? at : null;
 }
 
-/** The end of a function's body starting at `body`: its block, or the expression an arrow returns. */
+/** The end of a function's body starting at `body`: the `}` of its block, or the end of the expression an arrow returns. */
 const bodyEnd = (text: ScriptText, body: number): number =>
-  text.code[body] === "{" ? closeOf(text, body) : scan(text, body, (at) => text.code[at] === ",");
+  text.code[body] === "{" ? closeOf(text, body) : listItemEnd(text, body);
+
+/** The parameters and the body of the function written from `from`, or null when a name or a value stands there. */
+export function inlineFunction(text: ScriptText, from: number): Readonly<{ parameters: Extent; body: Extent }> | null {
+  const head = matchAt(INLINE_FUNCTION, text.code, from);
+  if (head === null) return null;
+  const after = from + head[0].length;
+  const isBare = head[1] === undefined;
+  const arrow = after - "=>".length;
+  const parameters = isBare ? { start: arrow - head[2].length, end: arrow } : { start: after, end: text.partner[after - 1] };
+  if (parameters.end === -1) return null;
+  const start = isBare ? expressionFrom(text, after) : functionBody(text, parameters.end);
+  return start === null ? null : { parameters, body: { start, end: bodyEnd(text, start) } };
+}
 
 /** The parameters between the brackets of the list opening at `open`. */
 function listedParameters(text: ScriptText, open: number, body: number): readonly Binding[] {
@@ -76,7 +102,7 @@ function listedParameters(text: ScriptText, open: number, body: number): readonl
   while (from < partner[open]) {
     const name = PARAMETER_NAME.exec(code.slice(from, partner[open]));
     if (name !== null) bindings.push({ name: name[1], at: from + name[0].length - name[1].length, scope, home: body });
-    from = scan(text, from, (at) => code[at] === ",") + 1;
+    from = listItemEnd(text, from) + 1;
   }
   return bindings;
 }
@@ -123,17 +149,27 @@ export function bindingAt(bindings: readonly Binding[], at: number): Binding | u
   return bindings[index];
 }
 
-/** The plain name of the collection this binding is one element of, and the method that hands it over: a loop's name (no
- *  method), or the first parameter of a callback handed to one (`rows.map((row) => …)`). Null for any other. */
-export function collectionOf({ code }: ScriptText, { name, at }: Binding): Readonly<{ name: string; method: string | null }> | null {
-  const looped = matchAt(LOOPED_OVER, code, at + name.length);
-  if (looped !== null) return { name: looped[1], method: null };
-  const list = significantBefore(code, at);
-  const outer = significantBefore(code, list);
-  const call = code[outer] === "(" ? outer : list;
-  if (code[call] !== "(") return null;
-  const method = significantBefore(code, call);
-  const dot = isWordChar(code[method]) ? significantBefore(code, wordStart(code, method)) : -1;
-  const collection = code[dot] === "." ? nameBefore(code, dot) : null;
-  return collection === null ? null : { name: collection.name, method: wordEndingAt(code, method) };
+/** A collection as the code names it: its path (`rows`, `input.rows`, `this.rows`), that path's first name, and the method
+ *  that hands its elements over, or null for a loop. */
+export type Collection = Readonly<{ path: string; root: string; method: string | null }>;
+
+function collectionNamed(written: string, method: string | null): Collection | null {
+  const path = written.replace(/[\s?!]/g, "");
+  return PLAIN_PATH.test(path) ? { path, root: path.split(".", 1)[0], method } : null;
+}
+
+/** The collection this binding is one element of: it is a loop's name, or the first parameter of a callback handed to a
+ *  method (`rows.map(async (row) => …)`). Null for any other binding, and for a collection that is computed. */
+export function collectionOf(text: ScriptText, { name, at }: Binding): Collection | null {
+  const { code } = text;
+  const looped = matchAt(LOOPED, code, at + name.length);
+  if (looped !== null) {
+    const from = at + name.length + looped[0].length;
+    return collectionNamed(code.slice(from, listItemEnd(text, from)), null);
+  }
+  const from = Math.max(0, at - HANDS_OVER_WITHIN);
+  const call = HANDS_OVER.exec(code.slice(from, at));
+  if (call === null) return null;
+  const access = from + call.index;
+  return collectionNamed(code.slice(receiverStart(text, access), access), call[2]);
 }

@@ -54,6 +54,7 @@ import {
   isGrouping,
   isWordChar,
   located,
+  receiverStart,
   scriptText,
   significantBefore,
   significantFrom,
@@ -200,29 +201,6 @@ function assertionAfter(source: ScriptText, end: number): Assertion {
   if (!isUnknown(type)) return { kind: "typed", type };
   const chained = assertionAfter(source, stop);
   return chained.kind === "none" ? { kind: "unknown" } : chained;
-}
-
-/**
- * Where the receiver of the member access at `access` begins: back over a
- * chain of names, member dots, non-null `!` and bracketed parts. White space
- * is crossed only into a member dot, so the line above a semicolon-free
- * statement is never read as part of its receiver.
- */
-function receiverStart({ code, partner }: ScriptText, access: number): number {
-  let at = access;
-  for (;;) {
-    const last = significantBefore(code, at);
-    const joined = last === at - 1 || code[at] === "." || code[at] === "?";
-    const char = code[last];
-    if (last === -1 || !joined) return at;
-    if (char === ")" || char === "]") {
-      if (partner[last] === -1) return at;
-      at = partner[last];
-    } else if (isWordChar(char)) at = wordStart(code, last);
-    else if (char === ".") at = code[last - 1] === "?" ? last - 1 : last;
-    else if (char === "!" && code[at] === ".") at = last;
-    else return at;
-  }
 }
 
 /** The expression with its `await` and every pair of grouping parentheses around it taken in. */

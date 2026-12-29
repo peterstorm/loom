@@ -85,11 +85,16 @@ export function wordStart(code: string, last: number): number {
 export const wordEndingAt = (code: string, last: number): string =>
   isWordChar(code[last]) ? code.slice(wordStart(code, last), last + 1) : "";
 
-/** The plain name standing before the operator at `operator` — a member's `.` or `?.`, an arrow — and where it stands;
+/** The last character of the operand before the operator at `operator`, past the `?` of a `?.` and a non-null `!`. */
+export function operandBefore(code: string, operator: number): number {
+  const before = significantBefore(code, operator);
+  return code[before] === "?" || code[before] === "!" ? operandBefore(code, before) : before;
+}
+
+/** The plain name standing before the operator at `operator` — a member's `.`, `?.` or `!.`, an arrow — and where it stands;
  *  null when any other expression does. */
 export function nameBefore(code: string, operator: number): Readonly<{ name: string; at: number }> | null {
-  const before = significantBefore(code, operator);
-  const last = code[before] === "?" ? significantBefore(code, before) : before;
+  const last = operandBefore(code, operator);
   const name = wordEndingAt(code, last);
   const at = last + 1 - name.length;
   return name === "" || code[at - 1] === "." ? null : { name, at };
@@ -120,6 +125,44 @@ export function isGrouping(code: string, open: number): boolean {
   if (char === ">") return code[before - 1] === "=";
   if (isWordChar(char)) return BEFORE_GROUPING.has(wordEndingAt(code, before));
   return !")].".includes(char);
+}
+
+/** Where the group opening at `open` begins, when it comes out as what it holds: a grouping `(`, or the `Boolean` before it. Null for any other. */
+export function groupStart(code: string, open: number): number | null {
+  if (isGrouping(code, open)) return open;
+  const last = significantBefore(code, open);
+  const start = wordStart(code, last);
+  return wordEndingAt(code, last) === "Boolean" && code[significantBefore(code, start)] !== "." ? start : null;
+}
+
+/** Is the word from `at` to `end` the key of a property written out (`{ found: … }`), or a member's name in a type? */
+export function isKey(code: string, at: number, end: number): boolean {
+  const next = significantFrom(code, end);
+  return (code[next] === ":" || code.startsWith("?:", next)) && "{,;".includes(code.charAt(significantBefore(code, at)));
+}
+
+/**
+ * Where the receiver of the member access at `access` begins, or the callee of
+ * the call whose `(` is there: back over a chain of names, member dots,
+ * non-null `!` and bracketed parts. White space is crossed only into a member
+ * dot, so the line above a semicolon-free statement is never read as part of
+ * its receiver.
+ */
+export function receiverStart({ code, partner }: ScriptText, access: number): number {
+  let at = access;
+  for (;;) {
+    const last = significantBefore(code, at);
+    const joined = last === at - 1 || code[at] === "." || code[at] === "?";
+    const char = code[last];
+    if (last === -1 || !joined) return at;
+    if (char === ")" || char === "]") {
+      if (partner[last] === -1) return at;
+      at = partner[last];
+    } else if (isWordChar(char)) at = wordStart(code, last);
+    else if (char === ".") at = code[last - 1] === "?" ? last - 1 : last;
+    else if (char === "!" && code[at] === ".") at = last;
+    else return at;
+  }
 }
 
 /**
@@ -230,9 +273,9 @@ export const blockEnd = (text: ScriptText, at: number): number =>
  */
 function endsStatement({ code, content }: ScriptText, newline: number): boolean {
   const next = significantFrom(code, newline);
-  if (!isWordChar(code[next]) || CONTINUING_WORDS.some((word) => wordAt(code, next, word))) return false;
+  const opensStatement = isWordChar(code[next]) && !CONTINUING_WORDS.some((word) => wordAt(code, next, word));
   const last = significantBefore(code, newline);
-  return isWordChar(code[last]) || CLOSERS.includes(code.charAt(last)) || /^\s*["'`]/.test(content.slice(last + 1, newline));
+  return opensStatement && (isWordChar(code[last]) || CLOSERS.includes(code.charAt(last)) || /^\s*["'`]/.test(content.slice(last + 1, newline)));
 }
 
 /**
@@ -251,6 +294,9 @@ export function scan(text: ScriptText, from: number, stops: (at: number) => bool
   return code.length;
 }
 
+/** The end of the list item written from `from`: its comma, or the end of the expression. */
+export const listItemEnd = (text: ScriptText, from: number): number => scan(text, from, (at) => text.code[at] === ",");
+
 /** Is the character at `at` a ternary's `?` — neither `?.` nor half of a `??`? */
 export const isTernary = (code: string, at: number): boolean =>
   code[at] === "?" && code[at + 1] !== "?" && code[at - 1] !== "?" && !(code[at + 1] === "." && !/\d/.test(code.charAt(at + 2)));
@@ -260,10 +306,39 @@ export function ternaryColon(text: ScriptText, question: number): number {
   let nested = 0;
   return scan(text, question + 1, (at) => {
     if (isTernary(text.code, at)) nested += 1;
-    if (text.code[at] !== ":") return false;
-    nested -= 1;
+    if (text.code[at] === ":") nested -= 1;
     return nested < 0;
   });
+}
+
+/** The ternary `?` that the `:` at `colon` pairs, or -1 when it is no ternary's. A `}` that a new statement or member follows ends the search. */
+export function ternaryQuestion({ code, partner }: ScriptText, colon: number): number {
+  let nested = 0;
+  for (let at = colon - 1; at >= 0; at -= 1) {
+    const char = code.charAt(at);
+    if (isTernary(code, at)) {
+      if (nested === 0) return at;
+      nested -= 1;
+    } else if (char === ":") nested += 1;
+    else if (CLOSERS.includes(char)) {
+      if (partner[at] === -1 || (char === "}" && isWordChar(code[significantFrom(code, at + 1)]))) return -1;
+      at = partner[at];
+    } else if (OPENERS.includes(char) || char === ";" || char === ",") return -1;
+  }
+  return -1;
+}
+
+/** Where the expression around `start` begins, at its own bracket depth: after an opener, a separator, an assignment or a `return`. */
+export function expressionStart({ code, partner }: ScriptText, start: number): number {
+  for (let at = start - 1; at >= 0; at -= 1) {
+    const char = code.charAt(at);
+    if (char === "}" || OPENERS.includes(char) || ";,:".includes(char) || isTernary(code, at)) return at + 1;
+    if (code.startsWith("=>", at)) return at + 2;
+    if (char === "=" && !"=!<>".includes(code.charAt(at - 1)) && code[at + 1] !== "=") return at + 1;
+    if (char === "n" && wordAt(code, at - 5, "return")) return at + 1;
+    if (CLOSERS.includes(char)) at = Math.max(partner[at], 0);
+  }
+  return 0;
 }
 
 /**

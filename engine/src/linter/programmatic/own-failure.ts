@@ -25,17 +25,15 @@
 
 import { waysOut, type WayOut } from "../script-flow";
 import {
-  CLOSERS,
   closeOf,
   isTernary,
-  isWordChar,
   literalsIn,
+  receiverStart,
   scan,
   significantBefore,
   significantFrom,
   ternaryColon,
   wordEndingAt,
-  wordStart,
   type Extent,
   type ScriptText,
 } from "../script-text";
@@ -55,26 +53,10 @@ const TELLING_NAME = new RegExp(`^(?:${TELLING})(?![a-z])`);
 const LOG_OBJECT = /(?<![\w$])(?:console|stdout|stderr|log|logger|[\w$]*(?:Log|Logger))(?![\w$])/;
 const TWO_WORDS = /\p{L}{2,}[^\p{L}\s]*\s+[^\p{L}\s]*\p{L}{2,}/u;
 
-/** Where the callee of the call whose `(` is at `open` begins: its name and every member and call before it. */
-function calleeStart({ code, partner }: ScriptText, open: number): number {
-  let start = open;
-  for (;;) {
-    const last = significantBefore(code, start);
-    if (isWordChar(code[last])) start = wordStart(code, last);
-    else if (last !== -1 && CLOSERS.includes(code.charAt(last)) && partner[last] !== -1) {
-      start = partner[last];
-      continue;
-    } else return start;
-    const dot = significantBefore(code, start);
-    if (code[dot] !== ".") return start;
-    start = code[dot - 1] === "?" ? dot - 1 : dot;
-  }
-}
-
 /** Does the call whose `(` is at `open` write to a log? */
 const tells = (text: ScriptText, open: number): boolean =>
   TELLING_NAME.test(wordEndingAt(text.code, significantBefore(text.code, open)))
-  || LOG_OBJECT.test(text.code.slice(calleeStart(text, open), open));
+  || LOG_OBJECT.test(text.code.slice(receiverStart(text, open), open));
 
 /** The parts of a yielded value outside what its log calls are handed. */
 function yieldedParts(text: ScriptText, { start, end }: Extent): readonly Extent[] {

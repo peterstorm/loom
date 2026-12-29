@@ -95,6 +95,17 @@ describe("a Result whose failure is dropped", () => {
   });
 });
 
+/** Review of loom#598: every bare name counted as the whole value going on, so asking whether there is a Result silenced the rule. */
+describe("a Result that may not be there", () => {
+  it("is still reported when code only asks whether it is there", () => {
+    for (const body of [
+      "if (!found || !found.ok) return null;\n  return found.value;",
+      "return found !== undefined && found.ok ? found.value : [];",
+      "return found && found.ok ? found.value : [];",
+    ]) expect(keys(after(body)), body).toEqual([`${FILE}::found.ok`]);
+  });
+});
+
 describe("a Result whose failure is read", () => {
   it.each([
     ["its error where the test is compared with false", "return found.ok === false ? report(found.error) : found.value;"],
@@ -159,6 +170,7 @@ describe("an unread failure that is not dropped", () => {
     ["returns a named rejection", "if (!found.ok || found.value.shut) return rejectOrder(id);\n  return found.value;"],
     ["returns a failure named at its end", "return found.ok ? found.value : parseErr(id);"],
     ["returns that something is unavailable", "return found.ok ? found.value : orderUnavailable(id);"],
+    ["returns a failure whose name only begins like a handler's", "return found.ok ? found.value : onlineError(id);"],
     ["returns the same under the one word", "return found.ok ? found.value : unavailable(id);"],
     ["returns an error object","return found.ok ? found.value : new OrderError(id);"],
     ["says it in words", "return found.ok ? found.value : { kind: 'unreadable', why: 'the order could not be read' };"],
@@ -173,6 +185,10 @@ describe("an unread failure that is not dropped", () => {
     ["a word that only begins like a failure", "return found.ok ? found.value : errands(id);"],
     ["a question about a failure", "return found.ok ? found.value : isInvalid(id);"],
     ["a method that is only spelled like a failure", "return found.ok ? found.value : queue.fail(id);"],
+    ["what a failure's handler answers", "return found.ok ? found.value : handleError(id);"],
+    ["what an event's handler answers", "return found.ok ? found.value : onFailure(id);"],
+    ["whether there is a failure", "return found.ok ? found.value : hasFailed(id);"],
+    ["the same, spelled with an underscore", "return found.ok ? found.value : on_Error(id);"],
     ["one word", "return found.ok ? found.value : 'none';"],
     ["a comment that says it", "return found.ok ? found.value : /* the order could not be read */ null;"],
   ])("still reports a branch that yields %s", (_name, body) => {
@@ -458,19 +474,20 @@ describe("the waiver", () => {
     ["as a block comment", "/* unread-failure: a missing cache is a cold start */\nconst x = await run().catch(() => null);\n"],
     ["in three words", "const x = await run().catch(() => null); // unread-failure: missing cache expected\n"],
     ["in the else that drops a Result", after(`if (found.ok) {\n    use(found.value);\n  } else {\n    ${REASON}\n    useDefault();\n  }`)],
+    ["in the branch that drops a Result or finds none", after(`if (!found || !found.ok) {\n    ${REASON}\n    return null;\n  }\n  return found.value;`)],
     ["in the branch that drops a Result",after(`if (!found.ok) {\n    ${REASON}\n    return null;\n  }\n  return found.value;`)],
   ])("excuses a site %s", (_name, source) => {
     expect(handler(source, FILE)).toEqual([]);
     expect(keys(source)).toEqual([]);
   });
 
-  it.each([["// unread-failure:"], ["// unread-failure: ok"], ["// unread-failure: on purpose"], ["// unread-failure: - - - -"]])(
+  it.each([["// unread-failure:"], ["// unread-failure: ok"], ["// unread-failure: on purpose"], ["// unread-failure: - - - -"], ["// unread-failure: a b c d"]])(
     "refuses %s: no reason is given",
     (comment) => {
       const [violation, ...rest] = handler(`${comment}\nconst x = await run().catch(() => null);\n`, FILE);
       expect(rest).toEqual([]);
       expect(violation).toMatchObject({ rule: RULE_NAME, line: 1 });
-      expect(violation.fixHint).toContain("gives no reason");
+      expect(violation.fixHint).toContain("gives no reason. Say in three words of two or more letters");
     },
   );
 
@@ -483,6 +500,11 @@ describe("the waiver", () => {
   it("excuses only the line it speaks for", () => {
     expect(lines(`a().catch(() => null); ${REASON}\nb().catch(() => null);\n`)).toEqual([2]);
     expect(lines(`${REASON}\na().catch(() => null);\nb().catch(() => null);\n`)).toEqual([3]);
+  });
+
+  it("excuses no drop whose failed branch it stands before or after", () => {
+    expect(lines(after(`${REASON}\n  clean();\n  if (!found.ok) {\n    return null;\n  }\n  return found.value;`))).toEqual([3, 5]);
+    expect(lines(after(`if (!found.ok) {\n    return null;\n  }\n  ${REASON}\n  return found.value;`))).toEqual([3, 6]);
   });
 
   it("in a nested clause, excuses the inner drop and not the outer one", () => {

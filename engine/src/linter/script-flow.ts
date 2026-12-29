@@ -173,9 +173,8 @@ function flowOf(text: ScriptText, from: number): Flow {
 /** The labelled statement at `at`, or null when none stands there. A jump to a label may be to this one, and what follows then runs. */
 function labelledFlow(text: ScriptText, at: number): Flow | null {
   const label = matchAt(LABEL, text.code, at);
-  if (label === null) return null;
-  const flow = flowOf(text, at + label[0].length);
-  return { ...flow, completes: flow.completes || flow.ways.some((way) => way.kind === "breaks" && way.labelled) };
+  const flow = label === null ? null : flowOf(text, at + label[0].length);
+  return flow && { ...flow, completes: flow.completes || flow.ways.some((way) => way.kind === "breaks" && way.labelled) };
 }
 
 /** The statements of a stretch, one after another, up to the first that nothing follows. */
