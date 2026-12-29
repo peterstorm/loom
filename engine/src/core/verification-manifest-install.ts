@@ -20,7 +20,7 @@
 
 import type { DomainResult } from "./orchestration-contract";
 import { COMPLETION_REPORT_ROOT } from "./engine-owned-paths";
-import { parseVerificationManifest, type FrozenVerificationManifest } from "./verification-manifest";
+import { launchedCommands, parseVerificationManifest, type FrozenVerificationManifest } from "./verification-manifest";
 
 /** Upper bound on a manifest source; anything larger is refused unparsed. */
 export const MAX_MANIFEST_SOURCE_BYTES = 1_048_576;
@@ -135,12 +135,8 @@ export function manifestReportPaths(manifest: CanonicalManifest): readonly strin
 }
 
 /** The same paths of a manifest that is already frozen. */
-export const frozenReportPaths = (manifest: FrozenVerificationManifest): readonly string[] => requiredPaths([
-  ...manifest.projectChecks.map((check) => check.reportPolicy),
-  ...(manifest.acceptanceRunner === undefined ? [] : [manifest.acceptanceRunner.report]),
-  ...(manifest.affectedRunner === undefined ? [] : [manifest.affectedRunner.report]),
-  ...(manifest.toolchainRunners ?? []).map(({ runner }) => runner.report),
-]);
+export const frozenReportPaths = (manifest: FrozenVerificationManifest): readonly string[] =>
+  requiredPaths(launchedCommands(manifest).map(({ report }) => report));
 
 /**
  * The refusal for report paths the project does not Git-ignore, or null when

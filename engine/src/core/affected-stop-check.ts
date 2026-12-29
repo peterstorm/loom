@@ -51,6 +51,7 @@ import { classifyReportTestcase, type AcceptanceExpectation, type ReportTestcase
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { oneLine } from "./json-escaped-bytes";
+import type { OutsideTest } from "./outside-tests";
 import { failedExit, type RunnerExit } from "./owner-verification/outcome";
 import { attributeReportedFile } from "./report-file-attribution";
 import { classLevelErrorOf, describeClassLevelError, reportedException, type FailedReportTestcase, type JunitTestcasesResult } from "./structured-test-report";
@@ -361,8 +362,14 @@ export function stopCheckBlockDecision<C extends StopCheckPayloads>(
 
 /** How a failing affected test's reported file maps to a declared repository
  *  path: through `attributeReportedFile` (INV-5), over the files the Task
- *  declared or changed. */
-export type AffectedFileAttribution = Readonly<{ declared: readonly string[]; repositoryRoot: string | null }>;
+ *  declared or changed. `outside` are the failing files the Task may not change
+ *  (`outsideTests`, ADR-0178), which are marked, and shown by their repository
+ *  path where they have one. */
+export type AffectedFileAttribution = Readonly<{
+  declared: readonly string[];
+  repositoryRoot: string | null;
+  outside: readonly OutsideTest[];
+}>;
 
 /** One expected-RED acceptance failure as a block message or note names it. */
 export const renderExcusedAcceptanceTestcase = ({ file, name, causeUnstated }: ExcusedAcceptanceTestcase): string =>
@@ -405,7 +412,8 @@ function renderFailingFinding(finding: Extract<BlockingAffectedFinding, { kind: 
 /** What an agent does about an unanchored acceptance testcase: rename it, whatever its outcome. */
 const UNANCHORED_GUIDANCE =
   `Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails: ` +
-  `rename each one above that says so to hold one of the listed anchors as '${ANCHOR_FORM}', the id immediately followed by a colon.`;
+  `rename each one above that says so to hold one of the listed anchors as '${ANCHOR_FORM}', the id immediately followed by a colon. ` +
+  "If your Task does not write that acceptance file, leave it alone, say so and stop.";
 
 /** What an agent does about an acceptance testcase that is not RED when it must be. */
 const NOT_RED_GUIDANCE =
@@ -420,6 +428,40 @@ const UNEXPLAINED_RED_GUIDANCE =
   "Put the test right: a null helper, a generator that cannot produce a value, a time limit. " +
   "If missing behaviour really does fail this way, or your Task does not write that acceptance file, say so and stop.";
 
+/** What an agent does about a failing test file that no unfinished Task of its Wave may change (ADR-0178). */
+const OUTSIDE_GUIDANCE =
+  "You may not change a file marked 'outside your file list'. If your change is wrong, fix it. " +
+  "If the test lists what is allowed and must admit your change, send a `scope-need` report naming the file, and stop.";
+
+/** What an agent does about a failing test file that an unfinished Task of its Wave lists. */
+const SIBLING_GUIDANCE =
+  "A file an unfinished Task may change can fail because of that Task. If your change is wrong, fix it. " +
+  "If the file must follow your change, a `scope-need` report naming it goes to that Task; otherwise say so. Then stop.";
+
+/** What an agent does before it reports a file whose repository path the report does not settle. */
+const UNPLACED_GUIDANCE =
+  "A file that 'could not be placed' is shown as the test report names it. Find its path in the repository before you name it in a `scope-need` report.";
+
+/**
+ * The findings whose file may be marked as outside the Task's list: the tests
+ * that failed. The others are about acceptance files, and their own guidance
+ * says what to do when the Task does not write them, so none of their lines is
+ * marked, not even beside a failing test of the same file.
+ */
+export const markableFindings = (testcases: readonly BlockingAffectedFinding[]): readonly BlockingAffectedFinding[] =>
+  testcases.filter(({ kind }) => kind === "failing");
+
+/** The file of a finding as its line shows it. A mark is chosen first: a placed file has its repository path, and one no path is known for keeps the report's name. */
+const shownFile = ({ file }: BlockingAffectedFinding, mark: OutsideTest | undefined, { declared, repositoryRoot }: AffectedFileAttribution): string => {
+  if (mark === undefined) return attributeReportedFile(declared, file, repositoryRoot) ?? file;
+  return mark.kind === "placed" ? mark.path : file;
+};
+
+const outsideMark = ({ kind, unfinishedOwners }: OutsideTest): string => {
+  const owners = unfinishedOwners.length === 0 ? "" : `; unfinished ${unfinishedOwners.join(", ")} may change it`;
+  return ` [outside your file list${kind === "unplaced" ? "; could not be placed in the repository" : ""}${owners}]`;
+};
+
 /** The affected check's part of a block message: what is failing, what fails
  *  without blocking, and what the agent may do about it. */
 export function renderAffectedBlock(
@@ -429,8 +471,12 @@ export function renderAffectedBlock(
   runnerOutput: string,
   blocksRemaining: number,
 ): string {
-  const lines = testcases.map((testcase) =>
-    `- ${renderBlockingAffectedFinding(testcase, attributeReportedFile(attribution.declared, testcase.file, attribution.repositoryRoot) ?? testcase.file)}`);
+  const { outside } = attribution;
+  const markable = new Set(markableFindings(testcases));
+  const lines = testcases.map((testcase) => {
+    const mark = markable.has(testcase) ? outside.find(({ names }) => names.includes(testcase.file)) : undefined;
+    return `- ${renderBlockingAffectedFinding(testcase, shownFile(testcase, mark, attribution))}${mark === undefined ? "" : outsideMark(mark)}`;
+  });
   return [
     "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed, or declared by your Task, are not as this Wave needs them.",
     "Keep working until each one below is put right:",
@@ -438,6 +484,9 @@ export function renderAffectedBlock(
     ...(testcases.some(({ kind }) => kind === "unanchored") ? ["", UNANCHORED_GUIDANCE] : []),
     ...(testcases.some(({ kind }) => kind === "not-red") ? ["", NOT_RED_GUIDANCE] : []),
     ...(testcases.some(({ kind }) => kind === "unexplained-red") ? ["", UNEXPLAINED_RED_GUIDANCE] : []),
+    ...(outside.some(({ unfinishedOwners }) => unfinishedOwners.length === 0) ? ["", OUTSIDE_GUIDANCE] : []),
+    ...(outside.some(({ unfinishedOwners }) => unfinishedOwners.length > 0) ? ["", SIBLING_GUIDANCE] : []),
+    ...(outside.some(({ kind }) => kind === "unplaced") ? ["", UNPLACED_GUIDANCE] : []),
     ...(excused.length === 0 ? [] : ["", AFFECTED_EXCUSED_HEADING, ...excused.map((testcase) => `- ${renderExcusedAcceptanceTestcase(testcase)}`)]),
     "",
     "Failures can also come from a sibling Task editing concurrently; if your own code is correct, say that and stop.",

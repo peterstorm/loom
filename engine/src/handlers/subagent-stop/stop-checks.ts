@@ -68,6 +68,7 @@ import {
   blockAdmission,
   judgeFinishedRun,
   mapSomeChecks,
+  markableFindings,
   outputEnds,
   renderAffectedBlock,
   renderExcusedAcceptanceTestcase,
@@ -111,6 +112,7 @@ import type { ImplementationAuthorityDigest } from "../../core/implementation-co
 import { TASK_RECORD_CHECK_OFF, type TaskRecordStopVerdict, type TaskRecordUnavailable } from "../../core/task-record";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../core/changed-files";
 import { NO_ATTEMPT_TREE, type AttemptTree } from "../../core/attempt-tree";
+import { outsideTests } from "../../core/outside-tests";
 import { NO_TEST_SUPPORT_REACH } from "../../core/test-support-reach";
 import { sha256Bytes } from "../../core/digest";
 import { engineStubbedContracts } from "../../core/skeleton/graph-view";
@@ -479,12 +481,17 @@ function countingOtherToolchain(taskId: string, { otherToolchain }: OnAffected, 
 }
 
 /** What the affected judge and renderer read from the TaskGraph for one Task. */
-type AffectedContext = Readonly<{ declared: readonly string[]; expectation: AcceptanceExpectation; stubbed: ReadonlySet<string> }>;
+type AffectedContext = Readonly<{
+  graph: TaskGraph;
+  task: Task;
+  expectation: AcceptanceExpectation;
+  stubbed: ReadonlySet<string>;
+}>;
 
 async function runAffected(
   taskId: string,
   plan: OnAffected,
-  { declared, expectation, stubbed }: AffectedContext,
+  { graph, task, expectation, stubbed }: AffectedContext,
   root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
@@ -514,7 +521,15 @@ async function runAffected(
       return note("failed-exit", [describeExit(verdict.exit), ...streamEnds(run)].join("; "));
     case "failing": {
       const output = runnerOutput(run);
-      const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });
+      const attribution = Object.freeze({
+        declared: [...(task.file_list ?? []), ...affectedRunnerFiles(plan.command.cwd, plan.selections)],
+        repositoryRoot: root,
+        outside: outsideTests(graph, task, markableFindings(verdict.testcases).map(({ file }) => file), {
+          repositoryRoot: root,
+          directories: [plan.command.cwd],
+          mayExist: (path) => ports.pathExists(root, path),
+        }),
+      });
       return Object.freeze({
         kind: "failing",
         part: (remaining) => renderAffectedBlock(verdict.testcases, verdict.excused, attribution, output, remaining),
@@ -689,7 +704,7 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
       ...unlocked,
     }, issued, ports, []);
   }
-  const ran = await runAdmitted(input, { acceptance, affected }, Object.freeze({ graph, wave: plan.wave }), root, ports);
+  const ran = await runAdmitted(input, { acceptance, affected }, Object.freeze({ graph, task: plan.task }), root, ports);
   // Released on every path, and its fault named on every path: a crash under the lock still reports it.
   const releaseFault = lock.release();
   const notes = [
@@ -707,8 +722,8 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
 type Ran = Readonly<{ results: Pick<Results, "acceptance" | "affected">; crash: string | null }>;
 type RanArm = Readonly<{ result: CheckResult; crash: string | null }>;
 
-/** The TaskGraph a known Task's stop was planned from, and that Task's Wave. */
-type PlannedTask = Readonly<{ graph: TaskGraph; wave: number }>;
+/** The TaskGraph a known Task's stop was planned from, and the Task. */
+type PlannedTask = Readonly<{ graph: TaskGraph; task: Task }>;
 
 /** Run one arm; an arm that is not runnable is already its result. */
 async function ranArm<Plan>(arm: Arm<Plan>, run: (plan: Plan) => Promise<CheckResult>): Promise<RanArm> {
@@ -758,7 +773,7 @@ const resultOf = <Plan>(arm: Arm<Plan>): CheckResult => isRunnable(arm) ? IDLE :
 async function runAffectedWithinBudget(
   input: StopChecksInput,
   plan: OnAffected,
-  { graph, wave }: PlannedTask,
+  { graph, task }: PlannedTask,
   root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
@@ -768,8 +783,9 @@ async function runAffectedWithinBudget(
     return affectedNote(input.taskId, "budget-exhausted", `${Math.max(left, 0)} ms left, the runner needs ${plan.command.timeoutMs} ms`);
   }
   const context: AffectedContext = Object.freeze({
-    declared: graph.tasks.find(({ id }) => id === input.taskId)?.file_list ?? [],
-    expectation: graphAcceptanceExpectation(graph, wave),
+    graph,
+    task,
+    expectation: graphAcceptanceExpectation(graph, task.wave),
     stubbed: engineStubbedContracts(graph),
   });
   return countingOtherToolchain(input.taskId, plan, await runAffected(input.taskId, plan, context, root, ports));

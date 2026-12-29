@@ -574,6 +574,28 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/one-row-per-adr-repair.xml"
       }
+    },
+    {
+      "id": "project:outside-tests-by-path-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/outside-tests.test.ts",
+        "tests/core/affected-stop-check.test.ts",
+        "tests/core/settlement-remedy.test.ts",
+        "tests/handlers/stop-checks.test.ts",
+        "tests/handlers/helpers/exact-implementation-settlement.test.ts",
+        "--outputFile=../.loom/completion-reports/outside-tests-by-path-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/outside-tests-by-path-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

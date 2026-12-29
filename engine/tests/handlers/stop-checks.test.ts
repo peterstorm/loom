@@ -298,6 +298,9 @@ function input(
 
 const observed = (files: ChangedFiles): ChangedFilesObservation => ({ kind: "observed", changed: files });
 const textOf = (outcome: StopChecksOutcome): string => outcome.kind === "block" || outcome.kind === "note" ? outcome.message : "";
+/** The line of a block message that names the test `name`. */
+const lineOf = (outcome: StopChecksOutcome, name: string): string | undefined =>
+  textOf(outcome).split("\n").find((line) => line.startsWith(`- '${name}'`));
 
 // --- Blocking and passing ---
 
@@ -319,6 +322,63 @@ describe("runStopChecks: the affected check blocks on failing affected tests", (
     expect(fake.launches.map(({ check, argv }) => [check, argv])).toEqual([["affected", affectedArgv("src/ledger.ts", "src/ledger.test.ts")]]);
     expect(fake.counters.affected.get("session.agent")).toBe(1);
     expect(fake.counters.acceptance.has("session.agent")).toBe(false);
+  });
+
+  it("marks the failing files outside the Task's list, by who lists them, and blocks all the same (ADR-0178)", async () => {
+    const root = repositoryRoot();
+    const cases = [failing("src/ledger.test.ts", LEDGER_TEST), failing("src/audit.test.ts", "audit > logs"), failing("src/payload.test.ts", "payload > parses")];
+    const fake = fakePorts(root, { affected: { kind: "report", cases } });
+
+    const outcome = await runStopChecks(input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), fake.ports);
+
+    expect(outcome.kind).toBe("block");
+    expect(lineOf(outcome, LEDGER_TEST)).not.toContain("outside your file list");
+    expect(lineOf(outcome, "audit > logs")).toContain("[outside your file list]");
+    expect(lineOf(outcome, "payload > parses")).toContain("[outside your file list; unfinished T2 may change it]");
+  });
+
+  it("reads a report's names from the runner's directory: a listed file above it is the Task's own, another is shown by its repository path (ADR-0178)", async () => {
+    const root = repositoryRoot();
+    const present = ["src/ledger.ts", "src/ledger.test.ts", "src/cards.test.ts", "checks/audit.test.ts"];
+    const cases = [
+      failing("../src/ledger.test.ts", LEDGER_TEST), failing("../checks/audit.test.ts", "audit > logs"),
+      failing("cards.test.ts", "cards > deal"), failing("gone.test.ts", "gone > runs"),
+    ];
+    const { ports } = fakePorts(root, { affected: { kind: "report", cases } });
+    const fromSrc = manifest({ affected: { ...AFFECTED_RUNNER, cwd: "src" } });
+
+    const outcome = await runStopChecks(input(fromSrc, "T3", observed(changed(root, "src/ledger.ts"))), { ...ports, pathExists: (_root, path) => present.includes(path) });
+
+    expect(outcome.kind).toBe("block");
+    expect(lineOf(outcome, LEDGER_TEST)).not.toContain("outside your file list");
+    expect(lineOf(outcome, "audit > logs")).toMatch(/^- 'audit > logs' \(checks\/audit\.test\.ts\) — failed: .* \[outside your file list\]$/u);
+    expect(lineOf(outcome, "cards > deal")).toMatch(/^- 'cards > deal' \(src\/cards\.test\.ts\) — failed: .* \[outside your file list\]$/u);
+    expect(lineOf(outcome, "gone > runs")).toMatch(/^- 'gone > runs' \(gone\.test\.ts\) — failed: .* \[outside your file list; could not be placed in the repository\]$/u);
+  });
+
+  it("shows a name that fits a file beside the runner and one at the root as the report wrote it, even when the Task changed one of them (ADR-0178)", async () => {
+    const root = repositoryRoot();
+    const present = ["src/ledger.ts", "src/ledger.test.ts", "cards.test.ts", "src/cards.test.ts"];
+    const { ports } = fakePorts(root, { affected: { kind: "report", cases: [failing("cards.test.ts", "cards > deal")] } });
+    const fromSrc = manifest({ affected: { ...AFFECTED_RUNNER, cwd: "src" } });
+
+    const outcome = await runStopChecks(
+      input(fromSrc, "T3", observed(changed(root, "src/ledger.ts", "src/cards.test.ts"))),
+      { ...ports, pathExists: (_root, path) => present.includes(path) },
+    );
+
+    expect(lineOf(outcome, "cards > deal")).toMatch(/^- 'cards > deal' \(cards\.test\.ts\) — failed: .* \[outside your file list; could not be placed in the repository\]$/u);
+  });
+
+  it("marks a failing test outside the Task's list, and not an acceptance testcase refused for its name (ADR-0178)", async () => {
+    const root = repositoryRoot();
+    const fake = fakePorts(root, { affected: { kind: "report", cases: [failing(SURFACE.acceptance, "names no anchor"), failing("src/audit.test.ts", "audit > logs")] } });
+
+    const text = textOf(await runStopChecks(input(manifest({ affected: true }), "T4", observed(changed(root, "src/ledger.ts")), 1_000_000, wave1Graph), fake.ports));
+
+    expect(text).toContain(`'names no anchor' (${SURFACE.acceptance}) — names none of its file's declared anchors`);
+    expect(text.split("[outside your file list")).toHaveLength(2);
+    expect(text).toContain("'audit > logs' (src/audit.test.ts) — failed");
   });
 
   it("AS-021: an affected run whose tests all pass is `passed` and clears both counters", async () => {

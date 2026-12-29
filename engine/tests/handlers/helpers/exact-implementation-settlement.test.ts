@@ -1,4 +1,7 @@
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { attemptRootAt } from "../../fixtures/attempt-code-root";
+import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { describe, expect, it } from "vitest";
 import {
   buildTaskLocalByteObservation,
@@ -29,6 +32,7 @@ import { changedFileLintOf, lintFindingOf } from "../../../src/core/changed-file
 import { deriveImplementationRetryDisposition } from "../../../src/core/implementation-retry";
 import { environmentFault } from "../../../src/core/attempt-fault";
 import { i6RunnerManifest } from "../../fixtures/i6-runner-manifest";
+import { mixedManifest, runnerWriting } from "../../fixtures/second-toolchain";
 
 // The settlement root the fake repository ports answer; nothing reads it.
 const ROOT = attemptRootAt("/fixture");
@@ -199,6 +203,55 @@ describe("shared exact implementation settlement shell", () => {
     );
     expect(observedSiblingPaths).toEqual(["other.ts", "sibling.ts"]);
     expect(settled.application).toMatchObject({ kind: "applied", transition: { kind: "implemented" } });
+  });
+
+  it.each(TRANSPORTS)("carries the failing files a %s Task may not change, by the path each has in the repository, and moves nothing else (ADR-0178)", (transport) => {
+    const root = canonicalTempDir("loom-outside-tests-");
+    try {
+      mkdirSync(join(root, "engine", "tests"), { recursive: true });
+      writeFileSync(join(root, "engine", "tests", "scan.test.ts"), "");
+      const attempt = authority(`outside-${transport}`);
+      const initial = regressionGraph(attempt);
+      const state: TaskGraph = {
+        ...initial,
+        verification_manifest: mixedManifest({ affectedRunner: runnerWriting("bun", "affected.xml", "engine"), testFileSuffixes: undefined, toolchains: undefined }),
+        tasks: initial.tasks.map((task) => ({ ...task, file_list: ["src/ledger.ts", "engine/tests/ledger.test.ts"] })),
+      };
+      const rooted: ExactImplementationSettlementPorts = { ...ports(), repository: { ...ports().repository, root: attemptRootAt(root) } };
+      const settled = (failingFiles?: readonly [string, ...string[]]) => settleExactImplementation(state, {
+        ...facts(transport, attempt, { verdict: "trusted-fail" }), proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,
+        test: { result: { verdict: "trusted-fail" }, evidence: "red", ...(failingFiles === undefined ? {} : { failingFiles }) },
+      }, rooted).application;
+
+      const unknown = settled();
+      expect(unknown).toMatchObject({ kind: "applied", transition: { kind: "retry-required" } });
+      expect(unknown).not.toHaveProperty("outsideTests");
+      const known = settled(["tests/scan.test.ts", "engine/tests/scan.test.ts", "tests/ledger.test.ts", "tests/gone.test.ts"]);
+      expect(known).toEqual({ ...unknown, outsideTests: [
+        { kind: "placed", path: "engine/tests/scan.test.ts", names: ["tests/scan.test.ts", "engine/tests/scan.test.ts"], unfinishedOwners: [] },
+        { kind: "unplaced", names: ["tests/gone.test.ts"], unfinishedOwners: [] },
+      ] });
+      expect(settled(["tests/ledger.test.ts", "../engine/tests/ledger.test.ts"])).not.toHaveProperty("outsideTests");
+      // A path whose presence cannot be observed (a link loop) may exist, so the name fits two files.
+      symlinkSync("tests", join(root, "tests"));
+      expect(settled(["tests/scan.test.ts"])).toMatchObject({ outsideTests: [{ kind: "unplaced", names: ["tests/scan.test.ts"] }] });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(TRANSPORTS)("hands back a %s settlement the Oracle refused as it is, whatever files its tests failed in", (transport) => {
+    const attempt = authority(`outside-refused-${transport}`);
+    const initial = regressionGraph(attempt);
+    // Failed, with a Proof that is not: the type refuses this Task, and so does the Oracle.
+    const failedWithoutFailedProof = (task: Task): Task => ({ ...task, status: "failed", file_list: ["src/ledger.ts"] }) as unknown as Task;
+    const state: TaskGraph = { ...initial, tasks: initial.tasks.map(failedWithoutFailedProof) };
+    const settled = settleExactImplementation(state, {
+      ...facts(transport, attempt),
+      test: { result: { verdict: "trusted-fail" }, evidence: "red", failingFiles: ["tests/scan.test.ts"] },
+    }, ports()).application;
+    expect(settled).toEqual({ kind: "error", state, error: { kind: "invalid-task", errors: ["failed Task must carry failed Proof"] } });
+    expect(settled).not.toHaveProperty("outsideTests");
   });
 
   it.each(TRANSPORTS)("hands %s's attempt-epoch ledger to new-test observation, and no runs when it is unreadable (ADR-0112)", (transport) => {

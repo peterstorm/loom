@@ -49,7 +49,7 @@ import type { AttemptTree } from "./attempt-tree";
 import type { SupportFileReach, TestSupportReach } from "./test-support-reach";
 import type { AffectedRunner, FrozenVerificationManifest } from "./verification-manifest";
 import type { Evidence } from "../machine/types";
-import type { TaskGraph } from "../types";
+import type { Task, TaskGraph } from "../types";
 
 // --- Budget and caps ---
 
@@ -257,10 +257,10 @@ export type AcceptancePlan =
   | Readonly<{ kind: "off"; reason: StopCheckOffReason }>
   | Readonly<{ kind: "on"; check: OwedStopCheck; command: StopCheckCommand; reportPath: string }>;
 
-/** Both stop checks for one Task's stop, decided by one pure planner (INV-1). */
+/** Both stop checks for one Task's stop, decided by one pure planner (INV-1), and the Task they are for. */
 export type StopChecksPlan =
   | Readonly<{ kind: "unknown-task" }>
-  | Readonly<{ kind: "known"; wave: number; acceptance: AcceptancePlan; affected: AffectedPlan }>;
+  | Readonly<{ kind: "known"; task: Task;acceptance: AcceptancePlan; affected: AffectedPlan }>;
 
 /** `planStopChecks`: the single total decision point for both checks (FR-027).
  *  The live stop shell and the plan view both consume it. It does no I/O of

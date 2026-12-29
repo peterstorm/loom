@@ -28,6 +28,9 @@ import { frozenDocument } from "../fixtures/manifest-documents";
 import { attemptedReopening, byId, REOPENED, reopeningGraph, reopeningOperations, reopenRequest } from "../fixtures/scoped-reopening";
 import type { DistillBaselineObservation } from "../../src/core/distill-baseline";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
+import type { OutsideTest } from "../../src/core/outside-tests";
+import { parseReviewPath } from "../../src/core/review-path";
+import { value } from "../fixtures/parse-result";
 import { DISTILL_VERIFICATION_POLICY } from "../../src/core/verification-policy";
 import { distillTaskFixture, observedEvidence, siblingTaskFixture, trustedPassEvidence } from "../fixtures/task-lifecycle";
 import { BUG, NO_REPORTS, recordOf } from "../fixtures/problem-report";
@@ -39,7 +42,9 @@ import {
 } from "../fixtures/settlement-attempt";
 
 /** A graph whose attempts share the main tree, as every graph with no manifest does. */
-const SHARED: AppliedSettlement["state"] = { tasks: [] };
+const SHARED: AppliedSettlement["state"] = {
+  current_phase: "execute", phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null, current_wave: 1, tasks: [], wave_gates: {},
+};
 const applied = (transition: SettledTransition, state = SHARED): AppliedSettlement => ({ state, transition, reports: NO_REPORTS });
 const settlementRemedy = (taskId: string, transition: SettledTransition) => remedyApplied(taskId, applied(transition));
 const reportSettlement = (taskId: string, transition: SettledTransition) => reportApplied(taskId, applied(transition));
@@ -174,6 +179,7 @@ describe("settlementRemedy", () => {
     });
     /** T1 is the pass of Wave 1 here; T4, listed first, is in another Wave. */
     const WAVE: AppliedSettlement["state"] = {
+      ...SHARED,
       tasks: [
         siblingTaskFixture({ id: "T4", wave: 2, file_list: ["src/t4.ts", "tests/tax.test.ts"] }),
         distillTaskFixture({ id: "T1", wave: 1, scope: ["src/t2.ts"], status: "pending" }),
@@ -238,6 +244,97 @@ describe("settlementRemedy", () => {
       expect(remedy(judged(undefined))).toBeNull();
       expect(remedy(judged({ kind: "no-baseline-run" }, 1, false))).toBeNull();
       expect(settlementRemedy("T1", judged(red("tests/other.test.ts")))).toBeNull();
+    });
+  });
+
+  describe("an attempt whose tests fail in files it may not change (ADR-0178)", () => {
+    const REGRESSION_PROOF = derivePendingTaskProof({
+      verificationPolicy: { regression: { kind: "required" }, newTests: { kind: "waived", reason: "existing-tests-sufficient" } },
+      declaredArtifacts: ["src/t1.ts"], declaredArtifactExpectation: "changed",
+    });
+    const failed = (verdict: "trusted-fail" | "trusted-pass" = "trusted-fail", attempt: 1 | 2 = 1) => {
+      const history = attempt === 1 ? [] : [settle([], 1, 1, completed(false, 1)).receipt];
+      const evidence = trustedPassEvidence(["src/t1.ts"], { newTestsWritten: false, testResult: { verdict }, taskCompleted: verdict === "trusted-fail" });
+      return settle(history, attempt, attempt, { ...completed(evidence.taskCompleted, attempt), evidence }, REGRESSION_PROOF);
+    };
+    const WAVE: AppliedSettlement["state"] = {
+      ...SHARED,
+      tasks: [
+        // Listed first and in another Wave: whose Wave is asked matters.
+        siblingTaskFixture({ id: "T4", wave: 2, file_list: ["src/t4.ts"] }),
+        siblingTaskFixture({ id: "T1", file_list: ["src/t1.ts"] }),
+        siblingTaskFixture({ id: "T2", file_list: ["tests/tax.test.ts"] }),
+        siblingTaskFixture({ id: "T3", status: "implemented", file_list: ["tests/fee.test.ts"] }),
+      ],
+    };
+    const placed = (file: string): OutsideTest => ({ kind: "placed", path: value(parseReviewPath(file)), names: [file], unfinishedOwners: [] });
+    const unplaced = (name: string, ...unfinishedOwners: readonly string[]): OutsideTest => ({ kind: "unplaced", names: [name], unfinishedOwners });
+    const outsideRemedy = (outsideTests: NonEmpty<OutsideTest>, transition = failed(), state = WAVE) =>
+      remedyApplied("T1", { ...applied(transition, state), outsideTests });
+    const remedy = ([first, ...rest]: NonEmpty<string>, transition = failed(), state = WAVE) =>
+      outsideRemedy([placed(first), ...rest.map(placed)], transition, state);
+    const failedIn = (files: string) =>
+      `Its tests failed in files T1 may not change: ${files}. If its change is wrong, the next attempt fixes that. If a test must admit the change: `;
+
+    it("offers the Task a file no Task of the Wave lists", () => {
+      expect(remedy(["tests/scan.test.ts", "tests/list.test.ts"])).toBe(
+        `${failedIn("tests/scan.test.ts, tests/list.test.ts")}` +
+        "helper orchestration rescope-task --task T1 --add-file 'tests/scan.test.ts' --add-file 'tests/list.test.ts' --reason '<why>'");
+    });
+
+    it("sends a sibling's file to that sibling: its brief while it is unfinished, a reopening once it is implemented", () => {
+      const message = remedy(["tests/tax.test.ts", "tests/fee.test.ts", "tests/scan.test.ts"]) ?? "";
+      expect(message).toContain("for tests/tax.test.ts, T2 lists the file and ");
+      expect(message).toContain("helper orchestration brief --task T2 --note");
+      expect(message).toContain("; for tests/fee.test.ts, helper orchestration reopen-task --wave 1 --task T3 --reason");
+      expect(message).toMatch(/; helper orchestration rescope-task --task T1 --add-file 'tests\/scan\.test\.ts' --reason '<why>'$/u);
+      expect(remedy(["tests/fee.test.ts"])).not.toContain("rescope-task");
+    });
+
+    it("says why a file cannot be added, alone and beside one that can", () => {
+      const running: AppliedSettlement["state"] = { ...WAVE, tasks: [siblingTaskFixture({ id: "T1", status: "implemented", file_list: ["src/t1.ts"] })] };
+      expect(remedy(["tests/scan.test.ts"], failed(), running)).toBe(
+        `${failedIn("tests/scan.test.ts")}T1 is implemented; only a pending Task is re-scoped (reopen it first)`);
+      const message = remedy([".loom/verification-manifest.json", "tests/scan.test.ts"]) ?? "";
+      expect(message).toMatch(/--add-file 'tests\/scan\.test\.ts' --reason '<why>'; \.loom\/verification-manifest\.json is a protected verification path; no Task lists it$/u);
+    });
+
+    it("comes after the remediation of an escalated attempt", () => {
+      const escalation = failed("trusted-fail", 2);
+      expect(remedy(["tests/scan.test.ts"], escalation)).toMatch(/^T1 is escalated: .*\. Its tests failed in files T1 may not change: /u);
+    });
+
+    it("offers nothing for more files than a test's own list explains", () => {
+      const others = (count: number) => Array.from({ length: count }, (_, index) => `tests/n${index + 1}.test.ts`);
+      expect(remedy(["tests/n0.test.ts", ...others(9)])).toContain("rescope-task");
+      expect(remedy(["tests/n0.test.ts", ...others(10)])).toMatch(/^Its tests failed in files T1 may not change: tests\/n0\.test\.ts.*\. That many point at the change itself$/u);
+      // A name that could not be placed is a failing file all the same.
+      const mixed = outsideRemedy([placed("tests/n0.test.ts"), ...others(10).map((name) => unplaced(name))]) ?? "";
+      expect(mixed).toMatch(/\. That many point at the change itself$/u);
+      expect(mixed).not.toContain("rescope-task");
+    });
+
+    it("counts the names that could not be placed and says whose they may be, and puts none in a command", () => {
+      const message = outsideRemedy([placed("tests/scan.test.ts"), unplaced("tests/gone.test.ts"), unplaced("tests/x.test.ts", "T2", "T4")]);
+      expect(message).toBe(
+        "Its tests failed in files T1 may not change: tests/scan.test.ts. " +
+        "2 failing test file name(s) outside the list of T1 could not be placed in the repository, so no command is offered for them: " +
+        "tests/gone.test.ts, tests/x.test.ts (perhaps of T2 or T4). If its change is wrong, the next attempt fixes that. If a test must admit the change: " +
+        "helper orchestration rescope-task --task T1 --add-file 'tests/scan.test.ts' --reason '<why>'");
+      expect(outsideRemedy([unplaced("tests/gone.test.ts")])).toBe(
+        "1 failing test file name(s) outside the list of T1 could not be placed in the repository, so no command is offered for them: tests/gone.test.ts");
+    });
+
+    it("says nothing when the attempt did not fail for its tests, or no such file is known", () => {
+      expect(remedy(["tests/scan.test.ts"], failed("trusted-pass"))).toBeNull();
+      expect(remedyApplied("T1", applied(failed(), WAVE))).toBeNull();
+    });
+
+    it("adds nothing to an attempt whose tests were not judged: the agent's own fault or its environment ended it", () => {
+      for (const fault of [agentFault("malformed-tool-call", "no arguments"), TRANSCRIPT]) {
+        const transition = settle([], 1, 1, faultObservation(fault, 1));
+        expect(remedy(["tests/scan.test.ts"], transition)).toBe(remedyApplied("T1", applied(transition, WAVE)));
+      }
     });
   });
 

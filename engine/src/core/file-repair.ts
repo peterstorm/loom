@@ -17,7 +17,7 @@ import { deriveTaskImplementationDispatch } from "./task-implementation-dispatch
 import { pathAdmission } from "./task-rescope";
 
 /** The Tasks that list `file`. A Distill Task lists its Wave's files and owns none. */
-export const fileOwners = (graph: TaskGraph, file: string): readonly Task[] =>
+export const fileOwners = (graph: Pick<TaskGraph, "tasks">, file: string): readonly Task[] =>
   graph.tasks.filter((task) => !isDistillTask(task) && listsFile(task.file_list, file));
 
 /** Does status owe `task`, of the current Wave, a dispatch now? Only then does `brief --task` render its brief. */

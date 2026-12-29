@@ -45,6 +45,9 @@ export type TestFileResult = Readonly<{
   collectionError: boolean;
 }>;
 
+/** Whether a report shows this file failing: a test of it failed, or it could not be collected. */
+export const fileFailed = ({ failed, collectionError }: TestFileResult): boolean => failed > 0 || collectionError;
+
 /**
  * The per-file results of one report summary. `unrecorded` is a fact captured
  * before per-file results existed (a legacy ledger line): it reads without
