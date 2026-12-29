@@ -4,10 +4,11 @@
  * served target this parent can reach is serving, then hands a typed
  * {@link PiRoutingContext} to the pure policy in `core/model-routing.ts`.
  *
- * Fail-closed: a config that is absent simply means "no routing" (the declared
- * binding is used); a config that is present but malformed is an error the
- * caller surfaces, and it degrades to "no routing" — a broken policy never
- * silently authorizes inheriting a parent model. A served model that cannot
+ * Fail-closed: a config that is absent simply means one without rules (the
+ * declared binding is used, unless the operator chose another with
+ * `/backends`); a config that is present but malformed is an error the caller
+ * surfaces, and it degrades to "no routing" — a broken policy never silently
+ * authorizes inheriting a parent model. A served model that cannot
  * be determined is recorded in the context, and refuses every launch whose
  * deciding rule selects it.
  */
@@ -16,6 +17,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  NO_RULES,
   parseModelRoutingConfig,
   providersToObserve,
   type ModelRoutingConfig,
@@ -25,7 +27,8 @@ import { modelRefOf, type ModelRef } from "../core/model-reference";
 import { parseSessionBackends, SESSION_BACKENDS_VARIABLE } from "../core/session-backends";
 import { piHomeAgentDirectory, resolvePiAgentDirectory } from "../core/pi-agent-directory";
 import { observeBackends } from "./backend-observation";
-import { observePathPresence } from "./path-presence";
+import { describeCause } from "./describe-cause";
+import { lstatOrNull } from "./path-presence";
 import { LIVE_SERVED_PROBE_PORTS, observeServedModels, type ServedProbePorts } from "./served-model-probe";
 
 /** The default Pi agent directory under the account's home directory. */
@@ -39,12 +42,13 @@ export function activeAgentDir(): string {
 }
 
 export type RoutingConfigLoad =
-  | Readonly<{ ok: true; config: ModelRoutingConfig | null }>
+  | Readonly<{ ok: true; config: ModelRoutingConfig }>
   | Readonly<{ ok: false; error: string }>;
 
 /**
  * Load and parse the routing config from the active agent dir, falling back to
- * the home agent dir. Absent → `{ ok: true, config: null }` (no routing).
+ * the home agent dir; the `subagent` launcher does the same (ADR-0211).
+ * Absent → a config without rules.
  * Present but malformed or unreadable → `{ ok: false, error }`, never a
  * fallback to the next candidate.
  */
@@ -52,20 +56,25 @@ export function loadModelRoutingConfig(dir: string = activeAgentDir(), homeDir: 
   const candidates = [join(dir, "model-routing.json")];
   if (dir !== homeDir) candidates.push(join(homeDir, "model-routing.json"));
   for (const path of candidates) {
-    const presence = observePathPresence(path);
-    if (presence.kind === "absent") continue;
-    if (presence.kind === "unknown") return { ok: false, error: `cannot read routing config ${path}: ${presence.cause}` };
+    let source: string;
+    try {
+      // A link to nothing is a config that was moved, and reading it says so.
+      if (lstatOrNull(path) === null) continue;
+      source = readFileSync(path, "utf-8");
+    } catch (error) {
+      return { ok: false, error: `cannot read routing config ${path}: ${describeCause(error)}` };
+    }
     let raw: unknown;
     try {
-      raw = JSON.parse(readFileSync(path, "utf-8"));
+      raw = JSON.parse(source);
     } catch (error) {
-      return { ok: false, error: `cannot parse routing config ${path}: ${error instanceof Error ? error.message : String(error)}` };
+      return { ok: false, error: `cannot parse routing config ${path}: ${describeCause(error)}` };
     }
     const parsed = parseModelRoutingConfig(raw);
     if (!parsed.ok) return { ok: false, error: `invalid routing config ${path}: ${parsed.error.message}` };
     return { ok: true, config: parsed.value };
   }
-  return { ok: true, config: null };
+  return { ok: true, config: NO_RULES };
 }
 
 /** The parent session's model ref from `PI_PROVIDER`/`PI_MODEL`, or null. */

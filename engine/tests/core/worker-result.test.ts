@@ -39,11 +39,13 @@ describe("the result of a CLI worker", () => {
       .toMatchObject({ evidence: CLI_TRANSCRIPTS[backend], outcome: "success", exitCode: 0, answer: "done", messages });
   });
 
-  it("blames the backend only for a run it ended: never for one that answered or that the parent aborted", () => {
-    const blamed = (end: CliWorkerEnd) => cliWorkerResult({ backend: "agy", end, backendFailed: true }).backendFailed;
-    expect(blamed({ kind: "failed", outcome: "timed-out", error: "why" })).toBe(true);
-    expect(blamed({ kind: "failed", outcome: "aborted", error: "why" })).toBe(false);
-    expect(blamed({ kind: "answered", answer: "done" })).toBe(false);
+  it("blames the backend, or the one model of it, only for a run it ended: never for one that answered or that the parent aborted", () => {
+    for (const scope of ["backend", "model"] as const) {
+      const blamed = (end: CliWorkerEnd) => cliWorkerResult({ backend: "agy", end, backendFailed: scope }).backendFailed;
+      expect(blamed({ kind: "failed", outcome: "timed-out", error: "why" })).toBe(scope);
+      expect(blamed({ kind: "failed", outcome: "aborted", error: "why" })).toBe(false);
+      expect(blamed({ kind: "answered", answer: "done" })).toBe(false);
+    }
   });
 
   it("never looks finished when the run failed", () => {

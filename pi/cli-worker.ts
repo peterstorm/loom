@@ -10,6 +10,7 @@
 import { cliEffort, type CliBackend, type CliStep } from "../engine/src/core/cli-backend";
 import { cliRequestOf, type CliTask } from "../engine/src/core/cli-worker-request";
 import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerResult } from "../engine/src/core/worker-result";
+import { describeCause } from "../engine/src/utils/describe-cause";
 import { runAgyTask } from "./agy-task";
 import { runClaudeTask } from "./claude-task";
 import { CLI_CHILD_LIMITS } from "./cli-child";
@@ -50,7 +51,7 @@ export async function runCliWorker(
   { backend, agent, tools, task, model, thinking, systemPrompt, cwd, signal, dialogs, onStep }: CliWorkerRequest,
   limits?: CliLimits,
 ): Promise<CliWorkerResult> {
-  const failed = (error: string, backendFailed: boolean): CliWorkerResult =>
+  const failed = (error: string, backendFailed: CliWorkerResult["backendFailed"]): CliWorkerResult =>
     cliWorkerResult({ backend, end: { kind: "failed", outcome: "failed", error }, model, backendFailed });
   const request = cliRequestOf({ agent, tools, task }, { backend, cwd, hasUser: dialogs !== undefined });
   if (request.kind === "refused") return failed(`${backend} cannot run this task: ${request.reason}`, false);
@@ -65,8 +66,9 @@ export async function runCliWorker(
   const mayStartOver = (): boolean => request.kind !== "judged" || (!ranCommand && !isGrantSpent(request));
   try {
     const result = await RUNNERS[backend]({ request, model, effort: cliEffort(backend, thinking), systemPrompt, task, cwd, limits: limits ?? defaultLimits(request, backend), signal, dialogs, onStep: watch });
-    return Object.freeze({ ...result, backendFailed: result.backendFailed && mayStartOver() });
+    return Object.freeze({ ...result, backendFailed: mayStartOver() ? result.backendFailed : false });
   } catch (cause) {
-    return failed(cause instanceof Error ? cause.message : String(cause), mayStartOver());
+    // What breaks around the program breaks with every model of it.
+    return failed(describeCause(cause), mayStartOver() ? "backend" : false);
   }
 }

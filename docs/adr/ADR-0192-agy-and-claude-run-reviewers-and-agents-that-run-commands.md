@@ -43,7 +43,8 @@ issued request of a reviewer or of the spec check.**
   through the file that confines a worktree. Nothing is confined in the project, so there bash reads that script itself.
 - **Another backend may follow until a command has run,** as for a Pi child, since a command may have changed something.
   After that the failure is returned, and what Loom issued it issues again. A run whose two witnesses disagree is the task's
-  failure. A program that never got to work, as with a model it does not know, is not held against its other models.
+  failure. A model the program does not know is not held against its other models; a program that cannot start is
+  ([ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md)).
 - **It gets no command it was not given.** An issued reviewer whose Agent has no `bash` is refused: nothing would show what
   it read.
 - **The answer is text.** A request rendered for a Pi model that answers through a tool is still refused here. Loom renders

@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NO_SESSION_BACKENDS, SESSION_BACKENDS_VARIABLE, type SessionBackends } from "../../src/core/session-backends";
 import { resolveAgentLaunchBinding } from "../../src/core/model-routing";
 import { backendOutagePath, hasSavedLogin, observeBackends } from "../../src/utils/backend-observation";
-import { buildPiRoutingContext } from "../../src/utils/model-routing-context";
+import { programPath } from "../../src/utils/cli-login";
+import { buildPiRoutingContext, loadModelRoutingConfig, observeRoutingContext } from "../../src/utils/model-routing-context";
+import { LIVE_SERVED_PROBE_PORTS } from "../../src/utils/served-model-probe";
+import { value } from "../fixtures/parse-result";
 
 const OAUTH = { type: "oauth", access: "a", refresh: "r", expires: 1 };
 
@@ -44,16 +47,19 @@ describe("the backend observation shell", () => {
     expect(hasSavedLogin(dir, "openai-codex", {})).toBe(false);
   });
 
-  it("reads the outages, and holds the session's choice beside them", () => {
+  it("reads the outages and the machine, and holds the session's choice beside them", () => {
     expect(backendOutagePath(dir)).toBe(join(dir, "cache", "backend-outages.json"));
     recordOutage("openai-codex", 2_000);
     const session: SessionBackends = { ...NO_SESSION_BACKENDS, off: ["local"] };
-    expect(observeBackends(["openai-codex"], dir, {}, session, 1_000)).toEqual({
+    const env = { HOME: dir, PATH: "" };
+    const machine = { node: false, bun: false, agyCustomizations: { ok: true, value: [] } };
+    expect(observeBackends(["openai-codex"], dir, env, session, 1_000)).toEqual({
       logins: { "openai-codex": false },
       outages: { "openai-codex": { reason: "usage limit reached", until: 2_000 } },
       session,
+      machine,
     });
-    expect(observeBackends([], dir, {}, NO_SESSION_BACKENDS, 2_000)).toEqual({ logins: {}, outages: {}, session: NO_SESSION_BACKENDS });
+    expect(observeBackends([], dir, env, NO_SESSION_BACKENDS, 2_000)).toEqual({ logins: {}, outages: {}, session: NO_SESSION_BACKENDS, machine });
   });
 
   it("routes an Agent to the parent's model through the files Pi and the launcher write, and refuses with every reason", () => {
@@ -80,5 +86,49 @@ describe("the backend observation shell", () => {
     write("auth.json", { "openai-codex": OAUTH, "github-copilot": OAUTH });
     const choice = { off: [], everything: null, agents: {}, work: { review: { only: true, backends: [{ model: "github-copilot/gpt-6", thinkingLevel: "high" }] } } };
     expect(launch({ [SESSION_BACKENDS_VARIABLE]: JSON.stringify(choice) })).toMatchObject({ ok: true, value: { effective: { provider: "github-copilot", model: "gpt-6" } } });
+  });
+
+  it("keeps the declared route where nobody wrote a config, and lets the operator choose another with /backends, as the launcher does", () => {
+    write("auth.json", { "openai-codex": OAUTH });
+    const parent = { provider: "openai-codex", model: "gpt" };
+    const launch = (choice?: object) => {
+      const loaded = loadModelRoutingConfig(dir, dir);
+      if (!loaded.ok) throw new Error(loaded.error);
+      const env = choice === undefined ? {} : { [SESSION_BACKENDS_VARIABLE]: JSON.stringify(choice) };
+      return resolveAgentLaunchBinding("code-reviewer", observeRoutingContext(loaded.config, parent, dir, env, LIVE_SERVED_PROBE_PORTS));
+    };
+    const declared = value(launch());
+    expect(declared.effective).toMatchObject({ provider: declared.declared.provider, model: declared.declared.model });
+    const onlyParent = { off: [], everything: { only: true, backends: ["parent"] }, agents: {}, work: {} };
+    expect(launch(onlyParent)).toMatchObject({ ok: true, value: { effective: parent } });
+  });
+
+  it("gives a verifier no program that this machine cannot run it on, in a list or alone, and names the reason", () => {
+    const programs = join(dir, "bin");
+    mkdirSync(programs);
+    for (const name of ["agy", "node"]) symlinkSync(programPath("bun", process.env)!, join(programs, name));
+    write(".gemini/antigravity-cli/antigravity-oauth-token-unified", "token");
+    write("auth.json", { "openai-codex": OAUTH });
+    const env = { HOME: dir, PATH: programs };
+    const route = (target: object) => {
+      write("model-routing.json", {
+        schemaVersion: 1, defaultClass: "cloud", modelClasses: {},
+        targets: { gemini: { model: "agy/gemini-helium", thinkingLevel: "high" }, chosen: target },
+        rules: [{ id: "cloud", when: { parentClass: "cloud" }, use: { kind: "named", target: "chosen" } }],
+      });
+      const { context, configError } = buildPiRoutingContext(env, dir, { provider: "openai-codex", model: "gpt" });
+      expect(configError).toBeNull();
+      return resolveAgentLaunchBinding("review-verifier-agent", context);
+    };
+    const list = { firstAvailable: ["gemini", "parent"] };
+    const alone = { model: "agy/gemini-helium", thinkingLevel: "high" };
+    for (const target of [list, alone]) expect(route(target)).toMatchObject({ ok: true, value: { effective: { provider: "agy" } } });
+    write(".gemini/GEMINI.md", "Be brief.");
+    expect(route(list)).toMatchObject({ ok: true, value: { effective: { provider: "openai-codex" } } });
+    expect(route(alone)).toMatchObject({ ok: false, error: { kind: "backend-unfit", message: expect.stringContaining("your own global customizations") } });
+    rmSync(join(dir, ".gemini/GEMINI.md"));
+    rmSync(join(programs, "node"));
+    expect(route(list)).toMatchObject({ ok: true, value: { effective: { provider: "openai-codex" } } });
+    expect(route(alone)).toMatchObject({ ok: false, error: { kind: "backend-unfit", message: expect.stringContaining("node") } });
   });
 });

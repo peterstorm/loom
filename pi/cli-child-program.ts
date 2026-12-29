@@ -5,7 +5,7 @@
  */
 
 import type { ChildDialect } from "../engine/src/core/cli-child-dialect";
-import type { CliChildJob } from "../engine/src/core/cli-child-report";
+import type { CliChildJob, CliChildReport } from "../engine/src/core/cli-child-report";
 import { programPath } from "../engine/src/utils/cli-login";
 import { planEnvironment, type CliLineShows, type CliProcessEnd, type CliProcessRequest } from "./cli-process";
 
@@ -22,8 +22,8 @@ export type CliChildSetup = Readonly<{
   hookCommand: string;
 }>;
 
-/** How the program itself ended: `unable` when it never got to work, which would be so the next time too. */
-export type CliChildVerdict = Readonly<{ kind: "finished" }> | Readonly<{ kind: "unable" | "fault"; reason: string }>;
+/** How the program itself ended: `unable` when it never got to work, which would be so the next time too, with this model or with any. */
+export type CliChildVerdict = Readonly<{ kind: "finished" }> | Exclude<CliChildReport, { kind: "messages" }>;
 
 export type CliChildProgram = Readonly<{
   /** Its hooks and stream; the calls are to run in `root`. */

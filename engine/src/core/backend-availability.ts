@@ -2,15 +2,17 @@
  * Which backends a `firstAvailable` routing target may use, as the shell
  * observed them (functional core: no I/O, no clock).
  *
- * Three facts decide it beside what each served provider serves
+ * Four facts decide it beside what each served provider serves
  * (`core/served-model.ts`): whether Pi holds a saved login for a provider, the
- * outages the subagent launcher recorded for it, and what the operator chose
- * for this session with `/backends` (`core/session-backends.ts`). The launcher
+ * outages the subagent launcher recorded for it, what the operator chose
+ * for this session with `/backends` (`core/session-backends.ts`), and what the
+ * machine has for a run on a CLI backend (`core/cli-machine.ts`). The launcher
  * reads the same facts from the same places, so Loom and the launcher pick the
  * same backend. This module parses the launcher's outage file, which is wire data. Only the
  * launcher writes it, also for a child that Loom started itself (ADR-0211).
  */
 
+import { NO_CLI_MACHINE, type CliMachine } from "./cli-machine";
 import { modelName, type ModelRef } from "./model-reference";
 import { NO_SESSION_BACKENDS, type SessionBackends } from "./session-backends";
 
@@ -23,13 +25,15 @@ export type BackendObservation = Readonly<{
   /** By provider, or by the model's full name for an outage of that model alone. */
   outages: Readonly<Record<string, BackendOutage>>;
   session: SessionBackends;
+  machine: CliMachine;
 }>;
 
-/** Nothing observed: no login proven, no outage known, no session choice. */
+/** Nothing observed: no login proven, no outage known, no session choice, no program found. */
 export const NO_BACKEND_OBSERVATION: BackendObservation = Object.freeze({
   logins: Object.freeze({}),
   outages: Object.freeze({}),
   session: NO_SESSION_BACKENDS,
+  machine: NO_CLI_MACHINE,
 });
 
 /** The outage that keeps `model` from taking work, its provider's or its own; undefined when there is none. */
