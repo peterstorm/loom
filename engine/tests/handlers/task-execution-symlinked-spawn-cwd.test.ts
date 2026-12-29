@@ -21,6 +21,7 @@ import {
 } from "../../src/handlers/task-execution";
 import type { TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import { git, headOf } from "../fixtures/git-repository";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 
 const ENV_KEYS = ["LOOM_STATE_PATH", "CLAUDE_PROJECT_DIR", "LOOM_SUBAGENT_DIR", "PI_CODING_AGENT", "PI_CODING_AGENT_DIR"] as const;
@@ -84,6 +85,19 @@ describe("a symlinked spawn cwd", () => {
 
     await expect(rollbackTaskExecutionRegistration(registered.authorities, repo.alias)).resolves.toEqual({ kind: "allow" });
     expect(stored(repo.statePath).executing_tasks).toEqual([]);
+  });
+
+  it("takes the baseline from the declared repository when LOOM_STATE_PATH names a graph in another", async () => {
+    const graphs = symlinkedRepository();
+    const declared = symlinkedRepository();
+    git(declared.root, ["commit", "--quiet", "--allow-empty", "-m", "further"]);
+    process.env.LOOM_STATE_PATH = graphs.statePath;
+
+    await expect(registerTaskExecutionBatch([spawn], "parallel", undefined, declared.alias)).resolves.toMatchObject({ kind: "registered" });
+
+    const written = readFileSync(graphs.statePath, "utf8");
+    expect(written).toContain(headOf(declared.root));
+    expect(written).not.toContain(headOf(graphs.root));
   });
 
   it("resolves a subdirectory reached through the symlink to the same canonical graph", async () => {

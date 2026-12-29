@@ -17,6 +17,7 @@ import { SPAWN_MARKER_EXPANDERS, spawnVetoRoute, type SpawnMarkerExpanders } fro
 import validateTaskExecution, { createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import { hookSuccessStdout, preToolUseRewriteResult, type HookHandler, type PreToolUseInput } from "../../../src/types";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { committedRepository } from "../../fixtures/git-repository";
 import { wiredSpawnVetoRoutes, writeWaveTwoGraph } from "../../fixtures/spawn-marker-fixtures";
 
 const MARKER = "LOOM_IMPLEMENTATION_BRIEF: T2";
@@ -156,11 +157,13 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** The Wave 2 graph owing T2 (`writeWaveTwoGraph`) in a scratch root this
- *  suite removes. `planContext` is T2's protected plan context, when given. */
+/** The Wave 2 graph owing T2 (`writeWaveTwoGraph`) in a scratch repository this
+ *  suite removes (a reservation captures its baseline there). `planContext` is
+ *  T2's protected plan context, when given. */
 function activeGraph(planContext?: string): string {
   const root = canonicalTempDir("loom-brief-marker-");
   roots.push(root);
+  committedRepository(root, { ".gitignore": ".claude/\n" });
   return writeWaveTwoGraph(root, planContext);
 }
 
@@ -275,13 +278,9 @@ describe("every spawn veto's hook route judges the expanded brief", () => {
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const CLI = join(PACKAGE_ROOT, "engine", "src", "cli.ts");
 
-/** One real hook process, as Claude Code runs it, against `statePath`, from
- *  its project root made a Git repository (the reservation captures a baseline). */
+/** One real hook process, as Claude Code runs it, against `statePath`, from its project root. */
 function runHook(route: string, stdin: string, statePath: string) {
   const project = dirname(dirname(dirname(statePath)));
-  for (const args of [["init", "-q"], ["-c", "user.email=loom@example.test", "-c", "user.name=Loom", "commit", "-q", "--allow-empty", "-m", "fixture"]]) {
-    spawnSync("git", args, { cwd: project });
-  }
   const subagents = canonicalTempDir("loom-brief-marker-subagents-");
   roots.push(subagents);
   const result = spawnSync("bun", [CLI, "pre-tool-use", route], {

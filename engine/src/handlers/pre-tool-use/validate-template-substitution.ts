@@ -16,7 +16,7 @@ import {
   validateTemplateSubstitution,
 } from "../../core/validate-template-substitution";
 import { SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
-import { pathExistsFailClosed, taskGraphPath } from "../../config";
+import { runtimeTaskGraphExists } from "../../config";
 import { isSpawnMarker, spawnVetoRoute } from "./spawn-markers";
 import type { SpawnVetoEntry } from "./spawn-veto-entry";
 
@@ -30,7 +30,7 @@ const handler = failClosedGuard(GATE, (input) => {
   const prompt = (input.tool_input?.prompt as string) ?? (input.tool_input?.task as string) ?? "";
   return validateTemplateSubstitution(
     typeof prompt === "string" && isSpawnMarker(prompt) ? ENGINE_RENDERED_BRIEF : parentAssembled(prompt),
-    pathExistsFailClosed(taskGraphPath()),
+    runtimeTaskGraphExists(),
   );
 });
 

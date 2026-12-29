@@ -1,6 +1,6 @@
 #!/bin/bash
-# Run when a loom task graph is active OR any machine binding exists — the
-# handler both guards state files and stamps the call-start time that the
+# Run when a TaskGraph may govern the session (session-graph.sh) OR any machine
+# binding exists — the handler both guards state files and stamps the call-start time that the
 # evidence recorder's report-freshness ordering check consumes. A gated
 # session whose task graph was removed mid-run must keep stamping, or every
 # disk-artifact report would be rejected (fail closed) for the rest of the
@@ -11,9 +11,9 @@
 # CLOSED like enforce-phase-tools.sh — a state-file guard that silently
 # disables itself on PATH drift is no guard.
 # Keep SUBAGENT_DIR default in sync with config.ts.
-GRAPH="${CLAUDE_PROJECT_DIR:-.}/.claude/state/active_task_graph.json"
+. "${BASH_SOURCE[0]%/*}/session-graph.sh"
 SUBAGENT_DIR="${LOOM_SUBAGENT_DIR:-/tmp/claude-subagents}"
-if [ ! -f "$GRAPH" ] && ! ls "${SUBAGENT_DIR}"/*.machine &>/dev/null; then
+if no_session_graph && ! ls "${SUBAGENT_DIR}"/*.machine &>/dev/null; then
   cat > /dev/null
   exit 0
 fi

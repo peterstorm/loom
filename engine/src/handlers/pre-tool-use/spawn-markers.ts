@@ -25,8 +25,8 @@
  *   expands twice in one hook.
  */
 
-import { parseImplementationBriefRequest, type RenderTaskBrief } from "../../core/implementation-brief";
-import { parseReviewRequestMarker } from "../../core/review-request-marker";
+import { IMPLEMENTATION_BRIEF_MARKER, parseImplementationBriefRequest, type RenderTaskBrief } from "../../core/implementation-brief";
+import { parseReviewRequestMarker, REVIEW_REQUEST_MARKER } from "../../core/review-request-marker";
 import { SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { blockResult, type HookHandler, type PreToolUseInput } from "../../types";
 import { expandReviewRequest } from "../helpers/programs";
@@ -85,6 +85,10 @@ export async function expandSpawnMarkers(
  */
 export const isSpawnMarker = (prompt: string): boolean =>
   parseReviewRequestMarker(prompt).kind === "marker" || parseImplementationBriefRequest(prompt).kind === "request";
+
+/** Whether a hook payload mentions a spawn marker anywhere, so that its parsers must look at it. */
+export const mentionsSpawnMarker = (stdin: string): boolean =>
+  [IMPLEMENTATION_BRIEF_MARKER, REVIEW_REQUEST_MARKER].some((marker) => stdin.includes(marker));
 
 /** The hook payloads of a spawn whose request is `stdin`: as requested, and as
  *  `rewritten` (the request again when nothing changed it: no marker, and no

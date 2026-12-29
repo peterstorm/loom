@@ -8,8 +8,10 @@
  *
  * The default export is the whole route for a spawn no TaskGraph governs,
  * which `validate-task-execution.sh` takes when the payload names a told role
- * and mentions no marker. No gate judges such a spawn, so this route runs no
- * veto and refuses nothing: the call proceeds as sent or with text added.
+ * and mentions no marker, and the `validate-task-execution` route takes when
+ * its script could not rule a graph out (ADR-0220). No gate judges such a
+ * spawn, so this route runs no veto and refuses nothing: the call proceeds as
+ * sent or with text added.
  */
 
 import { withAnswerFormat } from "../../core/answer-formats";

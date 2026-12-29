@@ -12,6 +12,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createValidateTaskExecutionHandler } from "../../../src/handlers/pre-tool-use/validate-task-execution";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { committedRepository } from "../../fixtures/git-repository";
 import { preI6DefaultVerificationManifest } from "../../../src/core/verification-manifest";
 
 /** T1 is dispatchable in Wave 1, so an admitted spawn would reserve it. */
@@ -33,7 +34,7 @@ let statePath = "";
 let previousStatePath: string | undefined;
 
 beforeEach(() => {
-  root = canonicalTempDir("loom-claude-agent-namespace-");
+  root = committedRepository(canonicalTempDir("loom-claude-agent-namespace-"), { "README.md": "fixture\n" });
   statePath = join(root, "active_task_graph.json");
   writeFileSync(statePath, TASK_GRAPH);
   previousStatePath = process.env.LOOM_STATE_PATH;
