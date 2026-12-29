@@ -749,6 +749,28 @@ describe("renderAffectedBlock", () => {
     expect(shown()).not.toContain(FIND_IT);
   });
 
+  it("shows a file no path is known for under the report's own name, though a declared file ends in it (ADR-0178)", () => {
+    const message = renderAffectedBlock(failing, [], {
+      declared: ["web/src/audit.test.ts"],
+      repositoryRoot: "/work/repo",
+      outside: [{ kind: "unplaced", names: ["src/audit.test.ts"], unfinishedOwners: [] }],
+    }, "", 1);
+
+    expect(message).toContain("- 'src/audit.test.ts' (src/audit.test.ts) — failed to collect");
+    expect(message).not.toContain("web/src/audit.test.ts");
+  });
+
+  it("marks only the failing test of a file, not an acceptance refusal beside it (ADR-0178)", () => {
+    const file = SURFACE.acceptance;
+    const message = renderAffectedBlock([
+      { kind: "not-red", file, name: AS_002, outcome: "passed" },
+      { kind: "failing", file, name: file, exception: EXCEPTION, outcome: "collection-error" },
+    ], [], { ...UNATTRIBUTED, outside: [{ kind: "placed", path: value(parseReviewPath(file)), names: [file], unfinishedOwners: [] }] }, "", 1);
+
+    expect(message).toContain(`- '${AS_002}' (${file}) — passed, but must fail in this Wave\n`);
+    expect(message).toContain(`- '${file}' (${file}) — failed to collect: ${EXCEPTION} [outside your file list]\n`);
+  });
+
   it("names each failing test with its file, attributing a runner-cwd path to the changed repository file", () => {
     const message = renderAffectedBlock(failing, [], { declared: ["engine/tests/ledger.test.ts", "engine/src/ledger.ts"], repositoryRoot: "/work/repo", outside: [] }, "", 2);
 
