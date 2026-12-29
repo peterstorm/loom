@@ -34,16 +34,16 @@ export function repositoryRelative(reported: string, repositoryRoot: string | nu
 
 /**
  * Every declared path a reported file identity could name, by the rules of
- * `attributeReportedFile`: none when it names a file nobody declared, or null
- * when it is not known to lie in the repository. An exact path is the only one.
+ * `attributeReportedFile`: none when it names a file nobody declared, or one not
+ * known to lie in the repository. An exact path is the only one.
  */
 export function reportedFileCandidates(
   declared: readonly string[],
   reported: string,
   repositoryRoot: string | null,
-): readonly string[] | null {
+): readonly string[] {
   const relative = repositoryRelative(normalizePlanPath(reported), repositoryRoot);
-  if (relative === null) return null;
+  if (relative === null) return [];
   const exact = declared.find((file) => normalizePlanPath(file) === relative);
   if (exact !== undefined) return [exact];
   const jvmClass = reportedJvmClass(relative);
@@ -75,7 +75,7 @@ export function attributeReportedFile(
   repositoryRoot: string | null,
 ): string | null {
   const candidates = reportedFileCandidates(declared, reported, repositoryRoot);
-  return candidates?.length === 1 ? candidates[0] : null;
+  return candidates.length === 1 ? candidates[0] : null;
 }
 
 /** A reported JVM class, outer class only: qualified, as its package path
