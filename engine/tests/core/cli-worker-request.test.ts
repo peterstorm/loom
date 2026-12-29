@@ -63,14 +63,23 @@ describe("what a backend can usually do for an Agent", () => {
       const open = Object.keys(AGENT_CATALOG).filter((agent) => usualCliRefusal({ agent, tools: installedTools(agent) }, backend) === null);
       expect(open.sort()).toEqual([
         "adr-writer-agent", "arch-designer-agent", "arch-interviewer-agent", "arch-judge-agent", "architecture-agent", "architecture-tech-lead", "brainstorm-agent", "clarify-agent", "code-implementer-agent", "code-reviewer", "code-simplifier", "comment-analyzer", "decompose-agent",
-        "distill-agent", "frontend-agent", "java-test-agent", "plan-alignment-agent", "pr-test-analyzer", "review-verifier-agent", "security-agent", "security-verifier-agent",
+        "distill-agent", "frontend-agent", "java-test-agent", "plan-alignment-agent", "pr-test-analyzer", "review-verifier-agent", "security-agent", "security-critic-agent", "security-hunter-agent", "security-verifier-agent",
         "silent-failure-hunter", "spec-check-invoker", "specify-agent", "ts-test-agent", "type-design-analyzer",
       ]);
     }
   });
 
-  it("says why not, by the work or by the tools", () => {
-    expect(usualCliRefusal({ agent: "security-hunter-agent", tools: ["read"] }, "claude")).toBe("it returns only a final answer, and security-hunter-agent must also prove what it read or wrote");
+  it("judges a security audit's hunter and critic by their tools, as the tasks the parent gives them are", () => {
+    for (const agent of ["security-hunter-agent", "security-critic-agent"]) {
+      for (const tools of [READ_ONLY, [...READ_ONLY, "bash"], ["read", "write"]]) {
+        const request = cliRequestOf({ agent, tools, task: "Judge this run." }, { backend: "claude", cwd: "/repo" });
+        expect(usualCliRefusal({ agent, tools }, "claude")).toBe(request.kind === "refused" ? request.reason : null);
+      }
+    }
+  });
+
+  it("says why not, by the tools", () => {
+    expect(usualCliRefusal({ agent: "security-hunter-agent", tools: ["read", "write"] }, "claude")).toBe("security-hunter-agent may use write, and only a Loom Agent that is given a permission writes on this backend");
     expect(usualCliRefusal({ agent: "worker", tools: ["read", "write"] }, "agy")).toBe("worker may use write, and only a Loom Agent that is given a permission writes on this backend");
     for (const tools of [READ_ONLY, [...READ_ONLY, "bash"]]) expect(usualCliRefusal({ agent: "scout", tools }, "agy")).toBeNull();
   });

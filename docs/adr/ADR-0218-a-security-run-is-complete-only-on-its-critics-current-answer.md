@@ -85,6 +85,10 @@ ledger and then forgotten, so the run could not say what the critic had said, or
 - `start` refuses a directory that holds a `critic.json` and no `run.json` unless `--force` clears it. The old answer
   could otherwise count for the new run, because its units have the same ids.
 - **Limit.** The record proves that an answer to the brief of these hunts was merged, not that a critic was spawned or
-  read them. The parent could print the brief and write the answer itself. Closing that needs an engine-issued critic whose answer the harness captures, as
-  [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) does for ballots. That is later work.
+  read them. The parent could print the brief and write the answer itself. The hunts it judges have the same limit: the
+  parent hands each hunter's answer to `submit`, and the engine checks its form, its references and the receipts of its
+  local checks, not that a hunter gave it. Only a verifier's ballot comes from a spawn the engine issued
+  ([ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md)). `complete` rests on both answers, so
+  closing this needs both to be answers to issued requests that the harness captures, as ballots are. That is later
+  work: the critic first, then the hunters.
 - The rules are in the core that every harness calls, so Claude Code, Pi and agy behave the same.
