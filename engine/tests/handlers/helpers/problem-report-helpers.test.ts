@@ -8,7 +8,7 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { attestedBashPorts, runGuardSubagentAuthority } from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
+import { attemptBashPorts, runGuardSubagentAuthority } from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
 import type { CallerWriteMode } from "../../../src/core/block-direct-edits";
 import { answerReportOperation } from "../../../src/handlers/helpers/answer-report";
 import { handReportOperation } from "../../../src/handlers/helpers/hand-report";
@@ -26,7 +26,7 @@ import { value } from "../../fixtures/parse-result";
 import { BUG, recordOf } from "../../fixtures/problem-report";
 import { frozenContract } from "../../fixtures/stop-check-plan-fixtures";
 import { executingGraphFixture, graphFixture, protectedGraphFixture, taskFixture } from "../../fixtures/task-lifecycle";
-import { piAttestedBashDecision, piBashAuthorityDecision } from "../../../../pi/subagent-authority-gate";
+import { piAttemptBashDecision, piBashAuthorityDecision } from "../../../../pi/subagent-authority-gate";
 
 /** The live attempt's authority digest. */
 let attempt: string | undefined;
@@ -290,12 +290,12 @@ describe("who may run each", () => {
 
   it("an attesting attempt may report with the bare command, and not redirect it onto a file of its scope, on both", async () => {
     const ports = {
-      ...attestedBashPorts(() => []),
+      ...attemptBashPorts(() => []),
       attemptRoot: () => ({ ok: true as const, root: attemptRootAt(root) }),
     };
     const caller: CallerWriteMode = { taskId: "T1", mode: { kind: "attesting", scope: { kind: "held", paths: ["src/ledger.ts"] }, taskGraphPath: statePath } };
     const onClaude = (command: string) => runGuardSubagentAuthority(claudeCall(command), () => [], () => ({ kind: "bound", caller }), ports);
-    const onPi = (command: string) => piAttestedBashDecision(piCall(command), piContext(), () => caller, ports);
+    const onPi = (command: string) => piAttemptBashDecision(piCall(command), piContext(), () => caller, ports);
     expect(await onClaude(REPORT)).toEqual({ kind: "passthrough" });
     expect(onPi(REPORT)).toBeUndefined();
     // On Claude the authority pass answers first; Pi's attesting decision, asked alone, holds the scope by itself.

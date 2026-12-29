@@ -538,6 +538,27 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/one-patch-one-revision-repair.xml"
       }
+    },
+    {
+      "id": "project:attempt-git-writes-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/shared-tree-git.test.ts",
+        "tests/core/shared-tree-git-forms.test.ts",
+        "tests/handlers/attempt-bash-guard.test.ts",
+        "tests/pi/subagent-authority-gate.test.ts",
+        "--outputFile=../.loom/completion-reports/attempt-git-writes-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/attempt-git-writes-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

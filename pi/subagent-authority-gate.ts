@@ -31,7 +31,7 @@
 import { isAbsolute } from "node:path";
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import {
-  attestedBashPorts,
+  attemptBashPorts,
   observeSubagentAuthorityContext,
   subagentAuthorityBlock,
 } from "../engine/src/handlers/pre-tool-use/guard-subagent-authority";
@@ -43,7 +43,7 @@ import { parseRunDirectoryReference } from "../engine/src/orchestration/run-dire
 import { registeredSecurityAuditRuns } from "../engine/src/orchestration/security-audit-run-registry";
 import { currentPiProcessRole, type PiProcessRole } from "./subagent-process";
 import type { CallerWriteMode } from "../engine/src/core/block-direct-edits";
-import { attestedBashBlock, type AttestedBashPorts } from "../engine/src/handlers/attested-bash-guard";
+import { attemptBashBlock, type AttemptBashPorts } from "../engine/src/handlers/attempt-bash-guard";
 import { piBashCommand } from "./tool-input";
 
 type PiGateContext = Pick<ExtensionContext, "cwd">;
@@ -160,8 +160,8 @@ export async function piBashAuthorityDecision(
 /**
  * The attempt's pass over one Pi bash call, the twin of the Claude Code
  * hook's: an attesting attempt's command may not write, move, delete or
- * restore a file of its scope (ADR-0127, loom#323), and an implementing one's
- * may not change its project's Git state (ADR-0221). `caller` answers the calling
+ * restore a file of its scope (ADR-0127, loom#323), and no attempt's may
+ * change its project's Git state (ADR-0221). `caller` answers the calling
  * child's write mode, as its edit guard reads it (`grantCallerWriteMode`
  * over its write grant), asked only for a bash call. Pi binds a child's
  * implementation authority at spawn, so a granted child's attempt is always
@@ -169,18 +169,18 @@ export async function piBashAuthorityDecision(
  * closed on. Undefined when the call passes; a malformed command from a bound
  * attempt fails closed.
  */
-export function piAttestedBashDecision(
+export function piAttemptBashDecision(
   event: PiBashEvent,
   ctx: PiGateContext,
   caller: () => CallerWriteMode | undefined,
-  ports: AttestedBashPorts = attestedBashPorts(registeredSecurityAuditRuns),
+  ports: AttemptBashPorts = attemptBashPorts(registeredSecurityAuditRuns),
 ): PiBlock | undefined {
   if (event.toolName !== "bash") return undefined;
   const mode = caller();
   if (mode === undefined) return undefined;
   const command = piBashCommand(event.input);
-  if (command === null) return block("attested bash guard: malformed Pi bash input — failing closed");
-  const refusal = attestedBashBlock(command, ctx.cwd, { kind: "bound", caller: mode }, ports);
+  if (command === null) return block("attempt bash guard: malformed Pi bash input — failing closed");
+  const refusal = attemptBashBlock(command, ctx.cwd, { kind: "bound", caller: mode }, ports);
   return refusal === null ? undefined : block(refusal);
 }
 

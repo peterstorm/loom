@@ -41,7 +41,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0024](ADR-0024-approach-1-facts-plus-two-pure-judges-behind-one-planner.md) | Approach 1: facts plus two pure judges behind one planner | Accepted | amended by ADR-0122 |
 | [ADR-0025](ADR-0025-the-i6-era-marker-is-the-frozen-test-file-classification.md) | The I6-era marker is the frozen test-file classification | Accepted | — |
 | [ADR-0026](ADR-0026-i6-enters-proof-as-one-obligation-one-failure-variant-and-one-evidence-variant.md) | I6 enters proof as one obligation, one failure variant and one evidence variant | Accepted (2026-10-17) | — |
-| [ADR-0027](ADR-0027-pi-ledger-capture-through-one-shared-minting-rule.md) | Pi ledger capture through one shared minting rule | Accepted (2026-10-17) | — |
+| [ADR-0027](ADR-0027-pi-ledger-capture-through-one-shared-minting-rule.md) | Pi ledger capture through one shared minting rule | Accepted (2026-10-17) | amended by ADR-0221 |
 | [ADR-0028](ADR-0028-one-stop-shell-runs-both-checks-sequence-lock-budget-and-counters.md) | One stop shell runs both checks: sequence, lock, budget and counters | Accepted (2026-10-17) | amended by ADR-0111, ADR-0171 |
 | [ADR-0029](ADR-0029-program-durability-is-the-run-directory-journal.md) | Program durability is the Run Directory journal; Fugue leaves the engine | Accepted (2026-10-18) | amends ADR-0004, ADR-0005; amended by ADR-0096 |
 | [ADR-0030](ADR-0030-the-architecture-panel-has-one-durable-form.md) | The architecture panel has one durable form: the registered driver's journal | Accepted (2026-10-18) | resolves ADR-0029; premise superseded by ADR-0096 |
@@ -229,4 +229,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0214](ADR-0214-a-request-states-the-format-of-the-answer-the-engine-parses.md) | A request states the format of the answer the engine parses | Accepted (2026-12-28) | closes loom#377; follows ADR-0115, ADR-0212, ADR-0213 |
 | [ADR-0215](ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md) | A Contract Revision can apply the patch it records | Accepted (2026-12-28) | closes loom#259; extends ADR-0057, ADR-0185; amends ADR-0067 |
 | [ADR-0217](ADR-0217-parts-of-a-split-review-are-cut-along-imports.md) | Parts of a split review are cut along imports | Accepted (2026-12-28) | part of loom#295; extends ADR-0166 |
-| [ADR-0221](ADR-0221-an-implementation-attempt-writes-no-git-state.md) | An implementation attempt writes no Git state | Accepted (2026-12-29) | closes loom#590; extends ADR-0127; completes ADR-0167 |
+| [ADR-0221](ADR-0221-an-implementation-attempt-writes-no-git-state.md) | An implementation attempt writes no Git state | Accepted (2026-12-29) | closes loom#590; extends ADR-0127; amends ADR-0027; completes ADR-0167 |

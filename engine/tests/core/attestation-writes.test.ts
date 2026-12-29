@@ -28,6 +28,8 @@ import type { StateManager } from "../../src/state-manager";
 const SESSION = "attestation-guard-session";
 const PROJECT = "/project";
 const GRAPH_PATH = `${PROJECT}/graph/active_task_graph.json`;
+/** An authored Task that says nothing but what `fields` say. */
+const observedTask = (fields: Partial<AttestationTask>): AttestationTask => ({ id: "T1", agent: "code-implementer-agent", ...fields });
 /** A Task that declares no file and records no start commit. */
 const IMPLEMENTING: TaskWriteMode = { kind: "implementing", restorable: { startSha: null, files: [] }, taskGraphPath: GRAPH_PATH };
 /** An attesting Task that declares no file: its scope is empty. */
@@ -49,7 +51,7 @@ const callerEdit = (mode: CallerWriteMode | undefined) => shouldBlockDirectEdit(
 );
 
 describe("taskWriteMode", () => {
-  const observed = { ok: true as const, tasks: [{ id: "T1", implementation_attestation: true as const }, { id: "T2" }], graphPath: GRAPH_PATH };
+  const observed = { ok: true as const, tasks: [observedTask({ implementation_attestation: true }), observedTask({ id: "T2" })], graphPath: GRAPH_PATH };
 
   it("is attesting only for a Task armed for attestation, and unobservable, with the cause, otherwise", () => {
     expect(taskWriteMode(observed, "T1")).toEqual(ATTESTING);
@@ -59,9 +61,10 @@ describe("taskWriteMode", () => {
   });
 
   it("carries, for an implementing attempt, the files its brief's restore may name (ADR-0221)", () => {
-    const tasks: readonly AttestationTask[] = [
-      { id: "T1", start_sha: "a".repeat(40), file_list: ["own.ts", "shared.ts"] },
-      { id: "T2", file_list: ["shared.ts"] },
+    const tasks = [
+      observedTask({ start_sha: "a".repeat(40), file_list: ["own.ts", "shared.ts"] }),
+      observedTask({ id: "T2", file_list: ["shared.ts"] }),
+      observedTask({ id: "T90", agent: "distill-agent", file_list: ["own.ts"] }),
     ];
     expect(taskWriteMode({ ok: true, tasks, graphPath: GRAPH_PATH }, "T1"))
       .toEqual({ kind: "implementing", restorable: { startSha: "a".repeat(40), files: ["own.ts"] }, taskGraphPath: GRAPH_PATH });
@@ -138,14 +141,14 @@ describe("callerWriteModeVerdict (property)", () => {
 
 describe("the shared shell read (handlers/attestation-mode)", () => {
   it("reads the resolved TaskGraph's Tasks, and names why when none resolves or it cannot be read", () => {
-    expect(readAttestationTasks(graphHolding([{ id: "T1" }]), "test")).toEqual({ ok: true, tasks: [{ id: "T1" }], graphPath: GRAPH_PATH });
+    expect(readAttestationTasks(graphHolding([observedTask({})]), "test")).toEqual({ ok: true, tasks: [observedTask({})], graphPath: GRAPH_PATH });
     expect(readAttestationTasks(() => null, "session s")).toEqual({ ok: false, reason: "no TaskGraph resolves for session s" });
     expect(readAttestationTasks(() => managerOf(() => { throw new Error("corrupt"); }), "session s"))
       .toEqual({ ok: false, reason: "the TaskGraph of session s cannot be read: corrupt" });
   });
 
   it("answers the named Task's mode from that graph", () => {
-    expect(callerWriteModeOf("T1", graphHolding([{ id: "T1", implementation_attestation: true }]), "test"))
+    expect(callerWriteModeOf("T1", graphHolding([observedTask({ implementation_attestation: true })]), "test"))
       .toEqual({ taskId: "T1", mode: ATTESTING });
   });
 });
@@ -154,7 +157,7 @@ describe("claudeCallerWriteMode (Claude Code adapter)", () => {
   const session = parseSessionId(SESSION);
   if (session === null) throw new Error("fixture session id is invalid");
   const graphs: string[] = [];
-  const graphOf = (sessionId: string) => { graphs.push(sessionId); return graphHolding([{ id: "T7", implementation_attestation: true }]); };
+  const graphOf = (sessionId: string) => { graphs.push(sessionId); return graphHolding([observedTask({ id: "T7", implementation_attestation: true })]); };
 
   it("reads the bound caller's Task from its session's graph", () => {
     expect(claudeCallerWriteMode(session, { callerId: "a-1", binding: bound }, graphOf)()).toEqual({ taskId: "T7", mode: ATTESTING });

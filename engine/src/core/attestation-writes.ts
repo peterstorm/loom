@@ -30,8 +30,7 @@ import { decideProtectedPathWrite, type ProtectedPathContext } from "./subagent-
 
 /** What the rule reads of a Task: its mode, the paths its attempt is judged on, and what its brief's restore may name. */
 export type AttestationTask =
-  & Pick<Task, "id" | "implementation_attestation" | "file_list" | "files_modified" | "attempt_artifact_baseline" | "start_sha">
-  & Partial<Pick<Task, "agent">>;
+  Pick<Task, "id" | "agent" | "implementation_attestation" | "file_list" | "files_modified" | "attempt_artifact_baseline" | "start_sha">;
 
 /** The TaskGraph's Tasks as the shell observed them, with where it read them, or why it could not. */
 export type ObservedTasks =

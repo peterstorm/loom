@@ -1,13 +1,11 @@
 /**
- * The Bash guard of an implementation attempt, shared by both harnesses. What
- * it holds depends on the attempt's write mode:
+ * The Bash guard of an implementation attempt, shared by both harnesses.
  *
- * - an attesting attempt may not write, move, delete or restore a file of its
- *   scope, as its Edit and Write may not (ADR-0127, loom#323, ADR-0085);
- * - an implementing attempt may not change its project's Git index, HEAD,
- *   refs or files with Git (ADR-0221, loom#590), except by the one restore
- *   call its brief prints. (An attesting attempt is not asked this: a Git
- *   command that may write its scope is already refused.)
+ * - An attesting attempt may not write, move, delete or restore a file of its
+ *   scope, as its Edit and Write may not (ADR-0127, loom#323, ADR-0085).
+ * - No attempt, attesting or implementing, may change its project's index,
+ *   HEAD, branches, stash or files with Git (ADR-0221, loom#590). An
+ *   implementing one may run the restore call its brief prints.
  *
  * Each harness hands over what its edit guard already reads: the calling
  * implementation Agent's attempt (`CallerAttempt`; Claude Code from the
@@ -46,7 +44,7 @@ import { describeCause } from "../utils/describe-cause";
  * (`guard-subagent-authority.ts` builds the production ports), so both
  * passes judge a command in one observed world.
  */
-export type AttestedBashPorts = Readonly<{
+export type AttemptBashPorts = Readonly<{
   /** The code root of the calling Task's attempt (ADR-0167), or why it cannot be resolved. */
   attemptRoot: (statePath: string, taskId: string) => AttemptRootObservation;
   /** The authority context the subagent authority guard judges a command in, at `cwd`. */
@@ -67,20 +65,20 @@ type AttemptIn<Kind extends TaskWriteMode["kind"]> = Readonly<{ taskId: string; 
  * null when it may run. `undefined` is a caller that is no rostered
  * implementation Agent: this guard has no say over it.
  */
-export function attestedBashBlock(
+export function attemptBashBlock(
   command: string,
   cwd: unknown,
   attempt: CallerAttempt | undefined,
-  ports: AttestedBashPorts,
+  ports: AttemptBashPorts,
 ): string | null {
   if (attempt === undefined) return null;
   if (attempt.kind === "unbound") return unboundBindingRefusal(attempt.binding, "Commands");
   const { taskId, mode } = attempt.caller;
   switch (mode.kind) {
     case "implementing":
-      return implementingBashBlock(command, cwd, { taskId, mode }, ports);
+      return sharedTreeGitBlock(command, cwd, { taskId, mode }, ports);
     case "attesting":
-      return attestingBashBlock(command, cwd, { taskId, mode }, ports);
+      return attestedScopeBlock(command, cwd, { taskId, mode }, ports) ?? sharedTreeGitBlock(command, cwd, { taskId, mode }, ports);
     case "unobservable":
       return unobservableWriteModeRefusal(taskId, mode.reason, "the command");
     default: {
@@ -90,7 +88,8 @@ export function attestedBashBlock(
   }
 }
 
-function attestingBashBlock(command: string, cwd: unknown, { taskId, mode }: AttemptIn<"attesting">, ports: AttestedBashPorts): string | null {
+/** The attesting attempt's own rule: its scope stays as it is. */
+function attestedScopeBlock(command: string, cwd: unknown, { taskId, mode }: AttemptIn<"attesting">, ports: AttemptBashPorts): string | null {
   const root = ports.attemptRoot(mode.taskGraphPath, taskId);
   if (!root.ok) return unobservableWriteModeRefusal(taskId, `the project root of ${mode.taskGraphPath} cannot be resolved: ${root.reason}`, "the command");
   const scope = placeAttestedScope(mode.scope, root.root, ports.spellings);
@@ -103,34 +102,58 @@ function attestingBashBlock(command: string, cwd: unknown, { taskId, mode }: Att
   return attestedBashRefusal(taskId, parsed, ports.authorityContext(cwd), scope.value);
 }
 
-function implementingBashBlock(command: string, cwd: unknown, { taskId, mode }: AttemptIn<"implementing">, ports: AttestedBashPorts): string | null {
+/** The rule of every attempt: no Git write in its project, but for the restore call an implementing one's brief prints. */
+function sharedTreeGitBlock(
+  command: string,
+  cwd: unknown,
+  { taskId, mode }: AttemptIn<"implementing" | "attesting">,
+  ports: AttemptBashPorts,
+): string | null {
   const context = ports.authorityContext(cwd);
   const { canonicalize } = context.filesystem;
   const root = (): AttemptRootObservation => ports.attemptRoot(mode.taskGraphPath, taskId);
 
-  const restoreRoot = issuedRestoreRoot(command, mode.restorable);
-  if (restoreRoot !== null) {
-    const attemptRoot = root();
-    // The call's paths are the attempt's own only when it runs from the attempt's own root.
-    if (attemptRoot.ok && canonicalize(resolve(context.cwd ?? "/", restoreRoot)) === canonicalize(attemptRoot.root)) return null;
-  }
+  const restore = mode.kind === "implementing" ? restoreCall(command, mode.restorable, context, root) : "none";
+  if (restore === "issued") return null;
 
-  // A repository that cannot be observed may be the project's: the refusal says why it was not.
-  const unobserved: string[] = [];
   const repositoryAt = (directory: string): Repository => {
     const attemptRoot = root();
-    if (!attemptRoot.ok) {
-      unobserved.push(`the project root of ${mode.taskGraphPath} cannot be resolved: ${attemptRoot.reason}`);
-      return "unknown";
-    }
+    if (!attemptRoot.ok) return { kind: "unobserved", reason: `the project root of ${mode.taskGraphPath} cannot be resolved: ${attemptRoot.reason}` };
     try {
-      return ports.isInRepositoryOf(canonicalize(attemptRoot.root), canonicalize(directory)) ? "project" : "elsewhere";
+      return { kind: ports.isInRepositoryOf(canonicalize(attemptRoot.root), canonicalize(directory)) ? "project" : "elsewhere" };
     } catch (error) {
-      unobserved.push(`the repository of ${directory} cannot be read: ${describeCause(error)}`);
-      return "unknown";
+      return { kind: "unobserved", reason: `the repository of ${directory} cannot be read: ${describeCause(error)}` };
     }
   };
   const write = decideSharedTreeGit(command, context, repositoryAt);
   if (write === null) return null;
-  return [sharedTreeGitRefusal(taskId, write), ...new Set(unobserved.map((reason) => `(${reason}.)`))].join("\n");
+  const refusal = sharedTreeGitRefusal(taskId, write);
+  return restore === "none" ? refusal : `${refusal}\n${misplacedRestoreText(restore)}`;
 }
+
+/** A call of the shape the brief's restore has, that would not run from the attempt's own root. */
+type MisplacedRestore = Readonly<{ runsFrom: string; attemptRoot: string }>;
+
+/**
+ * Whether `command` is the restore call a brief of this attempt prints, run
+ * from the attempt's own root: only there are the paths it names the
+ * attempt's own. `none` too where that root cannot be resolved; the Git rule
+ * then says why.
+ */
+function restoreCall(
+  command: string,
+  restorable: AttemptIn<"implementing">["mode"]["restorable"],
+  { cwd, filesystem: { canonicalize } }: SubagentAuthorityContext,
+  root: () => AttemptRootObservation,
+): "issued" | "none" | MisplacedRestore {
+  const restoreRoot = issuedRestoreRoot(command, restorable);
+  if (restoreRoot === null) return "none";
+  const attemptRoot = root();
+  if (!attemptRoot.ok) return "none";
+  const runsFrom = resolve(cwd ?? "/", restoreRoot);
+  return canonicalize(runsFrom) === canonicalize(attemptRoot.root) ? "issued" : { runsFrom, attemptRoot: attemptRoot.root };
+}
+
+const misplacedRestoreText = ({ runsFrom, attemptRoot }: MisplacedRestore): string =>
+  `This has the form of the restore call your brief prints, which you may run, but here it would restore in ${runsFrom}. ` +
+  `Your attempt's root is ${attemptRoot}: run the call as printed, from there.`;

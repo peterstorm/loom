@@ -1,40 +1,47 @@
 /**
- * The attesting Bash guard's shell (ADR-0127, loom#323), and its wiring into
- * the Claude Code `guard-subagent-authority` hook.
+ * The attempt Bash guard's shell (ADR-0127, ADR-0221), and its wiring into the
+ * Claude Code `guard-subagent-authority` hook.
  *
- * The shell places the attempt's scope under the TaskGraph's project root, in
- * every spelling, and asks the pure `attestedBashRefusal`. It fails closed on
- * a caller whose binding is pending or refused, an unobservable Task and an
- * unresolvable root, and leaves a caller that is no rostered implementation
- * Agent alone. An implementing attempt may write files, but no Git state of
- * its project (ADR-0221): the shell says which directories are the project's,
- * from the Git directory every tree of a repository shares, and recognises the
- * one restore call the attempt's brief prints. The hook runs it after the
- * authority pass, so a command both refuse meets the authority refusal.
+ * The shell places an attesting attempt's scope under the TaskGraph's project
+ * root, in every spelling, and asks the pure `attestedBashRefusal`. It fails
+ * closed on a caller whose binding is pending or refused, an unobservable Task
+ * and an unresolvable root, and leaves a caller that is no rostered
+ * implementation Agent alone. No attempt, attesting or implementing, may
+ * change Git state of its project: the shell says which directories are the
+ * project's, from the Git directory every tree of a repository shares, says
+ * why when it cannot, and recognises the restore call an implementing
+ * attempt's brief prints. The hook runs it after the authority pass, so a
+ * command both refuse meets the authority refusal.
  */
 
 import { attemptRootAt } from "../fixtures/attempt-code-root";
-import { restoreFrom } from "../fixtures/restore-source";
+import { renderI6Brief } from "../fixtures/i6-brief";
+import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
+import { frozenDocument } from "../fixtures/manifest-documents";
+import { proofBaselineSource, restoreFrom } from "../fixtures/restore-source";
+import { taskFixture } from "../fixtures/task-lifecycle";
 import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { taskWriteMode } from "../../src/core/attestation-writes";
 import { baselineRestoreCommand } from "../../src/core/i6-restore-scope";
+import { derivePendingTaskProof } from "../../src/core/proof-obligations";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
-import { attestedBashBlock, type AttestedBashPorts } from "../../src/handlers/attested-bash-guard";
+import { attemptBashBlock, type AttemptBashPorts } from "../../src/handlers/attempt-bash-guard";
 import {
-  attestedBashPorts,
+  attemptBashPorts,
   runGuardSubagentAuthority,
 } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
 import { claudeHookCallerAttempt } from "../../src/handlers/pre-tool-use/block-direct-edits";
 import type { CallerAttempt, CallerWriteMode } from "../../src/core/block-direct-edits";
-import type { PreToolUseInput } from "../../src/types";
+import type { PreToolUseInput, Task } from "../../src/types";
 
 let root: string;
 let saved: string | undefined;
 
 beforeEach(() => {
-  root = canonicalTempDir("loom-attested-bash-");
+  root = canonicalTempDir("loom-attempt-bash-");
   saved = process.env.LOOM_SUBAGENT_DIR;
   process.env.LOOM_SUBAGENT_DIR = join(root, "subagents");
   mkdirSync(join(root, "repo", "src"), { recursive: true });
@@ -62,18 +69,18 @@ const implementing = (): CallerAttempt => bound({
 });
 
 /** The production ports over this test's repository: the graph's project root is `root/repo`. */
-const ports = (overrides: Partial<AttestedBashPorts> = {}): AttestedBashPorts => ({
-  ...attestedBashPorts(() => []),
+const ports = (overrides: Partial<AttemptBashPorts> = {}): AttemptBashPorts => ({
+  ...attemptBashPorts(() => []),
   attemptRoot: (statePath) => statePath === GRAPH ? { ok: true, root: attemptRootAt(join(root, "repo")) } : { ok: false, reason: "unknown graph" },
   ...overrides,
 });
 
 const repo = () => join(root, "repo");
 
-describe("attestedBashBlock", () => {
+describe("attemptBashBlock", () => {
   it("leaves a caller that is no rostered implementation Agent, and an implementing attempt, alone", () => {
-    expect(attestedBashBlock("rm src/ledger.ts", repo(), undefined, ports())).toBeNull();
-    expect(attestedBashBlock("rm src/ledger.ts", repo(), implementing(), ports())).toBeNull();
+    expect(attemptBashBlock("rm src/ledger.ts", repo(), undefined, ports())).toBeNull();
+    expect(attemptBashBlock("rm src/ledger.ts", repo(), implementing(), ports())).toBeNull();
   });
 
   it("refuses an attesting attempt's write of a scope file, by relative, absolute and symlinked spelling", () => {
@@ -82,51 +89,51 @@ describe("attestedBashBlock", () => {
       `mv ${join(repo(), "src", "ledger.ts")} /tmp/aside.ts`,
       `cp /tmp/aside.ts ${join(root, "link", "src", "ledger.test.ts")}`,
     ]) {
-      const block = attestedBashBlock(command, repo(), attesting(), ports());
+      const block = attemptBashBlock(command, repo(), attesting(), ports());
       expect(block, command).toContain("T3 is in attestation mode");
     }
   });
 
   it("admits reading the scope, and a write outside it", () => {
-    expect(attestedBashBlock("cat src/ledger.ts && cmp src/ledger.ts /tmp/x", repo(), attesting(), ports())).toBeNull();
-    expect(attestedBashBlock("echo x > /tmp/notes.txt", repo(), attesting(), ports())).toBeNull();
+    expect(attemptBashBlock("cat src/ledger.ts && cmp src/ledger.ts /tmp/x", repo(), attesting(), ports())).toBeNull();
+    expect(attemptBashBlock("echo x > /tmp/notes.txt", repo(), attesting(), ports())).toBeNull();
   });
 
   it("admits the bare engine test run the recorder mints, recognised by the engine-CLI port", () => {
     const run = "bun /loom/engine/src/cli.ts helper run-tests --files src/ledger.test.ts";
-    expect(attestedBashBlock(run, repo(), attesting(), ports({ isEngineCli: (_cwd, word) => word === "/loom/engine/src/cli.ts" }))).toBeNull();
+    expect(attemptBashBlock(run, repo(), attesting(), ports({ isEngineCli: (_cwd, word) => word === "/loom/engine/src/cli.ts" }))).toBeNull();
   });
 
   it("refuses every other command of an attempt whose scope is empty, saying so", () => {
     const empty = bound({ taskId: "T3", mode: { kind: "attesting", scope: { kind: "empty" }, taskGraphPath: GRAPH } });
-    expect(attestedBashBlock("cat src/ledger.ts", repo(), empty, ports())).toContain("T3 is in attestation mode, but its attempt holds no file");
+    expect(attemptBashBlock("cat src/ledger.ts", repo(), empty, ports())).toContain("T3 is in attestation mode, but its attempt holds no file");
   });
 
   it("fails closed on an unobservable Task and on an unresolvable or relative project root, naming the cause", () => {
-    expect(attestedBashBlock("cat src/ledger.ts", repo(), bound({ taskId: "T3", mode: { kind: "unobservable", reason: "corrupt graph" } }), ports()))
+    expect(attemptBashBlock("cat src/ledger.ts", repo(), bound({ taskId: "T3", mode: { kind: "unobservable", reason: "corrupt graph" } }), ports()))
       .toMatch(/cannot check whether T3 is in attestation mode \(corrupt graph\); refusing the command/);
-    expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ attemptRoot: () => ({ ok: false, reason: "no git" }) })))
+    expect(attemptBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ attemptRoot: () => ({ ok: false, reason: "no git" }) })))
       .toContain("cannot be resolved: no git");
-    expect(attestedBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ attemptRoot: () => ({ ok: true, root: attemptRootAt("repo") }) })))
+    expect(attemptBashBlock("cat src/ledger.ts", repo(), attesting(), ports({ attemptRoot: () => ({ ok: true, root: attemptRootAt("repo") }) })))
       .toContain("the project root repo is not an absolute path");
   });
 
   it("fails closed on a caller whose binding is pending, as retriable, or refused, as final (silent-failure-hunter-2)", () => {
-    const pending = attestedBashBlock("cat src/ledger.ts", repo(), { kind: "unbound", binding: { kind: "pending", reason: "no prompt yet" } }, ports());
+    const pending = attemptBashBlock("cat src/ledger.ts", repo(), { kind: "unbound", binding: { kind: "pending", reason: "no prompt yet" } }, ports());
     expect(pending).toContain("binding not yet available for this agent — no prompt yet");
     expect(pending).toContain("This is retriable: retry the same call.");
-    const refused = attestedBashBlock("cat src/ledger.ts", repo(), { kind: "unbound", binding: { kind: "refused", reason: "no task graph" } }, ports());
+    const refused = attemptBashBlock("cat src/ledger.ts", repo(), { kind: "unbound", binding: { kind: "refused", reason: "no task graph" } }, ports());
     expect(refused).toContain("binding refused for this agent — no task graph");
     expect(refused).toContain("Commands stay blocked; report this to the orchestrator.");
   });
 });
 
-describe("an implementing attempt changes no Git state of its project (ADR-0221, loom#590)", () => {
+describe("an attempt changes no Git state of its project (ADR-0221, loom#590)", () => {
   const git = (directory: string, ...args: readonly string[]): void => {
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: directory, stdio: "pipe" });
   };
-  const judge = (command: string, cwd: string = repo(), overrides: Partial<AttestedBashPorts> = {}) =>
-    attestedBashBlock(command, cwd, implementing(), ports(overrides));
+  const judge = (command: string, cwd: string = repo(), overrides: Partial<AttemptBashPorts> = {}) =>
+    attemptBashBlock(command, cwd, implementing(), ports(overrides));
   const worktree = () => join(root, "attempt");
   const other = () => join(root, "other");
 
@@ -152,6 +159,15 @@ describe("an implementing attempt changes no Git state of its project (ADR-0221,
     expect(judge("git commit -m x", worktree())).toContain("ADR-0221");
   });
 
+  it("holds an attesting attempt to the same rule, under its own: it may read with Git and write no Git state", () => {
+    const attest = (command: string) => attemptBashBlock(command, repo(), attesting(), ports());
+    for (const command of ["git stash", "git reset --hard", "git commit -am x", "git switch -c topic", "git merge topic", "git ci", `git -C ${worktree()} commit -m x`]) {
+      expect(attest(command), command).toMatch(/^BLOCKED: .*is not for an implementation attempt to run \(T3, ADR-0221\)/);
+    }
+    expect(attest("git checkout -- src/ledger.ts")).toContain("T3 is in attestation mode");
+    for (const command of ["git status", "git diff", `git -C ${other()} commit -m x`]) expect(attest(command), command).toBeNull();
+  });
+
   it("holds an attempt in a worktree of its own to the same rule, for its own tree and the main one", () => {
     const own = { attemptRoot: () => ({ ok: true as const, root: attemptRootAt(worktree()) }) };
     expect(judge("git add .", worktree(), own)).toContain("ADR-0221");
@@ -172,15 +188,51 @@ describe("an implementing attempt changes no Git state of its project (ADR-0221,
     }
   });
 
-  it("allows the restore its brief prints exactly as printed, from the attempt's own root, and nothing near it", () => {
-    const restore = (directory: string, files: readonly string[] = ["src/ledger.ts"]) => baselineRestoreCommand(restoreFrom(START, files), directory);
+  const restore = (directory: string, files: readonly string[] = ["src/ledger.ts"]) => baselineRestoreCommand(restoreFrom(START, files), directory);
+
+  it("allows a restore call of the printed shape over the Task's own files, from the attempt's own root, and nothing near it", () => {
     expect(judge(restore(repo()))).toBeNull();
     expect(judge(restore(join(root, "link")))).toBeNull();
     expect(judge(restore("."))).toBeNull();
-    expect(judge(restore("."), join(repo(), "src"))).toContain("ADR-0221");
-    expect(judge(restore(worktree()))).toContain("ADR-0221");
-    expect(judge(restore(repo(), ["src/ledger.test.ts"]))).toContain("ADR-0221");
-    expect(judge(`${restore(repo())} && git add .`)).toContain("ADR-0221");
+    for (const command of [restore(repo(), ["src/ledger.test.ts"]), `${restore(repo())} && git add .`]) {
+      expect(judge(command)).toContain("ADR-0221");
+      expect(judge(command)).not.toContain("the restore call your brief prints");
+    }
+    expect(attemptBashBlock(restore(repo()), repo(), attesting(), ports())).toContain("T3 is in attestation mode");
+  });
+
+  it("says that a restore call would run in the wrong directory, and from where to run it", () => {
+    const inSource = judge(restore("."), join(repo(), "src"));
+    expect(inSource).toContain("ADR-0221");
+    expect(inSource).toContain(`the restore call your brief prints, which you may run, but here it would restore in ${join(repo(), "src")}. Your attempt's root is ${repo()}`);
+    expect(judge(restore(worktree()))).toContain(`here it would restore in ${worktree()}.`);
+    expect(judge(restore(repo()), repo(), { attemptRoot: () => ({ ok: false, reason: "no git" }) })).toMatch(/no git(?![\s\S]*your brief prints)/);
+  });
+
+  it("allows the restore call of a rendered retry brief, by the write mode its own TaskGraph gives, in the shared tree and in a worktree", () => {
+    const files = ["src/ledger.ts", "src/ledger.test.ts"];
+    const receipt = semanticAttemptReceipt("T3", 1, [], "redNeverShown");
+    const retrying: Task = {
+      ...taskFixture({ id: "T3", description: "ledger", agent: "code-implementer-agent", wave: 1, depends_on: [], status: "pending", file_list: files, start_sha: START,
+        proof: derivePendingTaskProof({ declaredArtifactExpectation: "changed", newTestsRequired: true, declaredArtifacts: files, redThenGreen: "owed-if-new-tests" }) }),
+      artifact_baseline: [...files].sort().map((artifact) => ({ artifact, snapshot: { kind: "sha256", digest: "e".repeat(64) } })),
+      implementation_attempt_history: [receipt], implementation_retry_protocol: 2, implementation_retry_history_start: 0,
+      failure_reason: `retry-required: ${receipt.failureKinds.join(", ")}`, retry_count: 1,
+    } as Task;
+    const mode = taskWriteMode({ ok: true, tasks: [retrying], graphPath: GRAPH }, "T3");
+    for (const [use, tree] of [["off", repo()], ["on", worktree()]] as const) {
+      const brief = renderI6Brief(retrying, {
+        repositoryRoot: repo(),
+        i6Repair: { kind: "after-i6-failure", failures: ["proof:red-then-green-unproven:red-missing"], source: proofBaselineSource(retrying) },
+        verificationManifest: frozenDocument({ testFileSuffixes: [".test.ts"], attemptWorktrees: { use, ignoredFiles: [] } }),
+      });
+      const [, command] = /`(\(cd [^`]* git restore [^`]*\))`/.exec(brief) ?? [];
+      if (command === undefined) throw new Error("the brief prints no restore call");
+      const run = (text: string) => attemptBashBlock(text, tree, bound({ taskId: "T3", mode }), ports({ attemptRoot: () => ({ ok: true, root: attemptRootAt(tree) }) }));
+      expect(command.startsWith("(cd '.'"), use).toBe(use === "on");
+      expect(run(command), use).toBeNull();
+      expect(run(command.replaceAll("ledger", "journal")), use).toContain("ADR-0221");
+    }
   });
 
   it("asks for the project's root only when the command may write a repository", () => {
@@ -195,13 +247,22 @@ describe("an implementing attempt changes no Git state of its project (ADR-0221,
     const unreadable = { isInRepositoryOf: () => { throw new Error("EACCES"); } };
     const refusal = judge(`git -C ${other()} add .`, repo(), unreadable);
     expect(refusal).toContain("cannot tell which repository");
-    expect(refusal).toContain(`(the repository of ${other()} cannot be read: EACCES.)`);
+    expect(refusal).toContain(`: the repository of ${other()} cannot be read: EACCES.`);
     const outside = { attemptRoot: () => ({ ok: true as const, root: attemptRootAt(root) }) };
     expect(judge(`git -C ${other()} add .`, root, outside)).toBeNull();
   });
+
+  it("refuses a script that certainly writes where the repository could not be observed, saying why, and still allows one that only reads", () => {
+    writeFileSync(join(repo(), "save.sh"), "git add -A\n");
+    writeFileSync(join(repo(), "look.sh"), "git status\n");
+    const unresolvable = { attemptRoot: () => ({ ok: false as const, reason: "no git" }) };
+    expect(judge("bash save.sh", repo(), unresolvable)).toContain("cannot be resolved: no git");
+    expect(judge("bash save.sh", repo(), { isInRepositoryOf: () => { throw new Error("EACCES"); } })).toContain("cannot be read: EACCES");
+    expect(judge("bash look.sh", repo(), unresolvable)).toBeNull();
+  });
 });
 
-describe("guard-subagent-authority runs the attestation pass (Claude Code)", () => {
+describe("guard-subagent-authority runs the attempt's pass (Claude Code)", () => {
   const subagent = (command: string): string => JSON.stringify({
     session_id: "s-1",
     agent_id: "agent-7",

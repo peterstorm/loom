@@ -1,29 +1,31 @@
 /**
  * An implementation attempt runs no Git command that changes this project's
- * index, HEAD, refs or files (ADR-0221, loom#590).
+ * index, HEAD, branches, stash or files (ADR-0221, loom#590).
  *
  * Attempts share one repository: `git add` stages a sibling's half-written
  * file, `git stash` takes it away, `git commit` moves the HEAD every sibling
  * is judged against. None of them is ever needed, because the engine reads an
  * attempt's work from the files on disk, never from a commit. An attempt in a
- * worktree of its own (ADR-0167) is held the same way: the stash and the refs
- * are still shared, and a commit there is not what gets installed.
+ * worktree of its own (ADR-0167) is held the same way: the stash and the
+ * branches are still shared, and a commit there is not what gets installed.
  *
  * Two questions, asked of every Git invocation the subagent authority guard's
  * line walk finds (`gitInvocations`; there is one shell reader):
  *
  * - **What does it do?** (`gitEffect`) It leaves that state alone, writes it,
- *   or is unread. The writers are a closed list, so a harmless read is never
- *   refused for being unlisted. A name that is not one of Git's own is unread:
- *   Git runs an alias or an external program for it, and either may write.
+ *   or is unread. `JUDGMENTS` holds every subcommand the guard knows, each
+ *   with the one judgment that reads its words. A name it does not hold is
+ *   unread, and refused as a write is: Git runs an alias or an external
+ *   program for it, and either may write.
  * - **Whose repository is it?** By the directory it runs in, moved by `-C`,
  *   `--git-dir` and `--work-tree`. Another repository (a test fixture) is not
  *   this rule's concern.
  *
  * A typed command is refused unless the guard can tell that it leaves this
  * project alone: a wrong refusal costs a retry, a wrong allowance a sibling's
- * work. A script FILE is refused only for what it certainly does here, since a
- * test harness makes its repositories at runtime and has no other spelling.
+ * work. A script FILE is refused only for a certain write, here or where the
+ * guard failed to observe the repository, since a test harness makes its
+ * repositories at runtime and has no other spelling.
  *
  * This is fast feedback, not containment: Git started inside a program (a test
  * runner, interpreter code) is not on the command line. The attempt's own
@@ -32,7 +34,7 @@
  * Pure: the caller says which directories are the project's.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { bundles, namesLongOption, splitAtEndOfOptions } from "./option-words";
 import { gitInvocations, type GitInvocation, type ProtectedPathContext } from "./subagent-authority";
 
@@ -40,7 +42,9 @@ import { gitInvocations, type GitInvocation, type ProtectedPathContext } from ".
 type GitWord = string | null;
 
 /**
- * What an invocation does to its repository's index, HEAD, refs and files.
+ * What an invocation does to its repository's index, HEAD, branches, stash and
+ * files, and to the records they rest on: an existing tag or note, a reflog, a
+ * worktree's record, the configuration, an object nothing refers to any more.
  * `unread` when the guard cannot say; its subcommand is null when no word
  * spells one.
  */
@@ -51,73 +55,76 @@ export type GitEffect =
 
 const LEAVES: GitEffect = Object.freeze({ kind: "leaves" });
 
-/**
- * Git's own subcommands that change no index, HEAD, branch or file of the
- * tree: readers, and writers of something else (objects, a tag, a remote's
- * refs, configuration, a new repository). From `git --list-cmds=main` of git
- * 2.56; a subcommand Git adds later is unread until it is listed.
- */
-export const HARMLESS_GIT_SUBCOMMANDS: readonly string[] = [
-  "annotate", "archive", "backfill", "blame", "bugreport", "bundle", "cat-file", "check-attr", "check-ignore", "check-mailmap",
-  "check-ref-format", "cherry", "clone", "column", "commit-graph", "commit-tree", "config", "count-objects", "credential",
-  "credential-cache", "credential-store", "daemon", "describe", "diagnose", "diff", "diff-files", "diff-index", "diff-pairs", "diff-tree",
-  "difftool", "fast-export", "fetch", "fetch-pack", "fmt-merge-msg", "for-each-ref", "for-each-repo", "format-patch", "format-rev", "fsck",
-  "fsck-objects", "gc", "get-tar-commit-id", "grep", "hash-object", "help", "hook", "index-pack", "init", "init-db", "instaweb",
-  "interpret-trailers", "last-modified", "log", "ls-files", "ls-remote", "ls-tree", "mailinfo", "mailsplit", "maintenance", "merge-base",
-  "merge-file", "merge-tree", "mktag", "mktree", "multi-pack-index", "name-rev", "notes", "pack-objects", "pack-redundant", "pack-refs",
-  "patch-id", "prune", "prune-packed", "push", "range-diff", "reflog", "refs", "remote", "repack", "repo", "request-pull", "rerere",
-  "rev-list", "rev-parse", "send-email", "send-pack", "shortlog", "show", "show-branch", "show-index", "show-ref", "status", "stripspace",
-  "tag", "unpack-file", "unpack-objects", "update-server-info", "url-parse", "var", "verify-commit", "verify-pack", "verify-tag", "version",
-  "whatchanged", "write-tree",
-];
-
-/** Git's own subcommands that change the index, HEAD, a branch or files of the tree, whatever their arguments. */
-export const WRITING_GIT_SUBCOMMANDS: readonly string[] = [
-  "am", "checkout", "checkout-index", "cherry-pick", "citool", "commit", "fast-import", "filter-branch", "gui", "history", "merge",
-  "merge-index", "merge-octopus", "merge-one-file", "merge-ours", "merge-recursive", "merge-resolve", "merge-subtree", "mergetool", "pull",
-  "quiltimport", "read-tree", "rebase", "replay", "reset", "restore", "revert", "subtree", "svn", "switch", "update-ref",
-];
+// ── What one subcommand's words do ───────────────────────────────────────────
 
 /** How the words after a subcommand decide its effect. */
 type ArgumentJudgment = (args: readonly GitWord[]) => GitEffect["kind"];
 
+/** Every form reads, or writes only something new or named: objects, a file, a new repository, another host. */
+const leaves: ArgumentJudgment = () => "leaves";
+/** Every form of any use writes. */
+const writes: ArgumentJudgment = () => "writes";
+/** It runs a command of its own, which this guard does not read. */
+const runsCommand: ArgumentJudgment = () => "unread";
+
 const isStatic = (word: GitWord): word is string => word !== null;
 
-/** The words that may be options, each with its one spelling, or null when the shell completes one of them. */
-function optionWords(args: readonly GitWord[]): readonly string[] | null {
+/** The words that may be options: those before a `--`. */
+function beforeEndOfOptions(args: readonly GitWord[]): readonly GitWord[] {
   const end = args.indexOf("--");
-  const options = end === -1 ? args : args.slice(0, end);
-  return options.every(isStatic) ? options : null;
+  return end === -1 ? args : args.slice(0, end);
 }
 
-/** Writes when one of the options that write is named, in any spelling Git accepts. */
-const writesWithOption = (long: readonly string[], short: readonly string[], isWriter: (word: string) => boolean = () => false): ArgumentJudgment =>
+/** Is one of these options named, in any spelling Git accepts? */
+const names = (options: readonly GitWord[], long: readonly string[], short: readonly string[]): boolean =>
+  options.some((word) => word !== null && (namesLongOption(word, long) || bundles(word, short)));
+
+/** Writes when one of the options that write is named; unread when the shell completes a word that may be one. */
+const writesWithOption = (long: readonly string[], short: readonly string[]): ArgumentJudgment =>
   (args) => {
-    const options = optionWords(args);
-    if (options === null) return "unread";
-    return options.some((word) => namesLongOption(word, long) || bundles(word, short) || isWriter(word)) ? "writes" : "leaves";
+    const options = beforeEndOfOptions(args);
+    if (names(options, long, short)) return "writes";
+    return options.every(isStatic) ? "leaves" : "unread";
   };
 
-/** Leaves only with one of these operations as its first word that is no option; without one, `bare`. */
-const leavesWithOperation = (operations: readonly string[], bare: "leaves" | "writes"): ArgumentJudgment =>
+/** Leaves, but for an option whose value is a command Git runs. */
+const readsUnlessItRuns = (long: readonly string[], short: readonly string[] = []): ArgumentJudgment =>
+  (args) => names(beforeEndOfOptions(args), long, short) ? "unread" : "leaves";
+
+/** The words from the first that is none of `leading`, options that take no value. */
+function afterLeading(args: readonly GitWord[], leading: readonly string[]): readonly GitWord[] {
+  const start = args.findIndex((word) => word === null || !leading.includes(word));
+  return start === -1 ? [] : args.slice(start);
+}
+
+/**
+ * Leaves only with one of these operations as the first word after `leading`;
+ * without any word, `bare`. Another option there may take the next word as its
+ * value (`stash -m list`), so it names no operation.
+ */
+const leavesWithOperation = (operations: readonly string[], bare: "leaves" | "writes", leading: readonly string[] = []): ArgumentJudgment =>
   (args) => {
-    const operation = args.find((word) => word === null || !word.startsWith("-"));
+    const [operation] = afterLeading(args, leading);
     if (operation === null) return "unread";
     if (operation === undefined) return bare;
     return operations.includes(operation) ? "leaves" : "writes";
   };
 
-/** A bundle of options that take no value, one of them `-n` (`-nd`). */
-const DRY_RUN_BUNDLE = /^-[AdfkqruvxX]*n[AdfknqruvxX]*$/;
 /** An option word that takes no value and cannot turn a dry run off. */
 const VALUELESS_OPTION = /^-[AdfknqruvxX]+$|^--(?:all|dry-run|force|quiet|update|verbose|cached)$/;
 
 /** Writes unless it is a dry run: every option word is one that takes no value, so none swallows the `-n`. */
 const writesUnlessDryRun: ArgumentJudgment = (args) => {
-  const options = (optionWords(args) ?? []).filter((word) => word.startsWith("-"));
-  const isDry = options.some((word) => word === "--dry-run" || DRY_RUN_BUNDLE.test(word)) && options.every((word) => VALUELESS_OPTION.test(word));
-  return isDry ? "leaves" : "writes";
+  const words = beforeEndOfOptions(args);
+  const options = words.filter(isStatic).filter((word) => word.startsWith("-"));
+  const isDry = options.some((word) => word === "--dry-run" || bundles(word, ["n"])) && options.every((word) => VALUELESS_OPTION.test(word));
+  if (!isDry) return "writes";
+  return words.every(isStatic) ? "leaves" : "unread";
 };
+
+/** `apply` edits files as an Edit does, but for the options that also change the index. */
+const judgeApply: ArgumentJudgment = (args) =>
+  beforeEndOfOptions(args).includes("-3") ? "writes" : writesWithOption(["index", "cached", "3way", "intent-to-add"], ["N"])(args);
 
 /** `symbolic-ref` reads the one ref it is given; with a second operand, `-d` or `-m` it writes. */
 const judgeSymbolicRef: ArgumentJudgment = (args) => {
@@ -132,27 +139,150 @@ const judgeSymbolicRef: ArgumentJudgment = (args) => {
 const judgeUpdateIndex: ArgumentJudgment = (args) =>
   args.every((word) => word === "-q" || word === "--refresh") ? "leaves" : "writes";
 
-/** The subcommands whose arguments decide, each with how. */
-const JUDGED_GIT_SUBCOMMANDS: ReadonlyMap<string, ArgumentJudgment> = new Map([
-  ["add", writesUnlessDryRun],
-  ["stage", writesUnlessDryRun],
-  ["clean", writesUnlessDryRun],
-  ["rm", writesUnlessDryRun],
-  ["mv", writesUnlessDryRun],
-  // Without one of these, `apply` edits files as an Edit does.
-  ["apply", writesWithOption(["index", "cached", "3way", "intent-to-add"], ["N"], (word) => word === "-3")],
-  ["branch", writesWithOption(["delete", "move", "force"], ["d", "D", "m", "M", "f", "C"])],
-  ["stash", leavesWithOperation(["list", "show", "create"], "writes")],
-  ["worktree", leavesWithOperation(["list", "lock", "unlock", "prune", "repair"], "leaves")],
-  ["submodule", leavesWithOperation(["status", "summary"], "leaves")],
-  ["bisect", leavesWithOperation(["log", "view", "visualize", "terms", "help"], "leaves")],
-  ["sparse-checkout", leavesWithOperation(["list", "check-rules"], "leaves")],
-  ["symbolic-ref", judgeSymbolicRef],
-  ["update-index", judgeUpdateIndex],
-]);
+/** `reflog` shows one unless its first word is an operation that changes one. */
+const judgeReflog: ArgumentJudgment = ([operation]) => {
+  if (operation === null) return "unread";
+  return operation !== undefined && ["delete", "drop", "expire", "write"].includes(operation) ? "writes" : "leaves";
+};
 
-const HARMLESS: ReadonlySet<string> = new Set(HARMLESS_GIT_SUBCOMMANDS);
-const WRITING: ReadonlySet<string> = new Set(WRITING_GIT_SUBCOMMANDS);
+/** `hook run` runs a program; `hook list` names them. */
+const judgeHook: ArgumentJudgment = ([operation]) => operation === "list" ? "leaves" : "unread";
+
+const CONFIG_SCOPE_OPTIONS: readonly string[] = [
+  "--global", "--system", "--local", "--worktree", "--show-origin", "--show-scope", "--null", "-z", "--name-only", "--includes", "--no-includes",
+];
+const CONFIG_READS: readonly string[] = [
+  "list", "get", "--list", "-l", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool",
+];
+
+/** `config` reads with a word that says so, and when it is given one dotted name and no value. */
+const judgeConfig: ArgumentJudgment = (args) => {
+  const [first, ...rest] = afterLeading(args, CONFIG_SCOPE_OPTIONS);
+  if (first === null) return "unread";
+  if (first === undefined || CONFIG_READS.includes(first)) return "leaves";
+  return rest.length === 0 && first.includes(".") ? "leaves" : "writes";
+};
+
+/** The repository `fetch` and `push` name, and the refspecs after it. A value of an option may stand before either. */
+function repositoryAndRefspecs(args: readonly string[]): Readonly<{ repository: string | undefined; refspecs: readonly string[] }> {
+  const { options, operands } = splitAtEndOfOptions(args);
+  const [repository, ...refspecs] = [...options.filter((word) => !word.startsWith("-")), ...operands];
+  return { repository, refspecs };
+}
+
+/** Does this refspec store what it fetches in a ref that is not a copy of a remote's? A URL is none. */
+function storesInLocalRef(refspec: string): boolean {
+  const colon = refspec.indexOf(":");
+  if (colon === -1 || refspec.includes("://")) return false;
+  const destination = refspec.slice(colon + 1);
+  return destination !== "" && !destination.startsWith("refs/remotes/");
+}
+
+/** `fetch` renews its copies of a remote's branches; a refspec or an option can make it write this repository's own. */
+const judgeFetch: ArgumentJudgment = (args) => {
+  if (names(beforeEndOfOptions(args), ["force", "update-head-ok", "refmap", "stdin", "set-upstream", "upload-pack"], ["f", "u"])) return "writes";
+  if (!args.every(isStatic)) return "unread";
+  return repositoryAndRefspecs(args).refspecs.some(storesInLocalRef) ? "writes" : "leaves";
+};
+
+/** The options of `push` that take no value and neither delete, force nor configure anything. */
+const PLAIN_PUSH_OPTIONS: readonly string[] = [
+  "-q", "--quiet", "-v", "--verbose", "--progress", "--no-progress", "--porcelain", "--tags", "--follow-tags", "--atomic", "--no-verify", "--thin", "-n", "--dry-run",
+];
+/** A remote by its name, a URL of another host, or `host:path`. Anything else (`file://`, a helper's `ext::`, a path) may lead to this repository. */
+const REMOTE_REPOSITORY = /^\w[\w.-]*$|^(?:https?|ssh|git):\/\/|^[^/:]+:(?!:|\/\/)/;
+
+/** `push` changes another repository, unless where it leads may be this one; a refspec that names or forces a ref there counts as a write. */
+const judgePush: ArgumentJudgment = (args) => {
+  if (!args.every(isStatic)) return "unread";
+  const { repository, refspecs } = repositoryAndRefspecs(args);
+  const isPlain = splitAtEndOfOptions(args).options.every((word) => !word.startsWith("-") || PLAIN_PUSH_OPTIONS.includes(word))
+    && (repository === undefined || REMOTE_REPOSITORY.test(repository))
+    && !refspecs.some((refspec) => /^\+|:/.test(refspec));
+  return isPlain ? "leaves" : "writes";
+};
+
+const judgeInit = writesWithOption(["separate-git-dir", "template", "shared"], []);
+
+/**
+ * Every subcommand of Git the guard knows, each with the one judgment of its
+ * words, so none has two classes (a second entry does not compile). From
+ * `git --list-cmds=main` and the manual pages of git 2.56, form by form; a
+ * subcommand Git adds later is unread until it is put here.
+ */
+const JUDGMENTS = {
+  // Every form leaves the state alone.
+  "annotate": leaves, "backfill": leaves, "blame": leaves, "bugreport": leaves, "bundle": leaves, "cat-file": leaves, "check-attr": leaves,
+  "check-ignore": leaves, "check-mailmap": leaves, "check-ref-format": leaves, "cherry": leaves, "column": leaves, "commit-graph": leaves,
+  "commit-tree": leaves, "count-objects": leaves, "credential": leaves, "credential-cache": leaves, "credential-store": leaves, "describe": leaves,
+  "diagnose": leaves, "diff": leaves, "diff-files": leaves, "diff-index": leaves, "diff-pairs": leaves, "diff-tree": leaves, "fast-export": leaves,
+  "fmt-merge-msg": leaves, "for-each-ref": leaves, "format-patch": leaves, "format-rev": leaves, "fsck": leaves, "fsck-objects": leaves,
+  "get-tar-commit-id": leaves, "hash-object": leaves, "help": leaves, "index-pack": leaves, "instaweb": leaves, "interpret-trailers": leaves,
+  "last-modified": leaves, "log": leaves, "ls-files": leaves, "ls-tree": leaves, "mailinfo": leaves, "mailsplit": leaves, "merge-base": leaves,
+  "merge-file": leaves, "merge-tree": leaves, "mktag": leaves, "mktree": leaves, "multi-pack-index": leaves, "name-rev": leaves,
+  "pack-objects": leaves, "pack-redundant": leaves, "pack-refs": leaves, "patch-id": leaves, "prune-packed": leaves, "range-diff": leaves,
+  "repo": leaves, "request-pull": leaves, "rev-list": leaves, "rev-parse": leaves, "send-email": leaves, "shortlog": leaves, "show": leaves,
+  "show-branch": leaves, "show-index": leaves, "show-ref": leaves, "status": leaves, "stripspace": leaves, "unpack-file": leaves,
+  "unpack-objects": leaves, "update-server-info": leaves, "url-parse": leaves, "var": leaves, "verify-commit": leaves, "verify-pack": leaves,
+  "verify-tag": leaves, "version": leaves, "whatchanged": leaves, "write-tree": leaves,
+
+  // Every form of any use writes it.
+  "am": writes, "checkout": writes, "checkout-index": writes, "cherry-pick": writes, "citool": writes, "commit": writes, "fast-import": writes,
+  "filter-branch": writes, "gc": writes, "gui": writes, "history": writes, "merge": writes, "merge-index": writes, "merge-octopus": writes,
+  "merge-one-file": writes, "merge-ours": writes, "merge-recursive": writes, "merge-resolve": writes, "merge-subtree": writes, "mergetool": writes,
+  "pull": writes, "quiltimport": writes, "read-tree": writes, "rebase": writes, "replay": writes, "reset": writes, "restore": writes,
+  "revert": writes, "send-pack": writes, "subtree": writes, "svn": writes, "switch": writes, "update-ref": writes,
+
+  // A dry run leaves it alone.
+  "add": writesUnlessDryRun, "clean": writesUnlessDryRun, "mv": writesUnlessDryRun, "prune": writesUnlessDryRun, "rm": writesUnlessDryRun,
+  "stage": writesUnlessDryRun,
+
+  // An option makes it write.
+  "apply": judgeApply,
+  "branch": writesWithOption(
+    ["delete", "delete-merged", "move", "force", "set-upstream-to", "unset-upstream", "edit-description"], ["d", "D", "m", "M", "f", "C", "u"],
+  ),
+  "daemon": writesWithOption(["enable"], []),
+  "init": judgeInit,
+  "init-db": judgeInit,
+  "repack": writesWithOption(["drop-filtered"], ["d"]),
+  "tag": writesWithOption(["delete", "force"], ["d", "f"]),
+
+  // Its operation says which.
+  "bisect": leavesWithOperation(["log", "view", "visualize", "terms", "help"], "leaves"),
+  "maintenance": leavesWithOperation(["is-needed"], "leaves"),
+  "notes": leavesWithOperation(["list", "show", "get-ref"], "leaves"),
+  "reflog": judgeReflog,
+  "refs": leavesWithOperation(["list", "exists", "verify", "optimize"], "leaves"),
+  "remote": leavesWithOperation(["show", "get-url", "update", "prune"], "leaves", ["-v", "--verbose"]),
+  "rerere": leavesWithOperation(["diff", "status", "remaining"], "writes"),
+  "sparse-checkout": leavesWithOperation(["list", "check-rules"], "leaves"),
+  "stash": leavesWithOperation(["list", "show", "create"], "writes"),
+  "submodule": leavesWithOperation(["status", "summary"], "leaves", ["-q", "--quiet", "--cached"]),
+  "worktree": leavesWithOperation(["list"], "leaves"),
+
+  // Its other words say which.
+  "config": judgeConfig,
+  "fetch": judgeFetch,
+  "push": judgePush,
+  "symbolic-ref": judgeSymbolicRef,
+  "update-index": judgeUpdateIndex,
+
+  // It can run a command of its own.
+  "archive": readsUnlessItRuns(["exec"]),
+  "clone": readsUnlessItRuns(["upload-pack"], ["u"]),
+  "difftool": readsUnlessItRuns(["extcmd"], ["x"]),
+  "fetch-pack": readsUnlessItRuns(["upload-pack", "exec"]),
+  "for-each-repo": runsCommand,
+  "grep": readsUnlessItRuns(["open-files-in-pager"], ["O"]),
+  "hook": judgeHook,
+  "ls-remote": readsUnlessItRuns(["upload-pack", "exec"]),
+} as const satisfies Readonly<Record<string, ArgumentJudgment>>;
+
+/** The same, looked up by a name a command line spells. */
+export const GIT_SUBCOMMAND_JUDGMENTS: ReadonlyMap<string, ArgumentJudgment> = new Map(Object.entries(JUDGMENTS));
+
+// ── What one invocation does ─────────────────────────────────────────────────
 
 /** Global options whose value is the next word. */
 const VALUE_OPTIONS: ReadonlySet<string> = new Set([
@@ -196,20 +326,27 @@ function effectOf(request: GitRequest): GitEffect {
   if (request.kind === "completed-by-shell") return { kind: "unread", subcommand: null };
   const { name, args } = request;
   // `git <subcommand> --help` alone prints a manual page, `-h` its usage.
-  if (HARMLESS.has(name) || (args.length === 1 && (args[0] === "--help" || args[0] === "-h"))) return LEAVES;
-  const kind = WRITING.has(name) ? "writes" : JUDGED_GIT_SUBCOMMANDS.get(name)?.(args) ?? "unread";
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) return LEAVES;
+  const judge = GIT_SUBCOMMAND_JUDGMENTS.get(name);
+  const kind = judge === undefined ? "unread" : judge(args);
   return kind === "leaves" ? LEAVES : { kind, subcommand: name };
 }
 
-/** What `git <words>` does to its repository's index, HEAD, refs and files. */
+/** What `git <words>` does to its repository (`GitEffect`). */
 export const gitEffect = (words: readonly GitWord[]): GitEffect => effectOf(readGit(words).request);
 
+// ── Whose repository it is ───────────────────────────────────────────────────
+
 /**
- * Whose repository it is: this project's (its main tree, or any tree that
- * shares its Git directory), none of its (`elsewhere`, another one or none at
- * all), or `unknown` when it may be this project's.
+ * Whose repository a directory is in: this project's (its main tree, any tree
+ * that shares its Git directory, or one that keeps its own inside it, as a
+ * submodule does), none of its (`elsewhere`, another one or none at all), or
+ * `unobserved`, with why, when it could not be read.
  */
-export type Repository = "project" | "elsewhere" | "unknown";
+export type Repository =
+  | Readonly<{ kind: "project" }>
+  | Readonly<{ kind: "elsewhere" }>
+  | Readonly<{ kind: "unobserved"; reason: string }>;
 
 /**
  * Whose repository a directory is in. The directory is absolute and as the
@@ -217,9 +354,16 @@ export type Repository = "project" | "elsewhere" | "unknown";
  */
 export type RepositoryProbe = (directory: string) => Repository;
 
+/** Whose repository an invocation works on; `unknown` when its words do not say, so no directory was asked about. */
+type WorkedRepository = Repository | Readonly<{ kind: "unknown" }>;
+
+const UNKNOWN: WorkedRepository = Object.freeze({ kind: "unknown" });
+
 /** `path` as Git reads it from `base`; null when it is relative and `base` is unknown. */
-const under = (base: string | null, path: string): string | null =>
-  path.startsWith("/") ? path : base === null ? null : `${base}/${path}`;
+function under(base: string | null, path: string): string | null {
+  if (path.startsWith("/")) return path;
+  return base === null ? null : `${base}/${path}`;
+}
 
 /** Configuration can move the worktree (`core.worktree`), and `--config-env` holds a value the guard does not see. */
 const movesWorktree = ({ name, value }: GlobalOption): boolean =>
@@ -243,49 +387,57 @@ function workedDirectories(globals: readonly GlobalOption[], from: string | null
   return directories.every((directory) => directory !== null) ? directories : null;
 }
 
-/** Whose repository the invocation works on, over every directory it may start in. */
-function repositoryOf(globals: readonly GlobalOption[], invocation: Extract<GitInvocation, { kind: "read" }>, repositoryAt: RepositoryProbe): Repository {
-  if (invocation.relocated) return "unknown";
-  const starts: readonly (string | null)[] = invocation.directoryUnknown ? [null] : invocation.directories;
-  const answers = starts.map((start): Repository => {
-    const worked = workedDirectories(globals, start)?.map(repositoryAt) ?? ["unknown"];
-    // It reads one directory's repository and writes the other's files: either one is enough.
-    return worked.find((repository) => repository === "project") ?? worked.find((repository) => repository === "unknown") ?? "elsewhere";
-  });
-  const [first = "unknown"] = answers;
-  return answers.every((answer) => answer === first) ? first : "unknown";
+const isUnobserved = ({ kind }: WorkedRepository): boolean => kind === "unobserved";
+
+/** Whose repository the invocation works on when it starts in `from`. It reads one directory's repository and writes the other's files: either one is enough. */
+function repositoryFrom(globals: readonly GlobalOption[], from: string | null, repositoryAt: RepositoryProbe): WorkedRepository {
+  const worked = workedDirectories(globals, from)?.map(repositoryAt) ?? [];
+  return worked.find(({ kind }) => kind === "project") ?? worked.find(isUnobserved) ?? worked[0] ?? UNKNOWN;
 }
 
+/** Whose repository the invocation works on: what every directory it may start in agrees on. */
+function repositoryOf(globals: readonly GlobalOption[], { start }: Extract<GitInvocation, { kind: "read" }>, repositoryAt: RepositoryProbe): WorkedRepository {
+  if (start.kind === "relocated") return UNKNOWN;
+  if (start.kind === "unknown") return repositoryFrom(globals, null, repositoryAt);
+  const [first, ...others] = start.directories;
+  const answer = repositoryFrom(globals, first, repositoryAt);
+  const answers = others.map((directory) => repositoryFrom(globals, directory, repositoryAt));
+  if (answers.every(({ kind }) => kind === answer.kind)) return answer;
+  return [answer, ...answers].find(isUnobserved) ?? UNKNOWN;
+}
+
+// ── The decision ─────────────────────────────────────────────────────────────
+
 /**
- * A Git command an implementation attempt may not run: its segment, the
- * subcommand (null when no word spells one), whether it `writes` or cannot be
- * read, and whether it does so in this project's repository or in one the
- * guard cannot tell.
+ * A Git command an implementation attempt may not run: its segment, what it
+ * does or that it cannot be read, and whose repository it does it in: this
+ * project's, or one the guard cannot tell or could not observe.
  */
 export type SharedTreeGitWrite = Readonly<{
   segment: string;
-  subcommand: string | null;
-  effect: "writes" | "unread";
-  repository: Exclude<Repository, "elsewhere">;
+  effect: Exclude<GitEffect, { kind: "leaves" }>;
+  repository: Exclude<WorkedRepository, { kind: "elsewhere" }>;
 }>;
 
-/** A word that is a Git subcommand which writes, or may, anywhere in text the guard cannot cut into commands. */
-const NAMES_GIT_WRITE = new RegExp(`\\bgit\\b[\\s\\S]*\\b(?:${[...WRITING, ...JUDGED_GIT_SUBCOMMANDS.keys()].join("|")})\\b`);
+/** The subcommands that write, or may when a word of theirs cannot be read. */
+const MAY_WRITE: readonly string[] = [...GIT_SUBCOMMAND_JUDGMENTS].filter(([, judge]) => judge([null]) !== "leaves").map(([name]) => name);
+/** One of them, anywhere in text the guard cannot cut into commands. */
+const NAMES_GIT_WRITE = new RegExp(`\\bgit\\b[\\s\\S]*\\b(?:${MAY_WRITE.join("|")})\\b`);
 
 function judgeInvocation(invocation: GitInvocation, repositoryAt: RepositoryProbe): SharedTreeGitWrite | null {
   if (invocation.kind === "unparseable") {
     return invocation.spellings.some((spelling) => NAMES_GIT_WRITE.test(spelling))
-      ? { segment: invocation.segment, subcommand: null, effect: "unread", repository: "unknown" }
+      ? { segment: invocation.segment, effect: { kind: "unread", subcommand: null }, repository: { kind: "unknown" } }
       : null;
   }
   const { globals, request } = readGit(invocation.words);
   const effect = effectOf(request);
   if (effect.kind === "leaves") return null;
   const repository = repositoryOf(globals, invocation, repositoryAt);
-  if (repository === "elsewhere") return null;
-  const isCertain = effect.kind === "writes" && repository === "project";
-  if (invocation.origin === "script" && !isCertain) return null;
-  return { segment: invocation.segment, subcommand: effect.subcommand, effect: effect.kind, repository };
+  if (repository.kind === "elsewhere") return null;
+  // What a script's own words leave open is its runtime's; a repository the guard failed to observe is not.
+  if (invocation.origin === "script" && (effect.kind !== "writes" || repository.kind === "unknown")) return null;
+  return { segment: invocation.segment, effect, repository };
 }
 
 /**
@@ -302,29 +454,53 @@ export function decideSharedTreeGit(command: string, context: ProtectedPathConte
   return null;
 }
 
+/**
+ * The subcommands a plain command does the same to a file as, and when to use
+ * it. The purpose is a condition: `git rm --cached` keeps the file that `rm`
+ * would delete.
+ */
+const PLAIN_COMMAND_PURPOSES: ReadonlyMap<string, string> = new Map([
+  ["mv", "To move a file"],
+  ["rm", "To delete a file"],
+]);
+
+/** The plain command to use instead of `git <subcommand>`, as a sentence to append; empty where there is none. */
+const plainCommandText = (subcommand: string): string => {
+  const purpose = PLAIN_COMMAND_PURPOSES.get(subcommand);
+  return purpose === undefined
+    ? ""
+    : ` ${purpose}, use plain \`${subcommand}\`: the engine reads the result from the files on disk, and nothing needs it staged.`;
+};
+
 /** Why the command is refused, by what the guard read of it. */
-const effectText = ({ effect, subcommand }: SharedTreeGitWrite): string =>
-  match({ effect, subcommand })
-    .with({ effect: "writes" }, ({ subcommand: name }) => `\`git ${name}\` changes the index, HEAD, a branch or the files of a Git repository.`)
-    .with({ effect: "unread", subcommand: null }, () => "the guard cannot read which Git command it runs, or with which options, so it may change the repository.")
-    .with({ effect: "unread" }, ({ subcommand: name }) =>
-      JUDGED_GIT_SUBCOMMANDS.has(name ?? "")
-        ? `\`git ${name}\` changes the repository with some options, and the shell completes one of these words at runtime. Write them out.`
-        : `\`git ${name}\` is not one of Git's own commands, so it may be an alias that writes. Write the Git command it stands for.`)
+const effectText = (effect: SharedTreeGitWrite["effect"]): string =>
+  match(effect)
+    .with({ kind: "writes" }, ({ subcommand }) =>
+      `\`git ${subcommand}\`, as written here, changes the index, HEAD, a branch, the stash, the files or a shared record of a Git repository.` +
+      plainCommandText(subcommand))
+    .with({ kind: "unread", subcommand: null }, () => "the guard cannot read which Git command it runs, or with which options, so it may change the repository.")
+    .with({ kind: "unread", subcommand: P.string }, ({ subcommand }) =>
+      GIT_SUBCOMMAND_JUDGMENTS.has(subcommand)
+        ? `\`git ${subcommand}\` may change the repository, and the guard cannot read this form: the shell completes one of its words at runtime, or it runs a command of its own. ` +
+          "Write every word out, and run that command by itself."
+        : `\`git ${subcommand}\` is not one of the Git commands Loom knows, so it may be an alias that writes. Write the Git command it stands for.`)
     .exhaustive();
 
 /** Whose repository it is, as far as the guard can tell. */
-const repositoryText = ({ repository }: SharedTreeGitWrite): string =>
-  repository === "project"
-    ? "It runs in this project's repository, which other Agents work in too."
-    : "The guard cannot tell which repository it runs in, and it may be this project's. " +
+const repositoryText = (repository: SharedTreeGitWrite["repository"]): string =>
+  match(repository)
+    .with({ kind: "project" }, () => "It runs in this project's repository, which other Agents work in too.")
+    .with({ kind: "unobserved" }, ({ reason }) => `The guard cannot tell which repository it runs in, and it may be this project's: ${reason}.`)
+    .with({ kind: "unknown" }, () =>
+      "The guard cannot tell which repository it runs in, and it may be this project's. " +
       "For a repository of your own (a test fixture), name it in each command, written out and not in a variable: `git -C <absolute path> …`, " +
-      "or, on a line with no loop, `if` or subshell, `cd <absolute path> && git … && git …`.";
+      "or, on a line with no loop, `if` or subshell, `cd <absolute path> && git … && git …`.")
+    .exhaustive();
 
 /** The refusal of a Git command that would, or may, change this project's repository, and what to do instead. */
-export const sharedTreeGitRefusal = (taskId: string, write: SharedTreeGitWrite): string => [
-  `BLOCKED: \`${write.segment}\` is not for an implementation attempt to run (${taskId}, ADR-0221): ${effectText(write)}`,
-  repositoryText(write),
+export const sharedTreeGitRefusal = (taskId: string, { segment, effect, repository }: SharedTreeGitWrite): string => [
+  `BLOCKED: \`${segment}\` is not for an implementation attempt to run (${taskId}, ADR-0221): ${effectText(effect)}`,
+  repositoryText(repository),
   "Leave your files in the tree as they are: the engine reads and records them there, and nothing you do needs a commit, a stash or a staged file. " +
     "To undo a change, edit the file back; to delete or move one of your files, use `rm` or `mv`; to see an earlier version, use `git show <revision>:<path>`. " +
     "Reading with Git (`git status`, `git diff`, `git log`) is fine.",

@@ -290,7 +290,7 @@ export type RestorableFiles = Readonly<{ startSha: string | null; files: readonl
 /** What the restore call of `task`'s brief may name, among the Tasks of its TaskGraph. */
 export const restorableFilesOf = (
   task: Readonly<{ id: string; start_sha?: string; file_list?: readonly string[] }>,
-  tasks: readonly (RosterTask & Readonly<{ agent?: string }>)[],
+  tasks: readonly (RosterTask & Readonly<{ agent: string }>)[],
 ): RestorableFiles =>
   Object.freeze({ startSha: task.start_sha ?? null, files: ownershipSplit(task.id, task.file_list ?? [], authoredTasks(tasks)).own });
 
@@ -312,11 +312,12 @@ const isRestoreSource = (revision: string, { startSha }: RestorableFiles): boole
   startSha === null ? /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision) : revision === startSha;
 
 /**
- * The repository root of the restore call `command` is, exactly as a brief of
- * this Task prints it, or null for any other text: read back, then compared
- * with what `baselineRestoreCommand` renders from what was read, so the
- * renderer stays the only definition of the call. It names only files and the
- * commit in `restorable`.
+ * The repository root of the restore call `command` is, or null for any other
+ * text. Any call of the shape `baselineRestoreCommand` renders is one, when it
+ * restores from the Task's start commit and restores and deletes only files in
+ * `restorable`: which of them the brief's own plan lists is not checked. What
+ * is read is compared with what the renderer makes of it, so the renderer
+ * stays the only definition of the call.
  */
 export function issuedRestoreRoot(command: string, restorable: RestorableFiles): string | null {
   const text = command.trim();

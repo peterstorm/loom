@@ -4,6 +4,9 @@
 Accepted (2026-10-17). Records AD-8 of the G4 slice 2 oracle plan
 (`.claude/plans/2026-10-16-g4-slice-2-oracle.md`, interview Q1 C and Q4 A).
 
+Amended by [ADR-0221](ADR-0221-an-implementation-attempt-writes-no-git-state.md) (2026-12-29). An implementation attempt
+may no longer run `git mv`; it renames with plain `mv`. A `git mv` that ran is still minted as decided here.
+
 ## Context
 
 Two invariants in this slice read the evidence ledger. I6 (red-then-green) judges a Task's test runs at

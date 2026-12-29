@@ -216,7 +216,7 @@ import {
   type LiteralFields,
   type LiteralText,
 } from "./shell-word-parts";
-import type { NonEmpty } from "./orchestration-contract/identity";
+import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 
 // ── Inputs and decision ──────────────────────────────────────────────────────
 
@@ -2308,25 +2308,31 @@ export const securityAuditVerifyInvocations = (
 /**
  * One `git` invocation a command line may make (ADR-0221), as
  * `core/shared-tree-git` judges it: the words after `git`, each with its one
- * spelling (`~` at home) or null when the shell completes it, and every
- * directory it may start in. `directoryUnknown` says a move on the line leads
- * somewhere the walk cannot place, `relocated` that a variable may move the
- * repository Git finds. `origin` is `script` for one a script FILE holds,
- * which is judged on what it says literally (`ScopeMode`).
+ * spelling (`~` at home) or null when the shell completes it, and where it
+ * starts. `origin` is `script` for one a script FILE holds, which is judged on
+ * what it says literally (`ScopeMode`).
  *
  * `unparseable` is a typed line the walk cannot cut into commands, whole,
  * with every text to search for a command in its place.
  */
 export type GitInvocation = DisplayFields<FoundGitInvocation>;
 
+/**
+ * Where an invocation starts: in one of the directories the walk knows,
+ * somewhere it cannot place (`unknown`), or anywhere, since a variable may
+ * move the repository Git finds (`relocated`, `GIT_LOCATION_VARIABLES`).
+ */
+type GitStart =
+  | Readonly<{ kind: "known"; directories: NonEmpty<string> }>
+  | Readonly<{ kind: "unknown" }>
+  | Readonly<{ kind: "relocated" }>;
+
 type FoundGitInvocation =
   | Readonly<{
       kind: "read";
       segment: string;
       words: readonly (string | null)[];
-      directories: readonly string[];
-      directoryUnknown: boolean;
-      relocated: boolean;
+      start: GitStart;
       origin: ScopeMode;
     }>
   | Readonly<{ kind: "unparseable"; segment: string; spellings: readonly string[] }>;
@@ -2358,11 +2364,15 @@ function gitInvocationOf(segment: string, scope: PathScope, appended: readonly n
     kind: "read",
     segment,
     words: [...command.args.map((word) => spelledAtHome(word, scope)), ...appended],
-    directories: scope.cwds,
-    directoryUnknown: scope.cwdUnresolved,
-    relocated: scope.shell.gitRelocated,
+    start: gitStart(scope),
     origin: scope.mode,
   }];
+}
+
+function gitStart({ cwds, cwdUnresolved, shell }: PathScope): GitStart {
+  if (shell.gitRelocated) return { kind: "relocated" };
+  const directories = cwdUnresolved ? null : nonEmpty(cwds);
+  return directories === null ? { kind: "unknown" } : { kind: "known", directories };
 }
 
 /** The collector of `git` invocations. Interpreter code and a script the guard

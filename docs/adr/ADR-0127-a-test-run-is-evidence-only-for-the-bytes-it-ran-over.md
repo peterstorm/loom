@@ -101,7 +101,7 @@ attempt baseline, and an I6 red counts only over pre-implementation bytes.**
   - Claude Code: `claudeHookCallerAttempt` in the `guard-subagent-authority` hook, after the authority pass. A
     rostered implementation caller whose binding is still pending (retriable) or refused (final) is `unbound`, and
     its commands are refused as its writes are;
-  - Pi: the child's write grant, in `piAttestedBashDecision` after `bash-authority`. Pi binds authority at spawn,
+  - Pi: the child's write grant, in `piAttemptBashDecision` after `bash-authority`. Pi binds authority at spawn,
     so a granted child is always bound.
 
   An unobservable mode, an unresolvable project root or a root that is not absolute refuses the command (fail
