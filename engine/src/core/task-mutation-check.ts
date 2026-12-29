@@ -13,8 +13,9 @@
  *   base and the bytes of every declared file. The record a run writes carries
  *   it; a stop recomputes it, so a record of other bytes is `stale`.
  * - `classifyTaskBaseline` and `classifyTaskMutantRun`: what one runner
- *   execution says. A red or unobservable baseline is never a survivor: a
- *   sibling Task's half-written bytes make the whole run `unavailable`.
+ *   execution says, by its report and its exit. A red or unobservable baseline
+ *   is never a survivor: a sibling Task's half-written bytes, or a runner that
+ *   crashes unmutated, make the whole run `unavailable`.
  * - `taskMutationResult`: the one constructor of a run's result, which the
  *   tally of a run (`taskMutationResultOf`) and the record parser share. A
  *   result names what the run could judge: `clean` only when the tests killed
@@ -34,8 +35,8 @@
 
 import { match } from "ts-pattern";
 import type { AcceptanceExpectation } from "./acceptance-contract/gate";
-import { judgeAffectedRun, NO_RED_ASKED, renderBlockingAffectedFinding } from "./affected-stop-check";
-import type { AffectedRunVerdict, BlockingAffectedFinding } from "./affected-stop-check-types";
+import { failuresIn, judgeAffectedRun, NO_RED_ASKED, renderBlockingAffectedFinding, unexplainedExit } from "./affected-stop-check";
+import type { BlockingAffectedFinding } from "./affected-stop-check-types";
 import { declaredDeletions, retainedFiles } from "./declared-deletions";
 import { taskRolePolicy } from "./distill-task";
 import { DECISION_RECORD_AGENT } from "./model-profiles";
@@ -226,26 +227,41 @@ export const taskMutationDigest = (startSha: string | null, files: readonly Obse
 
 /**
  * The unmutated run over one file. `untested` is a report that ran no
- * testcase: every mutant of the file survives without being run. `red` and
- * `unobservable` end the whole check as `unavailable`.
+ * testcase: every mutant of the file survives without being run. Its `exit` is
+ * how the runner exited as failed, or null when it exited clean; this check
+ * does not ask, since many runners exit as failed when they find no test, but
+ * the Change Gate does. `red` and `unobservable` end the whole check as
+ * `unavailable`.
  */
 export type TaskBaseline =
   | Readonly<{ kind: "green" }>
-  | Readonly<{ kind: "untested" }>
+  | Readonly<{ kind: "untested"; exit: string | null }>
   | Readonly<{ kind: "red"; failures: NonEmpty<string> }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
 
 /**
  * What one mutant's run says. `invalid` is a mutant that only broke collection,
- * or ran no test: it is no evidence either way. A wider run that holds the same
- * tests meets the broken collection again, so the mutant cannot survive there,
- * though another test may kill it. A run of no test says nothing about a wider one.
+ * ran no test, or made the runner exit as failed with no test failing: it is no
+ * evidence either way. A wider run that holds the same tests meets the broken
+ * collection again, so the mutant cannot survive there, though another test may
+ * kill it. The other two say nothing about a wider run.
  */
 export type TaskMutantOutcome =
   | Readonly<{ kind: "killed" }>
   | Readonly<{ kind: "survived" }>
   | Readonly<{ kind: "invalid"; why: "collection-broke" | "ran-no-test" }>
+  | Readonly<{ kind: "invalid"; why: "exit-unexplained"; exit: string }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
+
+/** What an `invalid` mutant did, by why it is invalid. */
+const NO_EVIDENCE_BY: Readonly<Record<Extract<TaskMutantOutcome, { kind: "invalid" }>["why"], string>> = Object.freeze({
+  "collection-broke": "broke test collection",
+  "ran-no-test": "ran no test",
+  "exit-unexplained": "made the runner exit as failed with no test failing",
+});
+
+/** Every way a mutant is `invalid`, for each text that says so of several together. */
+export const NO_EVIDENCE_TEXT = new Intl.ListFormat("en", { type: "disjunction" }).format(Object.values(NO_EVIDENCE_BY));
 
 const unobservable = (reason: string): Readonly<{ kind: "unobservable"; reason: string }> => Object.freeze({ kind: "unobservable", reason });
 
@@ -258,21 +274,23 @@ function reportOf(run: Extract<MatrixTestRun, { kind: "exited" }>): DomainResult
   return report.kind === "unreadable" ? failure(`the runner's report could not be read: ${report.reason}`) : success(report);
 }
 
-/** A verdict on a report the judge could read. */
-type ReadVerdict = Exclude<AffectedRunVerdict, { kind: "unobservable" }>;
-
 /**
- * What every classifier reads first: the run was stopped at a limit, could not be
- * observed (no start, no readable report, a report the judge cannot read), or
- * its report's verdict. The report is judged by the affected stop check's own
- * judge, so a failure the Wave Gate excuses as expected RED is no failure
- * here either. A stop is left to the caller: a baseline and a mutant read it
- * oppositely.
+ * What both classifiers read, each in its own way: a baseline and a mutant take
+ * most of these oppositely. The report is judged by the affected stop check's
+ * own judge, so a failure the Wave Gate excuses as expected RED is no failure
+ * here either.
  */
 type JudgedRun =
+  /** The engine stopped the run at a limit. */
   | Readonly<{ kind: "stopped"; why: string }>
+  /** No start, no readable report, or a report the judge cannot read. */
   | Readonly<{ kind: "unobservable"; reason: string }>
-  | Readonly<{ kind: "judged"; verdict: ReadVerdict }>;
+  /** The report holds no testcase, whatever the exit: many runners exit as failed when they find no test. `exit` says how one did. */
+  | Readonly<{ kind: "no-tests"; exit: string | null }>
+  | Readonly<{ kind: "failed"; failures: NonEmpty<BlockingAffectedFinding> }>
+  /** Tests ran and none failed, yet the runner exited as failed (`exit`): it crashed, lost a test, or failed a check of its own. */
+  | Readonly<{ kind: "crashed"; exit: string }>
+  | Readonly<{ kind: "nothing-failed" }>;
 
 function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): JudgedRun {
   if (run.kind === "spawn-failed") return unobservable(`the runner could not start: ${run.message}`);
@@ -280,42 +298,27 @@ function judgedRun(run: MatrixTestRun, expectation: AcceptanceExpectation): Judg
   const report = reportOf(run);
   if (!report.ok) return unobservable(report.error);
   const verdict = judgeAffectedRun(parseJunitTestcasesUnder(report.value.bytes, report.value.runRoot), expectation, NO_RED_ASKED);
-  return verdict.kind === "unobservable" ? unobservable(verdict.reason) : Object.freeze({ kind: "judged", verdict });
+  if (verdict.kind === "unobservable") return unobservable(verdict.reason);
+  const exit = unexplainedExit(verdict, run);
+  if (verdict.kind === "passed" && verdict.observed === "zero-tests") return Object.freeze({ kind: "no-tests", exit });
+  const failures = verdict.kind === "failing" ? failuresIn(verdict) : null;
+  if (failures !== null) return Object.freeze({ kind: "failed", failures });
+  return Object.freeze(exit === null ? { kind: "nothing-failed" } : { kind: "crashed", exit });
 }
-
-/**
- * What failed in a run whose stop would block, or null when nothing did: the
- * Wave Gate also refuses an acceptance testcase that passed or was skipped, for
- * its name or because it must be RED, but that is no failure of this run, and
- * no mutant was killed by it.
- */
-const failuresIn = ({ testcases }: Extract<ReadVerdict, { kind: "failing" }>): NonEmpty<BlockingAffectedFinding> | null =>
-  nonEmpty(testcases.filter(({ kind, outcome }) => kind === "failing" || outcome === "failed"));
 
 const GREEN: TaskBaseline = Object.freeze({ kind: "green" });
-const UNTESTED: TaskBaseline = Object.freeze({ kind: "untested" });
 
-/** The baseline of one file. A stop leaves it unobservable: nothing it ran can be trusted. */
-export function classifyTaskBaseline(run: MatrixTestRun, expectation: AcceptanceExpectation): TaskBaseline {
-  const judged = judgedRun(run, expectation);
-  if (judged.kind === "stopped") return unobservable(`the unmutated run ${judged.why}`);
-  if (judged.kind === "unobservable") return judged;
-  const { verdict } = judged;
-  switch (verdict.kind) {
-    case "passed":
-      return verdict.observed === "zero-tests" ? UNTESTED : GREEN;
-    case "excused":
-      return GREEN;
-    case "failing": {
-      const failures = failuresIn(verdict);
-      return failures === null ? GREEN : Object.freeze({ kind: "red", failures: mapNonEmpty(failures, (finding) => renderBlockingAffectedFinding(finding)) });
-    }
-    default: {
-      const unreachable: never = verdict;
-      return unreachable;
-    }
-  }
-}
+/** The baseline of one file. A stop or a crash leaves it unobservable: nothing it ran can be trusted. */
+export const classifyTaskBaseline = (run: MatrixTestRun, expectation: AcceptanceExpectation): TaskBaseline =>
+  match(judgedRun(run, expectation))
+    .returnType<TaskBaseline>()
+    .with({ kind: "stopped" }, ({ why }) => unobservable(`the unmutated run ${why}`))
+    .with({ kind: "unobservable" }, (unread) => unread)
+    .with({ kind: "no-tests" }, ({ exit }) => Object.freeze({ kind: "untested", exit }))
+    .with({ kind: "failed" }, ({ failures }) => Object.freeze({ kind: "red", failures: mapNonEmpty(failures, (finding) => renderBlockingAffectedFinding(finding)) }))
+    .with({ kind: "crashed" }, ({ exit }) => unobservable(`no reported test failed, but ${exit}, so one may be missing from the report`))
+    .with({ kind: "nothing-failed" }, () => GREEN)
+    .exhaustive();
 
 /** Why one test file may not be asked about a mutant after `run`, its unmutated run alone within `limitMs`, or null when it passed. */
 export function refusalAlone(run: MatrixTestRun, limitMs: number, expectation: AcceptanceExpectation): string | null {
@@ -336,29 +339,19 @@ const RAN_NO_TEST: TaskMutantOutcome = Object.freeze({ kind: "invalid", why: "ra
 /**
  * One mutant's run, after a green baseline. A stop is a kill: the mutant
  * changed what the tests do. A run whose every failure is a collection error
- * (a class-level error among them), or that ran no testcase, is `invalid`.
+ * (a class-level error among them), or that ran no testcase, is `invalid`. So
+ * is a crash: no assertion failed, but the run did not pass either.
  */
-export function classifyTaskMutantRun(run: MatrixTestRun, expectation: AcceptanceExpectation): TaskMutantOutcome {
-  const judged = judgedRun(run, expectation);
-  if (judged.kind === "stopped") return KILLED;
-  if (judged.kind === "unobservable") return judged;
-  const { verdict } = judged;
-  switch (verdict.kind) {
-    case "passed":
-      return verdict.observed === "zero-tests" ? RAN_NO_TEST : SURVIVED;
-    case "excused":
-      return SURVIVED;
-    case "failing": {
-      const failures = failuresIn(verdict);
-      if (failures === null) return SURVIVED;
-      return failures.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED;
-    }
-    default: {
-      const unreachable: never = verdict;
-      return unreachable;
-    }
-  }
-}
+export const classifyTaskMutantRun = (run: MatrixTestRun, expectation: AcceptanceExpectation): TaskMutantOutcome =>
+  match(judgedRun(run, expectation))
+    .returnType<TaskMutantOutcome>()
+    .with({ kind: "stopped" }, () => KILLED)
+    .with({ kind: "unobservable" }, (unread) => unread)
+    .with({ kind: "no-tests" }, () => RAN_NO_TEST)
+    .with({ kind: "failed" }, ({ failures }) => failures.every(({ outcome }) => outcome !== "failed") ? COLLECTION_BROKE : KILLED)
+    .with({ kind: "crashed" }, ({ exit }) => Object.freeze({ kind: "invalid", why: "exit-unexplained", exit }))
+    .with({ kind: "nothing-failed" }, () => SURVIVED)
+    .exhaustive();
 
 // ---------------------------------------------------------------------------
 // One run's result
@@ -390,10 +383,16 @@ export type TaskSurvivor = Readonly<{
   coverage: "tested" | "untested";
 }>;
 
-/** What one mutant of a run came to, once its file's baseline was green or untested. `by` is the test file that killed it when that was run alone, or null when the affected run did, which names none. */
+/**
+ * What one mutant of a run came to, once its file's baseline was green or
+ * untested. `by` is the test file that killed it when that was run alone, or
+ * null when the affected run did, which names none. `exit` is how the runner
+ * exited when that is why the mutant is invalid (`exit-unexplained`), else null.
+ */
 export type TaskMutantRun =
   | Readonly<{ mutant: TaskMutant; outcome: "killed"; by: string | null }>
-  | Readonly<{ mutant: TaskMutant; outcome: "invalid" | "survived" | "untested" }>;
+  | Readonly<{ mutant: TaskMutant; outcome: "invalid"; exit: string | null }>
+  | Readonly<{ mutant: TaskMutant; outcome: "survived" | "untested" }>;
 
 /**
  * A run that ended before it judged every mutant: why, and the mutants it had
@@ -402,14 +401,25 @@ export type TaskMutantRun =
  */
 export type StoppedMutation = Readonly<{ reason: string; judged: readonly TaskMutantRun[]; letLive: readonly TaskMutant[] }>;
 
+/** How many mutants made the runner exit as failed in one way, `exit`, with no test failing. */
+type MutantCrashes = Readonly<{ exit: string; mutants: number }>;
+
+/**
+ * How many mutants were no evidence either way, and among them those that
+ * crashed the runner: one entry per distinct exit. `crashes` is absent when
+ * none did, never empty.
+ */
+type NoEvidence = Readonly<{ invalid: number; crashes?: NonEmpty<MutantCrashes> }>;
+
 declare const TASK_MUTATION_RESULT: unique symbol;
 
 /**
  * What one `helper mutation-check` run found. `candidates` counts the mutation
  * sites on the Task's changed lines; the mutants selected from them are
  * `killed + invalid + survivors`, derived and never stored. `invalid` counts
- * the mutants that only broke collection or ran no test: no evidence either
- * way, so they are never survivors and never kills.
+ * the mutants that were no evidence either way (`TaskMutantOutcome`), so they
+ * are never survivors and never kills; `crashes` keeps how the runner exited
+ * for those that crashed it.
  * - `no-mutants`: no mutation site is on a changed line, so nothing was
  *   selected (and `candidates` is 0).
  * - `clean`: no survivor, and the tests killed at least one mutant.
@@ -428,16 +438,15 @@ export type TaskMutationResult = TaskMutationResultFields & { readonly [TASK_MUT
 /** A result's shape before its invariants are checked. */
 type TaskMutationResultFields =
   | Readonly<{ kind: "no-mutants" }>
-  | Readonly<{ kind: "clean"; killed: number; invalid: number; candidates: number }>
-  | Readonly<{ kind: "survivors"; killed: number; invalid: number; candidates: number; survivors: NonEmpty<TaskSurvivor> }>
-  | Readonly<{ kind: "inconclusive"; invalid: number; candidates: number }>
+  | NoEvidence & Readonly<{ kind: "clean"; killed: number; candidates: number }>
+  | NoEvidence & Readonly<{ kind: "survivors"; killed: number; candidates: number; survivors: NonEmpty<TaskSurvivor> }>
+  | NoEvidence & Readonly<{ kind: "inconclusive"; candidates: number }>
   | Readonly<{ kind: "unavailable"; reason: string }>;
 
 /** A run's tallies before the result's invariants are checked. */
-export type TaskMutationTally = Readonly<{
+export type TaskMutationTally = NoEvidence & Readonly<{
   candidates: number;
   killed: number;
-  invalid: number;
   survivors: readonly TaskSurvivor[];
 }>;
 
@@ -461,7 +470,8 @@ const placesUnder = (label: string, mutants: readonly TaskMutant[]): readonly st
 /**
  * A stopped run's result. It decides nothing, but its reason names every mutant
  * already judged, so stopping hides none, and first those the changed tests let
- * live: they are among the mutants the wider run was needed for.
+ * live: they are among the mutants the wider run was needed for. It ends with
+ * how the runner exited for those of no evidence that crashed it.
  */
 export function taskMutationStopped({ reason, judged, letLive }: StoppedMutation, selected: number): TaskMutationResult {
   return taskMutationUnavailable([
@@ -469,29 +479,68 @@ export function taskMutationStopped({ reason, judged, letLive }: StoppedMutation
     ...placesUnder("let live by the changed tests asked first, so left to the wider run", letLive),
     ...Object.entries(JUDGED_AS).flatMap(([outcome, label]) =>
       placesUnder(label, judged.filter((run) => run.outcome === outcome).map(({ mutant }) => mutant))),
+    ...crashAdvice(noEvidenceOf(judged)),
   ].join("; "));
 }
 
+/** The runs that were no evidence, counted, with each distinct exit of those that crashed the runner in the order it was first seen. */
+function noEvidenceOf(runs: readonly TaskMutantRun[]): NoEvidence {
+  const exits = runs.flatMap((run) => run.outcome === "invalid" ? [run.exit] : []);
+  const crashed = exits.filter((exit) => exit !== null);
+  const crashes = nonEmpty([...new Set(crashed)].map((exit): MutantCrashes =>
+    Object.freeze({ exit, mutants: crashed.filter((other) => other === exit).length })));
+  return crashes === null ? { invalid: exits.length } : { invalid: exits.length, crashes };
+}
+
+const crashedMutants = ({ crashes }: NoEvidence): number => (crashes ?? []).reduce((sum, { mutants }) => sum + mutants, 0);
+
+/** How the runner exited for the mutants that crashed it, and what to do about that; nothing when none did. */
+const crashAdvice = ({ crashes }: NoEvidence): readonly string[] => crashes === undefined ? [] : [
+  ...crashes.map(({ exit, mutants }) => `in ${mutants} of them ${exit}`),
+  "find why the runner exits as failed though no test fails: it crashed, lost a test, or failed a check of its own",
+];
+
+/** What mutants that were every one no evidence did, and what to do about each cause among them. */
+export const unjudgedText = (counted: NoEvidence): string => [
+  NO_EVIDENCE_TEXT,
+  ...crashAdvice(counted),
+  ...(counted.invalid > crashedMutants(counted) ? ["check that your tests import the changed file and run"] : []),
+].join("; ");
+
 const isCount = (raw: unknown): raw is number => typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0;
+const isPositive = (raw: unknown): raw is number => isCount(raw) && raw > 0;
 
 /**
  * The only constructor of a decided result. It refuses a count that is not a
  * non-negative integer, more mutants than candidate sites, and candidate sites
  * from which no mutant was selected (the selection holds `min(candidates, cap)`
- * mutants, and the cap is positive). The kind follows from the tallies alone:
+ * mutants, and the cap is positive), and crashes that are not among the invalid
+ * mutants (`crashesRefusal`). The kind follows from the tallies alone:
  * survivors when any mutant survived; otherwise no-mutants when none was
  * selected, inconclusive when none was killed, and clean only when one was.
  */
-export function taskMutationResult({ candidates, killed, invalid, survivors }: TaskMutationTally): DomainResult<TaskMutationResult, string> {
+export function taskMutationResult({ candidates, killed, invalid, crashes, survivors }: TaskMutationTally): DomainResult<TaskMutationResult, string> {
   if (![candidates, killed, invalid].every(isCount)) return failure("the candidates, killed and invalid counts must be non-negative integers");
+  const counted: NoEvidence = crashes === undefined ? { invalid } : { invalid, crashes: Object.freeze(crashes) };
+  const refusal = crashesRefusal(counted);
+  if (refusal !== null) return failure(refusal);
   const mutants = killed + invalid + survivors.length;
   if (mutants > candidates) return failure(`${mutants} mutant(s) were judged, more than the ${candidates} candidate site(s) they are selected from`);
   if (mutants === 0 && candidates > 0) return failure(`no mutant was selected from ${candidates} candidate site(s)`);
   const named = nonEmpty(survivors);
-  if (named !== null) return success(mintResult({ kind: "survivors", killed, invalid, candidates, survivors: Object.freeze(named) }));
+  if (named !== null) return success(mintResult({ kind: "survivors", killed, ...counted, candidates, survivors: Object.freeze(named) }));
   if (mutants === 0) return success(mintResult({ kind: "no-mutants" }));
-  if (killed === 0) return success(mintResult({ kind: "inconclusive", invalid, candidates }));
-  return success(mintResult({ kind: "clean", killed, invalid, candidates }));
+  if (killed === 0) return success(mintResult({ kind: "inconclusive", ...counted, candidates }));
+  return success(mintResult({ kind: "clean", killed, ...counted, candidates }));
+}
+
+/** Why `crashes` cannot be among the invalid mutants, or null when they can: each names at least one, no exit twice, and no more than are invalid. */
+function crashesRefusal(counted: NoEvidence): string | null {
+  const { invalid, crashes = [] } = counted;
+  if (!crashes.every(({ mutants }) => isPositive(mutants))) return "each crash must count at least one mutant";
+  if (new Set(crashes.map(({ exit }) => exit)).size < crashes.length) return "the list of crashes names an exit twice";
+  const crashed = crashedMutants(counted);
+  return crashed > invalid ? `${crashed} mutant(s) crashed the runner, more than the ${invalid} invalid one(s)` : null;
 }
 
 /** The mutants a decided result counts: those selected from its candidate sites. */
@@ -533,7 +582,7 @@ export function taskMutationResultOf(runs: readonly TaskMutantRun[], candidates:
   const tallied = taskMutationResult({
     candidates,
     killed: runs.filter(({ outcome }) => outcome === "killed").length,
-    invalid: runs.filter(({ outcome }) => outcome === "invalid").length,
+    ...noEvidenceOf(runs),
     survivors: runs.flatMap(survivorOf),
   });
   return tallied.ok ? tallied.value : taskMutationUnavailable(`the run's tally is inconsistent: ${tallied.error}`);
@@ -564,7 +613,6 @@ const WIRE: TaskRecordWire = Object.freeze({
 export const taskMutationRecordJson = (record: RecordedTaskMutation): string => taskRecordJson(WIRE, record);
 
 const isList = (raw: unknown): raw is readonly unknown[] => Array.isArray(raw);
-const isPosition = (raw: unknown): raw is number => isCount(raw) && raw > 0;
 const isText = (raw: unknown): raw is string => typeof raw === "string" && raw !== "";
 
 function parseSurvivor(raw: unknown, path: string): DomainResult<TaskSurvivor, string> {
@@ -574,7 +622,7 @@ function parseSurvivor(raw: unknown, path: string): DomainResult<TaskSurvivor, s
   const operator = TASK_MUTATION_OPERATORS.find((candidate) => candidate === raw.operator);
   const coverage = (["tested", "untested"] as const).find((candidate) => candidate === raw.coverage);
   if (!isText(raw.path) || !isRepoRelativePlanPath(raw.path)) return failure(`${path}.path must be a repository-relative path`);
-  if (!isPosition(raw.line) || !isPosition(raw.column)) return failure(`${path}.line and ${path}.column must be positive integers`);
+  if (!isPositive(raw.line) || !isPositive(raw.column)) return failure(`${path}.line and ${path}.column must be positive integers`);
   if (operator === undefined) return failure(`${path}.operator must be one of ${TASK_MUTATION_OPERATORS.join(", ")}`);
   if (typeof raw.original !== "string" || typeof raw.replacement !== "string") return failure(`${path}.original and ${path}.replacement must be strings`);
   if (coverage === undefined) return failure(`${path}.coverage must be "tested" or "untested"`);
@@ -600,8 +648,35 @@ function parseSurvivors(raw: unknown, path: string): DomainResult<NonEmpty<TaskS
   return isNonEmpty(survivors) ? success(survivors) : failure(`${path} must name at least one survivor`);
 }
 
+function parseCrashes(raw: unknown, path: string): DomainResult<NonEmpty<MutantCrashes>, string> {
+  if (!isList(raw)) return failure(`${path} must be an array`);
+  const crashes: MutantCrashes[] = [];
+  for (const [index, entry] of raw.entries()) {
+    const at = `${path}[${index}]`;
+    if (!isRecord(entry)) return failure(`${at} must be an object`);
+    const shape = exactKeys(entry, ["exit", "mutants"], at);
+    if (shape !== null) return failure(shape);
+    if (!isText(entry.exit)) return failure(`${at}.exit must be a non-empty string`);
+    if (!isPositive(entry.mutants)) return failure(`${at}.mutants must be a positive integer`);
+    crashes.push(Object.freeze({ exit: entry.exit, mutants: entry.mutants }));
+  }
+  return isNonEmpty(crashes) ? success(crashes) : failure(`${path} must name at least one crash`);
+}
+
+/** The mutants of no evidence as the wire holds them. `crashes` is left out when none crashed the runner. */
+function parseNoEvidence(raw: Readonly<UnknownRecord>, path: string): DomainResult<NoEvidence, string> {
+  if (!("invalid" in raw)) return success({ invalid: 0 });
+  const invalid = countAt(raw, "invalid", path);
+  if (!invalid.ok) return invalid;
+  if (!("crashes" in raw)) return success({ invalid: invalid.value });
+  const crashes = parseCrashes(raw.crashes, `${path}.crashes`);
+  return crashes.ok ? success({ invalid: invalid.value, crashes: crashes.value }) : crashes;
+}
+
 /**
  * The wire keys each decided kind holds besides `kind`, in serialized order.
+ * One that holds `invalid` may hold `crashes` after it: an engine older than
+ * that key refuses the record, so it is written only when a mutant crashed.
  * Its keys are the decided kinds, in the order the parser names them: the
  * one list of them, exhaustive by its type.
  */
@@ -625,18 +700,20 @@ const RESULT_KINDS_TEXT = [...Object.keys(DECIDED_KEYS), "unavailable"].map((kin
  * say) is refused, never re-read as the kind its counts make.
  */
 function parseDecided(raw: Readonly<UnknownRecord>, kind: DecidedKind, path: string): DomainResult<TaskMutationResult, string> {
-  const shape = exactKeys(raw, ["kind", ...DECIDED_KEYS[kind]], path);
+  const keys = DECIDED_KEYS[kind];
+  const optional = keys.includes("invalid") && "crashes" in raw ? ["crashes"] : [];
+  const shape = exactKeys(raw, ["kind", ...keys, ...optional], path);
   if (shape !== null) return failure(shape);
   const counted = (key: string): DomainResult<number, string> => key in raw ? countAt(raw, key, path) : success(0);
   const candidates = counted("candidates");
   if (!candidates.ok) return candidates;
   const killed = counted("killed");
   if (!killed.ok) return killed;
-  const invalid = counted("invalid");
-  if (!invalid.ok) return invalid;
+  const noEvidence = parseNoEvidence(raw, path);
+  if (!noEvidence.ok) return noEvidence;
   const survivors = kind === "survivors" ? parseSurvivors(raw.survivors, `${path}.survivors`) : success([]);
   if (!survivors.ok) return survivors;
-  const result = taskMutationResult({ candidates: candidates.value, killed: killed.value, invalid: invalid.value, survivors: survivors.value });
+  const result = taskMutationResult({ candidates: candidates.value, killed: killed.value, ...noEvidence.value, survivors: survivors.value });
   if (!result.ok) return failure(`${path}: ${result.error}`);
   return result.value.kind === kind ? result : failure(`${path} names a ${kind} result, but its counts make it ${result.value.kind}`);
 }
@@ -688,7 +765,7 @@ export function taskMutationFinding(result: TaskMutationResult): TaskRecordFindi
     case "clean":
       return Object.freeze({ kind: "passed" });
     case "inconclusive":
-      return Object.freeze({ kind: "undecided", reason: `its last run was inconclusive: ${inconclusiveText(result.invalid)}` });
+      return Object.freeze({ kind: "undecided", reason: `its last run was inconclusive: ${inconclusiveText(result)}` });
     case "unavailable":
       return Object.freeze({ kind: "undecided", reason: `its last run was unavailable: ${result.reason}` });
     case "survivors":
@@ -700,9 +777,9 @@ export function taskMutationFinding(result: TaskMutationResult): TaskRecordFindi
   }
 }
 
-/** Why an inconclusive run judged nothing, as the helper and a stop note both say it. */
-const inconclusiveText = (invalid: number): string =>
-  `none of its ${invalid} mutant(s) could be judged, because each only broke test collection or ran no test`;
+/** Why an inconclusive run judged nothing and what to do about it, as the helper and a stop note both say it. */
+const inconclusiveText = (counted: NoEvidence): string =>
+  `none of its ${counted.invalid} mutant(s) could be judged, because each only ${unjudgedText(counted)}`;
 
 export function taskMutationStopVerdict(taskId: string, observation: TaskMutationObservation): TaskMutationStopVerdict {
   const noteOf = (why: string): string => `Task mutation check for ${taskId} did not decide (${why}); the stop proceeds`;
@@ -750,9 +827,15 @@ const ANSWER_SURVIVORS =
   "For each survivor, add the test that kills it and run the check again, or, when no test can tell the mutant from your code " +
   "(an equivalent mutant), name it and say why in your final report.";
 
-/** The line naming the mutants that were no evidence, or nothing when there were none. */
-const invalidLines = (invalid: number): readonly string[] =>
-  invalid === 0 ? [] : [`${invalid} more mutant(s) only broke test collection or ran no test, so they are no evidence either way.`];
+/**
+ * The line naming the mutants that were no evidence beside others that were,
+ * or nothing when there were none. The tests judged the others, so it gives no
+ * advice to import the file.
+ */
+const invalidLines = (counted: NoEvidence): readonly string[] => counted.invalid === 0 ? [] : [`${[
+  `${counted.invalid} more mutant(s) only ${NO_EVIDENCE_TEXT}, so they are no evidence either way`,
+  ...crashAdvice(counted),
+].join("; ")}.`];
 
 /** What `helper mutation-check` prints for one run. */
 export function renderTaskMutationReport(taskId: string, result: TaskMutationResult): string {
@@ -763,18 +846,18 @@ export function renderTaskMutationReport(taskId: string, result: TaskMutationRes
     case "clean":
       return [
         `${head} clean — your tests killed all ${result.killed} mutant(s) they could judge (of ${result.candidates} site(s) on changed lines).`,
-        ...invalidLines(result.invalid),
+        ...invalidLines(result),
       ].join("\n");
     case "survivors":
       return [
         `${head} ${result.survivors.length} of ${taskMutationMutants(result)} mutant(s) survived (of ${result.candidates} site(s) on changed lines).`,
         ...result.survivors.map(renderTaskSurvivor),
-        ...invalidLines(result.invalid),
+        ...invalidLines(result),
         ANSWER_SURVIVORS,
       ].join("\n");
     case "inconclusive":
-      return `${head} inconclusive — ${inconclusiveText(result.invalid)} (of ${result.candidates} site(s) on changed lines). ` +
-        "Check that your tests import the changed file and run. It did not decide and will not block your stop.";
+      return `${head} inconclusive — ${inconclusiveText(result)} (of ${result.candidates} site(s) on changed lines). ` +
+        "It did not decide and will not block your stop.";
     case "unavailable":
       return `Task mutation check for ${taskId}: unavailable — ${result.reason}. It did not decide and will not block your stop.`;
     default: {

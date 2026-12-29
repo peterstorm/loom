@@ -5,8 +5,10 @@
  *   `classifyReportTestcase`, so the stop refuses whatever the gate would. It
  *   also refuses a RED the gate excuses that points at its test
  *   (`unexplained-red`).
- * - `judgeFinishedRun` reads that verdict beside the runner's exit code, and
- *   `outputEnds` is what a note shows of the output when only that code failed.
+ * - `unexplainedExit` is the one rule for which failed exit such a verdict does
+ *   not explain. The Task mutation check asks it too.
+ * - `judgeFinishedRun` reads that verdict beside how the runner exited, and
+ *   `outputEnds` is what a note shows of the output when only that exit failed.
  * - `stopCheckBlockDecision` is the whole block-counter transition rule for
  *   every check in `STOP_CHECK_NAMES`, applying `blockAdmission`, the per-check cap gate.
  * - `renderAffectedBlock` and `renderStopChecksBlock` build the one combined
@@ -49,6 +51,7 @@ import { classifyReportTestcase, type AcceptanceExpectation, type ReportTestcase
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { oneLine } from "./json-escaped-bytes";
+import { failedExit, type RunnerExit } from "./owner-verification/outcome";
 import { attributeReportedFile } from "./report-file-attribution";
 import { classLevelErrorOf, describeClassLevelError, reportedException, type FailedReportTestcase, type JunitTestcasesResult } from "./structured-test-report";
 import { blocksRemainingLine } from "./task-record";
@@ -91,18 +94,41 @@ export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation, st
   return allExcused === null ? freeze({ kind: "passed", observed: "some-tests" }) : freeze({ kind: "excused", excused: allExcused });
 };
 
-/** The verdict on a run that ended by itself: its report's, or a failed exit that names no failing test to explain it. */
-export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-exit"; exitCode: number | null }>;
+/**
+ * What failed in a run whose stop would block, or null when nothing did: the
+ * Wave Gate also refuses an acceptance testcase that passed or was skipped, for
+ * its name or because it must be RED, but that is no failure of this run.
+ */
+export const failuresIn = ({ testcases }: Extract<AffectedRunVerdict, { kind: "failing" }>): NonEmpty<BlockingAffectedFinding> | null =>
+  nonEmpty(testcases.filter(({ kind, outcome }) => kind === "failing" || outcome === "failed"));
 
 /**
- * Judge a run by its report and its exit code. A pass is no answer when the
- * runner exited as failed: it may have crashed, or lost a test before reporting
- * it. A failure in the report explains the exit, an excused one included, so
- * what else such a run lost goes unseen (ADR-0028).
+ * How the runner exited as failed, when `verdict` leaves that unexplained: the
+ * runner may have crashed, or lost a test before reporting it. Null when it
+ * exited clean, or when the report names a failure: an excused one is still a
+ * failure to the runner, so what else such a run lost goes unseen (ADR-0028).
+ * An unobservable report gives its own reason, whatever the exit.
  */
-export function judgeFinishedRun(exitCode: number | null, projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed: ReadonlySet<string>): FinishedRunVerdict {
+export const unexplainedExit = (verdict: AffectedRunVerdict, exit: RunnerExit): string | null =>
+  match(verdict)
+    .with({ kind: "passed" }, () => failedExit(exit))
+    .with({ kind: "excused" }, { kind: "unobservable" }, () => null)
+    .with({ kind: "failing" }, (failing) => failing.excused.length > 0 || failuresIn(failing) !== null ? null : failedExit(exit))
+    .exhaustive();
+
+/** The verdict on a run that ended by itself: its report's, or a failed exit that names no failing test to explain it. */
+export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-exit"; exit: RunnerExit }>;
+
+/**
+ * Judge a run by its report and how the runner exited, its code and its signal.
+ * A pass is no answer when the exit is unexplained. A verdict that blocks
+ * stands: its testcases must be put right whatever the exit.
+ */
+export function judgeFinishedRun(exit: RunnerExit, projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed: ReadonlySet<string>): FinishedRunVerdict {
   const verdict = judgeAffectedRun(projection, expectation, stubbed);
-  return verdict.kind === "passed" && exitCode !== 0 ? freeze({ kind: "failed-exit", exitCode }) : verdict;
+  return verdict.kind === "failing" || unexplainedExit(verdict, exit) === null
+    ? verdict
+    : freeze({ kind: "failed-exit", exit: freeze({ exitCode: exit.exitCode, signal: exit.signal }) });
 }
 
 /** The longest end of one output stream a note carries. */

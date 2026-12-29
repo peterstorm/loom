@@ -301,7 +301,7 @@ export type ExcusedAcceptanceTestcase = Readonly<{ file: string; name: string; c
 
 /** The verdict on one affected run's JUnit report. A report with zero
  *  testcases is `passed` with `zero-tests` (AS-023). The stop reads a pass
- *  beside the runner's exit code (`judgeFinishedRun`).
+ *  beside how the runner exited (`judgeFinishedRun`).
  *  A run whose every failure is expected RED is `excused`, and the stop notes
  *  them; a `failing` run blocks for its other failures and still names the
  *  excused ones (CT-2 amendment A1). An unanchored testcase is never excused
