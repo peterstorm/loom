@@ -148,6 +148,11 @@ describe("standaloneReviewProfile: the one home of per-kind policy", () => {
     });
   });
 
+  it("shows the imports that leave a part only to a review of the branch's change (ADR-0219)", () => {
+    expect([...SCOPE_SELECTED_KINDS, "plan-design", "fix", "contract"].filter((kind) => standaloneReviewProfile([kind as StandaloneReviewKind]).showsCrossingImports))
+      .toEqual(SCOPE_SELECTED_KINDS);
+  });
+
   it("resolves a kind set to the profiled kind it contains, as reviewer selection does", () => {
     fc.assert(fc.property(fc.subarray([...SCOPE_SELECTED_KINDS]), fc.boolean(), (kinds, planDesign) => {
       const requested: StandaloneReviewKind[] = planDesign ? [...kinds, "plan-design"] : [...kinds];

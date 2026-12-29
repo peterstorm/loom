@@ -20,6 +20,9 @@ import {
   type GitExit,
 } from '../../../utils/git-spawn-outcome';
 import { observeGitProbe, type GitProbeObservation, type GitProbeStep } from '../../../utils/git-probe';
+import type { FileRead } from '../../../utils/file-absence';
+import { remembered } from '../../../core/remembered';
+import { followLinks } from '../../../core/tree-links';
 import { sha256Bytes } from '../../../core/digest';
 import type { FileBytes } from '../../../core/fix-review';
 import { parseCommitListing } from '../../../core/fix-round-convergence';
@@ -394,7 +397,9 @@ export function reviewBaseline(changed: DerivedChangedPaths): string {
 }
 
 /** One `ls-tree -z` entry: `<mode> <type> <object>\t<path>\0`. */
-const TREE_ENTRY = /^[0-7]{6} ([a-z]+) ([0-9a-f]+)\t([^\0]*)\0$/;
+const TREE_ENTRY = /^([0-7]{6}) ([a-z]+) ([0-9a-f]+)\t([^\0]*)\0$/;
+/** The mode of a symlink, which Git keeps as a blob of its target. */
+const LINK_MODE = "120000";
 
 /**
  * The exact bytes of `path` in `revision`, or null when the revision has no
@@ -410,13 +415,61 @@ export function baselineBlob(revision: string, path: string, spawn: GitSpawn = s
   const object = `${revision}:${path}`;
   const listing = treeEntryProbe(spawn, revision, path);
   if (listing === null) return null;
-  const [, type, blobId, listedPath] = TREE_ENTRY.exec(listing) ?? [];
+  const [, , type, blobId, listedPath] = TREE_ENTRY.exec(listing) ?? [];
   if (type === undefined || blobId === undefined || listedPath !== path) {
     throw new Error(`git ls-tree listed an unexpected entry for ${object}`);
   }
   if (type === "tree") return null;
   if (type !== "blob") throw new Error(`${object} is a ${type}, not a file`);
   return blobBytesProbe(spawn, blobId, object);
+}
+
+/** Every blob of `revision` by its path, and which of them are symlinks. A submodule is none. */
+function blobsOf(revision: string, spawn: GitSpawn): ReadonlyMap<string, Readonly<{ id: string; isLink: boolean }>> {
+  const listed = resolveObservation(
+    observeGitProbe(
+      zeroExitProbe(spawn, ["ls-tree", "-r", "-z", "--full-tree", revision], BASELINE_BLOB_LIMIT, `git ls-tree failed for ${revision}`,
+        (exit) => decodeListedPaths(exit.stdout)),
+      (entries) => entries.length === 0,
+    ),
+    (confirmed) => confirmed.third,
+    (entries) => entries,
+  );
+  return new Map(listed.flatMap((entry) => {
+    const [, mode, type, id, path] = TREE_ENTRY.exec(`${entry}\0`) ?? [];
+    return type === "blob" && id !== undefined && path !== undefined ? [[path, { id, isLink: mode === LINK_MODE }] as const] : [];
+  }));
+}
+
+/**
+ * The files of `revision`: whether a path has one, and its exact bytes. A
+ * symlink is followed within the revision, as `readRepositoryText` follows it
+ * on disk: one that leads nowhere, to a directory or out of the repository has
+ * no file, and one in a circle has a file nobody can read. An absolute target
+ * is out of the repository: a revision has no place on disk.
+ *
+ * It lists the revision once, so asking for many paths, most of them absent,
+ * costs one Git call, and one more for each file read or link followed.
+ * Throws, as `baselineBlob` does, on what Git cannot read.
+ */
+export function filesAt(revision: string, spawn: GitSpawn = spawnGit): Readonly<{ holds: (path: string) => boolean; read: (path: string) => FileRead }> {
+  const blobs = blobsOf(revision, spawn);
+  const bytesOf = (path: string, id: string): Uint8Array => blobBytesProbe(spawn, id, `${revision}:${path}`);
+  const targetOf = remembered((path) => {
+    const blob = blobs.get(path);
+    return blob?.isLink === true ? Buffer.from(bytesOf(path, blob.id)).toString("utf8") : null;
+  });
+  const holds = (path: string): boolean => {
+    const end = followLinks(path, targetOf);
+    return end.kind === "loop" || (end.kind === "path" && blobs.has(end.path));
+  };
+  const read = (path: string): FileRead => {
+    const end = followLinks(path, targetOf);
+    if (end.kind === "loop") return { kind: "refused", cause: "it leads through more symlinks than can be followed" };
+    const blob = end.kind === "path" ? blobs.get(end.path) : undefined;
+    return blob === undefined ? { kind: "absent" } : { kind: "bytes", bytes: bytesOf(path, blob.id) };
+  };
+  return { holds, read };
 }
 
 /** Whether the index holds a submodule at `path`: a directory in the worktree, and a commit in Git. */

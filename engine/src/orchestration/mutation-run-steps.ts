@@ -7,7 +7,8 @@
  *
  * - Reading: `readRepositoryText` reads a repository file under the one
  *   absence rule (`utils/file-absence.ts`): only absence is "not there", any
- *   other refusal is `repository-file-unreadable`.
+ *   other refusal is `repository-file-unreadable`. `repositoryHoldsFile` asks
+ *   by the same rule whether a file is there, without reading it.
  * - The base: `resolveWaveBase` resolves a chosen base with Git, and
  *   `ownerAtBase` reads a module's text there (null for a module that did not
  *   exist, so every line counts as changed).
@@ -47,6 +48,23 @@ export const infrastructure = (kind: OwnerInfrastructureFailureKind, detail: str
 // Real-workspace reads
 // ---------------------------------------------------------------------------
 
+/** The real path of the regular file a repository-relative path leads to, or null when that is no regular file or is outside the repository. Throws what the filesystem does. */
+function realFileAt(root: CanonicalRepositoryRoot, path: string): string | null {
+  const absolute = posix.join(root, path);
+  if (!statSync(absolute).isFile()) return null;
+  const real = realpathSync.native(absolute);
+  return real.startsWith(`${root}/`) ? real : null;
+}
+
+/** Whether `readRepositoryText` would find a file at `path`, without reading it: true of one the filesystem refuses. Never throws. */
+export function repositoryHoldsFile(root: CanonicalRepositoryRoot, path: string): boolean {
+  try {
+    return realFileAt(root, path) !== null;
+  } catch (cause) {
+    return !isAbsence(cause);
+  }
+}
+
 /**
  * A repository-relative path's text, its absence, or why the filesystem
  * refused it. `absent` is only "not there": an absence errno, not a regular
@@ -55,12 +73,9 @@ export const infrastructure = (kind: OwnerInfrastructureFailureKind, detail: str
  * pass for a missing sibling. Never throws.
  */
 export function readRepositoryText(root: CanonicalRepositoryRoot, path: string): ModuleRead {
-  const absolute = posix.join(root, path);
   try {
-    if (!statSync(absolute).isFile()) return MODULE_ABSENT;
-    const real = realpathSync.native(absolute);
-    if (!real.startsWith(`${root}/`)) return MODULE_ABSENT;
-    return { kind: "text", text: readFileSync(real, "utf-8") };
+    const real = realFileAt(root, path);
+    return real === null ? MODULE_ABSENT : { kind: "text", text: readFileSync(real, "utf-8") };
   } catch (cause) {
     if (isAbsence(cause)) return MODULE_ABSENT;
     return { kind: "unreadable", failure: infrastructure("repository-file-unreadable", `${path} cannot be read: ${describeCause(cause)}`) };
