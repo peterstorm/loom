@@ -12,16 +12,18 @@
  * Claude Code wrapper — delegates the DECISION to core/ and owns the I/O the
  * decision needs: the roster read, the calling implementation Agent's exact
  * attempt binding (an implementation role writes only once BOUND), and
- * canonicalizing the target path and project root (realpath) so the core
- * compares symlink-free absolute paths, and resolving the orchestrated
- * repository (the canonical root of the repository owning each TaskGraph that
- * armed the session, plus Loom's canonical protected directories) so core can
- * let writes outside all of them through. Pi reuses the same resolvers,
- * supplying its session TaskGraph pointer through `SessionGraphPointerSource`.
+ * canonicalizing the target path (realpath) and observing the resolved root of
+ * the graph's project, so the core compares symlink-free absolute paths, and
+ * resolving the orchestrated repository (the canonical root of the repository
+ * owning each TaskGraph that armed the session, plus Loom's canonical protected
+ * directories) so core can let writes outside all of them through. Pi reuses
+ * the same resolvers, supplying its session TaskGraph pointer through
+ * `SessionGraphPointerSource`.
  */
 
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { match } from "ts-pattern";
 import type { HookHandler, PreToolUseInput } from "../../types";
 import {
   shouldBlockDirectEdit,
@@ -41,7 +43,7 @@ import type { ImplementationBinding } from "../../core/implementation-binding";
 import { observeAttemptWriteTree } from "../../orchestration/attempt-code-root";
 import { StateManager } from "../../state-manager";
 import { callerWriteModeOf, type TaskGraphSource } from "../attestation-mode";
-import { observeTaskGraphProjectBoundary, protectedDirs, runtimeTaskGraphExists, subagentDir, taskGraphPath, pathExistsFailClosed } from "../../config";
+import { governingTaskGraph, observeTaskGraphProjectBoundary, protectedDirs, subagentDir, pathExistsFailClosed } from "../../config";
 import { observeGraphProject } from "../../orchestration/graph-project";
 import { readActiveAgentRoles, type ActiveAgent } from "../../machine/ledger";
 import { parseCanonicalTaskGraphPointer } from "../../machine/task-graph-pointer";
@@ -52,6 +54,7 @@ import {
   type SessionId,
 } from "../../machine/evidence";
 import { describeCause } from "../../utils/describe-cause";
+import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import { failClosedGuard } from "./pre-tool-use-input";
 import { ensureReadyImplementationBinding } from "../implementation-binding";
 
@@ -271,7 +274,7 @@ export function sessionOrchestratedRepository(
 export const liveSessionRepository = (sessionId: SessionId | null, taskGraph: string, harness: SessionGraphHarness): OrchestratedRepository =>
   sessionOrchestratedRepository(sessionId, { ...harness, taskGraph, protectedDirectories: protectedDirs() });
 
-/** Claude Code arms only on the cwd-resolved graph, the path `runtimeTaskGraphExists` checks. */
+/** Claude Code arms only on the cwd-resolved graph (`governingTaskGraph`). */
 const CLAUDE_SESSION_GRAPHS: SessionGraphHarness = Object.freeze({
   graphExists: pathExistsFailClosed,
   sessionPointer: noSessionGraphPointer,
@@ -298,13 +301,12 @@ const claudeFilePath = (input: PreToolUseInput): string | null => {
 
 /**
  * Lazy site of one Claude Code write: the target, and the repository owning
- * the graph this hook armed on (`taskGraphPath()`, the same path
- * `runtimeTaskGraphExists` probed) with Loom's protected directories.
+ * `graph`, the one this hook armed on, with Loom's protected directories.
  */
-const claudeEditSite = (input: PreToolUseInput, sessionId: SessionId | null) => (): EditSite => {
+const claudeEditSite = (input: PreToolUseInput, sessionId: SessionId | null, graph: string | null) => (): EditSite => {
   const filePath = claudeFilePath(input);
   return {
-    repository: liveSessionRepository(sessionId, taskGraphPath(), CLAUDE_SESSION_GRAPHS),
+    repository: graph === null ? UNRESOLVED : liveSessionRepository(sessionId, graph, CLAUDE_SESSION_GRAPHS),
     targets: filePath === null
       ? unresolvedTargets("the call names no file_path")
       : canonicalEditTargets([filePath], input.cwd ?? process.cwd()),
@@ -312,37 +314,40 @@ const claudeEditSite = (input: PreToolUseInput, sessionId: SessionId | null) => 
 };
 
 /**
- * The root of the project whose graph armed this hook: a phase agent's artifacts
- * lie under it, wherever the session was launched. `null` with no graph, and,
- * announced, when the project cannot be known.
+ * The project of the graph that armed this hook, under which a phase agent's
+ * artifacts lie, wherever the session was launched: `none` with no graph,
+ * `unknown` when it cannot be told.
  */
-function armedProjectRoot(): string | null {
-  if (!runtimeTaskGraphExists()) return null;
-  const project = observeGraphProject(taskGraphPath());
-  if (project.ok) return project.value.root;
-  process.stderr.write(`block-direct-edits: ${project.error} — no artifact-writer admission for this call\n`);
-  return null;
+export type ArmedProject =
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "unknown"; reason: string }>
+  | Readonly<{ kind: "root"; root: ResolvedBaseDirectory }>;
+
+function armedProjectOf(graph: string | null): ArmedProject {
+  if (graph === null) return { kind: "none" };
+  const project = observeGraphProject(graph);
+  return project.ok ? { kind: "root", root: project.value.root } : { kind: "unknown", reason: project.error };
 }
 
 /**
- * Who is writing what, for core. The caller is named on every call. A project
- * root that cannot be canonicalized is `null`, which admits no artifact write,
- * and is announced with its path, which the refusal does not carry.
+ * The root artifacts may be written under. An unknown project admits no
+ * artifact write, and is announced: the refusal does not carry the reason.
  */
-export function artifactWriteRequest(
-  input: PreToolUseInput,
-  projectDir: string | null = armedProjectRoot(),
-): ArtifactWriteRequest {
+const artifactRoot = (project: ArmedProject): ResolvedBaseDirectory | null => match(project)
+  .with({ kind: "none" }, () => null)
+  .with({ kind: "unknown" }, ({ reason }) => {
+    process.stderr.write(`block-direct-edits: ${reason} — no artifact-writer admission for this call\n`);
+    return null;
+  })
+  .with({ kind: "root" }, ({ root }) => root)
+  .exhaustive();
+
+/** Who is writing what, for core. The caller is named on every call. */
+export function artifactWriteRequest(input: PreToolUseInput, project: ArmedProject): ArtifactWriteRequest {
   const cwd = input.cwd ?? process.cwd();
-  const projectRoot = projectDir === null ? null : canonicalWritePath(resolve(projectDir));
-  if (projectDir !== null && projectRoot === null) {
-    process.stderr.write(
-      `block-direct-edits: cannot canonicalize project root ${resolve(projectDir)} — no artifact-writer admission for this call\n`,
-    );
-  }
   const filePath = claudeFilePath(input);
   const targetPath = filePath === null ? null : canonicalWritePath(resolve(cwd, filePath));
-  return { callerAgentId: input.agent_id ?? null, targetPath, projectRoot };
+  return { callerAgentId: input.agent_id ?? null, targetPath, projectRoot: artifactRoot(project) };
 }
 
 /** The calling Agent and its attempted binding (`null` binding: not a rostered implementation Agent). */
@@ -428,14 +433,16 @@ const handler: HookHandler = failClosedGuard("block-direct-edits", (parsed) => {
   const sessionId = parseSessionId(parsed.session_id);
   const roster = sessionId === null ? null : activeRosterProbe(sessionId);
   const caller = sessionId === null ? null : callerBinding(parsed, sessionId, roster);
+  // One graph arms the guard, places the edit and owns the artifacts.
+  const graph = governingTaskGraph();
   return shouldBlockDirectEdit(
     parsed.tool_name,
     parsed.session_id,
-    runtimeTaskGraphExists,
+    () => graph !== null,
     () => roster,
     {
-      caller: { kind: "named", request: artifactWriteRequest(parsed), binding: caller?.binding ?? null },
-      locateEdit: claudeEditSite(parsed, sessionId),
+      caller: { kind: "named", request: artifactWriteRequest(parsed, armedProjectOf(graph)), binding: caller?.binding ?? null },
+      locateEdit: claudeEditSite(parsed, sessionId, graph),
       callerWriteMode: claudeCallerWriteMode(sessionId, caller),
       attemptTree: claudeAttemptTree(sessionId, caller),
     },

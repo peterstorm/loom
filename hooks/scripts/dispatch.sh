@@ -1,9 +1,11 @@
 #!/bin/bash
 # SubagentStop dispatcher shim. Runs when a TaskGraph may govern the session
-# (session-graph.sh) OR any machine binding exists — mirroring
-# guard-state-file.sh: the dispatcher's cleanup-subagent-flag must still unbind and clear the .active roster for a
-# gated session whose task graph was removed mid-run, or the leaked binding
-# stays fresh via session-activity TTL refresh and cross-credits later
+# (session-graph.sh), or when the subagent directory holds any machine binding,
+# TaskGraph pointer or run binding. The last two are explained where they are
+# asked for. A machine binding is reason enough, as in guard-state-file.sh: the
+# dispatcher's cleanup-subagent-flag must still unbind and clear the .active
+# roster for a gated session whose task graph was removed mid-run, or the leaked
+# binding stays fresh via session-activity TTL refresh and cross-credits later
 # session evidence into a dead epoch.
 #
 # Failure policy: fail OPEN loudly (like record-evidence.sh) — SubagentStop

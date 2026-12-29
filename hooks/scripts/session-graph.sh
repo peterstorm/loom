@@ -9,7 +9,8 @@
 # hold a graph. It looks in more places than the engine, never in fewer: every
 # directory from here to the root, for either harness's State File. What it cannot
 # rule out goes to the engine. Use it as "if no_session_graph; then <skip>": should
-# this file not load, the command is not found, and the engine runs.
+# this file not load, the command is not found, and the engine runs. A script under
+# "set -e" sources this with "|| true", or it would end there instead.
 
 # Succeeds when nothing is at the absolute path $1. The nearest thing above it must
 # be a directory that can be searched, or its absence shows nothing.

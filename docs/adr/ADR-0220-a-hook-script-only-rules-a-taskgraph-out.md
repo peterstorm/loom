@@ -35,7 +35,8 @@ guard admitted a phase agent's artifacts only under the launched project.
 ## Options Considered
 1. **The script rules a graph out and the engine decides the rest (chosen).**
    - Pros: one owner. A script that is wrong in the safe direction costs one process start.
-   - Cons: the script must look in every place the engine can, so a new place has to be added to both.
+   - Cons: the script must look in every place the engine can, so a new place has to be added to both. A test
+     holds the script to the engine's list.
 2. **Always start the engine.** Rejected: every tool call of every session without a graph would pay for several
    process starts.
 3. **Write the engine's rule again in shell.** Rejected: it needs Git, the attempt record's parser and the harness test,
@@ -55,9 +56,11 @@ guard admitted a phase agent's artifacts only under the launched project.
     elsewhere, it looks there too, and sends on a setting it cannot read plainly.
   - A path is absent only if the nearest thing above it is a directory that can be searched.
 - **What cannot be ruled out goes to the engine**, and so does a script that cannot load the helper.
-- **The engine then asks, before it judges.** `validate-agent-model` and `validate-task-execution` allow a spawn no
-  graph governs, as their siblings did. `validate-task-execution` takes the two routes its script takes: the whole gate
-  for a payload that mentions a marker, else `state-answer-format`. So a needless start blocks nothing.
+- **The engine then asks, before it judges**, by one rule (`governingTaskGraph`, or `runtimeTaskGraphExists` where only
+  the answer matters). `validate-phase-order` alone probes the graph its caller names, since Pi may name another
+  repository's. `validate-agent-model` and `validate-task-execution` allow a spawn no graph governs, as their siblings
+  did. `validate-task-execution` takes the two routes its script takes: the whole gate for a payload that mentions a
+  marker, else `state-answer-format`. So a needless start blocks nothing.
 - **`dispatch.sh` also runs while any session has a TaskGraph pointer.** A stop is settled in the graph the agent was
   started under, and the session may work elsewhere by then.
 - **An attempt is registered in its graph's own project** (`observeGraphProject`), unless its spawn declares a directory.
@@ -70,4 +73,8 @@ guard admitted a phase agent's artifacts only under the launched project.
   a baseline from. It used to take one from the launched project, which settlement never read.
 - A State File in a directory between the working one and the repository's root governs nothing, as before. The scripts
   start the engine for it, and the engine says so.
-- `engine/tests/e2e/shim-session-graph.test.ts` runs every script in every case above.
+- `engine/tests/e2e/shim-session-graph.test.ts` runs the eight gate and resume scripts in every governed and ungoverned
+  session above, and `dispatch.sh` and `cleanup-stale-subagents.sh` in cases of their own. It checks the places a script
+  cannot rule out through `guard-state-file.sh`, and that each of the ten starts the engine without the helper.
+- The same test takes the engine's places from the engine (`stateFileCandidates`, `StateFileProbes`, the attempt record's
+  name, the override's variable), so a place added there fails it until the script looks there too.

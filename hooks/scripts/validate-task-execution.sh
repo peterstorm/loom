@@ -17,7 +17,10 @@
 # are the `spawned` ones of engine/src/core/answer-formats.ts; a test holds this
 # list to them. The match only saves a process: the route reads the spawned
 # agent itself, and leaves a call that merely mentions a role as it was.
-# Where a graph may govern, the engine asks, and takes the same two routes when none does.
+#
+# Where a graph may govern, the engine's route checks whether one does. When none
+# does, it runs the gate only for a payload that mentions a marker, and otherwise
+# `state-answer-format` (ADR-0220).
 . "${BASH_SOURCE[0]%/*}/session-graph.sh"
 if no_session_graph; then
   input=$(cat)

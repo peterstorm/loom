@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
+import { match } from "ts-pattern";
 import type { HookResult, TaskGraph } from "../types";
 import {
   locateDeclaredTaskGraph,
@@ -126,13 +127,16 @@ function sweepBeforeRegistering(statePath: string, { tasks }: TaskGraph): void {
   }
 }
 
-type SpawnTaskGraph = Readonly<{ statePath: string; base: ResolvedBaseDirectory | undefined }>;
+/** The graph governing the process, or the one governing the cwd a spawn declares, with that cwd. */
+type SpawnTaskGraph =
+  | Readonly<{ kind: "runtime"; statePath: string }>
+  | Readonly<{ kind: "declared"; statePath: string; base: ResolvedBaseDirectory }>;
 
 /**
- * The State File one registration, or its rollback, targets, with the base it
- * was located from: the runtime graph (`locateRuntimeTaskGraph`, which
- * honours `LOOM_STATE_PATH`) when the spawn declares no cwd, else the graph
- * governing the declared cwd (`locateDeclaredTaskGraph`, ADR-0116). Both
+ * The graph one registration, or its rollback, targets: the runtime graph
+ * (`locateRuntimeTaskGraph`, which honours `LOOM_STATE_PATH`) when the spawn
+ * declares no cwd, else the graph governing the declared cwd
+ * (`locateDeclaredTaskGraph`, ADR-0116). Both
  * answer on one typed channel: a cwd that cannot be resolved and a Git
  * observation failure are refusals, never a throw, and never the cwd's
  * logical spelling. Registration and rollback share this one function, so one
@@ -141,10 +145,10 @@ type SpawnTaskGraph = Readonly<{ statePath: string; base: ResolvedBaseDirectory 
 function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGraph, TaskGraphLocationRefusal> {
   if (spawnCwd === undefined) {
     const runtime = locateRuntimeTaskGraph();
-    return runtime.ok ? success({ statePath: runtime.value, base: undefined }) : runtime;
+    return runtime.ok ? success({ kind: "runtime", statePath: runtime.value }) : runtime;
   }
   const declared = locateDeclaredTaskGraph(spawnCwd);
-  return declared.ok ? success({ statePath: declared.value.graphPath, base: declared.value.base }) : declared;
+  return declared.ok ? success({ kind: "declared", statePath: declared.value.graphPath, base: declared.value.base }) : declared;
 }
 
 /**
@@ -152,11 +156,13 @@ function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGra
  * cwd's, else that of the graph's own project, which its settlement reads too.
  * The directory a session was launched in names neither.
  */
-function spawnRepository({ statePath, base }: SpawnTaskGraph): GitRepositoryContext {
-  if (base !== undefined) return repositoryContext(base);
-  const project = observeGraphProject(statePath);
-  return project.ok ? repositoryContext(project.value.root) : project;
-}
+const spawnRepository = (graph: SpawnTaskGraph): GitRepositoryContext => match(graph)
+  .with({ kind: "declared" }, ({ base }) => repositoryContext(base))
+  .with({ kind: "runtime" }, ({ statePath }) => {
+    const project = observeGraphProject(statePath);
+    return project.ok ? repositoryContext(project.value.root) : project;
+  })
+  .exhaustive();
 
 /**
  * Whether an agent's hooks, started inside a worktree of `root`, will find this
@@ -200,13 +206,14 @@ export async function registerTaskExecutionBatch(
   );
   if (inputs.length === 0) return NOTHING_REGISTERED;
   let statePath = "<unresolved>";
-  let base: ResolvedBaseDirectory | undefined;
+  let graph: SpawnTaskGraph;
   let manager: StateManager;
   let state: TaskGraph;
   try {
     const located = spawnTaskGraph(spawnCwd);
     if (!located.ok) return { kind: "block", message: `BLOCKED: ${located.error.reason}; refusing unchecked implementation spawn` };
-    ({ statePath, base } = located.value);
+    graph = located.value;
+    statePath = graph.statePath;
     // Fail CLOSED on an unreadable graph: `existsSync` collapses EACCES/ELOOP/
     // ENOTDIR/EIO into `false`, which would wave the whole implementation batch
     // through with no ownership, staleness, or baseline check and no trace.
@@ -249,7 +256,7 @@ export async function registerTaskExecutionBatch(
     if (decision.kind === "ineligible") return { kind: "block", message: `BLOCKED: ${decision.reason}` };
   }
 
-  const repository = spawnRepository({ statePath, base });
+  const repository = spawnRepository(graph);
   if (!repository.ok) {
     return {
       kind: "block",

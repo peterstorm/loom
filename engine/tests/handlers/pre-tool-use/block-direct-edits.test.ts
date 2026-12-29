@@ -372,17 +372,20 @@ describe("artifactWriteRequest — the handler's canonicalization shell", () => 
   const input = (over: Record<string, unknown>) => ({
     tool_name: "Write", tool_input: {}, session_id: s, ...over,
   }) as Parameters<typeof artifactWriteRequest>[0];
+  /** The request of a call made in the project `d`, whose graph armed the guard. */
+  const requestIn = (d: ReturnType<typeof project>, over: Record<string, unknown>) =>
+    artifactWriteRequest(input({ cwd: d, ...over }), { kind: "root", root: d });
 
   it("resolves a relative file_path against cwd and canonicalizes not-yet-existing files", () => {
     const d = project();
-    const request = artifactWriteRequest(input({ cwd: d, agent_id: "a1", tool_input: { file_path: ".claude/specs/foo/new/spec.md" } }), d);
+    const request = requestIn(d, { agent_id: "a1", tool_input: { file_path: ".claude/specs/foo/new/spec.md" } });
     expect(request).toEqual({ callerAgentId: "a1", targetPath: join(d, ".claude/specs/foo/new/spec.md"), projectRoot: d });
   });
 
   it("main-agent calls carry a null caller; non-file tools a null target", () => {
     const d = project();
-    expect(artifactWriteRequest(input({ cwd: d, tool_input: { file_path: "x.md" } }), d)?.callerAgentId).toBeNull();
-    expect(artifactWriteRequest(input({ cwd: d, tool_name: "Bash", tool_input: { command: "ls" } }), d)?.targetPath).toBeNull();
+    expect(requestIn(d, { tool_input: { file_path: "x.md" } }).callerAgentId).toBeNull();
+    expect(requestIn(d, { tool_name: "Bash", tool_input: { command: "ls" } }).targetPath).toBeNull();
   });
 
   it("a symlinked dir inside the specs root resolves to where it really points — and is blocked", () => {
@@ -390,12 +393,12 @@ describe("artifactWriteRequest — the handler's canonicalization shell", () => 
     const outside = join(d, "src");
     mkdirSync(outside);
     symlinkSync(outside, join(d, ".claude", "specs", "foo", "escape"));
-    const request = artifactWriteRequest(input({ cwd: d, agent_id: "a1", tool_input: { file_path: join(d, ".claude/specs/foo/escape/evil.ts") } }), d);
-    expect(request?.targetPath).toBe(join(outside, "evil.ts"));
+    const request = requestIn(d, { agent_id: "a1", tool_input: { file_path: join(d, ".claude/specs/foo/escape/evil.ts") } });
+    expect(request.targetPath).toBe(join(outside, "evil.ts"));
     const result = shouldBlockDirectEdit("Write", s, orchestrating, roster(entry("a1", "specify-agent")), { caller: named(request) });
     expect(result.kind).toBe("block");
     // The honest path through the same project is admitted.
-    const honest = artifactWriteRequest(input({ cwd: d, agent_id: "a1", tool_input: { file_path: join(d, ".claude/specs/foo/spec.md") } }), d);
+    const honest = requestIn(d, { agent_id: "a1", tool_input: { file_path: join(d, ".claude/specs/foo/spec.md") } });
     expect(shouldBlockDirectEdit("Write", s, orchestrating, roster(entry("a1", "specify-agent")), { caller: named(honest) }).kind).toBe("allow");
   });
 
@@ -404,40 +407,42 @@ describe("artifactWriteRequest — the handler's canonicalization shell", () => 
     const link = join(d, ".claude", "specs", "foo", "dangling.md");
     symlinkSync(join(d, "nowhere", "x.md"), link);
     expect(canonicalWritePath(link)).toBeNull();
-    expect(artifactWriteRequest(input({ cwd: d, agent_id: "a1", tool_input: { file_path: link } }), d)?.targetPath).toBeNull();
+    expect(requestIn(d, { agent_id: "a1", tool_input: { file_path: link } }).targetPath).toBeNull();
   });
 
   it("a MultiEdit from a writer carries its file_path and agent_id into an admitted request", () => {
     const d = project();
-    const request = artifactWriteRequest(input({ cwd: d, agent_id: "a1", tool_name: "MultiEdit", tool_input: { file_path: ".claude/specs/foo/spec.md", edits: [] } }), d);
+    const request = requestIn(d, { agent_id: "a1", tool_name: "MultiEdit", tool_input: { file_path: ".claude/specs/foo/spec.md", edits: [] } });
     expect(request).toEqual({ callerAgentId: "a1", targetPath: join(d, ".claude/specs/foo/spec.md"), projectRoot: d });
     expect(shouldBlockDirectEdit("MultiEdit", s, orchestrating, roster(entry("a1", "specify-agent")), { caller: named(request) }).kind).toBe("allow");
   });
 
-  it("an unresolvable project root leaves the request without one AND announces the cause on stderr", () => {
+  it.each([
+    ["an unknown project leaves the request without a root AND announces why on stderr", { kind: "unknown", reason: "Git answered nothing" },
+      "block-direct-edits: Git answered nothing — no artifact-writer admission for this call\n"],
+    ["no graph leaves the request without a root, and says nothing", { kind: "none" }, ""],
+  ] as const)("%s", (_name, armed, announced) => {
     const d = project();
-    const dangling = join(d, "dangling-root");
-    symlinkSync(join(d, "nowhere"), dangling);
     const written: string[] = [];
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
       written.push(String(chunk));
       return true;
     });
     try {
-      expect(artifactWriteRequest(input({ cwd: d, agent_id: "a1", tool_input: { file_path: "x.md" } }), dangling))
+      expect(artifactWriteRequest(input({ cwd: d, agent_id: "a1", tool_input: { file_path: "x.md" } }), armed))
         .toEqual({ callerAgentId: "a1", targetPath: join(d, "x.md"), projectRoot: null });
     } finally {
       stderr.mockRestore();
     }
-    expect(written.join("")).toContain(`cannot canonicalize project root ${dangling}`);
+    expect(written.join("")).toBe(announced);
   });
 
-  it("a symlinked project dir canonicalizes to its real path", () => {
+  it("a file named through a symlinked project dir lies under the project's real root", () => {
     const d = project();
     const alias = join(d, "..", `${d.split("/").pop()}-alias`);
     symlinkSync(d, alias);
     dirs.push(alias);
-    const request = artifactWriteRequest(input({ cwd: alias, agent_id: "a1", tool_input: { file_path: ".claude/specs/foo/spec.md" } }), alias);
+    const request = requestIn(d, { cwd: alias, agent_id: "a1", tool_input: { file_path: ".claude/specs/foo/spec.md" } });
     expect(request).toMatchObject({ projectRoot: d, targetPath: join(d, ".claude/specs/foo/spec.md") });
   });
 });
