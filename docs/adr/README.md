@@ -216,7 +216,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0200](ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md) | A check that ran out of time decided nothing | Accepted (2026-12-27) | part of loom#257; extends ADR-0111 |
 | [ADR-0201](ADR-0201-one-engine-call-works-on-a-run-at-a-time.md) | One engine call works on a run at a time | Accepted (2026-12-27) | closes loom#539; follows ADR-0123, ADR-0155 |
 | [ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md) | A phase ends only when the later phase's parser accepts its artifact | Accepted (2026-12-27) | part of loom#329; follows ADR-0129; amended by ADR-0216 |
-| [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066 |
+| [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md) | Security ledger entries name only what exists | Accepted (2026-12-27) | closes loom#334; amends ADR-0066; amended by ADR-0218 |
 | [ADR-0204](ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md) | An exhausted standalone review is restarted in its own run | Accepted (2026-12-27) | closes loom#350; exception to ADR-0089 |
 | [ADR-0206](ADR-0206-a-packet-the-engine-cannot-read-costs-the-reviewer-no-attempt.md) | A packet the engine cannot read costs the reviewer no attempt | Accepted (2026-12-27) | part of loom#489; amends ADR-0182 |
 | [ADR-0207](ADR-0207-each-directory-may-name-its-own-test-runner.md) | Each directory may name its own test runner | Accepted (2026-12-28) | part of loom#322; extends ADR-0025, ADR-0071, ADR-0175 |
@@ -230,5 +230,6 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0215](ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md) | A Contract Revision can apply the patch it records | Accepted (2026-12-28) | closes loom#259; extends ADR-0057, ADR-0185; amends ADR-0067 |
 | [ADR-0216](ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md) | A Pi child is held open by the same stop checks | Accepted (2026-12-28) | implements loom#571; amends ADR-0028, ADR-0171, ADR-0202 |
 | [ADR-0217](ADR-0217-parts-of-a-split-review-are-cut-along-imports.md) | Parts of a split review are cut along imports | Accepted (2026-12-28) | part of loom#295; extends ADR-0166; extended by ADR-0219 |
+| [ADR-0218](ADR-0218-a-security-run-is-complete-only-on-its-critics-current-answer.md) | A security run is complete only on its critic's current answer | Accepted (2026-12-29) | part of loom#332 (D1); amends ADR-0203; extends ADR-0131 |
 | [ADR-0219](ADR-0219-a-reviewer-of-a-part-is-shown-the-imports-that-leave-it.md) | A reviewer of a part is shown the imports that leave it | Accepted (2026-12-29) | second part of loom#295; extends ADR-0217 |
 | [ADR-0220](ADR-0220-a-hook-script-only-rules-a-taskgraph-out.md) | A hook script only rules a TaskGraph out | Accepted (2026-12-29) | follows loom#573, loom#484; amends ADR-0116, ADR-0214 |

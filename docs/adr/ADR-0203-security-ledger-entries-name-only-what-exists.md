@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-12-27). Closes loom#334. Amends
 [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md).
+Amended by [ADR-0218](ADR-0218-a-security-run-is-complete-only-on-its-critics-current-answer.md): settled coverage is
+complete only on the critic's current answer, so an open run is judged by its ledger and its critic's standing.
 
 ## Context
 A security audit claims coverage from its ledger. The engine checked the ledger's own shape, but not whether the

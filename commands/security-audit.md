@@ -47,8 +47,12 @@ After `assign`, spawn `loom:security-hunter-agent` with a brief that carries:
 ## Running the coverage critic
 
 When every hunter of the wave is submitted and before verification, spawn one
-`loom:security-critic-agent`. Its brief is the absolute run directory and the
-wave number; it reads `ledger.json`, `findings.json` and `run.json` itself.
+`loom:security-critic-agent`. Its brief is the unchanged output of
+`critic-brief --out <run-dir>`, printed just before the spawn. It names the run
+directory, the hunts to judge and an id the answer must state; the critic reads
+`ledger.json`, `findings.json` and `run.json` itself. `merge-critic` refuses the
+answer when a hunt was submitted or sent back after the brief was printed, so
+submit nothing while the critic runs.
 
 Pipe its JSON to `merge-critic`. If it lists `reassignIds` or
 `resolvedPriorLeads`, wrap it with `reassignmentReasons` and `priorLeadOwners`
@@ -58,14 +62,24 @@ it reassigns was never hunted, so its reason is optional; one you give is kept o
 the unit beside the seeder's. Leave out an entry you have no reason for: a blank
 one is refused.
 
-A `not_applicable` unit blocks `publish` until the critic confirms it, so run the
-critic even when every other unit is settled.
+`publish` needs the critic's answer about the coverage as it stands, so run the
+critic even when every unit is settled. Never write that answer yourself.
 
 - `stop: true`: go on to verification.
-- Otherwise the merge leaves `planned` units. If the budget still holds a
+- `stop: false`: the merge plans each unit the critic sent back, and each cell it
+  proposed that the ledger does not hold yet. If the budget still holds a
   hunter and another critic pass, assign them as the next wave and run the
-  critic again after it. If not, `defer` them. `quick` reserves a single critic,
-  so its first pass is its last.
+  critic again after it: a hunt that settles makes the last answer outdated. If
+  not, `defer` them, and the run publishes as `incomplete`. `quick` reserves a
+  single critic, so its first pass is its last. A proposed cell the ledger already
+  holds adds no `planned` unit. Unless that unit is `planned` or `deferred`, there is
+  nothing to hunt or defer: only a new critic's answer or `waive-critic` clears it.
+- A refused answer: print `critic-brief` again and spawn a fresh critic with it and
+  the refusal. If only the ledger could not be written, the refusal says so: run
+  the same `merge-critic` again with the same answer.
+- No budget for a critic the run still needs: `waive-critic --cause <token>
+  --reason <text>`. The run then publishes as `incomplete`, and its report prints
+  the waiver, with the units named by the answer it replaced.
 
 ## Verifying
 
@@ -84,7 +98,8 @@ harness captures each verifier's answer; you do not submit it.
   reassignment returns it to `planned`. A `not_applicable` unit no critic
   confirmed blocks it too: run the critic, or `defer --unit` it when the budget
   has no critic left.
-- Run `status`. `runStatus` `incomplete` means the run disclosed what it did not
-  cover. Report that, never "no critical findings".
+- Run `status`. It lists what still blocks `publish`; a gap in the critic's answer
+  needs a new answer or `waive-critic`. `runStatus` `incomplete` means the run
+  disclosed what it did not cover. Report that, never "no critical findings".
 - The audit never patches. `disposition` prints the `standalone-disposition`
   command; hand confirmed findings to `/review-and-fix` from there.
