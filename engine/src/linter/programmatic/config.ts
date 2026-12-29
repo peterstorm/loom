@@ -75,8 +75,8 @@ export interface ProgrammaticConfig {
   /** Grandfathered `path::as T` / `path::name: T` keys the no-wire-cast rule
    *  excuses, one site each. */
   readonly wireCastBaseline?: Baseline;
-  /** Grandfathered `path::name.ok` / `path::catch` / `path::.catch()` keys the
-   *  no-unread-failure rule excuses, one site each. */
+  /** Grandfathered `path::name.ok` / `path::catch` / `path::.catch()` /
+   *  `path::.then()` keys the no-unread-failure rule excuses, one site each. */
   readonly unreadFailureBaseline?: Baseline;
   /** The documents, plans and source comments whose references must resolve
    *  (for no-dangling-doc-reference). Absent means the rule governs nothing. */

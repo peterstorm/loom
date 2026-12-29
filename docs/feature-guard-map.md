@@ -1999,11 +1999,11 @@ contract-{conformance-observation,stub-materialization}, remediation-candidate.
 
 **linter/** — exclude-pattern, executor, formatter, index, lint-coverage, loader,
 markdown, positive-int, project-{root,scope,walk}, rule-sources, safety (ReDoS),
-script-bindings, script-text, source-segments, starter-config, types; **programmatic/** — baseline{,-config},
+script-bindings, script-flow, script-text, source-segments, starter-config, types; **programmatic/** — baseline{,-config},
 config, exhaustive-discriminant-branching, fugue-generated-integrity,
 max-function-lines, no-cross-boundary-imports, no-dangling-doc-reference,
 no-duplicate-block, no-io-in-pure-modules, no-nested-ternary, no-unread-failure,
-no-wire-cast, own-failure, prefer-array-methods, switch-totality, unread-results.
+no-wire-cast, own-failure, prefer-array-methods, result-tag, switch-totality, unread-results.
 
 **utils/** — no-follow-fs (anchored fs primitives, lowest shell layer), lock, path-presence
 (ENOENT-only absence), git* (command scope, execution policy, leaves, probe, spawn

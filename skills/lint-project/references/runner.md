@@ -45,7 +45,7 @@ for every rule at once.
 |--------|--------|
 | *(paths…)* | Lint these files or directories. An explicit file is linted exactly — unless the exclusion list names it, which prints `excluded: <file> (<reason>)` |
 | `--tier=full` | All rules (default) |
-| `--tier=immediate` | The edit-time tier only: regex rules, the import-boundary pair, `switch-totality`, `no-duplicate-block`, `no-wire-cast`, `no-unread-failure` |
+| `--tier=immediate` | The edit-time tier only: regex rules, the import-boundary pair, `switch-totality`, `no-duplicate-block`, `no-wire-cast`, `no-unread-failure`, `no-dangling-doc-reference` |
 | `--summary` | Counts by rule |
 | `--json` | `{ violations, errorCount, staleEntries, coverageGaps, coverage, excluded }`; `coverage` is `set-up` or `no-setup` |
 | `--no-fix-hints` | Hide fix hints |

@@ -38,8 +38,8 @@ export type Binding = Readonly<{
 
 const DECLARED = /(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g;
 const PARAMETER_NAME = /^\s*(?:(?:public|private|protected|readonly|override)\s+)*(?:\.\.\.)?([A-Za-z_$][\w$]*)/;
-/** Words before a `(` that is a statement's head, never a parameter list. */
-const STATEMENT_HEADS: ReadonlySet<string> = new Set(["if", "while", "for", "switch", "catch", "with", "await"]);
+/** Words before a `(` that is a statement's head, never a parameter list: the block after it is no function's. */
+export const STATEMENT_HEADS: ReadonlySet<string> = new Set(["if", "while", "for", "switch", "catch", "with", "await"]);
 /** `of rows)` after a loop's name. */
 const LOOPED_OVER = /\s+of\s+([A-Za-z_$][\w$]*)\s*\)/y;
 
@@ -50,10 +50,15 @@ export function functionBody(text: ScriptText, close: number): number | null {
     const before = significantBefore(code, at);
     return code[at] === "{" && (isWordChar(code[before]) || ">]})".includes(code.charAt(before)));
   };
+  // Angle brackets are no brackets to `scan`: a comma or a `{` between type arguments does not end the return type.
+  let typeArguments = 0;
+  const endsType = (at: number): boolean => {
+    if (code[at] === "<") typeArguments += 1;
+    if (code[at] === ">" && code[at - 1] !== "=") typeArguments -= 1;
+    return typeArguments <= 0 && (code.startsWith("=>", at) || code[at] === "," || opensBody(at));
+  };
   const next = significantFrom(code, close + 1);
-  const at = code[next] === ":"
-    ? scan(text, next + 1, (offset) => code.startsWith("=>", offset) || code[offset] === "," || opensBody(offset))
-    : next;
+  const at = code[next] === ":" ? scan(text, next + 1, endsType) : next;
   if (code.startsWith("=>", at)) return expressionFrom(text, at + 2);
   return code[at] === "{" ? at : null;
 }
@@ -118,16 +123,17 @@ export function bindingAt(bindings: readonly Binding[], at: number): Binding | u
   return bindings[index];
 }
 
-/** The plain name of the collection this binding is one element of — a loop's name, or the first parameter of a callback
- *  handed to a method (`rows.map((row) => …)`) — or null. */
-export function collectionOf({ code }: ScriptText, { name, at }: Binding): string | null {
+/** The plain name of the collection this binding is one element of, and the method that hands it over: a loop's name (no
+ *  method), or the first parameter of a callback handed to one (`rows.map((row) => …)`). Null for any other. */
+export function collectionOf({ code }: ScriptText, { name, at }: Binding): Readonly<{ name: string; method: string | null }> | null {
   const looped = matchAt(LOOPED_OVER, code, at + name.length);
-  if (looped !== null) return looped[1];
+  if (looped !== null) return { name: looped[1], method: null };
   const list = significantBefore(code, at);
   const outer = significantBefore(code, list);
   const call = code[outer] === "(" ? outer : list;
   if (code[call] !== "(") return null;
   const method = significantBefore(code, call);
   const dot = isWordChar(code[method]) ? significantBefore(code, wordStart(code, method)) : -1;
-  return code[dot] === "." ? nameBefore(code, dot)?.name ?? null : null;
+  const collection = code[dot] === "." ? nameBefore(code, dot) : null;
+  return collection === null ? null : { name: collection.name, method: wordEndingAt(code, method) };
 }

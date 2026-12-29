@@ -28,6 +28,7 @@ describe("a Result whose failure is dropped", () => {
     ["an if without an else", "if (found.ok) use(found.value);"],
     ["an else that does not look", "if (found.ok) { use(found.value); } else { useDefault(); }"],
     ["a conjunction kept as a value", "const open = found.ok && found.value.open;\n  return render(open);"],
+    ["a conjunction handed to a function that is returned", "return render(found.ok && found.value.open);"],
     ["a conjunction in a ternary's condition", "return found.ok && found.value !== null ? parse(found.value) : null;"],
     ["a disjunction kept as a value", "const shut = !found.ok || found.value.shut;\n  return render(shut);"],
     ["a conjunction returned by a callback, not by the function that holds it", "return rows.find((row) => found.ok && row.id === found.value);"],
@@ -46,6 +47,8 @@ describe("a Result whose failure is dropped", () => {
     ["a key spelled like the name", "return found.ok ? found.value : { found: null };"],
     ["a conjunction returned by a callback's own block", "return rows.find((row) => { return found.ok && row.id === found.value; });"],
     ["a branch with two ways out, one of them no failure", "if (!found.ok) {\n    if (strict) throw new Error('no such order');\n    return [];\n  }\n  return found.value;"],
+    ["an optional member and a default in the success", "return found.ok ? found.value?.id ?? 'none' : [];"],
+    ["a guard that ends the process", "if (!found.ok) process.exit(0);\n  return wrap(found);"],
     ["a name a callback takes for itself, and passes on", "rows.forEach((found) => log(found));\n  return found.ok ? found.value : [];"],
   ])("reports %s", (_name, body) => {
     expect(keys(after(body))).toEqual([`${FILE}::found.ok`]);
@@ -63,6 +66,10 @@ describe("a Result whose failure is dropped", () => {
     ["an arrow's parameter", "const use = (found: Found): Order | null => (found.ok ? found.value : null);"],
     ["an arrow's bare parameter", "const all = results.map(found => found.ok ? found.value : null);"],
     ["a loop's name", "for (const found of results) {\n  if (found.ok) use(found.value);\n}"],
+    ["the parameter of a function with an arrow among its result's type arguments", "function use(found: Found): Result<() => Order, Fault> { return found.ok ? found.value : null; }"],
+    ["a loop's name past a `continue`", "for (const found of results) {\n  if (!found.ok) continue;\n  use(found);\n}"],
+    ["a loop's name past a `break`", "for (const found of results) {\n  if (!found.ok) break;\n  use(found);\n}"],
+    ["the parameter of a function with two type arguments in its result", "function use(found: Found): Result<Order, Fault> { return found.ok ? found.value : null; }"],
     ["a loop's name, and not another one after the loop", "for (const found of results) {\n  if (found.ok) use(found.value);\n}\nlog(found);"],
     ["a name tested by a `while`", "let found = next();\nwhile (found.ok) { use(found.value); found = next(); }"],
     ["a name assigned again", "let found = next();\nfound = next();\nexport const order = found.ok ? found.value : null;"],
@@ -102,6 +109,8 @@ describe("a Result whose failure is read", () => {
     ["the same after a line that ends in a string", "if (found.ok) label = 'fine'\n  log(found.error)"],
     ["its error after its test was handed to a function", "if (accepts(!found.ok)) return null;\n  return found.error;"],
     ["its error in the failed arm", "return found.ok ? found.value : report(found.error);"],
+    ["its error past an optional member", "return found.ok ? found.value?.id : report(found.error);"],
+    ["its error past a default", "return found.ok ? found.value ?? NONE : report(found.error);"],
     ["its error under another name", "if (!found.ok) throw new Error(found.reason);\n  return found.value;"],
     ["its error in a template", "if (!found.ok) throw new Error(`no order: ${found.error}`);\n  return found.value;"],
     ["its error in an else", "if (found.ok) { use(found.value); } else { log(found.error); }"],
@@ -148,7 +157,10 @@ describe("an unread failure that is not dropped", () => {
     ["fails whichever way a wider condition comes out", "return !found.ok && strict ? err(NOT_FOUND) : err(NOT_ALLOWED);"],
     ["returns a constructor's failure","return found.ok ? found.value : err(NOT_FOUND);"],
     ["returns a named rejection", "if (!found.ok || found.value.shut) return rejectOrder(id);\n  return found.value;"],
-    ["returns an error object", "return found.ok ? found.value : new OrderError(id);"],
+    ["returns a failure named at its end", "return found.ok ? found.value : parseErr(id);"],
+    ["returns that something is unavailable", "return found.ok ? found.value : orderUnavailable(id);"],
+    ["returns the same under the one word", "return found.ok ? found.value : unavailable(id);"],
+    ["returns an error object","return found.ok ? found.value : new OrderError(id);"],
     ["says it in words", "return found.ok ? found.value : { kind: 'unreadable', why: 'the order could not be read' };"],
     ["says it in a template", "if (!found.ok) return `${id}: no such order`;\n  return found.value;"],
     ["fails after the success left", "if (found.ok) return found.value;\n  throw new Error('no such order');"],
@@ -159,6 +171,8 @@ describe("an unread failure that is not dropped", () => {
 
   it.each([
     ["a word that only begins like a failure", "return found.ok ? found.value : errands(id);"],
+    ["a question about a failure", "return found.ok ? found.value : isInvalid(id);"],
+    ["a method that is only spelled like a failure", "return found.ok ? found.value : queue.fail(id);"],
     ["one word", "return found.ok ? found.value : 'none';"],
     ["a comment that says it", "return found.ok ? found.value : /* the order could not be read */ null;"],
   ])("still reports a branch that yields %s", (_name, body) => {
@@ -170,6 +184,9 @@ describe("an unread failure that is not dropped", () => {
     ["the same with the test last", after("return ready && !closed && found.ok;")],
     ["the same, negated", after("return !found.ok || found.value.shut;")],
     ["an arrow that returns it of its parameter", "const open = (found: Found): boolean => found.ok && found.value.open;"],
+    ["the same in parentheses", after("return (found.ok && found.value.open);")],
+    ["an arrow that returns it in parentheses", "const open = (found: Found): boolean => (found.ok && found.value.open);"],
+    ["a function that returns it from a nested block", after("if (ready) {\n    return found.ok && found.value.open;\n  }\n  return false;")],
   ])("allows %s: its caller asked whether", (_name, source) => {
     expect(keys(source)).toEqual([]);
   });
@@ -187,6 +204,11 @@ describe("an unread failure that is not dropped", () => {
     expect(lines(source)).toEqual([3]);
   });
 
+  it("reports a list's successes and the loop beside them that skips the failures", () => {
+    const source = "function all(rows: Rows) {\n  for (const row of rows) { if (!row.ok) continue; use(row.value); }\n  return rows.flatMap((row) => row.ok ? [row.value] : []);\n}";
+    expect(lines(source)).toEqual([2, 3]);
+  });
+
   it("tells two lists of one name apart by their function", () => {
     const reads = "function told(rows: Rows) { return rows.flatMap((row) => row.ok ? [] : [row.error]); }";
     const drops = "function kept(rows: Rows) { return rows.flatMap((row) => row.ok ? [row.value] : []); }";
@@ -198,7 +220,108 @@ describe("an unread failure that is not dropped", () => {
     ["a catch clause that returns its own", "try { run(); } catch (cause) { return err(NO_RUN); }"],
     ["a promise's handler that throws its own", "await run().catch(() => { throw new Error('no run'); });"],
     ["a promise's handler that yields its own", "await run().catch(() => failure(NO_RUN));"],
+    ["a promise's async handler that yields its own", "await run().catch(async () => failure(NO_RUN));"],
+    ["a rejection made anew", "await run().catch(() => Promise.reject(NO_RUN));"],
+    ["a failure named by its namespace", "await run().catch(() => Either.left(NO_RUN));"],
+    ["a failure of the object's own", "try { run(); } catch { return this.fail(NO_RUN); }"],
+    ["a failure in a resolved promise", "await run().catch(() => Promise.resolve(err(NO_RUN)));"],
+    ["a frozen failure", "await run().catch(() => Object.freeze({ kind: 'unread', why: 'the order could not be read' }));"],
   ])("allows %s", (_name, source) => {
+    expect(keys(source)).toEqual([]);
+  });
+
+  it("reports a catch with a way out that is no failure", () => {
+    for (const body of [
+      "if (strict) throw new Error('no run');",
+      "if (optional) { return []; } throw new Error('no run');",
+      "if (strict) throw new Error('no run'); continue;",
+      "if (strict) throw new Error('no run'); break;",
+      "if (strict) throw new Error('no run'); process.exit(0);",
+      "for (const row of rows) { throw new Error('no run'); }",
+    ]) {
+      expect(keys(`for (const id of ids) { try { run(id); } catch { ${body} } }`), body).toEqual([`${FILE}::catch`]);
+    }
+  });
+
+  it.each([
+    ["falls off its end", "if (!found.ok) {\n    if (strict) throw fault;\n    clean();\n  }\n  return [];"],
+    ["returns from a nested block", "if (!found.ok) {\n    if (lenient) { return []; }\n    return err(NO_ORDER);\n  }\n  return found.value;"],
+  ])("reports a guard that %s", (_name, body) => {
+    expect(keys(after(body))).toEqual([`${FILE}::found.ok`]);
+  });
+
+  it("reports a failure that is only logged", () => {
+    for (const handled of [
+      "await save().catch(() => console.error('x'));",
+      "await save().catch(() => log.info('save failed'));",
+      "await save().catch(() => console.error('the order could not be saved'));",
+      "await save().catch(() => logError('the order could not be saved'));",
+      "await save().catch(() => log(new OrderError(id)));",
+      "await save().catch(() => log('the order was not saved'));",
+      "await save().catch(() => print({ ok: false }));",
+      "await save().catch(() => this.logger?.error('the order was not saved'));",
+      "await save().catch(() => getLogger(name).error('the order was not saved'));",
+      "await save().catch(() => auditLog.add('the order was not saved'));",
+      "await save().catch(() => process.stderr.write('the order was not saved'));",
+      "await save().catch(() => orders.warn('the order was not saved'));",
+      "await save().catch(() => done(log('the order was not saved')));",
+      "await save().catch(() => log(log('x'), 'the order was not saved'));",
+    ]) expect(keys(handled), handled).toEqual([`${FILE}::.catch()`]);
+    expect(keys("function f() { try { save(); } catch { return logger.error('save'); } }")).toEqual([`${FILE}::catch`]);
+  });
+
+  it.each([
+    ["a function with a neutral name", "if (!found.ok) return bad('the scope is not canonical');\n  return found.value;"],
+    ["a method that writes no log", "if (!found.ok) return catalog.answer('the scope is not canonical');\n  return found.value;"],
+    ["a record handed to a function", "return found.ok ? found.value : frozen({ kind: 'unread', why: 'the order could not be read' });"],
+    ["a function whose name only begins like a log's", "return found.ok ? found.value : logical('the order could not be read');"],
+    ["a call beside a log call", "return found.ok ? found.value : (log('x'), bad('the order could not be read'));"],
+    ["a call before a log call", "return found.ok ? found.value : [bad('the order could not be read'), log('x')];"],
+  ])("allows a sentence handed to %s", (_name, body) => {
+    expect(keys(after(body))).toEqual([]);
+  });
+
+  it.each([
+    ["the first", "return strict ? [] : err(NO_ORDER);"],
+    ["the last", "return strict ? err(NO_ORDER) : [];"],
+    ["the last, in parentheses", "return (strict ? err(NO_ORDER) : []);"],
+    ["the last, after a condition in parentheses", "return (strict || lenient) ? err(NO_ORDER) : [];"],
+    ["one of a nested ternary", "return strict ? err(NO_ORDER) : lenient ? [] : err(NOT_ALLOWED);"],
+    ["one of a ternary in the middle", "return strict ? lenient ? err(NO_ORDER) : [] : err(NOT_ALLOWED);"],
+  ])("reports a returned ternary of which an arm is no failure: %s", (_name, returned) => {
+    expect(keys(after(`if (!found.ok) ${returned}\n  return found.value;`))).toEqual([`${FILE}::found.ok`]);
+    expect(keys(`try { run(); } catch { ${returned} }`)).toEqual([`${FILE}::catch`]);
+  });
+
+  it("allows a returned ternary whose every arm fails", () => {
+    for (const returned of ["strict ? err(NO_ORDER) : bad('no such order')", "(strict || lenient) ? err(NO_ORDER) : left(NO)","(strict ? err(NO_ORDER) : lenient ? left(NO) : new OrderError(id))"]) {
+      expect(keys(`try { run(); } catch { return ${returned}; }`), returned).toEqual([]);
+      expect(keys(`await run().catch(() => ${returned});`), returned).toEqual([]);
+    }
+  });
+
+  it("reports a list's successes beside a callback that picks only the successes", () => {
+    for (const other of ["rows.filter((row) => row.ok).length", "rows.some((row) => row.ok)", "rows.filter((row) => row.ok && row.value.open)"]) {
+      const source = `function all(rows: Rows) {\n  const n = ${other};\n  return rows.flatMap((row) => row.ok ? [row.value] : []);\n}`;
+      expect(lines(source), other).toEqual([3]);
+    }
+  });
+
+  it.each([
+    ["asks for a failure and something more", "rows.some((row) => !row.ok && strict)"],
+    ["asks whether every one succeeded", "rows.every((row) => row.ok)"],
+    ["reads the failures, its parameter bare", "rows.flatMap(row => row.ok ? [] : [row.error])"],
+  ])("allows a list's successes beside a callback that %s", (_name, other) => {
+    expect(keys(`function all(rows: Rows) {\n  const n = ${other};\n  return rows.flatMap(row => row.ok ? [row.value] : []);\n}`)).toEqual([]);
+  });
+});
+
+/** Stated in ADR-0223: what is done with the answer to a test is not followed. */
+describe("a test whose answer is kept", () => {
+  it.each([
+    ["under a name", after("const good = found.ok;\n  return good ? found.value : [];")],
+    ["by a filter", "const all = rows.filter((row) => row.ok).map((row) => row.value);"],
+  ])("is not judged %s", (_name, source) => {
     expect(keys(source)).toEqual([]);
   });
 });
@@ -299,6 +422,10 @@ describe("a caught error that is dropped", () => {
     ["a promise's unused parameter", "await run().catch((error) => null);", ".catch()"],
     ["a promise's unused bare parameter", "await run().catch(_ => null);", ".catch()"],
     ["a promise's function expression", "await run().catch(function () { return null; });", ".catch()"],
+    ["a promise's async handler", "await run().catch(async () => null);", ".catch()"],
+    ["a promise's async handler with a block", "await run().catch(async (error) => { return null; });", ".catch()"],
+    ["a promise's second handler", "await run().then(use, () => null);", ".then()"],
+    ["a promise's second handler after an inline first one", "await run().then((order) => { use(order); }, (error) => null);", ".then()"],
   ])("reports %s", (_name, source, key) => {
     expect(keys(source)).toEqual([`${FILE}::${key}`]);
   });
@@ -310,6 +437,10 @@ describe("a caught error that is dropped", () => {
     ["a try with only a finally", "try { run(); } finally { close(); }"],
     ["a promise's used parameter", "await run().catch((error) => log(error));"],
     ["a promise's named handler", "await run().catch(log);"],
+    ["a promise with only a first handler", "await run().then(() => null);"],
+    ["a promise's second handler that reads", "await run().then(use, (error) => log(error));"],
+    ["a promise's second handler that fails in its own words", "await run().then(use, () => failure(NO_RUN));"],
+    ["a promise's second handler passed by name", "await run().then(use, log);"],
     ["a promise's fallback value", "schema.catch([]);"],
   ])("allows %s", (_name, source) => {
     expect(keys(source)).toEqual([]);

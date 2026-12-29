@@ -60,7 +60,7 @@ import {
   wordAt,
   wordStart,
   type Extent,
-  type ScriptText as Source,
+  type ScriptText,
 } from "../script-text";
 import { isTestFile } from "./config";
 import { baselineCounter, baselineKey, projectRelative, type Baseline, type BaselineKey } from "./baseline";
@@ -114,7 +114,7 @@ const BEFORE_ASSIGNMENT_TARGET = "{};(),=";
 const MAX_QUOTED_TYPE = 80;
 
 /** A type as a message and a baseline key quote it: on one line, and bounded. */
-function quoted(source: Source, start: number, end: number): string {
+function quoted(source: ScriptText, start: number, end: number): string {
   const text = source.content.slice(start, end).replace(/\s+/g, " ").trim();
   return text.length > MAX_QUOTED_TYPE ? `${text.slice(0, MAX_QUOTED_TYPE)}…` : text;
 }
@@ -162,7 +162,7 @@ function endsType(code: string, at: number, start: number, context: TypeContext,
  * continues the expression around it. Bracketed parts are stepped over whole,
  * and a function type's `=>` is not an `=`.
  */
-function typeEnd({ code, partner }: Source, start: number, context: TypeContext): number {
+function typeEnd({ code, partner }: ScriptText, start: number, context: TypeContext): number {
   let angles = 0;
   let at = start;
   while (at < code.length) {
@@ -191,7 +191,7 @@ type Assertion = Readonly<{ kind: "none" }> | Readonly<{ kind: "unknown" }> | Re
  * `as`: `as unknown as Order` asserts `Order`, `as unknown` alone asserts
  * nothing a parser has not checked.
  */
-function assertionAfter(source: Source, end: number): Assertion {
+function assertionAfter(source: ScriptText, end: number): Assertion {
   const as = significantFrom(source.code, end);
   if (!wordAt(source.code, as, "as")) return { kind: "none" };
   const start = significantFrom(source.code, as + 2);
@@ -208,7 +208,7 @@ function assertionAfter(source: Source, end: number): Assertion {
  * is crossed only into a member dot, so the line above a semicolon-free
  * statement is never read as part of its receiver.
  */
-function receiverStart({ code, partner }: Source, access: number): number {
+function receiverStart({ code, partner }: ScriptText, access: number): number {
   let at = access;
   for (;;) {
     const last = significantBefore(code, at);
@@ -226,7 +226,7 @@ function receiverStart({ code, partner }: Source, access: number): number {
 }
 
 /** The expression with its `await` and every pair of grouping parentheses around it taken in. */
-function widened(source: Source, { start, end }: Extent): Extent {
+function widened(source: ScriptText, { start, end }: Extent): Extent {
   const { code, partner } = source;
   const word = significantBefore(code, start);
   const from = word >= 4 && wordAt(code, word - 4, "await") ? word - 4 : start;
@@ -241,7 +241,7 @@ function widened(source: Source, { start, end }: Extent): Extent {
  * order. A destructuring pattern is one declarator named by its own text
  * (`{ id, total }`), which no assignment target can spell.
  */
-function declarationsOf(source: Source): readonly Declaration[] {
+function declarationsOf(source: ScriptText): readonly Declaration[] {
   const { code, partner } = source;
   return [...code.matchAll(DECLARATOR)].flatMap((found): readonly Declaration[] => {
     const at = found.index + found[1].length;
@@ -267,7 +267,7 @@ type Declarations = Readonly<{
   nearestVisible: (name: string, at: number) => Declaration | undefined;
 }>;
 
-function indexDeclarations(source: Source): Declarations {
+function indexDeclarations(source: ScriptText): Declarations {
   const all = declarationsOf(source);
   const byInitializer = new Map(all.flatMap((declaration) =>
     declaration.initializer === null ? [] : [[declaration.initializer, declaration] as const]));
@@ -325,7 +325,7 @@ function endsItsExpression(code: string, end: number): boolean {
 }
 
 /** How the expression is bound, when it is bound whole and what binds it carries a type other than `unknown`. */
-function typedBinding(source: Source, declarations: Declarations, { start, end }: Extent): Typing | null {
+function typedBinding(source: ScriptText, declarations: Declarations, { start, end }: Extent): Typing | null {
   const equals = significantBefore(source.code, start);
   if (equals === -1 || source.code[equals] !== "=" || !endsItsExpression(source.code, end)) return null;
   const operator = assignmentOperatorStart(source.code, equals);
@@ -346,7 +346,7 @@ function typedBinding(source: Source, declarations: Declarations, { start, end }
 type WireCallSite = Pick<WireCast, "wire" | "at"> & Extent;
 
 /** Every wire call of the file, in source order. */
-function wireCalls(source: Source): readonly WireCallSite[] {
+function wireCalls(source: ScriptText): readonly WireCallSite[] {
   return [...source.code.matchAll(WIRE_CALL)].flatMap((found): readonly WireCallSite[] => {
     const end = found.index + found[0].length;
     if (!found[0].startsWith("J")) return [{ wire: ".json()", at: found.index, start: receiverStart(source, found.index), end }];

@@ -12,6 +12,7 @@
  *   try { … } catch { return null; }         — the caught error is not even bound
  *   catch (error) { return null; }           — bound, and never used
  *   await load().catch(() => null)           — the same for a promise
+ *   load().then(show, () => null)            — and for its second handler
  *
  * What counts as a Result, as reading its failure, and which unread failures
  * are not dropped ones, is `unread-results.ts`. A failure that stays a failure
@@ -30,12 +31,16 @@
  *   - a Result that is destructured (`const { ok, value } = …`), tested
  *     without being bound (`lookUp(id).ok`), or that has methods;
  *   - a Result told by another tag than `ok` or `success`;
+ *   - a test kept under a name of its own (`const good = found.ok`), or asked
+ *     by a filter (`rows.filter((row) => row.ok).map(…)`): what is done with
+ *     the answer is not followed;
  *   - an error that is read and then misjudged, or replaced by a vaguer one;
  *   - a value discarded beside a success, where no failure is involved.
  *
  * SCOPE: every non-test TypeScript file, in every project. Pre-existing sites
  * are grandfathered per project in `unreadFailureBaseline`, keyed
- * `path::name.ok`, `path::catch` or `path::.catch()` with multiplicity.
+ * `path::name.ok`, `path::catch`, `path::.catch()` or `path::.then()` with
+ * multiplicity.
  */
 
 import { match } from "ts-pattern";
@@ -47,6 +52,8 @@ import {
   expressionFrom,
   located,
   matchAt,
+  placesOf,
+  scan,
   scriptText,
   significantBefore,
   significantFrom,
@@ -57,6 +64,7 @@ import {
 import { baselineCounter, baselineKey, projectRelative, type Baseline, type BaselineKey } from "./baseline";
 import { isTestFile } from "./config";
 import { endsInFailure, yieldsFailure } from "./own-failure";
+import { TAG_READ, type ResultTag } from "./result-tag";
 import { unreadResults } from "./unread-results";
 
 export const RULE_NAME = "no-unread-failure";
@@ -69,7 +77,7 @@ export const FIX_HINT =
   `the site: \`// ${MARKER} <reason, three words or more>\`. Pre-existing sites: \`lint-project --write-baseline\`.`;
 
 export type UnreadFailureOptions = Readonly<{
-  /** Grandfathered `path::name.ok` / `path::catch` / `path::.catch()` keys, one site each. */
+  /** Grandfathered `path::name.ok` / `path::catch` / `path::.catch()` / `path::.then()` keys, one site each. */
   baseline: Baseline;
   /** The root of the project whose config supplied `baseline` — the frame its
    *  keys are written in. Null when no project config is in play. */
@@ -80,9 +88,8 @@ export const DEFAULT_UNREAD_FAILURE_OPTIONS: UnreadFailureOptions = Object.freez
 
 /** What holds the failure nobody reads. */
 type FailureSource =
-  | Readonly<{ kind: "result"; name: string; tag: string }>
-  | Readonly<{ kind: "catch-clause" }>
-  | Readonly<{ kind: "promise-catch" }>;
+  | Readonly<{ kind: "result"; name: string; tag: ResultTag }>
+  | Readonly<{ kind: "catch-clause" | "promise-catch" | "promise-then" }>;
 
 /** One dropped failure: where it is reported, and the code that runs when it happens. */
 type Drop = Readonly<{ at: number; holder: FailureSource; failedArms: readonly Extent[] }>;
@@ -97,25 +104,21 @@ type Reading = Readonly<{
   waivers: readonly Readonly<{ waiver: Located<Waiver>; excuses: boolean }>[];
 }>;
 
-/** What a file must hold somewhere, a comment included, for the rule to have anything to say: a tag read, a catch or a waiver. */
-const STARTS_FROM = new RegExp(`\\.\\s*(?:ok|success)(?![\\w$])|catch|${MARKER}`);
-const CATCH_CLAUSE =/(?<![\w$.])catch\s*[({]/g;
-const PROMISE_CATCH = /\.\s*catch\s*\(/g;
+/** What a file must hold somewhere, a comment included, for the rule to have anything to say: a tag read, a handled rejection, a catch or a waiver. */
+const STARTS_FROM = new RegExp(`${TAG_READ}|\\.\\s*then\\s*\\(|catch|${MARKER}`);
+const CATCH_CLAUSE = /(?<![\w$.])catch\s*[({]/g;
+const REJECTION_HANDLED = /\.\s*(catch|then)\s*\(/g;
 /** A caught name with nothing but its type beside it; a destructured error is read by its pattern. */
 const PLAIN_PARAMETER = /^\s*([A-Za-z_$][\w$]*)\s*(?::[^=]*)?$/;
 /** The head of an inline handler: its parameter list's `(`, or its one bare parameter and the arrow. */
 const INLINE_HANDLER = /\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?(?:(\()|([A-Za-z_$][\w$]*\s*)=>)/y;
-
-/** Does the code of `extent` name `name` itself — not a property spelled like it? */
-const names = (code: string, name: string, { start, end }: Extent): boolean =>
-  new RegExp(`(?<![\\w$])(?<!(?<!\\.\\.)\\.\\s*)${name.replaceAll("$", "\\$")}(?![\\w$])`).test(code.slice(start, end));
 
 /** Is the parameter list between the brackets one whose error `body` never uses? */
 function ignoresParameter(code: string, parameters: Extent, body: Extent): boolean {
   const list = code.slice(parameters.start, parameters.end);
   if (list.trim() === "") return true;
   const plain = PLAIN_PARAMETER.exec(list);
-  return plain !== null && !names(code, plain[1], body);
+  return plain !== null && placesOf(code, plain[1], body).length === 0;
 }
 
 /** Every `catch` clause that never uses what it caught. */
@@ -133,24 +136,41 @@ function droppedByClause(text: ScriptText): readonly Drop[] {
   });
 }
 
-/** Every `.catch(…)` whose inline handler never uses the rejection. A handler passed by name reads it. */
+/** The parameters and the body's start of the inline handler written from `from`, or null when a name or a value stands there. */
+function inlineHandler(text: ScriptText, from: number): Readonly<{ parameters: Extent; start: number }> | null {
+  const head = matchAt(INLINE_HANDLER, text.code, from);
+  if (head === null) return null;
+  const after = from + head[0].length;
+  if (head[1] === undefined) {
+    const arrow = after - "=>".length;
+    return { parameters: { start: arrow - head[2].length, end: arrow }, start: expressionFrom(text, after) };
+  }
+  const parameters = { start: after, end: text.partner[after - 1] };
+  const start = functionBody(text, parameters.end);
+  return start === null ? null : { parameters, start };
+}
+
+/** The body of the handler written from `from`, when it neither uses the rejection nor fails in its own words. */
+function droppingBody(text: ScriptText, from: number): Extent | null {
+  const handler = inlineHandler(text, from);
+  if (handler === null) return null;
+  const { parameters, start } = handler;
+  const isBlock = text.code[start] === "{";
+  const body = { start, end: isBlock ? closeOf(text, start) + 1 : scan(text, start, (at) => text.code[at] === ",") };
+  const fails = isBlock ? endsInFailure(text, body) : yieldsFailure(text, body);
+  return ignoresParameter(text.code, parameters, body) && !fails ? body : null;
+}
+
+/** Every `.catch(…)`, and every `.then(…)` with a second argument, whose inline handler never uses the rejection. A handler passed by name reads it. */
 function droppedByPromise(text: ScriptText): readonly Drop[] {
   const { code, partner } = text;
-  return [...code.matchAll(PROMISE_CATCH)].flatMap((found): readonly Drop[] => {
+  return [...code.matchAll(REJECTION_HANDLED)].flatMap((found): readonly Drop[] => {
     const open = found.index + found[0].length - 1;
-    const head = matchAt(INLINE_HANDLER, code, open + 1);
-    if (partner[open] === -1 || head === null) return [];
-    const afterHead = open + 1 + head[0].length;
-    const parameters = head[1] === undefined
-      ? { start: afterHead - "=>".length - head[2].length, end: afterHead - "=>".length }
-      : { start: afterHead, end: partner[afterHead - 1] };
-    const start = head[1] === undefined ? expressionFrom(text, afterHead) : functionBody(text, parameters.end);
-    if (start === null) return [];
-    const body = { start, end: code[start] === "{" ? closeOf(text, start) + 1 : partner[open] };
-    const fails = code[start] === "{" ? endsInFailure(text, body) : yieldsFailure(text, body);
-    return ignoresParameter(code, parameters, body) && !fails
-      ? [{ at: found.index, holder: { kind: "promise-catch" }, failedArms: [body] }]
-      : [];
+    if (partner[open] === -1) return [];
+    const isThen = found[1] === "then";
+    const before = isThen ? scan(text, open + 1, (at) => code[at] === ",") : open;
+    const body = isThen && code[before] !== "," ? null : droppingBody(text, before + 1);
+    return body === null ? [] : [{ at: found.index, holder: { kind: isThen ? "promise-then" : "promise-catch" }, failedArms: [body] }];
   });
 }
 
@@ -213,6 +233,7 @@ const keyOf = (holder: FailureSource): string =>
     .with({ kind: "result" }, ({ name, tag }) => `${name}.${tag}`)
     .with({ kind: "catch-clause" }, () => "catch")
     .with({ kind: "promise-catch" }, () => ".catch()")
+    .with({ kind: "promise-then" }, () => ".then()")
     .exhaustive();
 
 const describe = (holder: FailureSource): string =>
@@ -220,6 +241,7 @@ const describe = (holder: FailureSource): string =>
     .with({ kind: "result" }, ({ name, tag }) => `\`${name}.${tag}\` is tested, and the failure \`${name}\` then holds is never read`)
     .with({ kind: "catch-clause" }, () => "This `catch` never uses the error it caught")
     .with({ kind: "promise-catch" }, () => "This `.catch(…)` never uses the rejection it handles")
+    .with({ kind: "promise-then" }, () => "The second argument of this `.then(…)` never uses the rejection it handles")
     .exhaustive();
 
 /** What is wrong with a waiver itself, or null. */

@@ -7,13 +7,18 @@
  * (ADR-0095), so what they share is this reading. `no-wire-cast` and
  * `no-unread-failure` both start from it.
  *
- * Pure: text in, offsets out. Every offset is one of the raw text.
+ * Text in, offsets out; every offset is one of the raw text. The module keeps
+ * one thing between calls, the last reading (`scriptText`), so that rules
+ * which run one after another on a file share it. No answer depends on it.
  */
 
 import { lexicalSpans } from "./source-segments";
 
 /** A half-open stretch of the text. */
 export type Extent = Readonly<{ start: number; end: number }>;
+
+/** A number per offset, to read: the rules share one reading, so none may write to it. */
+export type Offsets = Readonly<{ [offset: number]: number; length: number }>;
 
 /** The file as a rule reads it. */
 export type ScriptText = Readonly<{
@@ -27,9 +32,9 @@ export type ScriptText = Readonly<{
   /** Every string literal, and every stretch of a template's own text, in source order. */
   literals: readonly Extent[];
   /** The matching bracket of each `(`, `[`, `{` and its closer; -1 elsewhere. */
-  partner: Int32Array;
+  partner: Offsets;
   /** The innermost `{` open at each offset; -1 at the top level. */
-  block: Int32Array;
+  block: Offsets;
 }>;
 
 export const OPENERS = "([{";
@@ -93,6 +98,19 @@ export function nameBefore(code: string, operator: number): Readonly<{ name: str
 /** Is `word` written at `at`, as a whole word? */
 export const wordAt = (code: string, at: number, word: string): boolean =>
   at >= 0 && code.startsWith(word, at) && !isWordChar(code[at - 1]) && !isWordChar(code[at + word.length]);
+
+/** Every place in the extent where `name` stands on its own: no part of a longer word, and no property. The operand of a spread is one. */
+export function placesOf(code: string, name: string, { start, end }: Extent): readonly number[] {
+  // Cut first: a search of the whole text would run on from the last place to the end of the file.
+  const searched = code.slice(start, end);
+  const places: number[] = [];
+  for (let found = searched.indexOf(name); found !== -1; found = searched.indexOf(name, found + name.length)) {
+    const at = start + found;
+    const before = significantBefore(code, at);
+    if (wordAt(code, at, name) && (code[before] !== "." || code.startsWith("...", before - 2))) places.push(at);
+  }
+  return places;
+}
 
 /** Is the `(` at `open` a grouping — not the argument list of a call? */
 export function isGrouping(code: string, open: number): boolean {
@@ -231,6 +249,21 @@ export function scan(text: ScriptText, from: number, stops: (at: number) => bool
     if (OPENERS.includes(char)) at = closeOf(text, at);
   }
   return code.length;
+}
+
+/** Is the character at `at` a ternary's `?` — neither `?.` nor half of a `??`? */
+export const isTernary = (code: string, at: number): boolean =>
+  code[at] === "?" && code[at + 1] !== "?" && code[at - 1] !== "?" && !(code[at + 1] === "." && !/\d/.test(code.charAt(at + 2)));
+
+/** The `:` that pairs the ternary `?` at `question`. */
+export function ternaryColon(text: ScriptText, question: number): number {
+  let nested = 0;
+  return scan(text, question + 1, (at) => {
+    if (isTernary(text.code, at)) nested += 1;
+    if (text.code[at] !== ":") return false;
+    nested -= 1;
+    return nested < 0;
+  });
 }
 
 /**

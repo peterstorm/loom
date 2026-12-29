@@ -175,7 +175,7 @@ The parse is strict: an unknown key (at the top level, in a boundary, an exempti
 | `duplicateBlockMinLines` | `number` | `8` | Lines a copy must span on both sides |
 | `duplicateBlockBaseline` | `string[]` | `[]` | Grandfathered `path::otherPath@digest` copies `no-duplicate-block` excuses, one entry per copy |
 | `wireCastBaseline` | `string[]` | `[]` | Grandfathered `path::as T` / `path::name: T` sites `no-wire-cast` excuses, one entry per site |
-| `unreadFailureBaseline` | `string[]` | `[]` | Grandfathered `path::name.ok` / `path::catch` / `path::.catch()` sites `no-unread-failure` excuses, one entry per site |
+| `unreadFailureBaseline` | `string[]` | `[]` | Grandfathered `path::name.ok` / `path::catch` / `path::.catch()` / `path::.then()` sites `no-unread-failure` excuses, one entry per site |
 | `docReferences` | `{ govern, plans?, exclude?, sourceRoots?, externalNames? }` | absent (reads nothing) | The documents and comments `no-dangling-doc-reference` holds to the project. `govern` is a non-empty `{ path, reason }[]`. `externalNames` is a `{ names, reason }[]`: words and dotted paths the documents may name though the source never spells them, each group non-empty and reasoned; see [`no-dangling-doc-reference`](#no-dangling-doc-reference) |
 | `docReferenceBaseline` | `string[]` | `[]` | Grandfathered `path::reference` mentions `no-dangling-doc-reference` excuses, one entry per reference |
 | `declined` | `{ key, reason }[]` | `[]` | The opt-in families (`boundaries`, `pureModules`, `requireGovernance`, `docReferences`) the project leaves off on purpose, each with why. A key both configured and declined, declined twice or without a reason is refused. A family neither configured nor declined fails the full tier as a coverage gap; an empty `boundaries` or `pureModules` list checks nothing, so it counts as not configured and may be declined |
@@ -427,6 +427,8 @@ if (!found.ok) return null;
 try { load(); } catch { return null; }
 try { load(); } catch (error) { return null; }  // bound, never used
 await load().catch(() => null);
+load().then(show, () => null);
+try { save(); } catch { return logger.error("the order was not saved"); }  // told to a log, not to the caller
 ```
 
 **Accepts:**
@@ -442,7 +444,17 @@ rows.flatMap((row) => (row.ok ? [row.value] : []));         // beside a callback
 
 "Still a failure" is told by shape: a `throw`, a value tagged `ok: false` or
 `success: false`, a call named like a failure (`err(…)`, `failure(…)`,
-`rejectOrder(…)`, `new OrderError(…)`), or a string of more than one word.
+`rejectOrder(…)`, `new OrderError(…)`, `Promise.reject(…)`), or a string of more
+than one word. Every way out of the branch must be one: a branch that can fall
+off its end, `continue`, `break` or return something else is reported, and so is
+`return strict ? err(NO_ORDER) : []`. The string may be handed to the call that is
+returned (`return bad("no such order")`), unless that call writes a log: a method
+of `console` or a logger, or a function named like one (`log`, `warn`, `print`).
+
+A list's successes pass only beside a callback that reads the failures or asks
+for one (`!row.ok`, or `rows.every((row) => row.ok)`), not beside
+`rows.filter((row) => row.ok)`. What is done with the answer to a test
+(`const good = found.ok`, a filter followed by a `map`) is not followed.
 
 An intended drop gives its reason where it happens, in a comment that opens
 with the marker:
@@ -457,8 +469,8 @@ the branch that drops the failure. It speaks for that one place. A reason of few
 than three words is a violation, and so is a comment that excuses nothing.
 
 `unreadFailureBaseline` grandfathers pre-existing sites, keyed `path::name.ok`
-(or `.success`), `path::catch` for a clause and `path::.catch()` for a promise,
-one entry per site.
+(or `.success`), `path::catch` for a clause, and `path::.catch()` or
+`path::.then()` for a promise, one entry per site.
 
 #### `no-dangling-doc-reference`
 
