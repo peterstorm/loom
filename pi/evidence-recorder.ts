@@ -25,6 +25,7 @@
 
 import { piToolCall, type PiToolResultEvent } from "../engine/src/core/harness-tool-call";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
+import type { AgentId } from "../engine/src/machine/evidence";
 import type { Evidence } from "../engine/src/machine/types";
 import {
   epochOf,
@@ -157,7 +158,18 @@ export function piChildEvidence(
   registry: Pick<SessionRegistry, "readEvidence"> = fsSessionRegistry,
 ): LedgerObservation {
   const agentId = piGrantedAgentId(slotToken);
-  if (agentId === null) return { kind: "unreadable", reason: "the slot's write-grant token names no grant identity" };
+  return agentId === null
+    ? { kind: "unreadable", reason: "the slot's write-grant token names no grant identity" }
+    : piEpochEvidence(parentSession, agentId, agentType, registry);
+}
+
+/** The epoch of the child with this grant identity: what its parent reads back, and what the child reads of itself (ADR-0216). */
+export function piEpochEvidence(
+  parentSession: SessionId,
+  agentId: AgentId,
+  agentType: AgentType,
+  registry: Pick<SessionRegistry, "readEvidence"> = fsSessionRegistry,
+): LedgerObservation {
   try {
     return { kind: "read", events: eventsForEpoch(registry.readEvidence(parentSession), epochOf(agentId, agentType)) };
   } catch (error) {

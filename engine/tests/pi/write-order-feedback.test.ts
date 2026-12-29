@@ -36,7 +36,7 @@ const pointer = { directory: "/state", pointerName: "p", registryName: "r", targ
 const GRAPH_PATH = "/repo/.claude/state/active_task_graph.json";
 const implementationGrant: ActiveChildWriteGrant = {
   kind: "active", agentId: grantAgent, pointerBinding: pointer, evidenceLedger: address,
-  implementationTask: { taskId: "T1", taskGraphPath: GRAPH_PATH },
+  work: { kind: "task", taskId: "T1", taskGraphPath: GRAPH_PATH },
 };
 const GRAPH = i6Graph([requiredTask("T1", OWED_ERA)]);
 
@@ -71,9 +71,10 @@ describe("piOrderAttempt", () => {
   });
 
   it("is none for a phase grant, an unaddressed grant or cleanup debt, and a stand-down for a rejected grant", () => {
-    const { implementationTask: _task, ...phase } = implementationGrant;
     const { evidenceLedger: _ledger, ...unaddressed } = implementationGrant;
-    expect(piOrderAttempt(phase, false)).toEqual({ kind: "none" });
+    for (const work of [{ kind: "none" }, { kind: "phase", phase: "specify", agent: "specify-agent", taskGraphPath: GRAPH_PATH }] as const) {
+      expect(piOrderAttempt({ ...implementationGrant, kind: "active", agentId: grantAgent, pointerBinding: pointer, work }, false)).toEqual({ kind: "none" });
+    }
     expect(piOrderAttempt(unaddressed, false)).toEqual({ kind: "none" });
     expect(piOrderAttempt({ ...implementationGrant, kind: "roster-cleanup-pending", pointerBinding: null }, false)).toEqual({ kind: "none" });
     expect(piOrderAttempt(undefined, false)).toEqual({ kind: "none" });

@@ -24,8 +24,8 @@ import {
 import { failure, success } from "./orchestration-contract/identity";
 import { hasExactKeys, isRecord } from "./plain-record";
 
-/** The refusal of the single emission call that extraction was accepted over
- *  (FR-006), in its durable form. The code is never parsed again. */
+/** Why the emission calls before the accepted payload were refused (FR-006), in
+ *  its durable form. The code is never parsed again. */
 export type RetainedEmissionRefusal = Readonly<{ code: string; message: string }>;
 
 /**
@@ -40,6 +40,7 @@ export type AcceptedSource =
       producerKind: string;
       emissionSchemaVersion: EmissionSchemaVersion;
       schemaDigest: ArtifactDigest;
+      emissionRefusal?: RetainedEmissionRefusal;
     }>
   | Readonly<{ source: "extraction"; emissionRefusal?: RetainedEmissionRefusal }>;
 
@@ -51,21 +52,25 @@ type AcceptedSelection = Extract<
   Readonly<{ kind: "emission-tool-arguments" | "final-message-extraction" | "extraction-over-refused-call" }>
 >;
 
+const retained = (refusal: RetainedEmissionRefusal | undefined): Readonly<{ emissionRefusal?: RetainedEmissionRefusal }> =>
+  refusal === undefined ? {} : { emissionRefusal: canonicalRecord({ code: refusal.code, message: refusal.message }) };
+
 /** The source of an accepted selection, taken from the decision itself and
  *  never reconstructed from a transcript. */
 export function acceptedSourceOf(binding: IssuedEmissionBinding, accepted: AcceptedSelection): AcceptedSource {
   return match<AcceptedSelection, AcceptedSource>(accepted)
-    .with({ kind: "emission-tool-arguments" }, ({ call }) => canonicalRecord({
+    .with({ kind: "emission-tool-arguments" }, ({ call, emissionRefusal }) => canonicalRecord({
       source: "emission-tool" as const,
       toolCallId: call.toolCallId,
       producerKind: call.kind.kind,
       emissionSchemaVersion: binding.version,
       schemaDigest: binding.schemaDigest,
+      ...retained(emissionRefusal),
     }))
     .with({ kind: "final-message-extraction" }, () => EXTRACTION_SOURCE)
-    .with({ kind: "extraction-over-refused-call" }, ({ emissionRefusal: { code, message } }) => canonicalRecord({
+    .with({ kind: "extraction-over-refused-call" }, ({ emissionRefusal }) => canonicalRecord({
       source: "extraction" as const,
-      emissionRefusal: canonicalRecord({ code, message }),
+      ...retained(emissionRefusal),
     }))
     .exhaustive();
 }
@@ -75,6 +80,16 @@ const isEmissionSchemaVersion = (raw: unknown): raw is EmissionSchemaVersion =>
 
 const isText = (raw: unknown): raw is string => typeof raw === "string" && raw.length > 0;
 
+/** The optional refusal of a recorded source, the same beside either arm. */
+function parseRetainedRefusal(raw: Readonly<Record<string, unknown>>): DomainResult<RetainedEmissionRefusal | undefined, string> {
+  if (!("emissionRefusal" in raw)) return success(undefined);
+  const refusal = raw["emissionRefusal"];
+  if (!isRecord(refusal) || !hasExactKeys(refusal, ["code", "message"]) || !isText(refusal["code"]) || !isText(refusal["message"])) {
+    return failure("a retained emission refusal must carry exactly a non-empty code and message");
+  }
+  return success({ code: refusal["code"], message: refusal["message"] });
+}
+
 /**
  * Parse a recorded source. `undefined` is the historical form: an attempt
  * accepted before sources were recorded was extracted. A source that IS there
@@ -83,9 +98,12 @@ const isText = (raw: unknown): raw is string => typeof raw === "string" && raw.l
 export function parseAcceptedSource(raw: unknown): DomainResult<AcceptedSource, string> {
   if (raw === undefined) return success(EXTRACTION_SOURCE);
   if (!isRecord(raw)) return failure("an accepted source must be an exact data record when present");
+  const refusal = parseRetainedRefusal(raw);
+  if (!refusal.ok) return refusal;
+  const { emissionRefusal: _parsed, ...source } = raw;
   if (raw["source"] === "emission-tool") {
-    if (!hasExactKeys(raw, ["source", "toolCallId", "producerKind", "emissionSchemaVersion", "schemaDigest"])) {
-      return failure("an emission-tool source must carry exactly its call identity and issued schema identity");
+    if (!hasExactKeys(source, ["source", "toolCallId", "producerKind", "emissionSchemaVersion", "schemaDigest"])) {
+      return failure("an emission-tool source must carry exactly its call identity, its issued schema identity and any retained emission refusal");
     }
     const { toolCallId, producerKind, emissionSchemaVersion } = raw;
     const schemaDigest = parseArtifactDigest(raw["schemaDigest"]);
@@ -94,21 +112,12 @@ export function parseAcceptedSource(raw: unknown): DomainResult<AcceptedSource, 
     }
     return success(canonicalRecord({
       source: "emission-tool" as const, toolCallId, producerKind, emissionSchemaVersion, schemaDigest: schemaDigest.value,
+      ...retained(refusal.value),
     }));
   }
   if (raw["source"] !== "extraction") return failure(`an accepted source must be "emission-tool" or "extraction"`);
-  if (hasExactKeys(raw, ["source"])) return success(EXTRACTION_SOURCE);
-  if (!hasExactKeys(raw, ["source", "emissionRefusal"])) {
-    return failure("an extraction source carries only its optional retained emission refusal");
-  }
-  const refusal = raw["emissionRefusal"];
-  if (!isRecord(refusal) || !hasExactKeys(refusal, ["code", "message"]) || !isText(refusal["code"]) || !isText(refusal["message"])) {
-    return failure("a retained emission refusal must carry exactly a non-empty code and message");
-  }
-  return success(canonicalRecord({
-    source: "extraction" as const,
-    emissionRefusal: canonicalRecord({ code: refusal["code"], message: refusal["message"] }),
-  }));
+  if (!hasExactKeys(source, ["source"])) return failure("an extraction source carries only its optional retained emission refusal");
+  return success(canonicalRecord({ source: "extraction" as const, ...retained(refusal.value) }));
 }
 
 /**

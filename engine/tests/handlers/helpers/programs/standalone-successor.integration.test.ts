@@ -687,7 +687,7 @@ describe.sequential("actual standalone successor CLI lifecycle", { timeout: 60_0
       const runtime = await import("../../../../src/orchestration/harness-capture-runtime");
       const outcome = await runtime.captureHarnessResult({
         harness: "pi", runsRoot: join(root, "runs"), runDirectory: s.handle.runDirectory, nativeId: "native-emission-source",
-        observe: () => runtime.captureEmissionObservation([{ kind: "complete", call: { requestId: authority.requestId,
+        observe: () => runtime.captureEmissionObservation([{ kind: "complete", calledAt: 0, call: { requestId: authority.requestId,
           toolCallId: "call-successor-source", kind: { kind: "reviewer-payload" }, version: "v3", arguments: args } }],
           // Over the payload budget, and not what was selected.
           [{ origin: "content[0].text", text: "x".repeat(1_048_577) }]),
@@ -717,7 +717,7 @@ describe.sequential("actual standalone successor CLI lifecycle", { timeout: 60_0
       const outcome = await runtime.captureHarnessResult({
         harness: "pi", runsRoot: join(root, "runs"), runDirectory: s.handle.runDirectory, nativeId: "native-emission-oversize",
         // The same valid answer, padded past the budget with JSON whitespace.
-        observe: () => runtime.captureEmissionObservation([{ kind: "complete", call: { requestId: authority.requestId,
+        observe: () => runtime.captureEmissionObservation([{ kind: "complete", calledAt: 0, call: { requestId: authority.requestId,
           toolCallId: "call-successor-oversize", kind: { kind: "reviewer-payload" }, version: "v3",
           arguments: `${payload(s)}${" ".repeat(1_048_577)}` } }], []),
       });

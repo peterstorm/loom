@@ -185,8 +185,9 @@ Invariants:
   final-message instructions. Their extraction behavior and bytes are unchanged
   (the zero-call containment baseline of ADR-0019).
 - Emission-enabled Agents are told the exact issued tool name and the one-call
-  rule. That rule is also enforced by the engine's duplicate-call ambiguity
-  policy, so the instruction and the engine agree.
+  rule. The engine enforces it wherever a second call could be another answer. A
+  call that corrects a failed one is accepted since 2026-12-28 (ADR-0019), so the
+  engine is more lenient there than the instruction.
 - Descriptor loss, duplication, tampering, or an attempted upgrade of an
   extraction-only request fails closed at parent admission with a named reason,
   before any model request.

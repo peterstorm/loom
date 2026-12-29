@@ -1,8 +1,8 @@
 /**
  * The ONE observation/selection decision for the ingestion seams (AD-8/AD-9):
  * the closed emission observation is folded once from the transport frames,
- * every observed call is checked against the issued binding, the distinct-call
- * count decides, and only the single-call state reaches schema selection.
+ * every observed call is checked against the issued binding, the child's one call
+ * decides, and only the single-call state reaches schema selection.
  * Every producer kind crosses it at the capture seam, and its output is always
  * the canonical payload bytes (ADR-0212) — provenance and refusal diagnostics
  * are returned BY the decision, never reconstructed by callers from the input
@@ -15,10 +15,11 @@
  *     kind and schema version (wrong request / unexpected kind / unexpected
  *     version refuses — FR-014; a misbound call is never filtered away, never
  *     self-decoded, and can never be absorbed into a mere ambiguity count)
- *   → the count of DISTINCT tool-call identities decides
- *     (zero → extraction verbatim; one that succeeded → schema admission; one
- *     that failed → extraction, the refusal kept; ≥2 → ambiguity, with the
- *     ambiguity arm carrying its observed calls)
+ *   → the child's one call decides
+ *     (none made → extraction verbatim; it succeeded → schema admission; it
+ *     failed → extraction, the refusal kept; several and none of them the
+ *     child's → ambiguity, with the ambiguity arm carrying its observed calls).
+ *     The fold says which call that is, and which failed ones it corrected
  *   → the single-call state admits the arguments through
  *     `admitIssuedEmissionArguments` (schema-driven wire-form
  *     canonicalization of the observed transport form, then schema selection
@@ -54,8 +55,8 @@
  * calls it), so wherever the selection is extraction the fallback behavior is
  * exactly today's: any behavioral divergence from the no-op baseline can only
  * originate from the validated, deterministic emission path. That containment
- * law holds for the zero-call state and for the single-refused-call state
- * where extraction is selected — and deliberately claims NOTHING for duplicate
+ * law holds for the zero-call state and wherever extraction is selected over
+ * the child's refused call — and deliberately claims NOTHING for duplicate
  * or misbound calls (AD-9: property tests assert those rejection outcomes
  * rather than skip them under a misleading universal containment name).
  */
@@ -78,9 +79,11 @@ import {
   type EmissionObservation,
   type EmissionObservationRefusal,
   type EmissionToolCall,
+  type FailedEmissionCall,
 } from "./emission-observation";
 import {
   canonicalRecord,
+  joinDiagnosticMessages,
   parseRequestId,
   type DomainResult,
 } from "./orchestration-contract/identity";
@@ -142,15 +145,15 @@ const misbindingOf = (
 function observationCalls(observation: EmissionObservation): readonly EmissionToolCall[] {
   switch (observation.kind) {
     case "single-call":
-    case "failed-call": return [observation.call];
+    case "failed-call": return [...observation.corrected.map(({ call }) => call), observation.call];
     case "multiple-calls": return observation.calls;
     case "absent":
     case "unusable": return [];
   }
 }
 
-/** Why the attempt's one emission call supplies no payload (FR-006): the engine
- *  refuses its arguments here, or the call had already failed in the child. */
+/** Why an emission call supplies no payload (FR-006): the engine refuses its
+ *  arguments here, or the call had already failed in the child. */
 export type EmissionCallRefusal = EmissionParseFailure | Readonly<{ code: "failed-call"; message: string }>;
 
 /** The retained single-call refusal (FR-006): the admission's code and
@@ -158,6 +161,21 @@ export type EmissionCallRefusal = EmissionParseFailure | Readonly<{ code: "faile
 const retainedRefusalOf = (
   admitted: Extract<EmissionArgumentAdmission, { kind: "refused" }>,
 ): EmissionParseFailure => canonicalRecord({ code: admitted.code, message: admitted.message });
+
+/** `refusal`, and after it what the calls corrected before it had failed for, the latest first. */
+const refusalAfter = <R extends EmissionCallRefusal>(corrected: readonly FailedEmissionCall[], refusal: R): R => canonicalRecord({
+  ...refusal,
+  message: joinDiagnosticMessages([refusal.message, ...corrected.map(({ reason }) => reason).reverse()]),
+});
+
+const failedCallRefusal = (corrected: readonly FailedEmissionCall[], reason: string): EmissionCallRefusal =>
+  refusalAfter(corrected, { code: "failed-call" as const, message: reason });
+
+/** The refusal an accepted call was made after, if it corrected any. */
+const correctedRefusal = (corrected: readonly FailedEmissionCall[]): EmissionCallRefusal | null => {
+  const last = corrected.at(-1);
+  return last === undefined ? null : failedCallRefusal(corrected.slice(0, -1), last.reason);
+};
 
 function decideBoundObservation(
   expected: IssuedEmissionBinding,
@@ -208,12 +226,14 @@ function decideBoundObservation(
  *   existing issuance joins still decide admission downstream.
  * - One correctly bound call that failed, or whose arguments the engine
  *   refuses: the arguments are never ingested (FR-006), and a failed call's are
- *   not even read. The refusal is the engine's, or what the failed result said. Usable final extraction is accepted with the
- *   refusal RETAINED and no retry consumed; unusable extraction is the
- *   `refused-call-no-fallback` rejection carrying BOTH causes — one rejection,
- *   not two (AD-9).
- * - Two or more DISTINCT calls: ambiguity, even when one call is valid or a
- *   final message is present (FR-007/AS-019) — the record-count semantics are
+ *   not even read. The refusal is the engine's, or what the failed result said.
+ *   Usable final extraction is accepted with the refusal RETAINED and no retry
+ *   consumed; unusable extraction is the `refused-call-no-fallback` rejection
+ *   carrying BOTH causes — one rejection, not two (AD-9).
+ * - Failed calls corrected by a later one: that one decides as the only call
+ *   would, and the refusals of the ones it corrected are RETAINED (ADR-0019).
+ * - Any other two or more DISTINCT calls: ambiguity, even when one call is valid
+ *   or a final message is present (FR-007/AS-019) — the semantics are
  *   validity-blind and identity-based: identical arguments under different
  *   call identities are still two calls, and an exact replay of one call is
  *   still one call (the fold). The rejection carries the ambiguity's content:
@@ -235,6 +255,9 @@ export type IngestionSelection =
        *  the capture runtime journals beside the accepted payload (FR-009),
        *  returned by the decision, never reconstructed from input records. */
       call: EmissionToolCall;
+      /** Why the calls that this one corrected had failed. Absent when it is
+       *  the only call. */
+      emissionRefusal?: EmissionCallRefusal;
     }>
   | Readonly<{
       kind: "final-message-extraction";
@@ -250,12 +273,12 @@ export type IngestionSelection =
   | Readonly<{
       kind: "extraction-over-refused-call";
       /** PR #52's parseFinalPayload result, verbatim (same contract as the
-       *  baseline arm). Extraction was selected OVER a single failed or
+       *  baseline arm). Extraction was selected OVER the child's failed or
        *  engine-refused call and consumed no retry (FR-006). */
       fallback: DomainResult<FinalPayload, CaptureRejection>;
       source: "extraction";
-      /** FR-006: the retained refusal of the single emission call that led
-       *  here — REQUIRED, not nullable: the arm exists only because a refusal
+      /** FR-006: the retained refusal of the call that led here, and of the
+       *  ones it corrected — REQUIRED, not nullable: the arm exists only because a refusal
        *  was observed and retained. */
       emissionRefusal: EmissionCallRefusal;
     }>
@@ -269,7 +292,7 @@ export type IngestionSelection =
     }>
   | Readonly<{
       kind: "refused-call-no-fallback";
-      /** The single refused call's retained refusal (FR-006). */
+      /** The retained refusal of the refused call, and of the ones it corrected (FR-006). */
       emissionRefusal: EmissionCallRefusal;
       /** The extraction's existing rejection — both causes retained by one
        *  rejection, not two (AD-9). */
@@ -313,17 +336,19 @@ export function selectCanonicalPayload(
     case "single-call": {
       const admitted = admitIssuedEmissionArguments(expected, decision.call.arguments);
       if (admitted.kind === "valid") {
+        const emissionRefusal = correctedRefusal(decision.corrected);
         return canonicalRecord({
           kind: "emission-tool-arguments" as const,
           payload: finalPayloadOfArguments(admitted.payload),
           source: "emission-tool" as const,
           call: canonicalCall(decision.call),
+          ...(emissionRefusal === null ? {} : { emissionRefusal }),
         });
       }
-      return selectOverRefusedCall(retainedRefusalOf(admitted), finalMessageCandidates);
+      return selectOverRefusedCall(refusalAfter(decision.corrected, retainedRefusalOf(admitted)), finalMessageCandidates);
     }
     case "failed-call":
-      return selectOverRefusedCall({ code: "failed-call", message: decision.reason }, finalMessageCandidates);
+      return selectOverRefusedCall(failedCallRefusal(decision.corrected, decision.reason), finalMessageCandidates);
     case "absent":
       return canonicalRecord({
         kind: "final-message-extraction" as const,

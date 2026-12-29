@@ -33,8 +33,9 @@
  *   `{ truncation?, fullOutputPath? } | undefined`. A nonzero exit throws,
  *   which Pi reports as `isError: true` with the text content ending in
  *   `Command exited with code N`. An abort ends in `Command aborted`; a
- *   timeout in `Command timed out after N seconds`. Both are kills: the
- *   command never finished.
+ *   timeout in `Command timed out after N seconds`, which from Pi 1.5.1 may go
+ *   on to say that the shell had exited and its background processes had not.
+ *   All are kills: the command never finished.
  * - File tools report failure only through `isError`. Pi's tools take the
  *   file path as `input.path` (Claude Code: `input.file_path`).
  * - `tool_result` handlers chain: a later handler sees an earlier handler's
@@ -420,8 +421,8 @@ export type PiToolResultEvent = Readonly<{
   details?: unknown;
 }>;
 
-/** The status line Pi's bash tool appends when it killed the command. */
-const PI_KILLED_STATUS = /(?:^|\n)Command (?:aborted|timed out after \d+ seconds)$/;
+/** The status line Pi's bash tool appends when it killed the command. From Pi 1.5.1 a timeout may add that the shell itself had exited. */
+const PI_KILLED_STATUS = /(?:^|\n)Command (?:aborted|timed out after [\d.]+ seconds(?:\. The shell exited [^\n]*)?)$/;
 
 /** The text blocks of a Pi result, joined: the captured output. */
 export function piText(content: unknown): string {

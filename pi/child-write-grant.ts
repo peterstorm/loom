@@ -34,18 +34,25 @@ import { holdsWriteGrant } from "../engine/src/core/pi-write-grant-marker";
 import { callerWriteModeOf } from "../engine/src/handlers/attestation-mode";
 import { observeAttemptWriteTree } from "../engine/src/orchestration/attempt-code-root";
 import { StateManager } from "../engine/src/state-manager";
+import { PHASE_AGENT_MAP } from "../engine/src/core/agent-catalog-projections";
+import type { Phase } from "../engine/src/types";
 import type { ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 import { cleanupFailureSuffix, runPiCleanupActions } from "./cleanup-actions";
 import type { DurableSpawnClaims, RosterClaim } from "./spawn-claims";
+
+/** What a consumed grant was given for, with the TaskGraph it names. */
+export type GrantedWork =
+  /** An implementation Task: the edit guard reads its attestation mode there (ADR-0085). */
+  | Readonly<{ kind: "task"; taskId: string; taskGraphPath: string }>
+  /** The phase the granted agent ends (ADR-0216). */
+  | Readonly<{ kind: "phase"; phase: Phase; agent: string; taskGraphPath: string }>
+  /** A phase grant of an agent that ends no phase, such as a panel's. */
+  | Readonly<{ kind: "none" }>;
 
 type ActiveChildWriteGrantScope = Readonly<{
   scopeDirs?: readonly string[];
   /** The consumed grant's authorizing cwd, re-minted at consumption (ADR-0116). */
   grantCwd?: ResolvedBaseDirectory;
-  /** The implementation Task the consumed grant was bound to, with the
-   *  TaskGraph it names: the edit guard reads that Task's attestation mode there
-   *  (ADR-0085). Absent exactly for a phase grant, which names no Task. */
-  implementationTask?: Readonly<{ taskId: string; taskGraphPath: string }>;
   /** The parent ledger address the consumed grant carried (AD-8): where this
    *  child's evidence recorder appends. Absent when the parent issued none. */
   evidenceLedger?: PiEvidenceLedgerAddress;
@@ -53,7 +60,7 @@ type ActiveChildWriteGrantScope = Readonly<{
 
 /** Scoped write policy plus exact outstanding child cleanup authority. */
 export type ActiveChildWriteGrant = ActiveChildWriteGrantScope & (
-  | Readonly<{ kind: "active"; agentId: AgentId; pointerBinding: SessionTaskGraphPointerBinding }>
+  | Readonly<{ kind: "active"; agentId: AgentId; pointerBinding: SessionTaskGraphPointerBinding; work: GrantedWork }>
   | Readonly<{ kind: "roster-cleanup-pending"; agentId: AgentId; pointerBinding: null }>
   | Readonly<{ kind: "pointer-cleanup-pending"; agentId: null; pointerBinding: SessionTaskGraphPointerBinding }>
 );
@@ -142,6 +149,16 @@ export function rejectedChildWriteGrantDebt(
     : null;
 }
 
+function grantedWork({ agent, taskId, taskGraphPath }: Readonly<{ agent: string; taskId: string; taskGraphPath: string }>): GrantedWork {
+  if (!isPhaseGrantTaskId(taskId)) return { kind: "task", taskId, taskGraphPath };
+  const phase = PHASE_AGENT_MAP[agent];
+  return phase === undefined ? { kind: "none" } : { kind: "phase", phase, agent, taskGraphPath };
+}
+
+/** The implementation Task an active grant was given for, or null. */
+export const grantedTaskOf = (grant: ActiveChildWriteGrant | undefined): Extract<GrantedWork, { kind: "task" }> | null =>
+  grant?.kind === "active" && grant.work.kind === "task" ? grant.work : null;
+
 /**
  * Consume the write grant injected into this child's task and bind the child
  * session to it. A rejected grant marks the session rejected, removes any
@@ -175,7 +192,7 @@ export async function activatePiChildWriteGrant(
       pointerBinding,
       scopeDirs: grant.scopeDirs,
       grantCwd: grant.cwd,
-      ...(isPhaseGrantTaskId(grant.taskId) ? {} : { implementationTask: { taskId: grant.taskId, taskGraphPath: grant.taskGraphPath } }),
+      work: grantedWork(grant),
       ...(grant.evidenceLedger === null ? {} : { evidenceLedger: grant.evidenceLedger }),
     });
     partialBinding = null;
@@ -245,22 +262,23 @@ export function retainedChildWriteGrant(
   const pointerBinding = binding.pointerBinding !== null && owed.pointer === binding.pointerBinding
     ? binding.pointerBinding
     : null;
-  if (agentId !== null && pointerBinding !== null) {
-    return { ...binding, kind: "active", agentId, pointerBinding };
-  }
+  // Only an active binding can owe both.
+  if (binding.kind === "active" && agentId !== null && pointerBinding !== null) return binding;
+  const { scopeDirs, grantCwd, evidenceLedger } = binding;
+  const scope: ActiveChildWriteGrantScope = { scopeDirs, grantCwd, evidenceLedger };
   if (agentId !== null) {
-    return { ...binding, kind: "roster-cleanup-pending", agentId, pointerBinding: null };
+    return { ...scope, kind: "roster-cleanup-pending", agentId, pointerBinding: null };
   }
   if (pointerBinding !== null) {
-    return { ...binding, kind: "pointer-cleanup-pending", agentId: null, pointerBinding };
+    return { ...scope, kind: "pointer-cleanup-pending", agentId: null, pointerBinding };
   }
   return null;
 }
 
 /** The worktree of the Task a child's active grant was bound to (ADR-0167); `undefined` when the Task shares the main tree or the grant names none. */
 export function grantAttemptTree(grant: ActiveChildWriteGrant | undefined): AttemptWriteTree | undefined {
-  const task = grant?.kind === "active" ? grant.implementationTask : undefined;
-  if (task === undefined) return undefined;
+  const task = grantedTaskOf(grant);
+  if (task === null) return undefined;
   const graph = StateManager.fromPath(task.taskGraphPath);
   return graph === null
     ? { kind: "unresolved", reason: `the TaskGraph ${task.taskGraphPath} is gone` }
@@ -276,7 +294,7 @@ export function grantCallerWriteMode(
   grant: ActiveChildWriteGrant | undefined,
   modeOf: typeof callerWriteModeOf = callerWriteModeOf,
 ): CallerWriteMode | undefined {
-  const task = grant?.kind === "active" ? grant.implementationTask : undefined;
-  if (task === undefined) return undefined;
+  const task = grantedTaskOf(grant);
+  if (task === null) return undefined;
   return modeOf(task.taskId, () => new StateManager(task.taskGraphPath), `write grant ${task.taskId}`);
 }

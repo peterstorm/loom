@@ -932,7 +932,7 @@ async function captureSelectedEmission(
     case "duplicate-emission-call":
       return reject("ambiguous-emission-call",
         `result carried ${selection.calls.length} distinct emission tool calls ` +
-          `(${selection.calls.map(({ toolCallId }) => toolCallId).join(", ")}); exactly one successfully executed call is allowed`);
+          `(${selection.calls.map(({ toolCallId }) => toolCallId).join(", ")}); a later call is the answer only when every call before it failed and the Agent was told so first`);
     case "refused-call-no-fallback":
       return reject("emission-and-extraction-refused", describeRefusalPair(selection.emissionRefusal, selection.extraction));
     case "observation-refused":

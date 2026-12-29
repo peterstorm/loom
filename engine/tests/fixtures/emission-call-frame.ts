@@ -12,5 +12,6 @@ export const emissionCallFrame = (
   arguments_: unknown,
 ): Extract<EmissionCallFrame, { kind: "complete" }> => ({
   kind: "complete",
+  calledAt: 0,
   call: { requestId: binding.requestId, toolCallId, kind: binding.kind, version: binding.version, arguments: arguments_ },
 });

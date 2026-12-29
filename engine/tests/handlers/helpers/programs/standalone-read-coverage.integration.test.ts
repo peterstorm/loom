@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { CROSSING_IMPORTS_SECTION } from "../../../../src/core/crossing-imports";
 import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import {
   READ_COVERAGE_SCOPE_BUDGET_UNITS, STANDALONE_FROZEN_DIFF_SECTION, STANDALONE_READ_COVERAGE_V1, parseFrozenDiff,
@@ -51,7 +52,7 @@ function repository(files: Readonly<Record<string, readonly [string | null, stri
   return root;
 }
 
-async function start(root: string, run: string, files: readonly string[]): Promise<Readonly<{ handle: RunDirHandle; requests: Requests }>> {
+async function start(root: string, run: string, files: readonly string[] | null):Promise<Readonly<{ handle: RunDirHandle; requests: Requests }>> {
   const handle = createRunDirectory(join(root, "runs"), run);
   if (!handle.ok) throw new Error(handle.error.message);
   const started = await inDirectory(root, () => startStandaloneFacade(handle.value, { kind: "code", files, dryRun: false }));
@@ -86,6 +87,23 @@ describe("standalone read obligation", () => {
       expect(task).toMatch(/^- src\/a\.ts: \d+ units, 1 page\(s\)$/m);
       expect(task).toMatch(/^- src\/new\.ts: \d+ units, 1 page\(s\)$/m);
     }
+  });
+
+  it("shows the imports that leave the files it names, and none when it names the whole change or no files (ADR-0219)", async () => {
+    const root = repository({ ".gitignore": ["runs/\n", "runs/\n"], "src/a.ts": ["\n", 'import { b } from "./b";\n'], "src/b.ts": [null, "export const b = 1;\n"] });
+    git(root, ["add", "src"]);
+    git(root, ["commit", "-qm", "change"]);
+    git(root, ["branch", "-m", "work"]);
+    git(root, ["branch", "main", "HEAD~1"]);
+    const sectionOf = async (run: string, files: readonly string[] | null) => {
+      const { handle, requests } = await start(root, run, files);
+      const packet = value(handle.readContext(requests[0]!.authority.contextDigest));
+      const section = packet.fixedContext.find(({ label }) => label === CROSSING_IMPORTS_SECTION);
+      return section === undefined ? null : Buffer.from(section.bytes).toString("utf8");
+    };
+    expect(await sectionOf("run.part", ["src/a.ts"])).toContain("- `src/b.ts`\n  - imported by `src/a.ts`: b\n");
+    expect(await sectionOf("run.named", ["src/a.ts", "src/b.ts"])).toBeNull();
+    expect(await sectionOf("run.whole", null)).toBeNull();
   });
 
   it("refuses a tampered, misplaced or malformed policy instead of silently dropping coverage", async () => {

@@ -22,7 +22,7 @@ import {
 } from "../../core/affected-stop-check-types";
 import { sha256Hex } from "../../core/digest";
 import type { ImplementationAuthorityDigest } from "../../core/implementation-completion";
-import type { OpenStopCheck } from "../../core/open-stop-checks";
+import type { OpenStopCheck, StopEnd } from "../../core/open-stop-checks";
 import { projectOfAgentWorktree } from "../../core/engine-owned-paths";
 import { subagentDir } from "../../config";
 import { runCompletionCheck, type CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
@@ -47,8 +47,8 @@ const RUNNER_LOCK_STALE_MS = STOP_HOOK_BUDGET_MS + 60_000;
 
 /** The stop shell's ports: the CT-2 port over the attempt's code root (ADR-0167) and the completion runner's result, and where the stop leaves what it did not answer. */
 export type StopCheckShellPorts = StopChecksPorts<AttemptRepositoryRoot, CompletionCheckRunnerResult> & Readonly<{
-  /** Keep exactly these as the attempt's Open Stop Checks (ADR-0171). Why they could not be kept, or null. Never throws. */
-  keepOpen: (attempt: ImplementationAuthorityDigest, open: readonly OpenStopCheck[]) => string | null;
+  /** Keep exactly these as the attempt's Open Stop Checks (ADR-0171), with how the stop ended (ADR-0216). Why they could not be kept, or null. Never throws. */
+  keepOpen: (attempt: ImplementationAuthorityDigest, open: readonly OpenStopCheck[], end: StopEnd) => string | null;
 }>;
 
 const describe = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
@@ -220,9 +220,10 @@ export const PRODUCTION_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
 });
 
 /**
- * Pi settles a batch only after its subagents have ended, so it cannot resume
- * one: there both checks run report-only. No counter is kept, because nothing
- * is blocked. What stays open is kept as on Claude Code.
+ * The Pi parent settles a batch only after its subagents have ended, so it
+ * cannot resume one: there the checks run report-only, whatever the child's
+ * own checks said (ADR-0216). No counter is kept, because nothing is held.
+ * What stays open is kept as on Claude Code.
  */
 export const REPORT_ONLY_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
   ...PRODUCTION_STOP_CHECK_PORTS,

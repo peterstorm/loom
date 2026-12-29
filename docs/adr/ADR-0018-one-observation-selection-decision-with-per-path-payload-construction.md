@@ -14,6 +14,9 @@ kind, once, at capture; the panel records the source capture stored. The text be
 Amended 2026-12-28: a call whose one result failed is an outcome of its own, `failed-call`, and no longer `unusable`.
 See [ADR-0019](ADR-0019-one-existing-request-slot-budget-no-same-spawn-correction-protocol.md).
 
+Amended 2026-12-28: failed calls that the child was told of are corrected by its next one (ADR-0019). `single-call` and
+`failed-call` name the child's last call and carry the ones it corrected.
+
 ## Context
 Grammar-constrained decoding (plan `.claude/plans/2026-09-16-grammar-constrained-decoding.md`) adds a second way for a structured-payload producer to deliver its payload: a per-kind emission tool call, alongside the existing final-message extraction (PR #52's `parseFinalPayload`). There are three producer kinds: `reviewer-payload` v2/v3, `judge-verdict` v1 and `refutation-verdict` v1. They enter the engine on two different ingestion paths. The reviewer path builds canonical `FinalPayload` bytes in the harness capture runtime and then passes them through authoritative reviewer protocol admission. The verdict paths hand `rawJson` to the panel submission seam, which parses it under the issuance's criterion, lens and roster bindings. On every path, one issued request attempt now has two candidate sources, and something has to choose between them.
 
@@ -44,10 +47,10 @@ The decision also feeds the retry budget (ADR-0019: one existing request-slot bu
    - Cons: it would merge reviewer protocol admission with the panel parsers' criterion, lens and roster bindings, or skip them. A selected `FinalPayload` or serialized verdict could then avoid the authoritative issuance joins, which the plan explicitly forbids. It would also couple the pure kernel to `panel-program.ts`.
 
 ## Decision
-**Fold harness tool-call observations once, bind every observed call to the one issued request attempt, decide by distinct-call count in one pure kernel, and let each path build its own payload from that decision before its unchanged authoritative join.**
+**Fold harness tool-call observations once, bind every observed call to the one issued request attempt, decide by the child's one call in one pure kernel, and let each path build its own payload from that decision before its unchanged authoritative join.**
 
 **Observation (`engine/src/core/emission-observation.ts`).**
-- `observeEmissionCalls(frames)` is the single fold from transport frames to the closed `EmissionObservation`, which has five arms: `absent | single-call | failed-call{reason} | multiple-calls | unusable{reason}`.
+- `observeEmissionCalls(frames)` is the single fold from transport frames to the closed `EmissionObservation`, which has five arms: `absent | single-call{corrected} | failed-call{reason, corrected} | multiple-calls | unusable{reason}`.
 - The fold does not look at the binding. It groups frames by tool-call identity:
   - Exact replays are idempotent.
   - Contradictory frames that share an identity make the observation `unusable`, and the reason names the first differing field in order: request id, kind, version, arguments, outcome.
@@ -62,7 +65,7 @@ The decision also feeds the retry budget (ADR-0019: one existing request-slot bu
 **Selection kernel (`engine/src/core/emission-ingestion.ts`).** The decision runs in a fixed order:
 1. An unusable observation refuses.
 2. Every observed call is checked against the issued binding, in order: request attempt, then producer kind, then schema version. A misbound call is never filtered out, never decoded with its own decoder, and never absorbed into an ambiguity count.
-3. The distinct-call count decides: zero means extraction verbatim, one that succeeded goes to schema admission, one that failed goes to extraction with its refusal kept, two or more is `duplicate-emission-call`, and that arm carries the observed calls.
+3. The child's one call decides: none made means extraction verbatim, one that succeeded goes to schema admission, one that failed goes to extraction with its refusal kept. Several calls of which none is the child's are `duplicate-emission-call`, and that arm carries the observed calls. The fold decides which call is the child's (ADR-0019).
 4. Only the single-call state reaches `admitIssuedEmissionArguments`: the schema-driven wire-form canonicalization, then the parse through the issued binding's frozen registry cell. The Pi execute shell admits through the same function. The binding is nominal (only `issueEmissionBinding` mints it), so its registry cell is certified by type and the kernel does not re-verify it.
 
 Wrong kind, version or request, and unusable observations, therefore reject before schema selection. They are refusals, not absence.
@@ -70,7 +73,7 @@ Wrong kind, version or request, and unusable observations, therefore reject befo
 Two functions share this decision and differ only in how they build output:
 
 - **`selectCanonicalPayload(expected: IssuedEmissionBindingOf<"reviewer-payload">, observation, finalMessageCandidates)`** returns `IngestionSelection`, which has six arms:
-  - `emission-tool-arguments`: `FinalPayload` bytes encoded once, `source: "emission-tool"`, and the accepted `call`.
+  - `emission-tool-arguments`: `FinalPayload` bytes encoded once, `source: "emission-tool"`, the accepted `call`, and an `emissionRefusal` when it corrected earlier ones.
   - `final-message-extraction`: the verbatim `parseFinalPayload` result, with no refusal field.
   - `extraction-over-refused-call`: the verbatim extraction result plus a required `emissionRefusal`.
   - `duplicate-emission-call`: the observed `calls`.

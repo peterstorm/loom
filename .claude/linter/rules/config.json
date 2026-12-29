@@ -900,7 +900,6 @@
     "engine/src/handlers/helpers/wave-completion-suite.ts::failure.kind",
     "engine/src/handlers/pre-tool-use/claude-transcript-events.ts::block[\"name\"]",
     "engine/src/handlers/pre-tool-use/claude-transcript-events.ts::entry[\"type\"]",
-    "engine/src/handlers/subagent-stop/stop-checks.ts::outcome.kind",
     "engine/src/handlers/subagent-stop/stop-checks.ts::verdict.kind",
     "engine/src/machine/ledger.ts::read.kind",
     "engine/src/orchestration/completion-check-runner.ts::decision.kind",
