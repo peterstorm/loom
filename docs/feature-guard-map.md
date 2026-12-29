@@ -226,8 +226,10 @@ the gate. The gate now classifies the spawn's **identity** first (`classifyAgent
 - `missing` (no agent type at all) — **blocked**;
 - `unknown-loom` (a `loom:` name the catalog does not know) — **blocked** with the
   recognized-agent list.
-On a bare-name harness (Pi) an unknown name cannot be told from a foreign agent, so a
-misspelled Loom agent passes this gate and is still held by the direct-edit guard.
+Pi launches Loom agents by their bare names, so there `loom:<known>` never gets this far:
+the batch parse refuses it, naming the bare name, before anything is reserved. An unknown
+bare name cannot be told from a foreign agent, so a misspelled Loom agent passes this gate
+and is still held by the direct-edit guard.
 
 ### 4.3 The edit gates (PreToolUse on `Edit|Write|MultiEdit`)
 
