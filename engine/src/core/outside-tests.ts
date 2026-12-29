@@ -60,7 +60,7 @@ function readingsOf(tasks: readonly Task[], reported: string, { repositoryRoot, 
   const tail = relative.replace(/^(?:\.\.\/)+/u, "");
   return {
     fromDirectory: canonical(["", ...directories].map((directory) => within(directory, relative))),
-    byName: canonical(tasks.flatMap(({ file_list }) => reportedFileCandidates(file_list ?? [], tail, repositoryRoot) ?? []).map(normalizePlanPath)),
+    byName: canonical(tasks.flatMap(({ file_list }) => reportedFileCandidates(file_list ?? [], tail, repositoryRoot)).map(normalizePlanPath)),
   };
 }
 

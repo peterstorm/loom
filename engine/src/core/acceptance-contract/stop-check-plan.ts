@@ -90,14 +90,14 @@ export const stopCheckPlanView: StopCheckPlanViewFn = (graph, taskId) => {
   const plan = planStopChecks(graph, taskId, NO_CHANGED_FILES, NO_ATTEMPT_TREE);
   return plan.kind === "unknown-task"
     ? freeze({ kind: "unknown-task", taskId })
-    : acceptanceView(taskId, plan.wave, plan.acceptance);
+    : acceptanceView(taskId, plan.task.wave, plan.acceptance);
 };
 
 export const stopChecksPlanView: StopChecksPlanViewFn = (graph, taskId, changed, tree) => {
   const plan = planStopChecks(graph, taskId, changed, tree);
   return plan.kind === "unknown-task"
     ? freeze<StopChecksPlanView>({ kind: "unknown-task", taskId })
-    : freeze({ kind: "known", acceptance: acceptanceView(taskId, plan.wave, plan.acceptance), affected: affectedView(plan.affected) });
+    : freeze({ kind: "known", acceptance: acceptanceView(taskId, plan.task.wave, plan.acceptance), affected: affectedView(plan.affected) });
 };
 
 const header = (taskId: string, wave: number): string => `${taskId} (Wave ${wave}): `;

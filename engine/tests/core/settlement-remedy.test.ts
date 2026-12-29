@@ -260,6 +260,8 @@ describe("settlementRemedy", () => {
     const WAVE: AppliedSettlement["state"] = {
       ...SHARED,
       tasks: [
+        // Listed first and in another Wave: whose Wave is asked matters.
+        siblingTaskFixture({ id: "T4", wave: 2, file_list: ["src/t4.ts"] }),
         siblingTaskFixture({ id: "T1", file_list: ["src/t1.ts"] }),
         siblingTaskFixture({ id: "T2", file_list: ["tests/tax.test.ts"] }),
         siblingTaskFixture({ id: "T3", status: "implemented", file_list: ["tests/fee.test.ts"] }),
@@ -326,6 +328,13 @@ describe("settlementRemedy", () => {
     it("says nothing when the attempt did not fail for its tests, or no such file is known", () => {
       expect(remedy(["tests/scan.test.ts"], failed("trusted-pass"))).toBeNull();
       expect(remedyApplied("T1", applied(failed(), WAVE))).toBeNull();
+    });
+
+    it("adds nothing to an attempt whose tests were not judged: the agent's own fault or its environment ended it", () => {
+      for (const fault of [agentFault("malformed-tool-call", "no arguments"), TRANSCRIPT]) {
+        const transition = settle([], 1, 1, faultObservation(fault, 1));
+        expect(remedy(["tests/scan.test.ts"], transition)).toBe(remedyApplied("T1", applied(transition, WAVE)));
+      }
     });
   });
 
