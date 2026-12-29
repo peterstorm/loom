@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { javaReachedDue } from "../../src/core/owner-verification/java-reach";
+import { javaClassesNamed, javaReachedDue } from "../../src/core/owner-verification/java-reach";
 import { javaFileIdentityOf, type JavaFamilyPath } from "../../src/core/owner-verification/language";
 import type { NonEmpty } from "../../src/core/orchestration-contract";
 
@@ -105,5 +105,16 @@ describe("javaReachedDue", () => {
 
   it("keeps the declared order of the paths it reaches", () => {
     expect(reached(testIn('C.of("x");\nS.of("x");', ["import p.q.S;", "import p.q.C;"]))).toEqual([OWNER, SIBLING]);
+  });
+});
+
+describe("javaClassesNamed", () => {
+  it("answers for any Java file, with the file itself where it names its own class", () => {
+    const named = javaClassesNamed(javaPath(OWNER), "package p.q;\nclass C { C next; S sibling; }\n", [SIBLING, OWNER, "src/main/java/p/q/D.java"].map(javaPath));
+    expect(named.ok && [...named.value]).toEqual([SIBLING, OWNER]);
+  });
+
+  it("says why a file does not parse", () => {
+    expect(javaClassesNamed(javaPath(OWNER), "class C {", [])).toMatchObject({ ok: false, error: { kind: "java-syntax-error", diagnostics: [expect.any(String)] } });
   });
 });

@@ -88,12 +88,14 @@ Wave Gate keep their exact admission.
   slot as before. Unreadable coverage evidence is infrastructure failure and
   consumes no attempt.
 - **Budget.** A scope whose frozen diff exceeds 240,000 units is refused at
-  `start`, before anything is registered. Partition it into explicit `--files`
-  runs of at most that size. As a rule of thumb, keep each slice's `git diff`
-  under about 230 KB. A derived scope (no `--files`) already leaves out the
+  `start`, before anything is registered. `helper branch-review` cuts a branch's
+  change into parts that fit and prints the start input of each
+  ([how it cuts](#the-parts-of-a-large-change)). A scope that is not the branch's change is
+  cut by hand into explicit `--files` runs; as a rule of thumb, keep the `git diff`
+  of each under about 230 KB. A derived scope (no `--files`) already leaves out the
   run's Orchestration Records, its specs, plans and retros
   ([ADR-0135](adr/ADR-0135-a-derived-review-scope-leaves-out-orchestration-records.md)),
-  so slice only the paths a derived scope would review. When it leaves records
+  so cut only the paths a derived scope would review. When it leaves records
   out of a scope that still holds code, `start` names them on stderr in one
   `standalone-review-records-left-out` JSON line.
 - **Non-capturing harnesses.** `submit` accepts `--tool-outputs PATH`, a JSON array
@@ -337,7 +339,8 @@ files as `start` does ([read coverage](#read-coverage)). When a
 Fix Review would be refused, for its size or its foundation, the answer says why
 and asks for a full review instead. A change too
 large for one full review is split into full reviews of the owed files, one input
-per line, each for a run of its own; parts already read are not asked for again.
+per line, each for a run of its own ([how it is cut](#the-parts-of-a-large-change));
+parts already read are not asked for again.
 A file whose own diff is over the budget, a symlink and a submodule can be read by
 no review: the answer names it and why. A file whose place a directory took is a
 deleted file, and so is each file of a directory whose place a file took. Such a branch reads as reviewed only once
@@ -396,6 +399,34 @@ the branch does not change; the review of the new bytes is not told of it. Recor
 are ordered by when they were kept, so an old review that `resume` records late
 counts as a late one. Nothing outside the skill enforces the answer: neither CI nor
 a merge asks for it.
+
+### The parts of a large change
+
+`helper branch-review` cuts a change over the budget into parts, each read in a run
+of its own. It starts from path order, then moves or trades files between parts while
+that brings more files together with the files they import and every part still fits
+([ADR-0217](adr/ADR-0217-parts-of-a-split-review-are-cut-along-imports.md)). The cut
+never makes more parts than path order, and the same change is always cut the same
+way. An import between two sources counts ten times one that a test is an end of: a
+`.test` or `.spec` file of TypeScript or JavaScript, or a file under src/test/java.
+Test suffixes a project declares itself are not taken into account. The cut makes at
+most 200 moves and trades; the answer says when it stopped there.
+
+It reads the imports of TypeScript, JavaScript, and Java under a Maven source root
+(src/main/java or src/test/java). The answer says of how many files Loom may not know
+every import. Files Loom reads no imports of (another language, a `.d.ts` file, or
+Java outside a source root) are counted. A file is named with the reason when it does
+not parse, when its tsconfig.json or jsconfig.json does not resolve, or when it
+imports a name Loom cannot place: one that resolves to no file of the repository
+through `paths` or `baseUrl`, and that no `package.json` above the file declares.
+Such a file is still read in full; it may only be parted from what it imports.
+
+A declared package is taken for one from outside the repository, unless its version
+starts with `workspace:`, `file:`, `link:` or `portal:`. An npm workspace declares its
+own packages by a plain version, so Loom does not see those imports, and does not say so.
+
+An import that does not fit in one part still crosses two, and the answer does not
+list it. In a very large change many do.
 
 ### Explicit successor review
 

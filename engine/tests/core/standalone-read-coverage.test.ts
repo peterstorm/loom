@@ -60,7 +60,7 @@ describe("frozen diff", () => {
   it("refuses a scope over the per-reviewer budget", () => {
     expect(readCoverageBudgetProblem(DIFF)).toBeNull();
     const huge = diffOf({ "big.ts": [null, "x".repeat(READ_COVERAGE_SCOPE_BUDGET_UNITS)] });
-    expect(readCoverageBudgetProblem(huge)).toMatch(/partition the scope/);
+    expect(readCoverageBudgetProblem(huge)).toMatch(/must read in full; `helper branch-review` cuts a branch's change into parts that fit; cut any other scope into smaller explicit --files runs$/);
   });
 
   it("pages within the configured page size and refuses out-of-range reads", () => {

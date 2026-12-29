@@ -12,7 +12,7 @@
  */
 
 import { failure, success, type DomainResult } from "../orchestration-contract/identity";
-import { directoryOf, within } from "./repo-path";
+import { directoryOf, normalizeRepoPath, upwardOf, within } from "./repo-path";
 import type { OwnerInfrastructureFailure, PathAlias, PathAliases, ReadModule } from "./types";
 
 /** A config's JSONC text as a value, or why it does not parse. */
@@ -59,23 +59,9 @@ function firstPresent(candidates: readonly string[], read: ReadModule): Resolved
   return success(null);
 }
 
-/** The directories from `start` up to the repository root, nearest first. */
-function upward(start: string): readonly string[] {
-  const directories: string[] = [];
-  for (let directory = start; ; directory = directoryOf(directory)) {
-    directories.push(directory);
-    if (directory === "") return directories;
-  }
-}
-
-/** The nearest of the config `names` from `file`'s directory up to the repository root, in `names` order within a directory. */
-function nearestConfig(file: string, names: readonly string[], read: ReadModule): Resolved<string | null> {
-  return firstPresent(upward(directoryOf(file)).flatMap((directory) => names.map((name) => (directory === "" ? name : `${directory}/${name}`))), read);
-}
-
 /** The nearest `tsconfig.json` from the matrix test's directory up to the repository root. */
 export const nearestTsconfig = (matrixTest: string, read: ReadModule): Resolved<string | null> =>
-  nearestConfig(matrixTest, ["tsconfig.json"], read);
+  firstPresent(upwardOf(directoryOf(matrixTest), ["tsconfig.json"]), read);
 
 /** The config file an `extends` entry names: relative to the extending config, or a package beneath a `node_modules`. */
 export function extendedConfig(from: string, specifier: string, read: ReadModule): Resolved<string | null> {
@@ -84,8 +70,8 @@ export function extendedConfig(from: string, specifier: string, read: ReadModule
     const base = within(directoryOf(from), specifier);
     return base === null ? success(null) : firstPresent(withJson(base), read);
   }
-  const candidates = upward(directoryOf(from)).flatMap((directory) => {
-    const base = within(directory, `node_modules/${specifier}`);
+  const candidates = upwardOf(directoryOf(from), [`node_modules/${specifier}`]).flatMap((path) => {
+    const base = normalizeRepoPath(path);
     return base === null ? [] : withJson(base);
   });
   return firstPresent(candidates, read);
@@ -205,10 +191,27 @@ export type ModuleMapping = Readonly<{ aliases: PathAliases; baseUrl: string | n
  * file; refused, as `pathAliasesOf` refuses, when a config is unreadable or
  * its chain does not resolve, since the mapping would then be unknown.
  */
-export function moduleMappingOf(file: string, read: ReadModule, parseJsonc: ParseJsonc): Resolved<ModuleMapping | null> {
-  const config = nearestConfig(file, MODULE_CONFIGS, read);
+export const moduleMappingOf = (file: string, read: ReadModule, parseJsonc: ParseJsonc): Resolved<ModuleMapping | null> =>
+  moduleMappingIn(directoryOf(file), read, parseJsonc);
+
+function moduleMappingIn(directory: string, read: ReadModule, parseJsonc: ParseJsonc): Resolved<ModuleMapping | null> {
+  const config = firstPresent(upwardOf(directory, MODULE_CONFIGS), read);
   if (!config.ok) return config;
   if (config.value === null) return success(null);
   const resolved = compilerPaths(config.value, { read, parseJsonc }, new Set());
   return resolved.ok ? success(Object.freeze({ aliases: aliasesOf(resolved.value), baseUrl: resolved.value.baseUrl })) : resolved;
+}
+
+/**
+ * The aliases every file of `directory` resolves its non-relative specifiers
+ * by: those of its module mapping, then its `baseUrl` as the alias `*`, which
+ * matches any specifier no other pattern matches, as TypeScript asks it.
+ * Empty when no config governs the directory; refused as `moduleMappingOf` is.
+ */
+export function importAliasesIn(directory: string, read: ReadModule, parseJsonc: ParseJsonc): Resolved<PathAliases> {
+  const mapping = moduleMappingIn(directory, read, parseJsonc);
+  if (!mapping.ok) return mapping;
+  if (mapping.value === null) return success([]);
+  const { aliases, baseUrl } = mapping.value;
+  return success(baseUrl === null ? aliases : [...aliases, { pattern: "*", targets: [`${baseUrl}/*`] }]);
 }

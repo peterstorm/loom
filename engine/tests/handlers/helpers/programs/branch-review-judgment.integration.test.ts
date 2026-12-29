@@ -86,6 +86,20 @@ describe.sequential("the plan of a branch's next review", { timeout: 60_000 }, (
     expect(owed.text).toContain(`start standalone-review with ${JSON.stringify({ kind: "all", files: null, dryRun: false })}`);
   });
 
+  it("cuts a change too large for one review along its imports, and counts the files whose imports it cannot know", async () => {
+    const root = branch();
+    write(root, "src/ledger.ts", large(150_000, "l"));
+    write(root, "src/notes.md", large(80_000, "n"));
+    write(root, "src/settle.ts", `import "./ledger";\n${large(80_000, "s")}`);
+    write(root, "src/torn.ts", "const = ;\n");
+    write(root, "src/wired.ts", 'import "@/ledger";\n');
+    const owed = await ask(root);
+    // Path order parts settle.ts from the ledger.ts it imports: notes.md fills the part between them.
+    expect(inputs(owed.text)).toEqual([all("src/ledger.ts", "src/settle.ts", "src/torn.ts", "src/wired.ts"), all("src/notes.md", "src/pay.ts", "src/refund.ts")]);
+    expect(owed.text).toContain("Of 3 of the 7 files Loom may not know every import: 1 of a kind it reads no imports of, and src/torn.ts (it does not parse: 1:7 ");
+    expect(owed.text).toContain('src/wired.ts (Loom cannot tell what it imports as "@/ledger").');
+  });
+
   it("prints the Fix Review while one reviewer can read it, and full reviews once a file of it is too large", async () => {
     const root = branch();
     const first = await review(root, "round-1", FULL, [LOST_ROW]);

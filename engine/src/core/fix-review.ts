@@ -74,6 +74,7 @@ export function renderFixReviewLens(criticals: readonly AnsweredCritical[]): str
       "Does the change break something that worked: a guard, a check or an error path it removed, weakened or moved?",
       "Does it handle every caller and every sibling of the code it changes, or only the one the finding named?",
       "Can its new code fail in a way that reads as success?",
+      "Do the repairs work together? Two that are each right can be wrong at once: one takes a lock, and the other makes the work under it wait without a limit.",
       "Does each critical listed below still hold on the present code, its file changed or not? If so, report it again as critical.",
     ].map((question) => `- ${question}`).join("\n"),
     "### Only criticals count",

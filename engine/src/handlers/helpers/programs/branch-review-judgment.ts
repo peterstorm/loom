@@ -1,10 +1,12 @@
 /** The Branch Review of a working directory (loom#425): Git's change set and bytes, against what the ledger says was read. */
 import { isBranchReview, judgeBranchReview, type BranchReviewRecord, type BranchReviewVerdict, type PlacedReview, type Recorded } from "../../../core/branch-review";
-import { planFixReview, planFullReview, type FileSize, type FixReviewTrial, type NextReview, type ReviewPlan } from "../../../core/branch-review-plan";
+import { planFixReview, planFullReview, type BranchFiles, type FileSize, type FixReviewTrial, type NextReview, type ReviewPlan } from "../../../core/branch-review-plan";
+import { importsAmong } from "../../../core/change-imports";
 import { failure, success, type DomainResult } from "../../../core/orchestration-contract/identity";
 import { obligatedUnits } from "../../../core/standalone-read-coverage";
 import type { StandaloneReviewKind } from "../../../core/standalone-review-kinds";
 import { repositoryLedger, type BranchReviewLedger } from "../../../orchestration/branch-review-ledger";
+import { readRepositoryText } from "../../../orchestration/mutation-run-steps";
 import { describeCause } from "../../../utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../../utils/workspace-digest";
 import type { DerivedChangedPaths } from "./changed-paths";
@@ -59,10 +61,13 @@ export async function judgeBranchAt(cwd: string): Promise<DomainResult<BranchRev
   }
   const verdict = judgeBranchReview(branch.value.changed, { head: branch.value.head, placed, elsewhere });
   if (!("next" in verdict)) return success(verdict);
-  const measure = (scope: readonly string[]) => sizesOf(root.value, "all", branch.value.derived, scope);
+  const files: BranchFiles = {
+    measure: (scope) => sizesOf(root.value, "all", branch.value.derived, scope),
+    importsAmong: (paths) => importsAmong(paths, (path) => readRepositoryText(root.value, path)),
+  };
   const plan = async (next: NextReview): Promise<ReviewPlan> => {
-    if (next.kind === "full-review") return planFullReview(next, measure);
-    return planFixReview(next, next.repair === "to-come" ? { kind: "nothing-yet" } : await tryFixReview(root.value, next.since, ledger.value), measure);
+    if (next.kind === "full-review") return planFullReview(next, files);
+    return planFixReview(next, next.repair === "to-come" ? { kind: "nothing-yet" } : await tryFixReview(root.value, next.since, ledger.value), files);
   };
   return success({ ...verdict, next: await plan(verdict.next) });
 }
