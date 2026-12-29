@@ -16,7 +16,7 @@ This guide covers status, the Run Directory protocol, protected state, the rules
 - Bun (engine runtime and tests)
 - Git
 - Claude Code or Pi
-- GitHub CLI for `/loom`’s issue tracking and optional push/PR operations
+- GitHub CLI (`gh`) for the tracking issue `/loom` creates and the issues `/retro` searches. `/loom` pushes nothing and opens no pull request; `/review-and-fix` commits its fixes and pushes them with Git, unless you pass `--no-push`
 
 Run commands from the repository being orchestrated unless a command explicitly changes into Loom’s `engine/` directory.
 

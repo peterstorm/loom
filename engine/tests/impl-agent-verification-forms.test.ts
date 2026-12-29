@@ -81,6 +81,26 @@ describe("documented final-verification forms stay accepted by the evidence reco
   });
 });
 
+describe("agents that share one worktree are told to leave its branch, HEAD and index alone (loom#358)", () => {
+  const SHARED_TREE = { ...SOURCES, distill: read("agents", "distill-agent.md") } as const;
+
+  it.each(Object.entries(SHARED_TREE))("%s forbids every command that moves them, in its shared-worktree rule", (_name, source) => {
+    const rule = source.split("\n").find((line) => /^- .*share (?:this|your) worktree/.test(line));
+    const [, forbidden] = /Never run ([^:]*):/.exec(rule ?? "") ?? [];
+    const [, unshared] = /Never run ((?:`git (?:add|commit)`(?: or )?)+) either:/.exec(rule ?? "") ?? [];
+    for (const command of ["stash", "checkout", "switch", "reset", "restore", "clean"]) {
+      expect(forbidden, command).toContain(`\`git ${command}\``);
+    }
+    for (const command of ["add", "commit"]) expect(unshared, command).toContain(`\`git ${command}\``);
+  });
+
+  it("the ADR writer is not told that something in the run commits its file", () => {
+    const writer = read("agents", "adr-writer-agent.md");
+    expect(writer).toContain("Do not stage or commit the file.");
+    expect(writer).not.toMatch(/handles commits/);
+  });
+});
+
 describe("a documented form fed a fresh runner-written report judges trusted-pass", () => {
   const dir = mkdtempSync(join(tmpdir(), "loom-verification-forms-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
