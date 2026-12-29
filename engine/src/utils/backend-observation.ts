@@ -1,13 +1,14 @@
 /**
  * Imperative shell for `core/backend-availability.ts`: reads whether Pi holds a
- * saved login for each provider a launch may use, and the outages the subagent
- * launcher recorded.
+ * saved login for each provider a launch may use, the outages the subagent
+ * launcher recorded, and what the machine has for a CLI backend.
  */
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseBackendOutages, type BackendObservation } from "../core/backend-availability";
 import type { SessionBackends } from "../core/session-backends";
+import { observeCliMachine } from "./cli-machine";
 import { readSavedLogin } from "./route-endpoint";
 
 /** The launcher's outage file, under the Pi agent directory. */
@@ -41,5 +42,6 @@ export function observeBackends(
     logins: Object.freeze(Object.fromEntries(providers.map((provider) => [provider, hasSavedLogin(agentDir, provider, env)]))),
     outages: parseBackendOutages(readOutageFile(agentDir), now),
     session,
+    machine: observeCliMachine(env),
   });
 }

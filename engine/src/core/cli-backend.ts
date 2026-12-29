@@ -8,9 +8,9 @@
  * do only the work that needs nothing else. The calls of an implementer, of an Agent
  * that writes its phase's document, and of one that runs commands to read, are judged
  * one by one (`core/cli-child-record.ts`). That rule lives here, once: Loom's route gate asks it
- * for the request it is about to issue ({@link issuedCliRefusal}), and the
- * launch port asks it for the task about to start (`core/cli-worker-request.ts`),
- * so the launcher holds no copy of it.
+ * for the request it is about to issue ({@link issuedCliRefusal}, through
+ * `core/cli-machine.ts`), and the launch port asks it for the task about to start
+ * (`core/cli-worker-request.ts`), so the launcher holds no copy of it.
  */
 
 import { MAX_OUTAGE_MS } from "./backend-availability";
@@ -82,12 +82,14 @@ export function cliEffort(backend: CliBackend, thinking: string | undefined): st
   return thinking !== undefined && Object.hasOwn(levels, thinking) ? levels[thinking] : levels.medium;
 }
 
+/** What an outage or a failure is held against: the whole backend, or the one model that ran, which says nothing of its others. */
+export type OutageScope = "backend" | "model";
+
 /**
- * That a backend cannot take work, and until when (epoch milliseconds): none at
- * all, or none on the model that just ran, which says nothing of its others. The
+ * That a backend cannot take work, and until when (epoch milliseconds). The
  * launcher records it for every session, in the shape `backend-availability.ts` reads.
  */
-export type CliOutage = Readonly<{ reason: string; until: number; scope: "backend" | "model" }>;
+export type CliOutage = Readonly<{ reason: string; until: number; scope: OutageScope }>;
 
 const MINUTE = 60_000;
 
@@ -104,9 +106,9 @@ export const CLI_OUTAGE_HOLD = Object.freeze({
 export const heldOutage = (reason: Exclude<keyof typeof CLI_OUTAGE_HOLD, "could not start">, now: number): CliOutage =>
   Object.freeze({ reason, until: now + CLI_OUTAGE_HOLD[reason], scope: "backend" });
 
-/** A program that never got to work, as with a model it does not have, which its other models may well do. */
-export const couldNotStart = (now: number): CliOutage =>
-  Object.freeze({ reason: "could not start", until: now + CLI_OUTAGE_HOLD["could not start"], scope: "model" });
+/** A program that never got to work: with this model, which it may not have, or with any. */
+export const couldNotStart = (scope: OutageScope, now: number): CliOutage =>
+  Object.freeze({ reason: "could not start", until: now + CLI_OUTAGE_HOLD["could not start"], scope });
 
 /** An outage that ends when the program said its limit resets, or after the usual hold when that is no instant ahead that can be believed. */
 export const outageUntil = (reason: string, until: number | null, scope: CliOutage["scope"], now: number): CliOutage =>

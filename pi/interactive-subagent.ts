@@ -311,10 +311,8 @@ function interactiveLaunchOf(input: InteractiveSubagentInput): InteractiveLaunch
     declared,
     parent,
     input.routing?.context ?? NO_ROUTING,
-    {
-      ...agentRoutingWorkload(policy.value),
-      cliRefusals: byCliBackend((backend) => cliTaskRefusal({ agent: input.agent, tools: definition.declaredTools, task: input.task }, { backend, cwd: input.cwd, hasUser: true })),
-    },
+    agentRoutingWorkload(policy.value, byCliBackend((backend) =>
+      cliTaskRefusal({ agent: input.agent, tools: definition.declaredTools, task: input.task }, { backend, cwd: input.cwd, hasUser: true }))),
   );
   if (!resolved.ok) throw new Error(`Cannot route interactive Pi Agent: ${resolved.error.message}`);
   const effective = resolved.value;

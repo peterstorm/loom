@@ -11,6 +11,7 @@ import {
   renderPiAgentDefinitionWithBinding,
   validatePiAgentDefinitionFile,
 } from "../../src/utils/render-pi-agent";
+import { NO_BACKEND_OBSERVATION } from "../../src/core/backend-availability";
 import {
   classifyModelRef,
   parseModelRef,
@@ -177,7 +178,7 @@ describe("routing-aware Pi agent rendering", () => {
     if (!parsed.ok) throw new Error(parsed.error.message);
     const parentRef: ModelRef = { provider: "anthropic", model: "claude" };
     const none = { config: parsed.value, parentRef, served: {} };
-    const parentUp = { ...none, backends: { logins: { anthropic: true }, outages: {}, session: NO_SESSION_BACKENDS } };
+    const parentUp = { ...none, backends: { ...NO_BACKEND_OBSERVATION, logins: { anthropic: true } } };
     const declared = declaredBinding(agent);
     const declaredFile = tempAgentFile(expectedPiAgentDefinition(agent, ROOT));
     const routedFile = tempAgentFile(renderPiAgentDefinitionWithBinding(source(agent), agent, ROOT, { ...parentRef, thinking: declared.thinking }));

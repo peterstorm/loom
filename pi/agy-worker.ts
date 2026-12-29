@@ -9,22 +9,21 @@
  * recording 035, upstream #1400). `stripWorkspaceAgentHooks` removes
  * untrusted hooks, plugins, MCP config, custom agents, rules, skills,
  * workflows and prompt files from the disposable worktree before launch;
- * `findGlobalAgyHookEntries` lets the caller fail closed on user-global
- * executable or prompt customizations it cannot strip.
+ * `observeAgyCustomizations` (`engine/src/utils/cli-machine.ts`) lets the caller fail
+ * closed on user-global executable or prompt customizations it cannot strip.
  */
 
 import { randomUUID } from "node:crypto";
-import { lstatSync, readdirSync, rmSync, writeFileSync, type Stats } from "node:fs";
-import { homedir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { match } from "ts-pattern";
 import { isAgyQuestion } from "../engine/src/core/agy-child-tools";
-import type { CliStep } from "../engine/src/core/cli-backend";
+import type { CliStep, OutageScope } from "../engine/src/core/cli-backend";
 import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { isRecord, type UnknownRecord } from "../engine/src/core/plain-record";
 import { AGY_WORKER_LIST_TOOL, AGY_WORKER_SEARCH_TOOL } from "../engine/src/core/agy-worker-receipt";
 import type { WorkerOutcome, WorkerUsage } from "../engine/src/core/worker-result";
-import { programPath } from "../engine/src/utils/cli-login";
+import { lstatOrNull } from "../engine/src/utils/path-presence";
 import { cliEnvironment, runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd, type CliStop } from "./cli-process";
 
 /** agy's own limit on a run, which starts before the model answers: none, since `pi/cli-process.ts` ends a run that does nothing. */
@@ -65,37 +64,6 @@ export const UNTRUSTED_WORKSPACE_HOOK_ENTRIES = Object.freeze(
     UNTRUSTED_CUSTOMIZATION_ENTRIES.map((entry) => `${directory}/${entry}`)),
 );
 
-const UNTRUSTED_GLOBAL_AGY_DIRECTORY_ENTRIES: ReadonlySet<string> = Object.freeze(new Set([
-  ".gemini/config/plugins",
-  ".gemini/config/rules",
-  ".gemini/config/skills",
-  ".gemini/config/agents",
-  ".gemini/config/workflows",
-  ".agents/skills",
-  ".gemini/skills",
-  ".gemini/antigravity-cli/skills",
-]));
-
-export const UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES = Object.freeze([
-  ".gemini/config/hooks.json",
-  ".gemini/config/plugins",
-  ".gemini/config/mcp_config.json",
-  ".gemini/config/plugins.json",
-  ".gemini/config/rules",
-  ".gemini/config/rules.json",
-  ".gemini/config/skills",
-  ".gemini/config/skills.json",
-  ".gemini/config/agents",
-  ".gemini/config/agents.json",
-  ".gemini/config/workflows",
-  ".gemini/config/workflows.json",
-  ".gemini/AGENTS.md",
-  ".gemini/GEMINI.md",
-  ".agents/skills",
-  ".gemini/skills",
-  ".gemini/antigravity-cli/skills",
-] as const);
-
 /** One event that shows what the model is doing. */
 export type AgyProgress = AgyStep | Readonly<{ kind: "result" }>;
 
@@ -128,10 +96,10 @@ type AgyWorkerFacts = Readonly<{
   reported: boolean;
   /**
    * What failed, as far as the stream shows it: the model never began in time
-   * (`silence`), the program could not do this task at all (`program`), or the
-   * run itself. Null with an answer.
+   * (`silence`), the program could not do this task at all, with any model
+   * (`backend`) or with this one (`model`), or the run itself. Null with an answer.
    */
-  blame: "silence" | "program" | "run" | null;
+  blame: "silence" | OutageScope | "run" | null;
   stderr: string;
 }>;
 
@@ -276,12 +244,17 @@ function errorOf({ stopped, spawnError, exitCode, exitSignal, stderr }: CliProce
 /** `agy` 1.6.1 refuses a model it does not know, or an effort the model lacks, before anything runs. */
 const NO_SUCH_MODEL = /^invalid model\b/iu;
 
-function blameOf(end: CliProcessEnd, result: UnknownRecord | null, outcome: WorkerOutcome, began: boolean): AgyWorkerFacts["blame"] {
+/** An `agy` that ends without an event of its own never looked at the model: it is not there, or takes other flags than ours. */
+function blameOf(end: CliProcessEnd, result: UnknownRecord | null, outcome: WorkerOutcome, { spoke, began }: Readonly<{ spoke: boolean; began: boolean }>): AgyWorkerFacts["blame"] {
   if (outcome === "success") return null;
   if (end.stopped === "unanswered") return "silence";
   if (outcome !== "failed") return "run";
-  return !began || NO_SUCH_MODEL.test(stringOrNull(result?.error) ?? "") ? "program" : "run";
+  if (!spoke) return "backend";
+  return !began || NO_SUCH_MODEL.test(stringOrNull(result?.error) ?? "") ? "model" : "run";
 }
+
+/** What of the program could not do this task, so that another may; null when it did, never answered, or failed at work. */
+export const agyUnable = ({ blame }: Pick<AgyWorkerResult, "blame">): OutageScope | null => blame === "backend" || blame === "model" ? blame : null;
 
 /** The tool of each call the run reported. `agy` tells a call more than once, under one step. */
 const toolsOf = (steps: readonly AgyStep[]): readonly string[] =>
@@ -303,51 +276,14 @@ export function agyWorkerResult(end: CliProcessEnd): AgyWorkerResult {
     usage: usageOf(result),
     tools: toolsOf(steps),
     reported: result !== null,
-    blame: blameOf(end, result, outcome, steps.some(showsModel)),
+    blame: blameOf(end, result, outcome, { spoke: events.length > 0, began: steps.some(showsModel) }),
     stderr: end.spawnError === null ? end.stderr : [end.stderr, end.spawnError].filter((part) => part !== "").join("\n"),
   });
-}
-
-function lstatOrNull(path: string): Stats | null {
-  try {
-    return lstatSync(path);
-  } catch (error: unknown) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
-    throw error;
-  }
 }
 
 function customizationDirectoryIsSymlink(root: string, directory: string): boolean {
   return lstatOrNull(resolve(root, directory))?.isSymbolicLink() ?? false;
 }
-
-function globalEntryPresent(root: string, entry: string): boolean {
-  const stat = lstatOrNull(resolve(root, entry));
-  if (stat === null) return false;
-  if (UNTRUSTED_GLOBAL_AGY_DIRECTORY_ENTRIES.has(entry)) {
-    return !stat.isDirectory() || readdirSync(resolve(root, entry)).length > 0;
-  }
-  return !stat.isFile() || stat.size > 0;
-}
-
-/** Which user-global agy executable or prompt customizations must fail closed. */
-export function findGlobalAgyHookEntries(home: string): readonly string[] {
-  const root = resolve(home);
-  const found = UNTRUSTED_GLOBAL_AGY_HOOK_ENTRIES.filter((entry) => globalEntryPresent(root, entry));
-  return Object.freeze(found);
-}
-
-/** Why `agy` cannot be used beside the operator's own global customizations, or null when there are none. */
-export function globalAgyRefusal(env: NodeJS.ProcessEnv): string | null {
-  const entries = findGlobalAgyHookEntries(env.HOME === undefined || env.HOME === "" ? homedir() : env.HOME);
-  return entries.length === 0 ? null
-    : `agy would also run your own global customizations, which this worker cannot vouch for: ${entries.join(", ")}. Remove them to use agy as a subagent backend.`;
-}
-
-export const READER_NEEDS_NODE = "agy's read-only boundary runs on node, and there is none in PATH";
-
-/** Why `agy` cannot do a task whose calls nobody judges on this machine now, or null when it can. */
-export const agyReaderObstacle = (env: NodeJS.ProcessEnv): string | null => programPath("node", env) === null ? READER_NEEDS_NODE : globalAgyRefusal(env);
 
 /** Strip untrusted workspace customizations and prompt files; refuses symlinked customization directories. */
 export function stripWorkspaceAgentHooks(workspace: string): readonly string[] {

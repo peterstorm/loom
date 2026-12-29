@@ -6,7 +6,8 @@ Accepted (2026-12-26). Amended by [ADR-0186](ADR-0186-agy-runs-implementers.md),
 [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md), which takes from these runs what a Pi child may write
 outside its worktree. Amends [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md), which sends only work that an
 answer settles to a CLI backend.
-Amended by [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md): a program that never got to work is out with the model that was asked for.
+Amended by [ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md): a program that never got to work is out with
+the model that was asked for, or with every model when it broke before it said a word.
 
 ## Context
 A Pi implementer is a Pi process that loads Loom's extension. The extension refuses what the Task may not do, records what
@@ -74,9 +75,9 @@ same extension a Pi child loads, and the parent settles the run as it settles a 
 - **An unknown exit is a failure.** Pi reads a result without an error as exit 0.
 - **No second backend for one attempt.** The grant is spent when the run starts. A run that fails settles as an environment
   fault, and its retry chooses a route anew. A `claude` that never got to work, because the model does not exist or the
-  program breaks at once, counts as out for five minutes: the retries would otherwise all come back to it. This holds for
-  the model that was asked for, also for subagents that only read. Another model of `claude` is still tried
-  ([ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md)).
+  program breaks at once, counts as out for five minutes: the retries would otherwise all come back to it. This also holds
+  for subagents that only read. When only the model is at fault, another model of `claude` is still tried; when the program
+  broke before it said a word, none is ([ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md)).
 
 ## Consequences
 - A project that does not isolate its attempts keeps its implementers on Pi models.

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { CLAUDE_QUESTION_SERVER, CLAUDE_QUESTION_TOOL, claudeDialect, claudeToolsFor } from "../engine/src/core/claude-child-tools";
 import { WORK_ALLOWS, type JudgedWork } from "../engine/src/core/cli-backend";
 import { CLI_QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
-import { claudeCouldNotRun, claudeRunOf, parseClaudeLine } from "../engine/src/core/claude-worker-stream";
+import { claudeRunOf, claudeUnable, parseClaudeLine } from "../engine/src/core/claude-worker-stream";
 import { restoreSpilledOutput } from "../engine/src/handlers/post-tool-use/record-evidence";
 import { cliProgram } from "../engine/src/utils/cli-login";
 import { commonClaudeArgs, type ClaudeRunArguments } from "./claude-worker";
@@ -51,10 +51,11 @@ function questionArgs(directory: string): readonly string[] {
 }
 
 function verdictOf(end: CliProcessEnd): CliChildVerdict {
-  if (end.spawnError !== null) return { kind: "unable", reason: `claude could not be started: ${end.spawnError}` };
+  if (end.spawnError !== null) return { kind: "unable", scope: "backend", reason: `claude could not be started: ${end.spawnError}` };
   const run = claudeRunOf(end.stdout);
   const reason = run.end?.text ?? `claude ended without a result (exit ${end.exitCode ?? end.exitSignal})`;
-  if (claudeCouldNotRun(run)) return { kind: "unable", reason };
+  const scope = claudeUnable(run);
+  if (scope !== null) return { kind: "unable", scope, reason };
   return run.end === null ? { kind: "fault", reason } : { kind: "finished" };
 }
 

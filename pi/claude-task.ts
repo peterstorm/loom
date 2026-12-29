@@ -2,13 +2,13 @@
 
 import { realpathSync } from "node:fs";
 import { CLAUDE_QUESTION_TOOL } from "../engine/src/core/claude-child-tools";
-import { CLAUDE_SHARE_VARIABLE, claudeCouldNotRun, claudeFailure, claudeRunOf, claudeSpent, parseClaudeLine, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
+import { CLAUDE_SHARE_VARIABLE, claudeFailure, claudeRunOf, claudeSpent, claudeUnable, parseClaudeLine, parseClaudeShare } from "../engine/src/core/claude-worker-stream";
 import { couldNotStart, heldOutage, type JudgedWork } from "../engine/src/core/cli-backend";
 import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { cliWorkerResult, EMPTY_WORKER_USAGE, type CliWorkerEnd, type CliWorkerResult, type CliWorkerRun } from "../engine/src/core/worker-result";
 import { resolveCanonicalGitRepositoryRoot } from "../engine/src/utils/workspace-digest";
 import { runClaudeWorker, type ClaudeWorkerResult } from "./claude-worker";
-import { isUnable, judgedEnd, runCliChild } from "./cli-child";
+import { judgedEnd, runCliChild, unableScope } from "./cli-child";
 import type { CliLineShows, CliStop } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief } from "./cli-worker-brief";
 import { isGrantSpent, QUESTION_NOTE, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
@@ -60,11 +60,11 @@ export function claudeEnd({ run, end }: ClaudeWorkerResult): CliWorkerEnd {
   return failed(`claude ended without a result (exit ${end.exitCode ?? end.exitSignal}): ${lastLine(end.stderr)}`);
 }
 
-/** What the run says about the program: whether that is why there is no answer, and whether it should get more work. */
+/** What the run says about the program: what of it is why there is no answer, and whether it should get more work. */
 function backendAfter({ run, end }: ClaudeWorkerResult, share: number, now: number): Pick<CliWorkerRun, "outage" | "backendFailed"> {
   const failure = claudeFailure(run, now) ?? (end.stopped === "unanswered" ? heldOutage("not answering", now) : null);
-  const couldNotRun = end.spawnError !== null || (end.stopped === null && claudeCouldNotRun(run));
-  return { backendFailed: failure !== null || couldNotRun, outage: failure ?? claudeSpent(run, share, now) };
+  const unable = end.stopped === null ? claudeUnable(run) : null;
+  return { backendFailed: failure?.scope ?? unable ?? false, outage: failure ?? claudeSpent(run, share, now) };
 }
 
 /** The repository around `cwd`, which the file tools may read beside it; none outside a repository. */
@@ -105,9 +105,10 @@ async function runJudged({ request, model, effort, systemPrompt, task, cwd, limi
   });
   const result: ClaudeWorkerResult = { run: claudeRunOf(ended.end.stdout), end: ended.end };
   const { outage, ...said } = reported(result, model);
+  const unable = unableScope(ended);
   return cliWorkerResult({
     ...said, end: judgedEnd(ended, claudeEnd(result), result.run.end?.failed === true),
-    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? couldNotStart(Date.now()) : null),
+    outage: outage ?? (unable !== null && isGrantSpent(request) ? couldNotStart(unable, Date.now()) : null),
   });
 }
 

@@ -14,9 +14,10 @@
  * at capture time can differ from the one the child was dispatched on.
  *
  * Degradation matches the route gate: `buildPiRoutingContext` treats an absent
- * config as "no routing" and a malformed one as no routing plus a reported
- * error, so the declared binding is the launch route in both cases. The
- * resolution itself fails for a role outside the Agent Catalog and for a
+ * config as one without rules, under which only the operator's `/backends`
+ * choice moves a child off its declared binding, and a malformed one as no
+ * routing plus a reported error, so the declared binding is the launch route.
+ * The resolution itself fails for a role outside the Agent Catalog and for a
  * served target whose provider's model is unknown; both are returned as the
  * typed refusal, never as a route the child would not run on, and each caller
  * decides at its own boundary what a refusal means.
@@ -33,8 +34,8 @@ export type ChildLaunchRouteResult =
 
 /**
  * The exact `provider/model` the child for `role` will run on under the
- * active parent session and routing config: with no parent ref or no routing
- * config the declared profile binding IS the launch route.
+ * active parent session and routing config: with no parent ref or no usable
+ * routing config the declared profile binding IS the launch route.
  */
 export function routedChildLaunchRoute(role: string): ChildLaunchRouteResult {
   const { context } = buildPiRoutingContext();
