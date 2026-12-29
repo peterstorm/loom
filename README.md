@@ -32,9 +32,9 @@ Under all of it sits a **fail-closed** rule: when the engine cannot tell whether
 
 - Linux or macOS 13+ (older Darwin kernels are refused at startup)
 - [Bun](https://bun.sh/)
-- Git
+- Git. `/loom` pushes nothing and opens no pull request; `/review-and-fix` commits its fixes and pushes them, unless you pass `--no-push`
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Pi](https://github.com/earendil-works/pi-coding-agent)
-- GitHub CLI for full `/loom` issue tracking and optional push operations
+- GitHub CLI (`gh`) for the tracking issue `/loom` creates and the issues `/retro` searches, opens and extends
 
 ### Claude Code
 
