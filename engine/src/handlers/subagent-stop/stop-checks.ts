@@ -110,6 +110,7 @@ import type { ImplementationAuthorityDigest } from "../../core/implementation-co
 import { TASK_RECORD_CHECK_OFF, type TaskRecordStopVerdict, type TaskRecordUnavailable } from "../../core/task-record";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../core/changed-files";
 import { NO_ATTEMPT_TREE, type AttemptTree } from "../../core/attempt-tree";
+import { outsideTests } from "../../core/outside-tests";
 import { NO_TEST_SUPPORT_REACH } from "../../core/test-support-reach";
 import { sha256Bytes } from "../../core/digest";
 import { engineStubbedContracts } from "../../core/skeleton/graph-view";
@@ -471,12 +472,17 @@ function countingOtherToolchain(taskId: string, { otherToolchain }: OnAffected, 
 }
 
 /** What the affected judge and renderer read from the TaskGraph for one Task. */
-type AffectedContext = Readonly<{ declared: readonly string[]; expectation: AcceptanceExpectation; stubbed: ReadonlySet<string> }>;
+type AffectedContext = Readonly<{
+  tasks: readonly Task[];
+  task: Task | undefined;
+  expectation: AcceptanceExpectation;
+  stubbed: ReadonlySet<string>;
+}>;
 
 async function runAffected(
   taskId: string,
   plan: OnAffected,
-  { declared, expectation, stubbed }: AffectedContext,
+  { tasks, task, expectation, stubbed }: AffectedContext,
   root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
@@ -506,7 +512,13 @@ async function runAffected(
       return note("failed-exit", [`exit code ${String(verdict.exitCode)}`, ...streamEnds(run)].join("; "));
     case "failing": {
       const output = runnerOutput(run);
-      const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });
+      // The other findings are about acceptance files, whose guidance says what to do when the Task does not write them.
+      const failed = verdict.testcases.flatMap(({ kind, file }) => (kind === "failing" ? [file] : []));
+      const attribution = Object.freeze({
+        declared: [...(task?.file_list ?? []), ...affectedRunnerFiles(plan.command.cwd, plan.selections)],
+        repositoryRoot: root,
+        outside: task === undefined ? [] : outsideTests(tasks, task, failed, root),
+      });
       return Object.freeze({
         kind: "failing",
         part: (remaining) => renderAffectedBlock(verdict.testcases, verdict.excused, attribution, output, remaining),
@@ -747,7 +759,8 @@ async function runAffectedWithinBudget(
     return affectedNote(input.taskId, "budget-exhausted", `${Math.max(left, 0)} ms left, the runner needs ${plan.command.timeoutMs} ms`);
   }
   const context: AffectedContext = Object.freeze({
-    declared: graph.tasks.find(({ id }) => id === input.taskId)?.file_list ?? [],
+    tasks: graph.tasks,
+    task: graph.tasks.find(({ id }) => id === input.taskId),
     expectation: graphAcceptanceExpectation(graph, wave),
     stubbed: engineStubbedContracts(graph),
   });

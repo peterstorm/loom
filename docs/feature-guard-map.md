@@ -1813,6 +1813,7 @@ authority-digest.ts — the digest that identifies one implementation attempt, a
 problem-report-holds.ts — which reports are open, which Wave's gate each holds, and what a Task handed one reads (ADR-0193) ·
 problem-report-handover.ts — handing an open report to the pending Task that repairs it, or why it cannot be (ADR-0193) ·
 rescope-offer.ts — the `rescope-task` command that gives a Task files it does not list (ADR-0193) ·
+outside-tests.ts — the failing test files a Task may not change, named at its stop and its settlement (loom#530, ADR-0178) ·
 deferral-scope.ts — the files deferred advisories name that their Task does not list, as status shows them (ADR-0193) ·
 problem-report-brief.ts — what an implementation brief says of Problem Reports: the command, when to use it, what is none (ADR-0178) ·
 problem-report-collection.ts — how a settlement copies its attempt's reports from the ledger into the graph (ADR-0178) ·

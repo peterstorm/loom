@@ -8,6 +8,8 @@ Accepted (2026-12-24). Part of loom#331 (row C5). Amends three decisions:
 - [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md): the subagent guard admits it,
   and refuses every other form of it.
 
+Amended (2026-12-29): a failing test the Task may not change is named, at the stop and at settlement. See the end.
+
 ## Context
 Implementation agents are told to stop and report what they may not repair: a bug in code that is not theirs, a file
 outside their list that must change, a frozen acceptance test that is wrong. The report was a sentence in their final
@@ -117,3 +119,30 @@ orchestrator happened to read it and act.
 - The state guard still refuses a statement that spells the path of a protected state file. The agent names the thing in
   other words.
 - A State File written before this ADR loads as it is and holds no report.
+
+## Amendment (2026-12-29): a failing test outside the file list is named
+For loom#530. Some tests list what the code may contain: which module may import which, which files exist. A Task whose
+change such a test must admit cannot repair it when the test file is not in its list. The agent saw a failing test like
+any other, and the operator saw a failed attempt. Nothing said that a `scope-need` report or a re-scope was the way out.
+
+- **One decision.** `outsideTests` (`core/outside-tests.ts`) names the failing test files outside the Task's file list,
+  and for each the unfinished Tasks of the Wave that list it. The stop and the settlement both ask it.
+- **At the stop** the affected check marks each such file and says what to do: fix the change when it is wrong, else send
+  a `scope-need` report and stop. A file that an unfinished Task of the Wave lists is marked with that Task, because it
+  may fail for that Task's work.
+- **At settlement**, when the attempt failed for its regression tests, the message names the files and how each gets
+  changed: through the Task of the Wave that lists it, by the command a Problem Report gets, else with the
+  `rescope-task` command of [ADR-0193](ADR-0193-a-problem-report-is-handed-to-the-task-that-repairs-it.md). For more than
+  ten files it offers no command: that many point at the change itself.
+- **No verdict moves.** The failure counts as before. Whether the change or the test is wrong is judged by the reader,
+  so the message always names both.
+- **Silent rather than guessing.** Nothing is said for a Task without a file list, for a Distill Task, whose list the
+  engine derives, or for a run without per-file results. A reported name that could mean a listed file is left out. The
+  settlement also leaves out a name that fits no present file, or more than one, because its command must name a real
+  path. A JVM report names classes, so its files are marked at the stop only.
+
+Why not refuse the plan instead: whether a change adds an import, and whether a test holds a list, is not known when the
+plan is admitted. A check there would guess.
+
+Limit: the affected run selects tests by what they import. A test that reads the source tree without importing the
+changed file is not selected, so only the regression run finds it, and the settlement is the first to name it.

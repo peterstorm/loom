@@ -103,6 +103,14 @@ describe("resolveTestEvidence with a regression scope", () => {
       run([failing(OWN_TEST), passing(T25_TEST)]),
     ], SCOPE);
     expect(resolved.result).toEqual({ verdict: "trusted-fail" });
+    expect(resolved.failingFiles).toEqual([OWN_TEST]);
+  });
+
+  it("names every failing file of a failure that stands, and none for a pass or a report without per-file results", () => {
+    const collected = { ...failing(SEALED_TEST), collectionError: true };
+    expect(verdictOf([run([failing(T25_TEST), passing(OWN_TEST), collected])], SCOPE).failingFiles).toEqual([T25_TEST, SEALED_TEST]);
+    expect(verdictOf([run([failing(T25_TEST), passing(OWN_TEST)])], SCOPE)).not.toHaveProperty("failingFiles");
+    expect(verdictOf([{ ...unrecordedRun(), exit: 1 }], SCOPE)).not.toHaveProperty("failingFiles");
   });
 
   it("demotes an attributed pass like any pass when files change after it", () => {

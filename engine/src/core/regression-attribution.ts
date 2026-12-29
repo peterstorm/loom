@@ -21,6 +21,7 @@ import type { TaskStatus } from "../types";
 import type { Evidence } from "../machine/types";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract";
 import { attributeReportedFile } from "./report-file-attribution";
+import type { TestFileResult } from "./structured-test-report";
 
 type TestRunFact = Extract<Evidence, { kind: "TestRun" }>;
 
@@ -46,6 +47,13 @@ export type RegressionAttribution =
 
 const STANDS: RegressionAttribution = Object.freeze({ kind: "stands" });
 
+const fileFailed = ({ failed, collectionError }: TestFileResult): boolean => failed > 0 || collectionError;
+
+/** The files `run` reports failing, as its report names them, or null when it names none or recorded no per-file results. */
+export function failingFilesOf({ report }: TestRunFact): NonEmpty<string> | null {
+  return report?.files.kind === "recorded" ? nonEmpty(report.files.results.filter(fileFailed).map(({ file }) => file)) : null;
+}
+
 /**
  * Attribute a trusted failing run's per-file failures. Only `foreign-only`
  * changes a verdict: every failing file is declared only by unsettled
@@ -60,7 +68,7 @@ export function attributeRegressionFailures(run: TestRunFact, scope: RegressionS
   for (const result of files.results) {
     const file = attributeReportedFile(declared, result.file, scope.repositoryRoot);
     const owners = file === null ? undefined : scope.owners.get(file);
-    const failing = result.failed > 0 || result.collectionError;
+    const failing = fileFailed(result);
     if (file !== null && owners !== undefined) {
       if (failing) foreign.push(Object.freeze({ file, owners }));
     } else if (failing) {

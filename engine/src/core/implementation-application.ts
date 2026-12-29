@@ -885,9 +885,12 @@ type Applied = Extract<ImplementationSettlementApplicationResult, { kind: "appli
  * A settlement with its attempt's Problem Reports collected (ADR-0178), and
  * what became of them. A harness reports only this one, so no settlement
  * message can be printed for an attempt whose ledger nobody looked at.
+ *
+ * `outsideTests` are the failing test files the Task may not change, each by
+ * its repository path. Absent when none is known.
  */
 export type ReportedSettlementApplication =
-  | (Applied & Readonly<{ reports: CollectedReports }>)
+  | (Applied & Readonly<{ reports: CollectedReports; outsideTests?: NonEmpty<string> }>)
   | Exclude<ImplementationSettlementApplicationResult, Applied>;
 
 /** `application` with the attempt's Problem Reports collected from its `ledger`. One that settled nothing collects nothing. */

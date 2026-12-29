@@ -48,6 +48,7 @@ import {
   renderStopChecksBlock,
   someChecks,
   stopCheckBlockDecision,
+  type AffectedFileAttribution,
   type Blocking,
   type BlockingChecks,
   type StopCheckBlockCaps,
@@ -711,9 +712,31 @@ describe("renderAffectedBlock", () => {
     { kind: "failing", file: "tests/ledger.test.ts", name: "ledger > balances", exception: EXCEPTION, outcome: "failed" },
     { kind: "failing", file: "src/audit.test.ts", name: "src/audit.test.ts", exception: EXCEPTION, outcome: "collection-error" },
   ];
+  const UNATTRIBUTED: AffectedFileAttribution = { declared: [], repositoryRoot: null, outside: [] };
+
+  it("marks each failing file the Task may not change and says what to do about it, by who lists it (ADR-0178)", () => {
+    const shown = (...outside: AffectedFileAttribution["outside"]) => renderAffectedBlock(failing, [], { ...UNATTRIBUTED, outside }, "", 1);
+    const SEND = "must admit your change, send a `scope-need` report naming the file, and stop.";
+    const SIBLINGS = "a `scope-need` report naming it goes to that Task";
+
+    const unowned = shown({ reported: "src/audit.test.ts", unfinishedOwners: [] });
+    expect(unowned).toContain("- 'ledger > balances' (tests/ledger.test.ts) — failed: AssertionError: expected 1 to be 2\n");
+    expect(unowned).toContain("failed to collect: AssertionError: expected 1 to be 2 [outside your file list]\n");
+    expect(unowned).toContain(SEND);
+    expect(unowned).not.toContain(SIBLINGS);
+
+    const owned = shown({ reported: "src/audit.test.ts", unfinishedOwners: ["T2", "T4"] });
+    expect(owned).toContain("expected 1 to be 2 [outside your file list; unfinished T2, T4 may change it]\n");
+    expect(owned).toContain(SIBLINGS);
+    expect(owned).not.toContain(SEND);
+
+    expect(shown()).not.toContain("outside your file list");
+    expect(shown()).not.toContain(SEND);
+    expect(shown()).not.toContain(SIBLINGS);
+  });
 
   it("names each failing test with its file, attributing a runner-cwd path to the changed repository file", () => {
-    const message = renderAffectedBlock(failing, [], { declared: ["engine/tests/ledger.test.ts", "engine/src/ledger.ts"], repositoryRoot: "/work/repo" }, "", 2);
+    const message = renderAffectedBlock(failing, [], { declared: ["engine/tests/ledger.test.ts", "engine/src/ledger.ts"], repositoryRoot: "/work/repo", outside: [] }, "", 2);
 
     expect(message).toContain("- 'ledger > balances' (engine/tests/ledger.test.ts) — failed: AssertionError: expected 1 to be 2\n");
     // A file no declared path matches keeps the identity the report gave.
@@ -726,7 +749,7 @@ describe("renderAffectedBlock", () => {
     const message = renderAffectedBlock(
       [{ kind: "failing", file: "com.acme.ReaderIT", exception: "org.testcontainers.containers.ContainerLaunchException: no docker", outcome: "class-level-error" }],
       [],
-      { declared: [], repositoryRoot: null },
+      UNATTRIBUTED,
       "",
       1,
     );
@@ -740,7 +763,7 @@ describe("renderAffectedBlock", () => {
     const message = renderAffectedBlock(
       [{ kind: "failing", file: "/work/repo/src/a.test.ts", name: "a > works", exception: EXCEPTION, outcome: "failed" }],
       [],
-      { declared: ["src/a.test.ts"], repositoryRoot: "/work/repo" },
+      { declared: ["src/a.test.ts"], repositoryRoot: "/work/repo", outside: [] },
       "",
       0,
     );
@@ -749,18 +772,18 @@ describe("renderAffectedBlock", () => {
   });
 
   it("lists expected-RED acceptance failures as not blocking, after the failures that block", () => {
-    const message = renderAffectedBlock(failing, [{ file: SURFACE.acceptance, name: AS_002, causeUnstated: false }], { declared: [], repositoryRoot: null }, "", 1);
+    const message = renderAffectedBlock(failing, [{ file: SURFACE.acceptance, name: AS_002, causeUnstated: false }], UNATTRIBUTED, "", 1);
 
     expect(message.indexOf(AFFECTED_EXCUSED_HEADING)).toBeGreaterThan(message.indexOf("ledger > balances"));
     expect(message).toContain(`${AFFECTED_EXCUSED_HEADING}\n- '${AS_002}' (${SURFACE.acceptance})`);
-    expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain(AFFECTED_EXCUSED_HEADING);
+    expect(renderAffectedBlock(failing, [], UNATTRIBUTED, "", 1)).not.toContain(AFFECTED_EXCUSED_HEADING);
   });
 
   it("loom#320: names an unanchored acceptance testcase with its file, its file's declared anchors and the form its name must take", () => {
     const message = renderAffectedBlock(
       [{ kind: "unanchored", file: SURFACE.acceptance, name: "payload > FR-052, SC-010: one call wins", outcome: "passed", anchors: ["AS-001", "AS-002"] }],
       [],
-      { declared: [], repositoryRoot: null },
+      UNATTRIBUTED,
       "",
       1,
     );
@@ -769,34 +792,34 @@ describe("renderAffectedBlock", () => {
       `- 'payload > FR-052, SC-010: one call wins' (${SURFACE.acceptance}) — names none of its file's declared anchors (AS-001, AS-002): ` +
       "the name must hold one of them immediately followed by a colon, '<ANCHOR>: …' (e.g. 'AS-001: …')");
     expect(message).toContain("Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails");
-    expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("Your Wave Gate refuses");
+    expect(renderAffectedBlock(failing, [], UNATTRIBUTED, "", 1)).not.toContain("Your Wave Gate refuses");
   });
 
   it("loom#250: names an acceptance testcase that is not RED by what it did, and says where a check that already works belongs", () => {
     const message = renderAffectedBlock([
       { kind: "not-red", file: SURFACE.acceptance, name: AS_001, outcome: "passed" },
       { kind: "not-red", file: SURFACE.acceptance, name: AS_002, outcome: "skipped" },
-    ], [], { declared: [], repositoryRoot: null }, "", 1);
+    ], [], UNATTRIBUTED, "", 1);
 
     expect(message).toContain(`- '${AS_001}' (${SURFACE.acceptance}) — passed, but must fail in this Wave`);
     expect(message).toContain(`- '${AS_002}' (${SURFACE.acceptance}) — was skipped, but must fail in this Wave`);
     expect(message).toContain("to a test file that is no acceptance file of the contract");
     expect(message).toContain("If your Task does not write that acceptance file, leave it alone");
-    expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("refuses to freeze an acceptance file");
+    expect(renderAffectedBlock(failing, [], UNATTRIBUTED, "", 1)).not.toContain("refuses to freeze an acceptance file");
   });
 
   it("loom#250: says what an unexplained RED threw, and that the test is what to put right", () => {
     const message = renderAffectedBlock([
       { kind: "unexplained-red", file: SURFACE.acceptance, name: AS_002, outcome: "failed", exception: "TypeError: x is undefined" },
-    ], [], { declared: [], repositoryRoot: null }, "", 1);
+    ], [], UNATTRIBUTED, "", 1);
 
     expect(message).toContain(`- '${AS_002}' (${SURFACE.acceptance}) — failed, but not by an assertion or a stub's marker: TypeError: x is undefined`);
     expect(message).toContain("Put the test right");
-    expect(renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "", 1)).not.toContain("Put the test right");
+    expect(renderAffectedBlock(failing, [], UNATTRIBUTED, "", 1)).not.toContain("Put the test right");
   });
 
   it("appends the runner output tail when there is one", () => {
-    const message = renderAffectedBlock(failing, [], { declared: [], repositoryRoot: null }, "FAIL tests/ledger.test.ts\n", 1);
+    const message = renderAffectedBlock(failing, [], UNATTRIBUTED, "FAIL tests/ledger.test.ts\n", 1);
 
     expect(message).toContain("Runner output (tail):\nFAIL tests/ledger.test.ts");
     expect(message.endsWith("\n")).toBe(false);

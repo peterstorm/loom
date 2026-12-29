@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { Task, TaskGraph } from "../../types";
 import { observeChangedFileLint, type ObserveChangedFileLint } from "./changed-file-lint-observation";
 import type { ResolvedTestEvidence } from "../../core/implementation-evidence";
@@ -28,7 +29,8 @@ import {
   type ImplementationAttemptAuthority,
   type IsoInstant,
 } from "../../core/implementation-completion";
-import type { DomainResult, NonEmpty } from "../../core/orchestration-contract";
+import { nonEmpty, type DomainResult, type NonEmpty } from "../../core/orchestration-contract";
+import { outsideTests, reportedRepositoryPath, runnerDirectories } from "../../core/outside-tests";
 import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
 import { owedTestFilesPass, refactorScopeOfProof, type ProofEvaluationPolicy } from "../../core/proof-obligations";
 import { judgeDistillBaseline } from "../../core/distill-baseline";
@@ -49,6 +51,7 @@ import { observeContractTask } from "../../orchestration/contract-task-observati
 import type { AttemptCodeRoot } from "../../attempt-workspace";
 import type { ParsedTaskGraph } from "../../state-manager";
 import { describeCause } from "../../utils/describe-cause";
+import { observePathPresence } from "../../utils/path-presence";
 import { canonicalRepositoryPaths } from "../../utils/repository-path";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import {
@@ -537,6 +540,20 @@ function installed({ state, facts, ports }: SettlementContext, settlement: Decid
   return outcome.ok ? settlement : unavailable(state, facts, environmentFault("attempt-installation-failed", outcome.error));
 }
 
+/**
+ * The failing test files `task` may not change, each by the path it has in the
+ * attempt's tree (ADR-0178), or null for none. A file whose path cannot be
+ * told is left out: a remedy must not name a guessed one.
+ */
+function observeOutsideTests({ state, task, facts, ports }: SettlementContext): NonEmpty<string> | null {
+  const { root } = ports.repository;
+  const directories = runnerDirectories(state.verification_manifest);
+  const isPresent = (path: string): boolean => observePathPresence(join(root, path)).kind === "present";
+  return nonEmpty(outsideTests(state.tasks, task, facts.test?.failingFiles ?? [], root)
+    .map(({ reported }) => reportedRepositoryPath(reported, directories, root, isPresent))
+    .filter((path) => path !== null));
+}
+
 /** Shared exact Claude/Pi shell. Transport adapters parse identity/transcripts
  * and render outcomes; this operation alone observes bytes/new tests and calls
  * the Oracle, without relabeling either transport's test provenance.
@@ -547,7 +564,8 @@ function installed({ state, facts, ports }: SettlementContext, settlement: Decid
  * this may write the attempt's snapshot back first (`settleDistillAttempt`),
  * and for an implemented attempt it installs the files (`installed`);
  * `distillSnapshots` is the store, Git's in production. The attempt's Problem
- * Reports are collected last (ADR-0178), over a settlement already decided. */
+ * Reports and the failing tests it may not change are added last (ADR-0178),
+ * over a settlement already decided. */
 export function settleExactImplementation(
   state: TaskGraph,
   facts: ExactImplementationTransportFacts,
@@ -565,7 +583,11 @@ export function settleExactImplementation(
   const duty = redThenGreenDuty(task, state.verification_manifest);
   const context: SettlementContext = { state, task, duty, facts, ports };
   const settled = installed(context, isDistillTask(task) ? settleDistillAttempt(context, distillSnapshots) : observeAndSettle(context).settlement);
-  return Object.freeze({ application: withProblemReports(settled.application, facts.authority, facts.ledger) });
+  const application = withProblemReports(settled.application, facts.authority, facts.ledger);
+  const outside = observeOutsideTests(context);
+  return Object.freeze({
+    application: application.kind !== "applied" || outside === null ? application : Object.freeze({ ...application, outsideTests: outside }),
+  });
 }
 
 /**

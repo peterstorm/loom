@@ -318,6 +318,31 @@ describe("runStopChecks: the affected check blocks on failing affected tests", (
     expect(fake.counters.acceptance.has("session.agent")).toBe(false);
   });
 
+  it("marks the failing files outside the Task's list, by who lists them, and blocks all the same (ADR-0178)", async () => {
+    const root = repositoryRoot();
+    const cases = [failing("src/ledger.test.ts", LEDGER_TEST), failing("src/audit.test.ts", "audit > logs"), failing("src/payload.test.ts", "payload > parses")];
+    const fake = fakePorts(root, { affected: { kind: "report", cases } });
+
+    const outcome = await runStopChecks(input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), fake.ports);
+
+    expect(outcome.kind).toBe("block");
+    const lineOf = (name: string) => textOf(outcome).split("\n").find((line) => line.startsWith(`- '${name}'`));
+    expect(lineOf(LEDGER_TEST)).not.toContain("outside your file list");
+    expect(lineOf("audit > logs")).toContain("[outside your file list]");
+    expect(lineOf("payload > parses")).toContain("[outside your file list; unfinished T2 may change it]");
+  });
+
+  it("leaves an acceptance testcase that did not fail its test unmarked: its own guidance says what to do (ADR-0178)", async () => {
+    const root = repositoryRoot();
+    const fake = fakePorts(root, { affected: { kind: "report", cases: [failing(SURFACE.acceptance, "names no anchor"), failing("src/audit.test.ts", "audit > logs")] } });
+
+    const text = textOf(await runStopChecks(input(manifest({ affected: true }), "T4", observed(changed(root, "src/ledger.ts")), 1_000_000, wave1Graph), fake.ports));
+
+    expect(text).toContain(`'names no anchor' (${SURFACE.acceptance}) — names none of its file's declared anchors`);
+    expect(text.split("[outside your file list")).toHaveLength(2);
+    expect(text).toContain("'audit > logs' (src/audit.test.ts) — failed");
+  });
+
   it("AS-021: an affected run whose tests all pass is `passed` and clears both counters", async () => {
     const root = repositoryRoot();
     const fake = fakePorts(root, { affected: { kind: "report", cases: [passing("src/ledger.test.ts", LEDGER_TEST)] }, blocks: { affected: { kind: "count", blocks: 2 } } });
