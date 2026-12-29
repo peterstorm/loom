@@ -51,11 +51,13 @@
  * escapes are dropped (`\loom`, `l\oom`); wrappers are unwrapped (`env`,
  * `sudo`, `time`, `command`, `builtin`, `nice`, `nohup`, `timeout`, `stdbuf`,
  * `setsid`, …), `coproc` and `!` are syntax; `bash -c`, `eval`, `xargs`,
- * `find -exec`, substitutions and the heredoc bodies a shell reads run as
- * programs of their own; a shell FED a program — through a pipe, a here-string
- * (`<<<`), an input redirect, a script file argument, `source`/`.`, or an
- * executed `./x.sh` — has that program judged (a script file is read at
- * decision time through the filesystem port, bounded and regular-file-only; an
+ * `find -exec`, `env -S`, a trap's action (core/shell-nested-programs),
+ * substitutions and the heredoc bodies a shell reads run as programs of their
+ * own, a trap and a function's body wherever the line has moved by then; a
+ * shell FED a program — through a pipe, a here-string (`<<<`), an input
+ * redirect, a script file argument, `source`/`.`, or an executed `./x.sh` —
+ * has that program judged (a script file is read at decision time through the
+ * filesystem port, bounded and regular-file-only; an
  * unreadable one refuses only a line that concerns authority; a script FILE is
  * judged on the paths it names literally); an interpreter's literal code
  * (every inline program its option grammar takes, core/shell-inline-program:
@@ -143,9 +145,8 @@ import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
-import { namesLongOption } from "./option-words";
 import { substitutionViews } from "./shell-substitution";
-import { stripComment, type SegmentOp } from "./shell-command";
+import type { SegmentOp } from "./shell-command";
 import { plainReading, type PlainReading } from "./shell-line-lexer";
 import {
   analyzeCommandHead,
@@ -160,14 +161,10 @@ import {
   mayBindUnseenName,
   mayRebind,
   pipeChains,
-  resolvedCommand,
   SHELL_STATE_NAMES,
-  shellWords,
-  splitFusedRedirect,
   unquote,
   viewedPipeChains,
   withoutDefinition,
-  withoutQuotes,
   withoutReservedWords,
 } from "./shell-command-head";
 import {
@@ -185,13 +182,27 @@ import {
 } from "./shell-directory-moves";
 import {
   MAX_SUBSTITUTION_DEPTH,
-  heredocsAsLines,
   heredocsForFunctions,
   splitHeredocs,
   type HeredocBody,
   type HeredocCode,
 } from "./shell-heredoc";
-import { inlinePrograms, readInterpreter, receivedPrograms, runsStdin, scriptWords, type InterpreterReading } from "./shell-inline-program";
+import { inlinePrograms, runsStdin, scriptWords, type InterpreterReading } from "./shell-inline-program";
+import {
+  commandAsSplit,
+  deferredShellTexts,
+  hereStrings,
+  inputRedirectFiles,
+  launchedCommands,
+  literalOutputs,
+  printedFiles,
+  quotedCommands,
+  redirectOperands,
+  segmentCommand,
+  segmentWords,
+  wordPrograms,
+  type SegmentCommand,
+} from "./shell-nested-programs";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
   collapseVariants,
@@ -209,7 +220,6 @@ import {
 } from "./shell-match-views";
 import {
   displayFields,
-  holdsAnyTag,
   literalFields,
   literalText,
   tagMeaning,
@@ -880,10 +890,6 @@ function assignmentsOf(words: readonly string[]): readonly Assignment[] {
   return [...prefix, ...words.slice(leading + 1).filter((word) => ASSIGNMENT_WORD.test(word)).map((word) => parse(word, "declaration"))];
 }
 
-/** A segment's words as the shell splits them, its comment dropped: the ONE
- *  tokenising every per-segment reading shares. */
-const segmentWords = (segment: string): readonly string[] => shellWords(stripComment(segment).trim());
-
 const assignmentsAt = (sites: readonly SegmentSite[]): readonly Assignment[] =>
   sites.flatMap(({ segment }) => assignmentsOf(segmentWords(segment)));
 
@@ -930,7 +936,7 @@ function readsOnlyPlainly(text: string, name: string): boolean {
 /**
  * The names a move reads in its operand — the whole segment's names when the
  * move names no operand (`time cd "$T"`, `eval "cd $T"`) — on the line, in
- * each body nested in it and each program it executes, or null when the line
+ * each body nested in it and each program it executes, now or later, or null when the line
  * nests too deep to read. A move's operand is not spliced: where it lands is
  * built from its bound spellings, which stop at MAX_BOUND_SPELLINGS, so a
  * name it reads is never inert. Every move the resolver finds counts, however
@@ -941,7 +947,7 @@ function moveOperandNames(line: ParsedLine): ReadonlySet<string> | null {
   if (line.kind === "blank") return new Set();
   if (line.kind === "too-deep") return null;
   const names = new Set<string>();
-  const nested: ParsedLine[] = [...line.nested];
+  const nested: ParsedLine[] = [...line.nested, ...line.deferred];
   for (const site of line.chains.flat()) {
     nested.push(...site.executed.programs);
     if (site.move.kind === "stays") continue;
@@ -1107,35 +1113,6 @@ function codeTouches(code: string, scope: PathScope): string | null {
     if (touched !== null) return touched;
   }
   return textNamesRoot(code, scope);
-}
-
-/** One redirect of a segment: the text fused before its operator (an fd
- *  number, empty, or a word the redirect is glued to), the operator, and its
- *  operand — the rest of the word, or else the next word (consumed). */
-type RedirectOperand = Readonly<{ fd: string; operator: string; operand: string | undefined }>;
-
-/** Every redirect operator, longest first. */
-const REDIRECT_OPERATOR = /^(?:<<<|<<-|<<|&>>|&>|>>|>\||<>|>&|<&|>|<)/;
-
-/**
- * Every redirect of one segment, in order, each with its operand. The ONE
- * walk over a segment's redirect words: output targets, here-strings and
- * input files are filters over it. An operator with no inline operand takes
- * the next word whatever the operator is — after a redirect operator bash
- * reads a word, so a following operator word is a syntax error, never a
- * redirect of its own.
- */
-function redirectOperands(segment: string): readonly RedirectOperand[] {
-  const words = segmentWords(segment);
-  const redirects: RedirectOperand[] = [];
-  for (let index = 0; index < words.length; index++) {
-    const fused = splitFusedRedirect(words[index]);
-    const operator = fused === null ? undefined : REDIRECT_OPERATOR.exec(fused.rest)?.[0];
-    if (fused === null || operator === undefined) continue;
-    const inline = fused.rest.slice(operator.length);
-    redirects.push({ fd: fused.head, operator, operand: inline !== "" ? inline : words[++index] });
-  }
-  return redirects;
 }
 
 /** Operators that write the file their operand names (`>&` only when the
@@ -1387,25 +1364,6 @@ type Judged = JudgedRefusal | null;
 const refuseUnparseable = (segment: string): JudgedRefusal =>
   ({ rule: "unparseable-authority-command", segment });
 
-/** The long options of GNU `xargs` that must have a value; `--replace`, `--max-lines` and `--eof` take one only after `=`. */
-const XARGS_VALUE_OPTIONS: readonly string[] = ["arg-file", "delimiter", "max-args", "max-chars", "max-procs", "process-slot-var"];
-/**
- * A bundle of short `xargs` options whose last letter needs a value it does not
- * hold (`-n`, `-0n`): the first letter that may take one is the last of all.
- * GNU's `-i`, `-l` and `-e` take only a value fused to them; `-J`, `-R` and
- * `-S` are BSD's.
- */
-const XARGS_VALUE_BUNDLE = /^-[^adEILnPsJRSeil-]*[adEILnPsJRS]$/;
-
-/** Does this option of `xargs` take the next word as its value? */
-function takesNextWord(option: string): boolean {
-  if (!option.startsWith("--")) return XARGS_VALUE_BUNDLE.test(option);
-  return option !== "--" && !option.includes("=") && namesLongOption(option, XARGS_VALUE_OPTIONS);
-}
-
-/** `find` actions that run the words after them as a command, up to `;`/`+`. */
-const FIND_EXEC_ACTIONS: ReadonlySet<string> = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
-
 /** Shell text a segment executes as a program of its own — `bash -c '…'`,
  *  `eval …`, `xargs <command…>`, `find … -exec <command…> ;` — and the
  *  argument words that text is made of. Those words are judged as the
@@ -1414,50 +1372,16 @@ const FIND_EXEC_ACTIONS: ReadonlySet<string> = new Set(["-exec", "-execdir", "-o
 type ExecutedPrograms = Readonly<{ programs: readonly string[]; words: ReadonlySet<string> }>;
 
 function executedPrograms(head: string, args: readonly string[], reading: InterpreterReading | null): ExecutedPrograms {
-  const none = { programs: [], words: new Set<string>() };
   if (reading?.family === "shell") {
     const programs = inlinePrograms(reading).map(({ text }) => text);
     return { programs, words: new Set(programs) };
   }
-  if (head === "eval") return { programs: [args.join(" ")], words: new Set(args) };
-  if (head === "xargs") {
-    let index = 0;
-    while (index < args.length && unquote(args[index]).startsWith("-")) index += takesNextWord(unquote(args[index])) ? 2 : 1;
-    const command = args.slice(index);
-    return command.length === 0 ? none : { programs: [command.join(" ")], words: new Set(command) };
-  }
-  if (head === "find") {
-    const programs: string[] = [];
-    const words = new Set<string>();
-    for (let index = 0; index < args.length; index++) {
-      if (!FIND_EXEC_ACTIONS.has(args[index])) continue;
-      const command: string[] = [];
-      for (index++; index < args.length && !/^(?:\\?;|\+)$/.test(args[index]); index++) command.push(args[index]);
-      if (command.length > 0) programs.push(command.join(" "));
-      for (const word of command) words.add(word);
-    }
-    return { programs, words };
-  }
-  return none;
-}
-
-/** The command a segment runs behind its wrappers, its words as bash splits them, or null when it runs none. */
-function commandAsSplit(segment: string): Readonly<{ head: string; args: readonly string[] }> | null {
-  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
-  return analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
-}
-
-/** The commands `xargs` or `find -exec` runs, their words with the quotes that `executedPrograms` no longer sees:
- *  `xargs bash -c "echo \"it's\"; …"` hands on one program word. */
-function quotedCommands(segment: string): readonly string[] {
-  const command = commandAsSplit(segment);
-  return command?.head === "xargs" || command?.head === "find" ? executedPrograms(command.head, command.args, null).programs : [];
+  const commands = head === "eval" ? [args] : launchedCommands(head, args);
+  return { programs: commands.map((words) => words.join(" ")), words: new Set(commands.flat()) };
 }
 
 // ── Programs a segment is FED (scripts, pipes, here-strings, interpreters) ───
 
-/** Pipe producers whose OUTPUT is their file arguments' content. */
-const FILE_READERS: ReadonlySet<string> = new Set(["cat", "tac", "head", "tail", "less", "more"]);
 const MAX_PIPE_PRODUCER_FILES = 8;
 
 /** What one segment is fed as a program: shell text (judged as lines), code
@@ -1523,29 +1447,15 @@ function executedFilePrograms(literalHead: string, scope: PathScope, filesystem:
   });
 }
 
-/** The text of every here-string (`<<< word`) of a segment. */
-const hereStrings = (segment: string): readonly string[] =>
-  redirectOperands(segment).flatMap(({ operator, operand }) =>
-    operator === "<<<" && operand !== undefined ? [...new Set([unquote(operand), withoutQuotes(operand)])] : []);
-
-/** The files a segment's `<` input redirects read (`< f`, `0<f`). */
-const inputRedirectFiles = (segment: string): readonly string[] =>
-  redirectOperands(segment).flatMap(({ fd, operator, operand }) =>
-    /^0?$/.test(fd) && operator === "<" && operand !== undefined ? [unquote(operand)] : []);
-
 /** What a pipe-chain's earlier segments write into the segment they feed: a
  *  file reader's files, or every other producer's literal argument text
  *  (`echo`/`printf` and anything else — an over-approximation that only
  *  ever judges MORE text). */
 function pipedText(producers: readonly string[], scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] {
   return producers.flatMap((producer): readonly FedProgram[] => {
-    const { head, args } = segmentCommand(producer);
-    const operands = args.filter((arg) => !arg.startsWith("-"));
-    if (FILE_READERS.has(head) && operands.length > 0) {
-      return operands.slice(0, MAX_PIPE_PRODUCER_FILES).flatMap((file) => readScriptWord(file, scope, filesystem, kind));
-    }
-    const text = args.join(" ").replace(/\\n/g, "\n");
-    return text.trim() === "" ? [] : [{ kind, text, source: `the output of ${JSON.stringify(producer)}`, from: "literal" }];
+    const files = printedFiles(segmentCommand(producer));
+    if (files.length > 0) return files.slice(0, MAX_PIPE_PRODUCER_FILES).flatMap((file) => readScriptWord(file, scope, filesystem, kind));
+    return literalOutputs(producer).map((text) => ({ kind, text, source: `the output of ${JSON.stringify(producer)}`, from: "literal" }));
   });
 }
 
@@ -1729,6 +1639,12 @@ type ParsedLine =
        *  heredoc body the shell expands, then the line's own substitution
        *  bodies. A quoted data body drops out. */
       nested: readonly ParsedLine[];
+      /** Shell texts not tied to the place of one segment: the actions of
+       *  traps, the programs of a function's first command, and what a
+       *  substitution prints for a shell (`deferredShellTexts`). The line may
+       *  have moved by the time one runs, so they are read after its own
+       *  segments, in every directory it may reach. */
+      deferred: readonly ParsedLine[];
       /** Heredoc bodies another interpreter reads as its program
        *  (`python3 - <<'EOF'`): code, judged as code, never as shell lines. */
       code: readonly HeredocCode[];
@@ -1795,9 +1711,9 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
   // known view — a substitution's output never cuts a line.
   const views = substitutionViews(heredocs.stripped);
   const deeper = (program: string): ParsedLine => parse(program, depth + 1);
-  // What a substitution may print for a program to be.
-  const printed = heredocsAsLines(views.bodies);
   const lookedUp = views.bodies.flatMap(lookedUpPrograms);
+  const viewedChains = viewedPipeChains(views);
+  const deferred = deferredShellTexts({ chains: viewedChains.map((viewed) => viewed.map(({ text: segment }) => segment)), bodies: views.bodies });
   return {
     kind: "parsed",
     text,
@@ -1808,17 +1724,16 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
       ...views.bodies,
       ...heredocsForFunctions(heredocs.stripped, views.bodies),
     ].map(deeper),
+    deferred: deferred.map(deeper),
     code: heredocs.bodies.filter(isHeredocCode),
     unparseable: heredocs.unparseable || views.unclosed,
     unflattened: heredocs.stripped,
-    chains: viewedPipeChains(views).map((viewed) => {
+    chains: viewedChains.map((viewed) => {
       const chain = viewed.map(({ text: segment }) => segment);
       return viewed.map(({ text: segment, known, opBefore, opAfter }, index): SegmentSite => {
         const command = segmentCommand(segment);
         const executed = executedPrograms(command.head, command.args, command.reading);
-        const programs = new Set([...executed.programs, ...receivedPrograms(segment), ...quotedCommands(segment)]);
-        const given = command.reading?.family === "shell" ? hereStrings(segment) : [];
-        if ([...programs, ...given].some(holdsAnyTag)) for (const text of printed) programs.add(text);
+        const programs = new Set([...executed.programs, ...wordPrograms(segment)]);
         return {
           segment, known, opBefore, opAfter, chain, index, command, inlineCode: inlineCodeOf(command),
           move: writtenMove(segment), executed: { programs: [...programs].map(deeper), words: executed.words },
@@ -1911,6 +1826,10 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
       return { rule: "authority-path-write", segment: writer.segment, path: touched };
     }
   }
+  for (const program of line.deferred) {
+    const judged = judgeLine(program, context, everywhere);
+    if (judged !== null) return refusing(judged);
+  }
   return unreadable;
 }
 
@@ -1958,18 +1877,6 @@ function judgeCode({ text, source, from }: InterpreterCode, segment: string, con
   if (codeRunsProblemReport(text)) return { rule: "composed-problem-report", segment };
   const path = codeTouches(text, from === "file" ? { ...scope, mode: "script" } : scope);
   return path === null ? null : { rule: "authority-path-write", segment, path };
-}
-
-/** A segment's command as the shell runs it: its literal head (for `cd` and
- *  executed paths), the head and arguments behind any wrapper, and how that
- *  head reads them when it is an interpreter (null: it is none). */
-type SegmentCommand = Readonly<{ literalHead: string; head: string; args: readonly string[]; reading: InterpreterReading | null }>;
-
-function segmentCommand(segment: string): SegmentCommand {
-  const analyzed = analyzeCommandHead(segment, "head-judgment");
-  const resolved = analyzed === null ? null : resolvedCommand(analyzed);
-  const { head, args } = resolved ?? analyzed ?? { head: "", args: [] };
-  return { literalHead: analyzed?.head ?? "", head, args, reading: readInterpreter(head, args) };
 }
 
 function judgeSegment(
@@ -2252,8 +2159,8 @@ type LineReader<Found> = Readonly<{
 }>;
 
 /** Everything `reader` finds in one parsed line (parseLine — the same
- *  structure `judgeLine` folds): executed heredoc and substitution bodies,
- *  every pipe-chain segment, the programs a segment executes (`bash -c`,
+ *  structure `judgeLine` folds): executed heredoc and substitution bodies, what
+ *  runs later (`deferred`), every pipe-chain segment, the programs a segment executes (`bash -c`,
  *  `eval`, `xargs`, `find -exec`) and the programs it is FED (scripts, pipes,
  *  here-strings, interpreter code). */
 function collectFromLine<Found extends Readonly<{ segment: string }>>(
@@ -2308,6 +2215,7 @@ function collectScoped<Found extends Readonly<{ segment: string }>>(
     for (const program of site.executed.programs) found.push(...collectFromLine(program, context, scope, reader));
     found.push(...reader.segment(site, scope));
   }
+  for (const program of line.deferred) found.push(...collectFromLine(program, context, everywhere, reader));
   return found;
 }
 

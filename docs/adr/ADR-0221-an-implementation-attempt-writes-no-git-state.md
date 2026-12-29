@@ -113,8 +113,8 @@ have passed none, and assuming that every `cd` succeeds as well would have passe
   command line. The worktree of ADR-0167 remains the wall.
 - Some of what is on the command line is not read either. These kinds are known: a script file Loom cannot read; part of
   what a function defined on the line does, and an alias or a function from an earlier call; a command name that a
-  substitution or an unknown variable prints, unless the substitution looks Git up; wrappers Loom does not know; a trap
-  body; and the dashed git-add programs, which run a subcommand without the word `git`.
+  substitution or an unknown variable prints, unless the substitution looks Git up; wrappers Loom does not know; and the
+  dashed git-add programs, which run a subcommand without the word `git`. A trap's action is read (ADR-0179).
 - A tool that reads only files Git knows does not see a new file until it is staged. Three of the ten right refusals
   were `git add` for that reason. A Nix flake can be named as `path:<directory>` instead.
 - A subcommand a later Git adds is refused until it gets a judgment. A new writing option of one Loom knows is not
