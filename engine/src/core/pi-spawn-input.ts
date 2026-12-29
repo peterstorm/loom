@@ -9,8 +9,8 @@
  *
  * Refusals carry their failure class in `PolicyError.kind`: a payload that is
  * not one well-formed batch is `malformed-spawn-input`; a well-formed batch
- * naming an unknown Loom-namespaced Agent, mixing Loom-owned with external
- * Agents, or (for `parsePiSpawnItems`) carrying no Loom Agent is `unknown-agent`.
+ * naming an unknown Agent in the Loom namespace or a known one under any
+ * namespace (Pi launches bare names), mixing Loom-owned with external Agents, or (for `parsePiSpawnItems`) carrying no Loom Agent is `unknown-agent`.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
@@ -18,6 +18,7 @@
 import {
   isLoomNamespacedAgent,
   parseAgentName,
+  piAgentNameRefusal,
   type LoomAgentName,
   type PolicyError,
   type PolicyResult,
@@ -160,6 +161,8 @@ export function classifyPiSpawnItems(raw: unknown): PolicyResult<ClassifiedPiSpa
       message: `no Loom model policy for agent '${unknownOwned.item.agent}'`,
     });
   }
+  const misnamed = new Set(parsed.value.flatMap(({ agent }) => piAgentNameRefusal(agent) ?? []));
+  if (misnamed.size > 0) return failure({ kind: "unknown-agent", message: [...misnamed].join("; ") });
   const owned = resolved.flatMap(({ item, agent }): PiSpawnItem[] =>
     agent.ok ? [Object.freeze({ agent: agent.value, task: item.task })] : []);
   if (owned.length === 0) return success(Object.freeze({ kind: "external", items: parsed.value }));

@@ -40,7 +40,7 @@
 
 import { match } from "ts-pattern";
 import { bundles, namesLongOption, splitAtEndOfOptions } from "./option-words";
-import { GIT_COMMAND_OPTIONS } from "./read-only-git";
+import { GIT_COMMAND_OPTIONS, type CommandOptionSubcommand } from "./read-only-git";
 import { gitInvocations, type GitInvocation, type ProtectedPathContext } from "./subagent-authority";
 
 /** One word of an invocation: its one spelling, or null when the shell completes it. */
@@ -84,7 +84,7 @@ type ArgumentJudgment = (args: readonly GitWord[]) => Verdict;
 type SubcommandJudgment =
   /** Every form reads, or writes only something new or named: objects, a file, a new repository, another host. */
   | Readonly<{ kind: "leaves" }>
-  /** Every form of any use writes. */
+  /** Judged as writing whatever its words: a form that only reads, such as `commit --dry-run`, is refused with the rest. */
   | Readonly<{ kind: "writes" }>
   /** Every form runs a command of its own, which this guard does not read. */
   | Readonly<{ kind: "runs-command" }>
@@ -281,7 +281,7 @@ const JUDGMENTS = {
   "unpack-objects": leaves, "update-server-info": leaves, "url-parse": leaves, "var": leaves, "verify-commit": leaves, "verify-pack": leaves,
   "verify-tag": leaves, "version": leaves, "whatchanged": leaves, "write-tree": leaves,
 
-  // Every form of any use writes it.
+  // Judged as writing whatever its words.
   "am": writes, "checkout": writes, "checkout-index": writes, "cherry-pick": writes, "citool": writes, "commit": writes, "fast-import": writes,
   "filter-branch": writes, "gc": writes, "gui": writes, "history": writes, "merge": writes, "merge-index": writes, "merge-octopus": writes,
   "merge-one-file": writes, "merge-ours": writes, "merge-recursive": writes, "merge-resolve": writes, "merge-subtree": writes, "mergetool": writes,
@@ -326,16 +326,20 @@ const JUDGMENTS = {
   "update-index": byWords(judgeUpdateIndex),
 
   "for-each-repo": runsCommand,
-} as const satisfies Readonly<Record<string, SubcommandJudgment>>;
+} as const satisfies Readonly<Record<string, SubcommandJudgment> & Record<CommandOptionSubcommand, SubcommandJudgment>>;
 
 /** The same, looked up by a name a command line spells. */
 export const GIT_SUBCOMMAND_JUDGMENTS: ReadonlyMap<string, SubcommandJudgment> = new Map(Object.entries(JUDGMENTS));
+
+/** Whole options of `send-email` that take an address, not short for `--to-cmd` and `--cc-cmd`. */
+const ADDRESS_OPTION = /^--(?:to|cc)(?:=|$)/;
 
 /** What the words after `subcommand` say it does. One that leaves may still be given a command to run. */
 function verdictOf(subcommand: string, judgment: SubcommandJudgment, args: readonly GitWord[]): Verdict {
   const verdict = judgment.kind === "by-words" ? judgment.judge(args) : judgment.kind;
   const runs = GIT_COMMAND_OPTIONS.get(subcommand);
-  const isGivenCommand = runs !== undefined && names(beforeEndOfOptions(args), runs.long, runs.short);
+  const options = beforeEndOfOptions(args).filter((word) => word === null || !ADDRESS_OPTION.test(word));
+  const isGivenCommand = runs !== undefined && names(options, runs.long, runs.short);
   return verdict === "leaves" && isGivenCommand ? "runs-command" : verdict;
 }
 
@@ -470,13 +474,20 @@ function repositoryOf(globals: readonly GlobalOption[], { start }: Extract<GitIn
 /**
  * A Git command an implementation attempt may not run: its segment, what it
  * does or that it cannot be read, and whose repository it does it in: this
- * project's, or one the guard cannot tell or could not observe.
+ * project's, or one the guard cannot tell or could not observe. A line the
+ * guard could not cut into commands names one somewhere, so no repository was
+ * asked about.
  */
-export type SharedTreeGitWrite = Readonly<{
-  segment: string;
-  effect: Exclude<GitEffect, { kind: "leaves" }>;
-  repository: Exclude<WorkedRepository, { kind: "elsewhere" }>;
-}>;
+export type SharedTreeGitWrite =
+  | Readonly<{
+      segment: string;
+      effect: Exclude<GitEffect, { kind: "leaves" }>;
+      repository: Exclude<WorkedRepository, { kind: "elsewhere" }>;
+    }>
+  | Readonly<{ segment: string; effect: UnreadLine; repository: null }>;
+
+/** Why the guard could not cut a line into commands. */
+type UnreadLine = Readonly<{ kind: "unread-line"; cause: Extract<GitInvocation, { kind: "unread-line" }>["cause"] }>;
 
 /** The subcommands of which some form may write. */
 const MAY_WRITE: readonly string[] = [...GIT_SUBCOMMAND_JUDGMENTS].filter(([, { kind }]) => kind !== "leaves").map(([name]) => name);
@@ -484,15 +495,14 @@ const MAY_WRITE: readonly string[] = [...GIT_SUBCOMMAND_JUDGMENTS].filter(([, { 
 const NAMES_GIT_WRITE = new RegExp(`\\bgit\\b[\\s\\S]*\\b(?:${MAY_WRITE.join("|")})\\b`);
 
 function judgeInvocation(invocation: GitInvocation, repositoryAt: RepositoryProbe): SharedTreeGitWrite | null {
-  if (invocation.kind === "unparseable") {
-    return invocation.spellings.some((spelling) => NAMES_GIT_WRITE.test(spelling))
-      ? { segment: invocation.segment, effect: { kind: "unread", cause: "no-name" }, repository: { kind: "unknown" } }
-      : null;
+  if (invocation.kind === "unread-line") {
+    const { segment, cause, spellings } = invocation;
+    return spellings.some((spelling) => NAMES_GIT_WRITE.test(spelling)) ? { segment, effect: { kind: "unread-line", cause }, repository: null } : null;
   }
   const { globals, request } = readGit(invocation.words);
   const read = effectOf(request);
   if (read.kind === "leaves") return null;
-  const effect: SharedTreeGitWrite["effect"] = invocation.program === "unread" ? { kind: "unread", cause: "command-name" } : read;
+  const effect: Exclude<GitEffect, { kind: "leaves" }> = invocation.program === "unread" ? { kind: "unread", cause: "command-name" } : read;
   const repository = repositoryOf(globals, invocation, repositoryAt);
   if (repository.kind === "elsewhere") return null;
   // What a script's own words leave open is its runtime's; a repository the guard failed to observe is not.
@@ -532,9 +542,16 @@ const plainCommandText = (subcommand: string): string => {
     : ` ${purpose}, use plain \`${subcommand}\`: the engine reads the result from the files on disk, and nothing needs it staged.`;
 };
 
+const UNREAD_LINE_TEXT: Readonly<Record<UnreadLine["cause"], string>> = Object.freeze({
+  "unparseable": "the guard cannot parse this line",
+  "too-deep": "this line nests commands more deeply than the guard reads",
+});
+
 /** Why the command is refused, by what the guard read of it. */
 const effectText = (effect: SharedTreeGitWrite["effect"]): string =>
   match(effect)
+    .with({ kind: "unread-line" }, ({ cause }) =>
+      `${UNREAD_LINE_TEXT[cause]}, and it names a Git command that may change the repository. Split the line into simple commands, or simplify it.`)
     .with({ kind: "writes" }, ({ subcommand }) =>
       `\`git ${subcommand}\`, as written here, changes the index, HEAD, a branch, the stash, the files or a shared record of a Git repository.` +
       plainCommandText(subcommand))
@@ -549,7 +566,7 @@ const effectText = (effect: SharedTreeGitWrite["effect"]): string =>
     .exhaustive();
 
 /** Whose repository it is, as far as the guard can tell. */
-const repositoryText = (repository: SharedTreeGitWrite["repository"]): string =>
+const repositoryText = (repository: NonNullable<SharedTreeGitWrite["repository"]>): string =>
   match(repository)
     .with({ kind: "project" }, () => "It runs in this project's repository, which other Agents work in too.")
     .with({ kind: "unobserved" }, ({ reason }) => `The guard cannot tell which repository it runs in, and it may be this project's: ${reason}.`)
@@ -562,7 +579,7 @@ const repositoryText = (repository: SharedTreeGitWrite["repository"]): string =>
 /** The refusal of a Git command that would, or may, change this project's repository, and what to do instead. */
 export const sharedTreeGitRefusal = (taskId: string, { segment, effect, repository }: SharedTreeGitWrite): string => [
   `BLOCKED: \`${segment}\` is not for an implementation attempt to run (${taskId}, ADR-0221): ${effectText(effect)}`,
-  repositoryText(repository),
+  ...(repository === null ? [] : [repositoryText(repository)]),
   "Leave your files in the tree as they are: the engine reads and records them there, and nothing you do needs a commit, a stash or a staged file. " +
     "To undo a change, edit the file back; to delete or move one of your files, use `rm` or `mv`; to see an earlier version, use `git show <revision>:<path>`. " +
     "Reading with Git (`git status`, `git diff`, `git log`) is fine.",

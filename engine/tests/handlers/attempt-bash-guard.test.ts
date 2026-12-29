@@ -15,12 +15,12 @@
  */
 
 import { attemptRootAt } from "../fixtures/attempt-code-root";
+import { committedRepository, git } from "../fixtures/git-repository";
 import { renderI6Brief } from "../fixtures/i6-brief";
 import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
 import { frozenDocument } from "../fixtures/manifest-documents";
 import { proofBaselineSource, restoreFrom } from "../fixtures/restore-source";
 import { taskFixture } from "../fixtures/task-lifecycle";
-import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { taskWriteMode } from "../../src/core/attestation-writes";
 import { baselineRestoreCommand } from "../../src/core/i6-restore-scope";
@@ -145,21 +145,16 @@ describe("attemptBashBlock", () => {
 });
 
 describe("an attempt changes no Git state of its project (ADR-0221, loom#590)", () => {
-  const git = (directory: string, ...args: readonly string[]): void => {
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: directory, stdio: "pipe" });
-  };
   const judge = (command: string, cwd: string = repo(), overrides: Partial<AttemptBashPorts> = {}) =>
     attemptBashBlock(command, cwd, implementing(), ports(overrides));
   const worktree = () => join(root, "attempt");
   const other = () => join(root, "other");
 
   beforeEach(() => {
-    git(repo(), "init", "-q", "-b", "main");
-    git(repo(), "add", ".");
-    git(repo(), "commit", "-q", "-m", "base");
-    git(repo(), "worktree", "add", "-q", "--detach", worktree());
+    committedRepository(repo(), {});
+    git(repo(), ["worktree", "add", "-q", "--detach", worktree()]);
     mkdirSync(other());
-    git(other(), "init", "-q");
+    git(other(), ["init", "-q"]);
   });
 
   it("refuses a write in the main tree, in a subdirectory, through a symlink and in a linked worktree", () => {
@@ -191,9 +186,9 @@ describe("an attempt changes no Git state of its project (ADR-0221, loom#590)", 
   });
 
   it("counts a submodule as the project's, and a repository of its own inside the tree as another", () => {
-    git(repo(), "-c", "protocol.file.allow=always", "submodule", "add", "-q", repo(), "vendor");
+    git(repo(), ["-c", "protocol.file.allow=always", "submodule", "add", "-q", repo(), "vendor"]);
     mkdirSync(join(repo(), "fixture"));
-    git(join(repo(), "fixture"), "init", "-q");
+    git(join(repo(), "fixture"), ["init", "-q"]);
     expect(judge("git -C vendor checkout -- .")).toContain("ADR-0221");
     expect(judge("git -C fixture add .")).toBeNull();
   });

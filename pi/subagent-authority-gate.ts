@@ -30,6 +30,7 @@
 
 import { isAbsolute } from "node:path";
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import { match } from "ts-pattern";
 import {
   attemptBashPorts,
   observeSubagentAuthorityContext,
@@ -42,8 +43,8 @@ import { proveVerificationSource, readVerificationSource } from "../engine/src/h
 import { parseRunDirectoryReference } from "../engine/src/orchestration/run-directory-handle";
 import { registeredSecurityAuditRuns } from "../engine/src/orchestration/security-audit-run-registry";
 import { currentPiProcessRole, type PiProcessRole } from "./subagent-process";
-import type { CallerWriteMode } from "../engine/src/core/block-direct-edits";
 import { attemptBashBlock, type AttemptBashPorts } from "../engine/src/handlers/attempt-bash-guard";
+import { rejectedGrantCommandRefusal, type ChildAttemptAuthority } from "./child-write-grant";
 import { piBashCommand } from "./tool-input";
 
 type PiGateContext = Pick<ExtensionContext, "cwd">;
@@ -161,26 +162,31 @@ export async function piBashAuthorityDecision(
  * The attempt's pass over one Pi bash call, the twin of the Claude Code
  * hook's: an attesting attempt's command may not write, move, delete or
  * restore a file of its scope (ADR-0127, loom#323), and no attempt's may
- * change its project's Git state (ADR-0221). `caller` answers the calling
- * child's write mode, as its edit guard reads it (`grantCallerWriteMode`
- * over its write grant), asked only for a bash call. Pi binds a child's
- * implementation authority at spawn, so a granted child's attempt is always
- * `bound`: it never holds the pending binding Claude Code's guard fails
- * closed on. Undefined when the call passes; a malformed command from a bound
- * attempt fails closed.
+ * change its project's Git state (ADR-0221). `authority` answers what the
+ * calling child's write grant says of its attempt (`childAttemptAuthority`),
+ * asked only for a bash call. Pi binds a child's implementation authority at
+ * spawn, so a child's attempt is `bound` or its grant was rejected, and then
+ * it runs no command: it never holds the pending binding Claude Code's guard
+ * fails closed on. Undefined when the call passes; a malformed command from a
+ * bound attempt fails closed.
  */
 export function piAttemptBashDecision(
   event: PiBashEvent,
   ctx: PiGateContext,
-  caller: () => CallerWriteMode | undefined,
+  authority: () => ChildAttemptAuthority,
   ports: AttemptBashPorts = attemptBashPorts(registeredSecurityAuditRuns),
 ): PiBlock | undefined {
   if (event.toolName !== "bash") return undefined;
-  const mode = caller();
-  if (mode === undefined) return undefined;
-  const command = piBashCommand(event.input);
-  if (command === null) return block("attempt bash guard: malformed Pi bash input — failing closed");
-  const refusal = attemptBashBlock(command, ctx.cwd, { kind: "bound", caller: mode }, ports);
-  return refusal === null ? undefined : block(refusal);
+  return match(authority())
+    .returnType<PiBlock | undefined>()
+    .with({ kind: "no-attempt" }, () => undefined)
+    .with({ kind: "refused" }, ({ reason }) => block(rejectedGrantCommandRefusal(reason)))
+    .with({ kind: "implementation" }, ({ caller }) => {
+      const command = piBashCommand(event.input);
+      if (command === null) return block("attempt bash guard: malformed Pi bash input — failing closed");
+      const refusal = attemptBashBlock(command, ctx.cwd, { kind: "bound", caller }, ports);
+      return refusal === null ? undefined : block(refusal);
+    })
+    .exhaustive();
 }
 

@@ -5,7 +5,7 @@
  * roster entries therefore cannot authorize child Edit/Write calls. A child
  * consumes the one-time capability injected into its own task and binds its
  * own session before the first model turn; a child whose grant was rejected
- * keeps direct edits blocked for the rest of its session. This module owns
+ * keeps direct edits and commands blocked for the rest of its session. This module owns
  * that per-process registry, the activation, and both halves of the binding's
  * cleanup-authority lifecycle as pure decisions: what a rejected activation's
  * partial binding still owes (`rejectedChildWriteGrantDebt`), and a bound
@@ -36,6 +36,7 @@ import { observeAttemptWriteTree } from "../engine/src/orchestration/attempt-cod
 import { StateManager } from "../engine/src/state-manager";
 import { PHASE_AGENT_MAP } from "../engine/src/core/agent-catalog-projections";
 import type { Phase } from "../engine/src/types";
+import { describeCause } from "../engine/src/utils/describe-cause";
 import type { ResolvedBaseDirectory } from "../engine/src/utils/no-follow-fs";
 import { cleanupFailureSuffix, runPiCleanupActions } from "./cleanup-actions";
 import type { DurableSpawnClaims, RosterClaim } from "./spawn-claims";
@@ -65,28 +66,39 @@ export type ActiveChildWriteGrant = ActiveChildWriteGrantScope & (
   | Readonly<{ kind: "pointer-cleanup-pending"; agentId: null; pointerBinding: SessionTaskGraphPointerBinding }>
 );
 
-/** The child grants one Pi process holds, keyed by raw session id. */
+/** The child grants one Pi process holds, keyed by `childSessionKey`. */
 export type PiChildWriteGrants = Readonly<{
   active: Map<string, ActiveChildWriteGrant>;
-  /** Sessions whose grant was rejected: their direct edits stay blocked. */
-  rejectedSessions: Set<string>;
+  /** Sessions whose grant was rejected, each with why: their direct edits and their commands stay blocked. */
+  rejectedSessions: Map<string, string>;
 }>;
 
 export const createPiChildWriteGrants = (): PiChildWriteGrants => Object.freeze({
   active: new Map<string, ActiveChildWriteGrant>(),
-  rejectedSessions: new Set<string>(),
+  rejectedSessions: new Map<string, string>(),
 });
+
+/** The key a session's grant or rejection is kept and looked up under: its raw id, or one that does not parse where it has none. */
+export const childSessionKey = (ctx: Readonly<{ sessionManager: Readonly<{ getSessionId: () => string | undefined }> }>): string =>
+  ctx.sessionManager.getSessionId() ?? "";
 
 /** The type of the message that tells a child its write grant was rejected. */
 export const WRITE_GRANT_ERROR = "loom-write-grant-error";
 
 const PI_AGENT_ID_MARKER = /<!-- LOOM_PI_AGENT_ID:([a-z0-9-]+) -->/g;
 
-export function rejectedChildWriteGrantBlock(rejected: boolean): Readonly<{ block: true; reason: string }> | null {
-  return rejected
-    ? { block: true, reason: "Loom Pi write grant was rejected for this session; direct edits remain blocked." }
-    : null;
+/** The refusal of a direct edit of a session whose grant was rejected, by why it was; null for any other session. */
+export function rejectedChildWriteGrantBlock(rejection: string | undefined): Readonly<{ block: true; reason: string }> | null {
+  return rejection === undefined
+    ? null
+    : { block: true, reason: `Loom Pi write grant was rejected for this session (${rejection}); direct edits remain blocked.` };
 }
+
+/** The refusal of every command of a child whose grant was rejected, by why it was. */
+export const rejectedGrantCommandRefusal = (rejection: string): string =>
+  `BLOCKED: this session's Loom write grant was rejected when it started (${rejection}), so Loom cannot tell which Task it works on. ` +
+  "Its commands stay blocked, as its edits do, and no retry changes that. " +
+  "Stop here, and say in your final answer that the write grant was rejected, so that the orchestrator starts the Task again.";
 
 /** The Loom agent identity a child's rendered system prompt carries, or null
  *  unless it carries exactly one. A session with one is a Loom subagent child. */
@@ -180,7 +192,7 @@ export async function activatePiChildWriteGrant(
     const childAgent = piSystemAgentIdentity(event.systemPrompt);
     const grant = consumePiWriteGrant(event.prompt, ctx.cwd, childAgent);
     if (!grant) return;
-    const sessionId = parseSessionId(ctx.sessionManager.getSessionId() ?? "");
+    const sessionId = parseSessionId(childSessionKey(ctx));
     const agentId = parseAgentId(grant.agentId);
     if (!sessionId || !agentId) throw new Error("child session or grant agent identity is invalid");
     await ports.markActive(sessionId, agentId);
@@ -198,7 +210,7 @@ export async function activatePiChildWriteGrant(
     partialBinding = null;
     ports.writeStderr(`loom(pi): activated child write grant for ${grant.taskId}/${sessionId}\n`);
   } catch (error) {
-    return rejectChildWriteGrant(error, partialBinding, ctx.sessionManager.getSessionId() ?? "", grants, ports);
+    return rejectChildWriteGrant(error, partialBinding, childSessionKey(ctx), grants, ports);
   }
   return undefined;
 }
@@ -210,7 +222,9 @@ async function rejectChildWriteGrant(
   grants: PiChildWriteGrants,
   ports: PiChildWriteGrantPorts,
 ): Promise<BeforeAgentStartEventResult> {
-  if (parseSessionId(rejectedSession)) grants.rejectedSessions.add(rejectedSession);
+  const reason = describeCause(error);
+  // Also an id that does not parse, which may be why the grant was rejected.
+  grants.rejectedSessions.set(rejectedSession, reason);
   const cleanupErrors: readonly string[] = partial === null
     ? Object.freeze([])
     : await runPiCleanupActions([{
@@ -222,8 +236,7 @@ async function rejectChildWriteGrant(
   }
   const debt = rejectedChildWriteGrantDebt(partial, cleanupErrors);
   if (debt !== null) grants.active.set(debt.sessionId, debt.grant);
-  const message = `loom(pi): child write grant rejected — edits remain blocked: ${error instanceof Error ? error.message : String(error)}` +
-    cleanupFailureSuffix(cleanupErrors);
+  const message = `loom(pi): child write grant rejected — edits and commands remain blocked: ${reason}${cleanupFailureSuffix(cleanupErrors)}`;
   ports.writeStderr(message + "\n");
   return {
     message: { customType: WRITE_GRANT_ERROR, content: message, display: false },
@@ -297,4 +310,28 @@ export function grantCallerWriteMode(
   const task = grantedTaskOf(grant);
   if (task === null) return undefined;
   return modeOf(task.taskId, () => new StateManager(task.taskGraphPath), `write grant ${task.taskId}`);
+}
+
+/** What a session's grant says of the attempt it works on, for the guard of its commands (ADR-0221). */
+export type ChildAttemptAuthority =
+  /** It works on none: no grant, one for a phase's or a panel's document, or one that has ended and only owes its cleanup. */
+  | Readonly<{ kind: "no-attempt" }>
+  | Readonly<{ kind: "implementation"; caller: CallerWriteMode }>
+  /** Its grant was rejected, for this reason, so which Task it works on is not known. */
+  | Readonly<{ kind: "refused"; reason: string }>;
+
+/**
+ * The attempt authority of `session`. A rejection is read from the rejected
+ * sessions alone: a cleanup-pending entry is left by a rejected activation and
+ * by an attempt that ended, so it proves neither.
+ */
+export function childAttemptAuthority(
+  grants: PiChildWriteGrants,
+  session: string,
+  modeOf: typeof callerWriteModeOf = callerWriteModeOf,
+): ChildAttemptAuthority {
+  const reason = grants.rejectedSessions.get(session);
+  if (reason !== undefined) return { kind: "refused", reason };
+  const caller = grantCallerWriteMode(grants.active.get(session), modeOf);
+  return caller === undefined ? { kind: "no-attempt" } : { kind: "implementation", caller };
 }

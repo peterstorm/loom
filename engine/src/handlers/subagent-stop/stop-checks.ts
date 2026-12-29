@@ -68,6 +68,7 @@ import {
   blockAdmission,
   judgeFinishedRun,
   mapSomeChecks,
+  markableFindings,
   outputEnds,
   renderAffectedBlock,
   renderExcusedAcceptanceTestcase,
@@ -482,7 +483,7 @@ function countingOtherToolchain(taskId: string, { otherToolchain }: OnAffected, 
 /** What the affected judge and renderer read from the TaskGraph for one Task. */
 type AffectedContext = Readonly<{
   graph: TaskGraph;
-  task: Task | undefined;
+  task: Task;
   expectation: AcceptanceExpectation;
   stubbed: ReadonlySet<string>;
 }>;
@@ -520,12 +521,10 @@ async function runAffected(
       return note("failed-exit", [describeExit(verdict.exit), ...streamEnds(run)].join("; "));
     case "failing": {
       const output = runnerOutput(run);
-      // The other findings are about acceptance files, whose guidance says what to do when the Task does not write them.
-      const failed = verdict.testcases.flatMap(({ kind, file }) => (kind === "failing" ? [file] : []));
       const attribution = Object.freeze({
-        declared: [...(task?.file_list ?? []), ...affectedRunnerFiles(plan.command.cwd, plan.selections)],
+        declared: [...(task.file_list ?? []), ...affectedRunnerFiles(plan.command.cwd, plan.selections)],
         repositoryRoot: root,
-        outside: task === undefined ? [] : outsideTests(graph, task, failed, {
+        outside: outsideTests(graph, task, markableFindings(verdict.testcases).map(({ file }) => file), {
           repositoryRoot: root,
           directories: [plan.command.cwd],
           mayExist: (path) => ports.pathExists(root, path),
@@ -674,7 +673,8 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
   const graph = input.loadGraph();
   const resolvedRoot = ports.attemptRoot(input.stateFilePath, taskId);
   const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports);
-  if (plan.kind === "unknown-task") return Object.freeze({ outcome: Object.freeze({ kind: "skip" }), open: [] });
+  const task = graph.tasks.find(({ id }) => id === taskId);
+  if (plan.kind === "unknown-task" || task === undefined) return Object.freeze({ outcome: Object.freeze({ kind: "skip" }), open: [] });
 
   const planned = Object.freeze({
     acceptance: acceptanceArm(taskId, plan.acceptance, resolvedRoot.ok ? null : resolvedRoot.reason),
@@ -705,7 +705,7 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
       ...unlocked,
     }, issued, ports, []);
   }
-  const ran = await runAdmitted(input, { acceptance, affected }, Object.freeze({ graph, wave: plan.wave }), root, ports);
+  const ran = await runAdmitted(input, { acceptance, affected }, Object.freeze({ graph, task, wave: plan.wave }), root, ports);
   // Released on every path, and its fault named on every path: a crash under the lock still reports it.
   const releaseFault = lock.release();
   const notes = [
@@ -723,8 +723,8 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
 type Ran = Readonly<{ results: Pick<Results, "acceptance" | "affected">; crash: string | null }>;
 type RanArm = Readonly<{ result: CheckResult; crash: string | null }>;
 
-/** The TaskGraph a known Task's stop was planned from, and that Task's Wave. */
-type PlannedTask = Readonly<{ graph: TaskGraph; wave: number }>;
+/** The TaskGraph a known Task's stop was planned from, the Task, and its Wave. */
+type PlannedTask = Readonly<{ graph: TaskGraph; task: Task; wave: number }>;
 
 /** Run one arm; an arm that is not runnable is already its result. */
 async function ranArm<Plan>(arm: Arm<Plan>, run: (plan: Plan) => Promise<CheckResult>): Promise<RanArm> {
@@ -774,7 +774,7 @@ const resultOf = <Plan>(arm: Arm<Plan>): CheckResult => isRunnable(arm) ? IDLE :
 async function runAffectedWithinBudget(
   input: StopChecksInput,
   plan: OnAffected,
-  { graph, wave }: PlannedTask,
+  { graph, task, wave }: PlannedTask,
   root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
@@ -785,7 +785,7 @@ async function runAffectedWithinBudget(
   }
   const context: AffectedContext = Object.freeze({
     graph,
-    task: graph.tasks.find(({ id }) => id === input.taskId),
+    task,
     expectation: graphAcceptanceExpectation(graph, wave),
     stubbed: engineStubbedContracts(graph),
   });

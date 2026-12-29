@@ -295,7 +295,7 @@ describe("who may run each", () => {
     };
     const caller: CallerWriteMode = { taskId: "T1", mode: { kind: "attesting", scope: { kind: "held", paths: ["src/ledger.ts"] }, taskGraphPath: statePath } };
     const onClaude = (command: string) => runGuardSubagentAuthority(claudeCall(command), () => [], () => ({ kind: "bound", caller }), ports);
-    const onPi = (command: string) => piAttemptBashDecision(piCall(command), piContext(), () => caller, ports);
+    const onPi = (command: string) => piAttemptBashDecision(piCall(command), piContext(), () => ({ kind: "implementation", caller }), ports);
     expect(await onClaude(REPORT)).toEqual({ kind: "passthrough" });
     expect(onPi(REPORT)).toBeUndefined();
     // On Claude the authority pass answers first; Pi's attesting decision, asked alone, holds the scope by itself.

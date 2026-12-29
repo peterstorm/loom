@@ -41,7 +41,7 @@ import {
   type ToolEvidencePorts,
 } from "../engine/src/machine";
 import { isEngineCliScript } from "../engine/src/utils/engine-cli-path";
-import { piChildAgentIdentity, type ActiveChildWriteGrant, type PiChildWriteGrants } from "./child-write-grant";
+import { childSessionKey, piChildAgentIdentity, type ActiveChildWriteGrant, type PiChildWriteGrants } from "./child-write-grant";
 import { piGrantedAgentId } from "./write-grant";
 
 /**
@@ -122,7 +122,7 @@ export function createPiEvidenceRecorder(
       if (session !== undefined && piChildAgentIdentity(event.systemPrompt) !== null) childSessions.add(session);
     },
     recordToolResult: (event, ctx) => {
-      const raw = ctx.sessionManager.getSessionId() ?? "";
+      const raw = childSessionKey(ctx);
       try {
         const session = parseSessionId(raw);
         // An unparseable session id can never have activated a grant.

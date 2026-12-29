@@ -9,7 +9,8 @@ import { piSilentStopNote } from "../../../pi/subagent-result-batch";
  * names the stopReason that discriminates the mode.
  *
  * The note is a diagnostic, so what matters is that it fires on exactly the
- * shape that warrants it: a clean exit with no observable assistant text.
+ * shape that warrants it: a clean exit with no observable assistant text and
+ * no answer through the child's emission tool.
  * A failed result already carries `piSubagentFailureSignals` through
  * `applyFailedPiResult`, and assistant text refutes the silent reading —
  * a note in either case would be the engine guessing.
@@ -66,6 +67,30 @@ describe("piSilentStopNote", () => {
       stopReason: "stop",
       messages: [{ role: "assistant", content: [{ type: "text", text: "Task graph valid: 14 tasks" }] }],
     })).toBeNull();
+  });
+
+  const endedOn = (isError: boolean | undefined, toolName = "loom_emit_reviewer_payload") => piSilentStopNote({
+    agent: "code-reviewer",
+    task: "t",
+    exitCode: 0,
+    stopReason: "toolUse",
+    messages: [
+      { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: toolName, arguments: {} }] },
+      { role: "toolResult", toolCallId: "call-1", toolName, isError, content: [{ type: "text", text: "received" }] },
+    ],
+  });
+
+  it("stays silent for a child that answered through its emission tool, which ends without a final message", () => {
+    expect(endedOn(false)).toBeNull();
+  });
+
+  it.each<[string, boolean | undefined, string | undefined]>([
+    ["the emission call failed", true, undefined],
+    ["the emission call's outcome is unrecorded", undefined, undefined],
+    ["the tool was another", false, "bash"],
+    ["the tool only carries the emission prefix", false, "loom_emit_gibberish"],
+  ])("speaks when %s and nothing was said", (_label, isError, toolName) => {
+    expect(endedOn(isError, toolName)).toContain("silent stop");
   });
 
   it("treats whitespace-only assistant text as absent", () => {

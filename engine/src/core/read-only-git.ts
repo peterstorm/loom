@@ -62,17 +62,27 @@ const DIFF_WRITERS: readonly string[] = ["output", "ext-diff"];
  *   clone as `-u <exec>`, and so does ls-remote in older git. fetch's `-u` is
  *   `--update-head-ok`, which moves only a ref;
  * - archive's `--exec` names the command the remote of `--remote` runs;
- * - difftool's `--extcmd`/`-x` is the diff program itself.
+ * - daemon's `--access-hook` runs for each connection;
+ * - difftool's `--extcmd`/`-x` is the diff program itself;
+ * - send-email sends with `--sendmail-cmd`, and the other three print addresses or headers.
  */
-export const GIT_COMMAND_OPTIONS: ReadonlyMap<string, RiskyOptions> = new Map([
-  ["archive", { long: ["exec"], short: [] }],
-  ["clone", { long: ["upload-pack"], short: ["u"] }],
-  ["difftool", { long: ["extcmd"], short: ["x"] }],
-  ["fetch", { long: ["upload-pack"], short: [] }],
-  ["fetch-pack", { long: ["upload-pack", "exec"], short: [] }],
-  ["grep", { long: ["open-files-in-pager"], short: ["O"] }],
-  ["ls-remote", { long: ["upload-pack", "exec"], short: ["u"] }],
-]);
+const COMMAND_OPTIONS = {
+  "archive": { long: ["exec"], short: [] },
+  "clone": { long: ["upload-pack"], short: ["u"] },
+  "daemon": { long: ["access-hook"], short: [] },
+  "difftool": { long: ["extcmd"], short: ["x"] },
+  "fetch": { long: ["upload-pack"], short: [] },
+  "fetch-pack": { long: ["upload-pack", "exec"], short: [] },
+  "grep": { long: ["open-files-in-pager"], short: ["O"] },
+  "ls-remote": { long: ["upload-pack", "exec"], short: ["u"] },
+  "send-email": { long: ["sendmail-cmd", "to-cmd", "cc-cmd", "header-cmd"], short: [] },
+} as const satisfies Readonly<Record<string, RiskyOptions>>;
+
+/** A subcommand with such an option. The shared-tree rule must judge each one, or it does not compile. */
+export type CommandOptionSubcommand = keyof typeof COMMAND_OPTIONS;
+
+/** The same, looked up by a name a command line spells. */
+export const GIT_COMMAND_OPTIONS: ReadonlyMap<string, RiskyOptions> = new Map(Object.entries(COMMAND_OPTIONS));
 
 /** The risky options of a subcommand: the diff options that write, and its own that run a command. */
 function riskyOptionsOf(subcommand: string): RiskyOptions {

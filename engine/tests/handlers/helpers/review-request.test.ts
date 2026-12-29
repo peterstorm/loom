@@ -129,6 +129,7 @@ describe("expandReviewRequest", () => {
       requestId: request.requestId,
       role: "review-verifier-agent",
       agent: "code-reviewer",
+      harness: "pi",
     });
   });
 
@@ -259,7 +260,8 @@ describe("describeReviewRequestRefusal", () => {
     [{ kind: "ambiguous", requestId, runs: [], reason: "why" }, "review request request:alpha:1 refused: ambiguous request (why); pin the run with LOOM_ORCHESTRATION_RUNS_ROOT and LOOM_ORCHESTRATION_RUN_DIR"],
     [{ kind: "unresolvable", requestId, reason: "why" }, "review request request:alpha:1 refused: its run cannot be resolved (why)"],
     [{ kind: "unsettled", requestId, reason: "why" }, "review request request:alpha:1 refused: its text cannot be recomposed from the run (why)"],
-    [{ kind: "agent-mismatch", requestId, role: "code-reviewer", agent: "silent-failure-hunter" }, "review request request:alpha:1 refused: it was issued to code-reviewer, not silent-failure-hunter; spawn it as loom:code-reviewer"],
+    [{ kind: "agent-mismatch", requestId, role: "code-reviewer", agent: "silent-failure-hunter", harness: "claude-code" }, "review request request:alpha:1 refused: it was issued to code-reviewer, not silent-failure-hunter; spawn it as loom:code-reviewer"],
+    [{ kind: "agent-mismatch", requestId, role: "code-reviewer", agent: "silent-failure-hunter", harness: "pi" }, "review request request:alpha:1 refused: it was issued to code-reviewer, not silent-failure-hunter; spawn it as code-reviewer"],
     [{ kind: "unlicensed", requestId, reason: "why" }, "review request request:alpha:1 refused: it may not travel as a marker (why); spawn it with the task text the façade printed"],
     [{ kind: "incoherent", requestId, reason: "why" }, "review request request:alpha:1 refused: incoherent render (why)"],
   ])("names the %o refusal", (refusal, text) => {

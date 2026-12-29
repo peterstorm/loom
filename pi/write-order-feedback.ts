@@ -40,7 +40,7 @@ import {
 } from "../engine/src/handlers/write-order-feedback";
 import { epochOf } from "../engine/src/machine";
 import type { Evidence } from "../engine/src/machine/types";
-import type { ActiveChildWriteGrant, PiChildWriteGrants } from "./child-write-grant";
+import { childSessionKey, type ActiveChildWriteGrant, type PiChildWriteGrants } from "./child-write-grant";
 
 /** The attempt a child's grant binds it to: none when the grant names none, a stand-down when the grant was rejected. */
 export function piOrderAttempt(grant: ActiveChildWriteGrant | undefined, rejected: boolean): OrderAttemptResolution {
@@ -79,7 +79,7 @@ export function createPiOrderFeedback(
 ): PiOrderFeedback {
   const sourceOf = (ctx: PiSessionContext): OrderFeedbackSource => Object.freeze({
     attempt: () => {
-      const session = ctx.sessionManager.getSessionId() ?? "";
+      const session = childSessionKey(ctx);
       return piOrderAttempt(grants.active.get(session), grants.rejectedSessions.has(session));
     },
     ports: () => ports,

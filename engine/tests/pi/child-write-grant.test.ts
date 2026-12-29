@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { canonicalTempDir, fakeResolvedBase } from "../fixtures/canonical-temp-dir";
 import {
   activatePiChildWriteGrant,
+  childAttemptAuthority,
   grantAttemptTree,
   grantCallerWriteMode,
   childBindingClaims,
@@ -220,10 +221,19 @@ describe("activatePiChildWriteGrant through in-memory registry and pointer ports
     const fake = fakePorts(new Set(["markActive"]));
     const grants = createPiChildWriteGrants();
     const result = await activatePiChildWriteGrant(childEvent(), ctx(), grants, fake.ports);
-    expect(String(result?.message?.content)).toContain("roster write unavailable");
+    expect(result?.message?.content).toBe("loom(pi): child write grant rejected — edits and commands remain blocked: roster write unavailable");
+    expect(childAttemptAuthority(grants, "child-session")).toEqual({ kind: "refused", reason: "roster write unavailable" });
     expect(fake.calls.map(([name]) => name)).toEqual(["markActive"]);
     expect(grants.active.size).toBe(0);
     expect(grants.rejectedSessions.has("child-session")).toBe(true);
+  });
+
+  it("records the rejection of a session whose id does not parse, under the id it has", async () => {
+    const fake = fakePorts();
+    const grants = createPiChildWriteGrants();
+    await activatePiChildWriteGrant(childEvent(), ctx("../child"), grants, fake.ports);
+    expect(fake.calls).toEqual([]);
+    expect(childAttemptAuthority(grants, "../child")).toEqual({ kind: "refused", reason: "child session or grant agent identity is invalid" });
   });
 
   it("leaves a prompt without a grant marker untouched", async () => {
@@ -261,5 +271,35 @@ describe("grantCallerWriteMode (ADR-0085)", () => {
     expect(grantCallerWriteMode({ kind: "roster-cleanup-pending", agentId, pointerBinding: null }, modeOf)).toBeUndefined();
     expect(grantCallerWriteMode(undefined, modeOf)).toBeUndefined();
     expect(asked).toEqual([]);
+  });
+
+  describe("childAttemptAuthority (ADR-0221)", () => {
+    const session = "child-session";
+    const owing: ActiveChildWriteGrant = { kind: "roster-cleanup-pending", agentId, pointerBinding: null };
+    const authorityWith = (grant: ActiveChildWriteGrant | null, rejected: boolean) => {
+      const grants = createPiChildWriteGrants();
+      if (grant !== null) grants.active.set(session, grant);
+      if (rejected) grants.rejectedSessions.set(session, "spent");
+      return childAttemptAuthority(grants, session, modeOf);
+    };
+    const implementation: ActiveChildWriteGrant = { ...active, work: taskWork("T3", "/graph.json") };
+
+    it("answers the Task's write mode, and no attempt for a phase's grant or none", () => {
+      expect(authorityWith(implementation, false)).toEqual({ kind: "implementation", caller: { taskId: "T3", mode: { kind: "attesting" } } });
+      expect(authorityWith(active, false)).toEqual({ kind: "no-attempt" });
+      expect(authorityWith(null, false)).toEqual({ kind: "no-attempt" });
+    });
+
+    it("answers refused, and why, for a rejected session, whatever entry it left", () => {
+      for (const grant of [null, owing, active, implementation]) expect(authorityWith(grant, true)).toEqual({ kind: "refused", reason: "spent" });
+    });
+
+    it("does not take the cleanup an ended attempt still owes for a rejected grant", () => {
+      for (const [rosterRemoved, pointerReleased] of [[false, true], [true, false]] as const) {
+        const left = retainedAfter(implementation, rosterRemoved, pointerReleased);
+        expect(left?.kind).toMatch(/-cleanup-pending$/u);
+        expect(authorityWith(left, false)).toEqual({ kind: "no-attempt" });
+      }
+    });
   });
 });

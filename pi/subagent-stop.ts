@@ -1302,12 +1302,13 @@ export async function dispatchPiSubagentStop(
   if (!spawnedWithoutTaskGraph(reservation)) {
     processingErrors.push(...await finalizeReservedImplementations(batch, entries));
   }
-  // Silent-stop observability: an exit-0 result with no assistant text is the
-  // failure mode the appliers cannot name — they parse the empty transcript
-  // and report "not ready"/"no structured evidence" without the stopReason
-  // that discriminates it. The note is stderr-only: the state side above
-  // already settled or preserved what it owns, and a processing error here
-  // would turn a settled batch into an orchestration failure.
+  // Silent-stop observability: an exit-0 result with no assistant text and no
+  // answer through the child's emission tool is the failure mode the appliers
+  // cannot name — they parse the empty transcript and report "not ready"/"no
+  // structured evidence" without the stopReason that discriminates it. The note
+  // is stderr-only: the state side above already settled or preserved what it
+  // owns, and a processing error here would turn a settled batch into an
+  // orchestration failure.
   for (const entry of entries) {
     if (!entry.ok) continue;
     const note = piSilentStopNote(entry.result);

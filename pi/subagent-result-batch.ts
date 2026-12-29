@@ -8,6 +8,7 @@
  * the harness hand back, and what does its failure look like?".
  */
 
+import { emissionToolFamily } from "../engine/src/core/emission-tool";
 import { isRecord } from "../engine/src/core/plain-record";
 import {
   WORKER_BACKENDS,
@@ -290,6 +291,13 @@ const assistantTextPresent = (messages: unknown): boolean => {
     isRecord(message) && message.role === "assistant" && textBlocksOf(message).length > 0);
 };
 
+/** Whether the child answered through its emission tool: the call is its
+ *  answer, and usually its last act, so no final message need follow. */
+const answeredThroughTool = (messages: unknown): boolean =>
+  Array.isArray(messages) && messages.some((message) =>
+    isRecord(message) && message.role === "toolResult" && message.isError === false &&
+    emissionToolFamily(message.toolName).kind === "registered");
+
 /** The last non-empty text lines of an unknown transcript, for a diagnostic tail. */
 const transcriptTail = (messages: unknown): string => {
   if (!Array.isArray(messages)) return "n/a (unreadable transcript shape)";
@@ -310,14 +318,15 @@ const transcriptTail = (messages: unknown): string => {
  * through `applyFailedPiResult`, and a second diagnostic would repeat them. A
  * result WITH assistant text also returns null — silence is positively
  * identified only when no assistant text block is observable, so this helper
- * reports only a case it can account for. `messages` is typed `unknown` and
+ * reports only a case it can account for. A child that answered through its
+ * emission tool is not silent either. `messages` is typed `unknown` and
  * read defensively: pi versions differ on transcript shape, and a shape this
  * helper cannot read degrades to "not provably silent" instead of a parse
  * crash at the diagnostic site.
  */
 export function piSilentStopNote(result: PiSubagentResult): string | null {
   if (piSubagentResultFailed(result)) return null;
-  if (assistantTextPresent(result.messages)) return null;
+  if (assistantTextPresent(result.messages) || answeredThroughTool(result.messages)) return null;
   const stopReason = typeof result.stopReason === "string" ? result.stopReason : "n/a";
   const errorMessage = typeof result.errorMessage === "string" ? result.errorMessage.trim() : "";
   return [
