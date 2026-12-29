@@ -2,6 +2,7 @@
 
 ## Status
 Accepted (2026-12-29). Part of loom#332. Amends
+[ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) D6, the operations a subagent may run, and
 [ADR-0203](ADR-0203-security-ledger-entries-name-only-what-exists.md). Extends
 [ADR-0131](ADR-0131-advisory-and-spec-decisions-are-typed-records-that-close-only-on-what-they-name.md), whose closed
 reasons a waiver uses too, and follows

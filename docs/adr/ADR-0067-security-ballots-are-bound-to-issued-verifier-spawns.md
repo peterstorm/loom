@@ -10,6 +10,8 @@ Amended by [ADR-0178](ADR-0178-an-agents-problem-report-is-typed-and-answered.md
 that runs it, since nothing would record the report.
 Amended by [ADR-0215](ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md): D6 also refuses a subagent every
 `helper revise-contract`.
+Amended by [ADR-0218](ADR-0218-a-security-run-is-complete-only-on-its-critics-current-answer.md): D6 allows a subagent
+`security-audit critic-brief`, which only prints, and refuses it `waive-critic`.
 
 ## Current contract
 

@@ -81,7 +81,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0064](ADR-0064-bun-reports-file-identity-and-console-collection-errors.md) | Bun reports — file identity from the `file` attribute, collection errors from the console | Accepted (2026-11-09) | — |
 | [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | — |
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
-| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147, ADR-0178, ADR-0215 |
+| [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147, ADR-0178, ADR-0215, ADR-0218 |
 | [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130, ADR-0177, ADR-0178 |
 | [ADR-0069](ADR-0069-the-contract-task-wave-review-judges-the-contract-surface.md) | The Contract Task's Wave review judges the contract surface | Accepted (2026-11-12) | amended by ADR-0114 |
 | [ADR-0070](ADR-0070-the-plan-design-review-gates-decompose.md) | The plan design review gates decompose | Accepted (2026-11-12) | — |
@@ -230,7 +230,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0215](ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md) | A Contract Revision can apply the patch it records | Accepted (2026-12-28) | closes loom#259; extends ADR-0057, ADR-0185; amends ADR-0067 |
 | [ADR-0216](ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md) | A Pi child is held open by the same stop checks | Accepted (2026-12-28) | implements loom#571; amends ADR-0028, ADR-0171, ADR-0202 |
 | [ADR-0217](ADR-0217-parts-of-a-split-review-are-cut-along-imports.md) | Parts of a split review are cut along imports | Accepted (2026-12-28) | part of loom#295; extends ADR-0166; extended by ADR-0219 |
-| [ADR-0218](ADR-0218-a-security-run-is-complete-only-on-its-critics-current-answer.md) | A security run is complete only on its critic's current answer | Accepted (2026-12-29) | part of loom#332 (D1); amends ADR-0203; extends ADR-0131 |
+| [ADR-0218](ADR-0218-a-security-run-is-complete-only-on-its-critics-current-answer.md) | A security run is complete only on its critic's current answer | Accepted (2026-12-29) | part of loom#332 (D1); amends ADR-0067, ADR-0203; extends ADR-0131 |
 | [ADR-0219](ADR-0219-a-reviewer-of-a-part-is-shown-the-imports-that-leave-it.md) | A reviewer of a part is shown the imports that leave it | Accepted (2026-12-29) | second part of loom#295; extends ADR-0217 |
 | [ADR-0220](ADR-0220-a-hook-script-only-rules-a-taskgraph-out.md) | A hook script only rules a TaskGraph out | Accepted (2026-12-29) | follows loom#573, loom#484; amends ADR-0116, ADR-0214 |
 | [ADR-0222](ADR-0222-a-contract-review-compares-the-types-with-the-plans-lifecycles.md) | A contract review compares the types with the plan's lifecycles | Accepted (2026-12-29) | closes loom#250; amends ADR-0170, ADR-0197 |
