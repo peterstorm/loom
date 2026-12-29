@@ -455,7 +455,7 @@ describe("real pi agent loop — terminating execute and the in-child validation
     });
   });
 
-  it("an engine-refused emission followed by a corrected re-emission refuses the attempt — the failed call is never reclassified as absence and the corrected sibling cannot rescue it (AD-9)", async () => {
+  it("an engine-refused emission followed by a corrected one is answered by the corrected one, the failed call's refusal retained (ADR-0019)", async () => {
     const cell = REVIEWER_V2_CELL;
     const issued = mintedBindingFor(REVIEWER_V2_CELL, "req-emission-refused-then-corrected");
     const observed: unknown[] = [];
@@ -468,8 +468,7 @@ describe("real pi agent loop — terminating execute and the in-child validation
     const { events, messages } = await runScriptedLoop([tool], script);
 
     // The engine-refusal loop cost: the original turn and ONE re-prompt, on
-    // which the model re-emitted with corrected arguments — exactly the
-    // same-spawn correction AD-9 declares rejection-by-construction.
+    // which the model called again with corrected arguments.
     expect(script.callCount()).toBe(2);
     expect(observed).toHaveLength(2);
     expect(observed[1]).toEqual(corrected);
@@ -487,12 +486,29 @@ describe("real pi agent loop — terminating execute and the in-child validation
     expect(scanned.value).toHaveLength(2);
     expect(scanned.value[0]).toMatchObject({ kind: "failed", call: { toolCallId: "call-refused" } });
     expect(scanned.value[1]).toMatchObject({ kind: "complete" });
-    expect(observeEmissionCalls(scanned.value).kind).toBe("multiple-calls");
 
-    // The production capture terminalises the attempt: the corrected sibling
-    // cannot rescue it, and the corrected payload is never selected.
+    // The production capture takes the corrected call, and says what the first was refused for.
+    const selection = piCaptureSelection(messages, issued);
+    expect(selection).toMatchObject({
+      kind: "emission-tool-arguments", call: { toolCallId: "call-corrected" },
+      emissionRefusal: { code: "failed-call", message: expect.stringContaining("invalid-payload") },
+    });
+    if (selection.kind === "emission-tool-arguments") expect(JSON.parse(selection.payload.text)).toEqual(corrected);
+  });
+
+  it("a refused call beside a good one in the same message corrects nothing: the model had not been told", async () => {
+    const issued = mintedBindingFor(REVIEWER_V2_CELL, "req-emission-refused-beside-good");
+    const name = REVIEWER_V2_CELL.spec.toolName;
+    const { messages } = await runScriptedLoop([observedEmissionTool(issued, [])], scriptTurns([
+      assistantToolCallMessage([
+        { type: "toolCall", id: "call-refused", name, arguments: whitespaceOnlyArguments(REVIEWER_V2_CELL.kind) },
+        { type: "toolCall", id: "call-good", name, arguments: validReviewerArgumentsV2("real claim") },
+      ]),
+      assistantFinalTextMessage("done"),
+    ]));
+    expect(toolResultMessages(messages).map(({ isError }) => isError)).toEqual([true, false]);
     expect(piCaptureSelection(messages, issued))
-      .toMatchObject({ kind: "duplicate-emission-call", calls: [{ toolCallId: "call-refused" }, { toolCallId: "call-corrected" }] });
+      .toMatchObject({ kind: "duplicate-emission-call", calls: [{ toolCallId: "call-refused" }, { toolCallId: "call-good" }] });
   });
 
   it("a mixed batch does NOT terminate — one non-terminating result forces the follow-up turn (AD-3)", async () => {

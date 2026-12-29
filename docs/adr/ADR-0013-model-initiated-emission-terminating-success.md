@@ -122,7 +122,7 @@ Concrete shape:
 - A successful single emission ends the child's model loop at once, with no extra
   round trip, which helps ADR-0021's latency guardrail and meets FR-013.
 - No follow-up turn means fewer chances to re-emit or write prose that competes
-  with the payload. That lowers the rate of ADR-0019 duplicate-call ambiguity rejections.
+  with the payload. That lowers the rate of ADR-0019 duplicate-call ambiguity rejections, which a call after a successful one still is.
 - The design does not overclaim. The tool call is described as model-initiated, so
   operators and calibration count non-emission and fallback rates as a measured
   series, not as defects in a guarantee.

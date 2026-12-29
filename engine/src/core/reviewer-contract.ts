@@ -414,8 +414,8 @@ export const WAVE_REVIEWER_FIXED_SECTIONS_V4 = Object.freeze([
  * The ONE new-issuance tool-primary wire wording (FR-020/AS-012; AD-7),
  * rendered over the route's registry-minted tool name (typed at the
  * binding/route boundaries that feed this render): the exact tool as the
- * PRIMARY final action, no re-emission within the spawn (a second call is
- * the duplicate-call ambiguity refusal, AD-9), and final-message extraction
+ * PRIMARY final action, no re-emission within the spawn (a second call after
+ * a successful one is the duplicate-call ambiguity refusal, ADR-0019), and final-message extraction
  * as the deterministic fallback under the issued payload schema. Kind- and
  * version-generic: the issued binding selects the tool. Extraction-only and
  * archived issued contracts keep `REVIEWER_OUTPUT_CONTRACT` verbatim — this

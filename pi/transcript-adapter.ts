@@ -806,14 +806,14 @@ export function piEmissionCallFrames(
     return { ok: false, errors: [`emission transcript cannot be inspected safely: ${cause.name}: ${cause.message}`] };
   }
   // Local and never escaping: only each call's result count and singleton are read.
-  const resultsByCallId = new Map<string, Record<string, unknown>[]>();
-  for (const message of messages) {
+  const resultsByCallId = new Map<string, Readonly<{ toldAt: number; result: Record<string, unknown> }>[]>();
+  for (const [messageIndex, message] of messages.entries()) {
     if (!isRecord(message) || message["role"] !== "toolResult") continue;
     const toolCallId = toolIdentity(message["toolCallId"]);
     if (toolCallId === null) continue;
     const results = resultsByCallId.get(toolCallId);
-    if (results === undefined) resultsByCallId.set(toolCallId, [message]);
-    else results.push(message);
+    if (results === undefined) resultsByCallId.set(toolCallId, [{ toldAt: messageIndex, result: message }]);
+    else results.push({ toldAt: messageIndex, result: message });
   }
   const frames: EmissionCallFrame[] = [];
   // Every refusal arm below records one incomplete frame and moves on; their
@@ -855,8 +855,8 @@ export function piEmissionCallFrames(
       const results = resultsByCallId.get(toolCallId) ?? [];
       const [only] = results;
       // Before the arguments' shape: that may be the very reason the call failed.
-      if (only !== undefined && results.length === 1 && only["toolName"] === block["name"] && toolResultFlag(only) === "failed") {
-        frames.push(failedCallFrame(called(block["arguments"]), origin, piText(only["content"])));
+      if (only !== undefined && results.length === 1 && only.result["toolName"] === block["name"] && toolResultFlag(only.result) === "failed") {
+        frames.push(failedCallFrame({ call: called(block["arguments"]), calledAt: messageIndex, toldAt: only.toldAt, origin, said: piText(only.result["content"]) }));
         continue;
       }
       if (!isRecord(block["arguments"])) {
@@ -869,17 +869,17 @@ export function piEmissionCallFrames(
           : `emission tool call ${toolCallId} has ${results.length} finalized tool results; exactly one is required (${origin})`);
         continue;
       }
-      if (only["toolName"] !== block["name"]) {
-        incomplete(toolCallId, `emission tool call ${toolCallId} finalized under mismatched tool result ${describeUnknown(only["toolName"])} (${origin})`);
+      if (only.result["toolName"] !== block["name"]) {
+        incomplete(toolCallId, `emission tool call ${toolCallId} finalized under mismatched tool result ${describeUnknown(only.result["toolName"])} (${origin})`);
         continue;
       }
       // Only an explicit `isError: false` is a successful execution here; an
       // absent flag is incomplete, unlike the `PiMessage` reading.
-      if (toolResultFlag(only) !== "explicit-success") {
-        incomplete(toolCallId, `emission tool call ${toolCallId} has non-success isError ${describeUnknown(only["isError"])} (${origin})`);
+      if (toolResultFlag(only.result) !== "explicit-success") {
+        incomplete(toolCallId, `emission tool call ${toolCallId} has non-success isError ${describeUnknown(only.result["isError"])} (${origin})`);
         continue;
       }
-      frames.push(Object.freeze({ kind: "complete" as const, call: called(Object.freeze({ ...block["arguments"] })) }));
+      frames.push(Object.freeze({ kind: "complete" as const, call: called(Object.freeze({ ...block["arguments"] })), calledAt: messageIndex }));
     }
   }
   return { ok: true, value: Object.freeze(frames) };

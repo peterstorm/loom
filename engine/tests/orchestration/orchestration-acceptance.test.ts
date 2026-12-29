@@ -1560,6 +1560,7 @@ describe("the engine capture seam selects the canonical emission source", () => 
     overrides: Partial<{ requestId: string; kind: string; version: string }> = {},
   ) => Object.freeze({
     kind: "complete" as const,
+    calledAt: 0,
     call: Object.freeze({
       requestId: overrides.requestId ?? request.requestId,
       toolCallId,

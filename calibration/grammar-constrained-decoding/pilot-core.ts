@@ -125,7 +125,7 @@ export type EmissionArmRates = Readonly<{
   nonEmissionRate: number | null;
   /** Accepted via extraction (fallback) over all emission-arm samples. */
   fallbackRate: number | null;
-  /** Of those, extraction selected over exactly one engine-refused call. */
+  /** Of those, extraction selected over the child's refused call. */
   fallbackOverRefusalRate: number | null;
   duplicateCallRate: number | null;
   acceptedViaEmissionRate: number | null;

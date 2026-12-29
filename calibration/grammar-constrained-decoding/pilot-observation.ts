@@ -57,7 +57,7 @@ const rejectionCauseSchema = z.discriminatedUnion("kind", [
   ...extractionRejectionCauses,
   /** One call that failed or that engine admission refused, with no usable fallback. */
   z.object({ kind: z.literal("refused-call-no-fallback"), detail: z.string() }).strict(),
-  /** Two or more distinct emission calls, failed ones included (AD-9 ambiguity). */
+  /** Two or more distinct emission calls of which none corrected the others (ADR-0019 ambiguity). */
   z.object({ kind: z.literal("duplicate-call"), calls: z.number().int().min(2) }).strict(),
   /** Incomplete, contradictory or misbound observation. Before 2026-12-28 an errored tool result landed here too. */
   z.object({ kind: z.literal("observation-refused"), detail: z.string() }).strict(),
@@ -71,7 +71,7 @@ const timeoutSchema = z.object({ kind: z.literal("timeout"), afterMs: z.number()
 /**
  * The emission-enabled arm's outcomes. An accepted source is coherent with
  * its fallback flag by construction: `fallbackOverRefusal` (extraction
- * selected over exactly one engine-refused call, AD-9 row 3) exists only on
+ * selected over the child's refused call, AD-9 row 3) exists only on
  * the extraction source; an accepted emission-tool payload never carries it.
  */
 const emissionOutcomeSchema = z.discriminatedUnion("kind", [
@@ -229,7 +229,7 @@ const toolErrorCause = (error: ToolError, qualification: RouteQualification): Re
 
 /** The cause a semantic rejection is attributed to. Where a call failed, the
  *  first failure's class is the cause: of an unusable final message after it,
- *  of the second call it led to, and of the observation refusals recorded for
+ *  of an ambiguity it is part of, and of the observation refusals recorded for
  *  errored results before 2026-12-28. */
 function rejectionRetryCause(attempt: AttemptObservation, cause: RejectionCause, qualification: RouteQualification): RetryCause {
   const firstError = attempt.toolErrors[0];
