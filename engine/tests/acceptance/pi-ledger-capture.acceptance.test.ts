@@ -1022,7 +1022,15 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
       }, piContext(root, rejectedSession));
       expect(stderrText(), "fixture: replaying a consumed grant must be rejected").toContain("child write grant rejected");
       stderr = [];
-      await deliverToPi(rejected, root, rejectedSession, calls());
+      // Its commands are refused (ADR-0221); past a guard that stood down they are not recorded either.
+      for (const step of calls()) {
+        if (step.kind === "bash") {
+          expect(await refusalByPi(rejected, root, rejectedSession, step)).toContain("write grant was rejected");
+          await deliverPastGuardsToPi(rejected, root, rejectedSession, step);
+        } else {
+          await deliverToPi(rejected, root, rejectedSession, [step]);
+        }
+      }
       expect(allLedgers()).toEqual(before);
       expect(stderrText()).toContain(GRANT_REJECTED);
     });
