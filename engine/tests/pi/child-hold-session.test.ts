@@ -7,7 +7,7 @@
  */
 
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync,readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,7 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { NO_PARENT_MODEL_ENV, withEnvOverlay } from "../fixtures/env-overlay";
 import { piProcess } from "../fixtures/fake-pi";
 import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
-import { committedRepository } from "../fixtures/git-repository";
+import { committedRepository, write } from "../fixtures/git-repository";
 import { frozenDocument } from "../fixtures/manifest-documents";
 import { i6Graph, waivedTask, IMPL } from "../fixtures/red-then-green-status-fixtures";
 import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
@@ -65,8 +65,8 @@ type Message = Readonly<{ role: string; content: unknown }>;
 type Child = Readonly<{ messages: readonly Message[]; holds: readonly string[]; events: readonly string[]; stderr: string }>;
 
 /** Run one child as a launcher does: json ends with its process, rpc at `agent_settled`. */
-function runChild(mode: "json" | "rpc", script: string, prompt: string, cwd: string): Promise<Child> {
-  const child = spawn(process.execPath, [CHILD_SCRIPT, mode, script], {
+function runChild(mode: "json" | "rpc", script: string, prompt: string, cwd: string, nodeArgs: readonly string[] = []): Promise<Child> {
+  const child = spawn(process.execPath, [...nodeArgs, CHILD_SCRIPT, mode, script], {
     cwd, env: childAgentEnvironment(process.env) as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"],
   });
   const messages: Message[] = [];
@@ -163,6 +163,38 @@ const implementation = (turns: readonly Turn[]): Run => {
     },
   };
 };
+
+it("the child loads the extension it is given, nothing else its agent directory holds, and connects nowhere", async () => {
+  const root = join(temp, "hermetic");
+  const own = join(root, "pi-agent");
+  const [loaded, connected] = [join(root, "loaded.json"), join(root, "connected.txt")];
+  write(own, "AGENTS.md", "PLANTED CONTEXT\n");
+  write(own, "extensions/planted.ts", 'export default (pi) => { pi.registerCommand("planted-extension", { description: "planted", handler: async () => {} }); };\n');
+  write(own, "skills/planted-skill/SKILL.md", "---\nname: planted-skill\ndescription: planted\n---\n# Planted\n");
+  write(own, "prompts/planted-prompt.md", "planted\n");
+  write(root, "given.ts", `
+import { writeFileSync } from "node:fs";
+export default (pi) => { pi.on("before_agent_start", ({ systemPrompt }) => {
+  writeFileSync(${JSON.stringify(loaded)}, JSON.stringify({ systemPrompt, commands: pi.getCommands().map(({ name }) => name) }));
+}); };
+`);
+  write(root, "no-network.mjs", `
+import { appendFileSync } from "node:fs";
+import { Socket } from "node:net";
+Socket.prototype.connect = () => { appendFileSync(${JSON.stringify(connected)}, "tried\\n"); throw new Error("no network here"); };
+`);
+  write(root, "script.json", JSON.stringify({ work: root, agentDir: own, extension: join(root, "given.ts"), agent: "one", prompt: "go", turns: [{ text: "done" }] }));
+
+  const child = await withEnvOverlay({ ...NO_PARENT_MODEL_ENV, PI_CODING_AGENT_DIR: own, HOME: join(temp, "home") }, () =>
+    runChild("json", join(root, "script.json"), "go", root, ["--import", join(root, "no-network.mjs")]));
+
+  expect(lastText(child), child.stderr).toContain("done");
+  const { systemPrompt, commands } = JSON.parse(readFileSync(loaded, "utf8")) as Readonly<{ systemPrompt: string; commands: readonly string[] }>;
+  expect(systemPrompt).toContain("LOOM_PI_AGENT_ID:one");
+  expect(systemPrompt).not.toContain("PLANTED CONTEXT");
+  expect(commands).toEqual([]);
+  expect(existsSync(connected)).toBe(false);
+}, 60_000);
 
 describe("a held child of the installed Pi", () => {
   it("json: repairs the failing test it is held over, and its last message is its answer", async () => {
