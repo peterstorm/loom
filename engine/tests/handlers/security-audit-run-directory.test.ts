@@ -136,6 +136,7 @@ describe("a read-only projection over a run directory that does not exist", () =
   it.each([
     ["status", []],
     ["findings", []],
+    ["critic-brief", []],
     ["nonce", ["--artifact", "agents/security-hunter-agent/artifacts/repro.txt"]],
   ] as const)("%s errors and creates nothing", async (operation, extra) => {
     const parent = mkdtempSync(join(tmpdir(), "loom-security-audit-missing-"));

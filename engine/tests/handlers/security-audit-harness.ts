@@ -207,8 +207,32 @@ export async function huntedRun(options: HuntOptions = {}): Promise<Run> {
   return run;
 }
 
+/** The id `critic-brief` prints for the run as it stands: the one its critic states. */
+export async function criticBrief(run: Run): Promise<string> {
+  await must(run, ["critic-brief"]);
+  const id = /^critic brief (critic-[0-9a-f]{12})$/m.exec(run.stdout())?.[1];
+  if (id === undefined) throw new Error(`critic-brief printed no id: ${run.stdout()}`);
+  return id;
+}
+
+/** What a critic briefed on the run as it stands answers. */
+const briefedCritic = async (run: Run, answer: Readonly<Record<string, unknown>> = {}) =>
+  aCriticDocument({ brief: await criticBrief(run), ...answer });
+
+/** `merge-critic` with what a critic briefed on the run as it stands answers,
+ *  wrapped when `maps` holds the parent's reasons or lead owners. */
+export async function mergeAnswer(
+  run: Run,
+  answer: Readonly<Record<string, unknown>> = {},
+  maps?: Readonly<Record<string, unknown>>,
+): ReturnType<Run["invoke"]> {
+  const critic = await briefedCritic(run, answer);
+  return run.invoke(["merge-critic"], JSON.stringify(maps === undefined ? critic : { critic, ...maps }));
+}
+
 /** Merge the answer of a critic that found no work left in the run as it stands. */
-export const mergeStop = (run: Run): Promise<void> => must(run, ["merge-critic"], JSON.stringify(aCriticDocument()));
+export const mergeStop = async (run: Run): Promise<void> =>
+  must(run, ["merge-critic"], JSON.stringify(await briefedCritic(run)));
 
 /** A hunted run whose claim was verified through the real program, whose critic
  *  found no work left, and that was published: the closed, committed end of the

@@ -13,7 +13,6 @@
 
 import fc from "fast-check";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { failure } from "../../src/core/orchestration-contract/identity";
 import { parseSecurityAuditStart, parseStartInput, startMetadata } from "../../src/core/security-audit-start";
 import { parseCoverageSeeds } from "../../src/core/security-coverage";
 import { parseSecurityRunMetadata, type CommitId } from "../../src/core/security-audit-contract";
@@ -213,6 +212,6 @@ describe("startMetadata", () => {
       expect(ok(startMetadata(facts, payload, seeded)).metadata).toMatchObject({ runStatus: "in_progress", incompleteReason: null });
     }
     const uncaused = gaps(["the fixture service is down"]);
-    expect(startMetadata(facts, payload, uncaused)).toEqual(failure({ kind: "unattributed-deferrals", coverageIds: [uncaused[0]!.coverage_id] }));
+    expect(startMetadata(facts, payload, uncaused)).toMatchObject({ ok: false, error: { kind: "unattributed-deferrals", coverageIds: [uncaused[0]!.coverage_id] } });
   });
 });

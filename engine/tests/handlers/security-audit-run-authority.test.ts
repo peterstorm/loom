@@ -101,6 +101,7 @@ const ARGS: Readonly<Record<SecurityAuditOperation, readonly string[]>> = {
   nonce: ["--artifact", "agents/x/artifacts/y"],
   submit: [],
   defer: ["--reason", "out of scope"],
+  "critic-brief": [],
   "merge-critic": [],
   "waive-critic": ["--reason", "no budget"],
   verify: ["--from", "run.verify-w1-missing"],

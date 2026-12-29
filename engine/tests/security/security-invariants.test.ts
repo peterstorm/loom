@@ -24,6 +24,7 @@ import { parseSecurityFindings, type SecurityFinding } from "../../src/core/secu
 import { derivePublication, type RunDocuments } from "../../src/core/security-reports";
 import {
   HUNTER_AGENT as HUNTER,
+  STOPPED,
   anAgentId,
   aConfirmedFinding,
   aNeedsValidationFinding,
@@ -121,11 +122,11 @@ const aFindingSet = (): readonly SecurityFinding[] =>
 describe("published documents are order-invariant (INV-S6b)", () => {
   it("renders the same bytes for every permutation of the finding set", () => {
     const ledger = ok(recordUnitResult(anAssignedLedger(), aResult({ status: "covered" })));
-    const baseline = ok(derivePublication({ metadata, ledger, critic: { kind: "no-work-remains" }, findings: aFindingSet(), locator: "/out", commands: COMMANDS }));
+    const baseline = ok(derivePublication({ metadata, ledger, critic: STOPPED, findings: aFindingSet(), locator: "/out", commands: COMMANDS }));
     const set = [...aFindingSet()];
     fc.assert(
       fc.property(fc.shuffledSubarray(set, { minLength: set.length, maxLength: set.length }), (shuffled) => {
-        expect(ok(derivePublication({ metadata, ledger, critic: { kind: "no-work-remains" }, findings: shuffled, locator: "/out", commands: COMMANDS }))).toEqual(baseline);
+        expect(ok(derivePublication({ metadata, ledger, critic: STOPPED, findings: shuffled, locator: "/out", commands: COMMANDS }))).toEqual(baseline);
       }),
       { numRuns: 25 },
     );
@@ -133,7 +134,7 @@ describe("published documents are order-invariant (INV-S6b)", () => {
 
   it("orders each document's entries by fingerprint, not by arrival", () => {
     const ledger = ok(recordUnitResult(anAssignedLedger(), aResult({ status: "covered" })));
-    const { documents } = ok(derivePublication({ metadata, ledger, critic: { kind: "no-work-remains" }, findings: aFindingSet(), locator: "/out", commands: COMMANDS }));
+    const { documents } = ok(derivePublication({ metadata, ledger, critic: STOPPED, findings: aFindingSet(), locator: "/out", commands: COMMANDS }));
     // Each document carries the verdicts it is about; within one, order follows
     // the fingerprint, so a reader comparing two runs sees the same sequence.
     const expectations: readonly (readonly [document: keyof RunDocuments, fingerprints: readonly string[]])[] = [

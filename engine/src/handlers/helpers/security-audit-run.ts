@@ -137,7 +137,7 @@ export function readRunDocument<T>(root: string, file: string, parse: (raw: unkn
 /** The critic record, or null when the run holds none: the one document a run
  *  may lack, because only a critic's answer or a waiver writes it. Every other
  *  failure is a refusal, so a damaged record never reads as an absent one. */
-function readCriticRecord(root: string): DomainResult<CriticRecord | null, string> {
+export function readCriticRecord(root: string): DomainResult<CriticRecord | null, string> {
   const document = readDocumentIfPresent(root, SECURITY_AUDIT_RUN_FILES.critic);
   if (!document.ok) return document;
   return document.value === null ? success(null) : parseDocument(root, SECURITY_AUDIT_RUN_FILES.critic, document.value, parseCriticRecord);

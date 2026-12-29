@@ -29,7 +29,7 @@ import { DECOMPOSE_FIELDS, DECOMPOSE_TASK_FIELDS } from "./decompose-payload";
 import { parseAgentName, type LoomAgentName } from "./model-profiles";
 import { INTERVIEW_DIGEST_FORMAT, judgeVerdictV1Schema } from "./panel-contract";
 import { refutationVerdictV1Schema } from "./review-panel";
-import { CRITIC_RESULT_SHAPE, CRITIC_STOP_RULE, HUNTER_RESULT_SHAPE, HUNTER_UNIT_RULES } from "./security-coverage";
+import { CRITIC_ANSWER_RULES, CRITIC_RESULT_SHAPE, HUNTER_RESULT_SHAPE, HUNTER_UNIT_RULES } from "./security-coverage";
 import { VERIFICATION_RESULT_SHAPE } from "./security-verification";
 import { SPEC_CHECK_FOOTER_FORMAT } from "./spec-check-footer";
 import { SPEC_TRACE_VERSION } from "./spec-trace";
@@ -83,7 +83,7 @@ const HUNTER_ANSWER_FORMAT = jsonAnswer(
 const CRITIC_ANSWER_FORMAT = jsonAnswer(
   "final message",
   CRITIC_RESULT_SHAPE,
-  `${CRITIC_STOP_RULE}\nA block is <lens>#<class>, and attack_class is a class a lens defines. Write every list, [] when it holds nothing.`,
+  `${CRITIC_ANSWER_RULES}\nA block is <lens>#<class>, and attack_class is a class a lens defines. Write every list, [] when it holds nothing.`,
 );
 
 const REVIEWER = Object.freeze({ kind: "carried", by: "context-packet" } as const);

@@ -84,7 +84,7 @@ so in its report.
 |---|---|---|
 | `run.json` | `start`, `publish` | frozen revision, scope, profile, budget, run status |
 | `ledger.json` | `start`, `assign`, `submit`, `defer`, `merge-critic` | the coverage ledger: one unit per cell, with owners, evidence and dispositions |
-| `critic.json` | `merge-critic`, `waive-critic` | the coverage critic's last answer with the units it named and the hunts it judged, or the waiver that stands in for one; absent until then |
+| `critic.json` | `merge-critic`, `waive-critic` | the coverage critic's last answer with the units it named and the hunts it judged, or the waiver that stands in for one with the units named by the answer it replaced; absent until then |
 | `lenses.json` | `start` | the selection, with each lens's score and reasons |
 | `findings.json` | `submit` | candidate findings as filed (the trichotomy records) |
 | `verdicts.json` | `verify --from` | a CACHE of imported ballots, each bound to the verifier spawn that cast it; re-proven against its run and capture attestation before every adjudication |
@@ -122,17 +122,18 @@ This is the authoritative operations table. Every operation takes `--out
 | `nonce` | flags `--artifact` | the path is not `agents/<owner-id>/artifacts/<file>`, no `in_progress` unit is owned by that owner, an archived attempt already cited the artifact, the run directory lies inside the target |
 | `submit` | stdin (`security-hunter-result`: `units`, optional `findings`) | the run is published, the envelope is not `{schemaVersion: 1, kind: "security-hunter-result"}` or carries an unknown key, a unit is not the named owner's or not the current wave, a check is malformed, a `local` check names no receipt or a receipt that does not prove a bounded run, a filed fingerprint the run already holds arrives with different content, a unit cites a fingerprint the run does not hold, a filed record belongs to no unit (see [Filing](#filing)) |
 | `defer` | flags `--cause <token> --reason <text> [--unit]` | the run is published, the cause is not one of the closed tokens, the reason is missing, the unit is not `planned` (or, named by `--unit`, a deferred unit that recorded no cause or a `not_applicable` unit no critic confirmed) |
-| `merge-critic` | stdin (critic result) | the run is published, `stop` is missing or does not match the units named (see [Critic merge](#critic-merge)), a proposal is malformed or names a class or block no vendored lens defines, a proposal excludes its own ordinary block, a `confirmedExclusions` entry is not a `not_applicable` unit, a reassigned unit has no evidence to archive (`reassign-unit-has-no-evidence`; a `not_applicable` unit needs none), a reassignment of a hunted unit carries no reason of its own (`missing-reassignment-reason`), a `reassignmentReasons` entry is blank or names a unit `reassignIds` does not list, a resolution would leave a unit without the facts its status requires, a resolution names a lead the engine cannot place (`unplaceable-resolution`) |
-| `waive-critic` | flags `--cause <token> --reason <text>` | the run is published, the cause is not one of the closed tokens, the reason is missing or blank |
+| `critic-brief` | flags | the run is published |
+| `merge-critic` | stdin (critic result) | the run is published, `brief` is not the id `critic-brief` prints for the hunts the run holds now, `stop` is missing or does not match the units named (see [Critic merge](#critic-merge)), a proposal is malformed or names a class or block no vendored lens defines, a proposal excludes its own ordinary block, a `confirmedExclusions` entry is not a `not_applicable` unit, a reassigned unit has no evidence to archive (`reassign-unit-has-no-evidence`; a `not_applicable` unit needs none), a reassignment of a hunted unit carries no reason of its own (`missing-reassignment-reason`), a `reassignmentReasons` entry is blank or names a unit `reassignIds` does not list, a resolution would leave a unit without the facts its status requires, a resolution names a lead the engine cannot place (`unplaceable-resolution`) |
+| `waive-critic` | flags `--cause <token> --reason <text>` | the run is published, the cause is not one of the closed tokens, the reason is missing or blank, the `critic.json` it would replace does not parse |
 | `verify` | flags (`--from <verification-run>`) | stdin ballots; the run is published; the verification run is not a `security-verification` run under this audit, is unfinished, was issued against an older ledger or findings, or its `result.json` differs from the replay of its captured evidence |
 | `findings` | flags `[--json]` | the ledger or records do not parse |
 | `publish` | flags | any publication blocker (see below), a published run whose records no longer meet today's rules |
 | `disposition` | flags | nothing has been published yet |
 | `status` | flags `[--json]` | the run does not parse |
 
-`status`, `findings` and `nonce` are read-only: they write nothing — they do
-not even create the `--out` directory — and stay available while the Pi runtime
-is skewed; every other operation proves the runtime first. `verify` only records
+`status`, `findings`, `nonce` and `critic-brief` are read-only: they write
+nothing — they do not even create the `--out` directory — and stay available
+while the Pi runtime is skewed; every other operation proves the runtime first. `verify` only records
 ballots (`critical` or `advisory`); the decision they make — `confirmed`,
 `needs_validation` or `rejected` — is taken by one adjudication at `findings`
 and `publish`.
@@ -165,8 +166,9 @@ transcript in the run must still hash to it.
 
 1. **Let the wave's hunt settle first.** A verification run is issued against
    the digests of `ledger.json` and `findings.json` as they stand. Any later
-   `assign`, `submit`, `defer` or `merge-critic` moves them, and `verify --from`
-   then refuses the run as stale; `status` names a NEW run (the run name binds
+   `assign`, `submit` or `defer`, or a `merge-critic` that changes a unit, moves
+   them, and `verify --from` then refuses the run as stale (`waive-critic` moves
+   neither); `status` names a NEW run (the run name binds
    both digests). Start verification once no hunter of the wave is in flight
    and the coverage critic's answer is merged (`commands/security-audit.md`
    says when the parent spawns it), and import before the next ledger change.
@@ -245,7 +247,7 @@ interactive process the authority guard treats as a subagent gets a stderr
 notice naming why and which policy applies.
 
 - **Helper operations.** A subagent may run only the read-only operations:
-  `security-audit nonce|status|findings` and the read-only `orchestration`
+  `security-audit nonce|critic-brief|status|findings` and the read-only `orchestration`
   projections. The split is derived from the operation tables' `subagent`
   trait (`read-only` vs `parent-only`, declared beside `runtimeSkew` but a
   separate fact), so every writing operation (`start`, `assign`, `submit`, `defer`,
@@ -435,24 +437,40 @@ attempt. A reason that would be recorded nowhere is refused: a blank one, or one
 for a unit `reassignIds` does not list. Every entry of `resolvedPriorLeads` must be an entry of a unit's `unresolved`
 list, verbatim, and `priorLeadOwners` names the coverage id of that unit.
 
+`brief` is required, and must be the id of the brief the critic was spawned with
+(ADR-0218). `critic-brief` prints that brief: the run, the hunts to judge and the
+id. The id changes when a hunt settles, is sent back or changes its evidence, so an
+answer to an older brief is refused and nothing is recorded. An `assign` or a
+`defer` does not change it.
+
 `stop` is required, and must match the units the critic names (ADR-0218). `true`
 says no work remains, so `missingUnits` and `reassignIds` are empty. `false` says
 work remains, so at least one of them names it. Any other combination is refused.
 
-The answer is recorded in `critic.json` with the hunts it judged. `status` prints
-what it is worth now on its `critic:` line, and as `critic` in `--json`:
+The answer is recorded in `critic.json` with the hunts it judged: those of its
+brief. The ledger is written after it. If that write fails, the refusal says that
+the answer is recorded and that the same `merge-critic` must be run again. `status`
+prints what the answer is worth now on its `critic:` line, and as `critic` in `--json`:
 
 | `critic.kind` | When | Effect on the run |
 |---|---|---|
 | `never-merged` | no answer was merged | blocks `publish` |
 | `outdated` | a hunt settled after the last answer | blocks `publish` |
-| `work-remains` | the last answer named work | blocks until every unit it named is `deferred`, then the run is `incomplete` |
+| `work-open` | the last answer named work, and a unit it named is not `deferred` with a cause | blocks `publish` |
+| `work-deferred` | the last answer named work, and every unit it named is `deferred` with a cause | the run is `incomplete` |
 | `no-work-remains` | the last answer named none, and judged every hunt | the run is `complete`, or `incomplete` when a unit is `deferred` |
 | `waived` | `waive-critic` was run | always `incomplete` |
 
 When no critic will judge the coverage, `waive-critic --cause <token> --reason
 <text>` records why. The cause is one of the [Budget](#budget) tokens, and the
-report prints the waiver with its reason. A critic's answer merged later replaces it.
+report prints the waiver with its reason. A waiver that replaces an answer that
+named work keeps the units it named, and its output, `status` and the report say so.
+A critic's answer merged later replaces the waiver.
+
+A critic can propose a cell the ledger already holds. The merge adds no unit then,
+and the cell stays open as named work. When that unit is neither `planned` nor
+`deferred` there is nothing to hunt or defer, so only a new critic's answer or
+`waive-critic` clears it.
 
 A proposed unit enters as `planned` at the wave merged (`--wave`, default the
 run's latest), unless its cell is already in the ledger. A hunted unit that is
@@ -513,9 +531,9 @@ check then cites exactly `agents/<owner-id>/artifacts/<file>` as its
 
 Other `deferred`, `out_of_scope` and confirmed `not_applicable` units do not block: the
 report lists each under "Units without a hunt result", with its reason.
-`coverageComplete` (every unit settled, none deferred) under a critic whose current
-answer is that no work remains is what earns the word "complete"; `coverageSettled`
-(no unit silent) is what allows the report at all.
+Every unit settled and none deferred, under a critic whose current answer is that no
+work remains, is what earns the word "complete"; `coverageSettled` (no unit silent)
+is what allows the report at all.
 
 A **published** run is closed, so it has no blockers. `status` and `findings`
 report the status `publish` committed. If today's rules would have held the run

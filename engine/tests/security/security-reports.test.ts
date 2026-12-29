@@ -24,8 +24,8 @@ import {
 } from "../../src/core/security-coverage";
 import type { CriticStanding } from "../../src/core/security-critic-standing";
 import { securityDisposition } from "../../src/core/security-disposition";
-import { reportedRunStatus, runStatusOf } from "../../src/core/security-run-report";
-import { HUNTER_AGENT as HUNTER, aCommitId, aCriticResult, aRefs, aRunMetadata, aSeed, ok } from "./fixtures";
+import { reportedStatusOf, runStateOf } from "../../src/core/security-run-report";
+import { HUNTER_AGENT as HUNTER, STOPPED, aCommitId, aCriticResult, aRefs, aRunMetadata, aSeed, ok } from "./fixtures";
 import {
   derivePublication,
   renderFindingsDetail,
@@ -133,7 +133,7 @@ const ledger = (): CoverageLedger => {
 /** The run's publication, through the one derivation. Its critic found no work
  *  left unless a test says otherwise. */
 type Published = Omit<PublicationInput, "locator" | "commands" | "critic"> & Partial<Pick<PublicationInput, "critic">>;
-const STOPPED: CriticStanding = { kind: "no-work-remains" };
+const statusOf = (ledger: CoverageLedger, critic: CriticStanding) => reportedStatusOf(runStateOf(ledger, critic));
 const publicationOf = (input: Published) => derivePublication({ critic: STOPPED, ...input, locator: "/out", commands: COMMANDS });
 const documentsOf = (input: Published) => ok(publicationOf(input)).documents;
 const reportOf = (input: Published): string => documentsOf(input)["REPORT.md"];
@@ -193,7 +193,7 @@ describe("report derivation", () => {
 
   it("names the recorded cause, and lists each deferral's cause beside its reason (ADR-0131)", () => {
     const render = (deferred: CoverageLedger) =>
-      reportOf({ metadata: { ...metadata, ...ok(runStatusOf(deferred, STOPPED)) }, ledger: deferred, findings: [] });
+      reportOf({ metadata: { ...metadata, ...statusOf(deferred, STOPPED) }, ledger: deferred, findings: [] });
     const recorded = render(ok(deferPlannedUnits(planned(), { cause: deferReason, reason: "the export endpoint was unreachable" })));
     expect(recorded).toContain(`\`${deferReason}\`.**`);
     expect(recorded).toContain(`(deferred, \`${deferReason}\`): the export endpoint was unreachable`);
@@ -202,7 +202,7 @@ describe("report derivation", () => {
 
   it("still says a run is a partial pass while a deferred unit names no cause (ADR-0131)", () => {
     const uncaused = [ok(seedCoverageUnit(aSeed({ status: "deferred", unresolved: ["the export endpoint was unreachable"] })))];
-    expect(reportOf({ metadata: { ...metadata, ...reportedRunStatus(uncaused, STOPPED) }, ledger: uncaused, findings: [] }))
+    expect(reportOf({ metadata: { ...metadata, ...statusOf(uncaused, STOPPED) }, ledger: uncaused, findings: [] }))
       .toContain("**Run status: incomplete — a deferred unit names no cause.** This is a partial pass:");
     // A complete run has no such notice: its posture follows the header.
     expect(reportOf({ metadata: aRunMetadata({ runStatus: "complete" }), ledger: ledger(), findings: [] }))
@@ -216,15 +216,19 @@ describe("report derivation", () => {
     expect(lineOf(STOPPED)).toBe("Final coverage critic: reported no remaining work.");
     expect(lineOf({ kind: "never-merged" })).toBe("Final coverage critic: no answer was merged.");
 
-    const waived: CriticStanding = { kind: "waived", cause: "critic_budget_exhausted", reason: "the budget ended with the last hunt" };
+    const waived = { kind: "waived", cause: "critic_budget_exhausted", reason: "the budget ended with the last hunt", namedUnits: [] } as const;
     const notice = "The coverage critic was waived, so no critic vouches for this coverage: the budget ended with the last hunt";
-    const report = reportOf({ metadata: { ...metadata, ...ok(runStatusOf(settled, waived)) }, ledger: settled, findings: [], critic: waived });
+    const report = reportOf({ metadata: { ...metadata, ...statusOf(settled, waived) }, ledger: settled, findings: [], critic: waived });
     expect(report).toContain("**Run status: incomplete — `critic_budget_exhausted`.**");
     expect(report).toContain(notice);
     expect(lineOf(waived)).toBe("Final coverage critic: waived (`critic_budget_exhausted`) — the budget ended with the last hunt.");
+    // A waiver never hides that a critic had asked for work.
+    const replacing = { ...waived, namedUnits: ["a", "b"] };
+    expect(reportOf({ metadata: { ...metadata, ...statusOf(settled, replacing) }, ledger: settled, findings: [], critic: replacing }))
+      .toContain("The coverage critic was waived, replacing an answer that named remaining work (a, b), so no critic vouches for this coverage: the budget");
     // Only a waiver is announced as one: a deferral's partial pass does not mention it.
     const deferred = ok(deferPlannedUnits(planned(), { cause: deferReason, reason: "out of budget" }));
-    expect(reportOf({ metadata: { ...metadata, ...ok(runStatusOf(deferred, STOPPED)) }, ledger: deferred, findings: [] })).not.toContain("was waived");
+    expect(reportOf({ metadata: { ...metadata, ...statusOf(deferred, STOPPED) }, ledger: deferred, findings: [] })).not.toContain("was waived");
   });
 
   it("says a deferred unit was hunted when a critic had sent it back, and how often", () => {

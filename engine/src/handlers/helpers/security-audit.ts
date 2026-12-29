@@ -100,7 +100,7 @@ import {
   type CoverageLedger,
   type UnitResult,
 } from "../../core/security-coverage";
-import { criticRecordOf, describeCriticStanding, waiveCritic } from "../../core/security-critic-standing";
+import { criticRecordOf, describeCriticStanding, renderCriticBrief, waiveCritic } from "../../core/security-critic-standing";
 import { parseSecurityFindings, type Absorption, type SecurityFinding } from "../../core/security-findings";
 import { adjudicateRun } from "../../core/security-adjudication";
 import { reportRun, type PublicationStanding, type RunReport, type UnattributedDeferrals } from "../../core/security-run-report";
@@ -120,6 +120,7 @@ import {
 import {
   describeAuditRefusal,
   readAuditSnapshot,
+  readCriticRecord,
   readRunDocument,
   readRunText,
   verificationRunsRoot,
@@ -590,7 +591,7 @@ function startReport(
   ].join("\n");
 }
 
-// --- assign / nonce / submit / defer / merge-critic / waive-critic ---
+// --- assign / nonce / submit / defer / critic-brief / merge-critic / waive-critic ---
 
 function runAssign(store: Store, args: readonly string[]): DomainResult<string, string> {
   const flags = parseFlags(args, ["--out", "--unit", "--agent", "--wave"]);
@@ -775,6 +776,19 @@ function runDefer(store: Store, args: readonly string[]): DomainResult<string, s
   return success(`deferred ${unit} (${deferral.cause}): ${deferral.reason}`);
 }
 
+/** `critic-brief`: the brief a coverage critic is spawned with, for the hunts the
+ *  run holds now (ADR-0218). A published run has no critic to brief. */
+function runCriticBrief(store: Store, args: readonly string[]): DomainResult<string, string> {
+  const flags = parseFlags(args, ["--out"]);
+  if (!flags.ok) return flags;
+  const run = readRun(store);
+  if (!run.ok) return run;
+  if (run.value.published) return failure(`run ${run.value.runId} in ${store.out} is published — no critic's answer can be merged into it. ${NOT_REOPENED}`);
+  const ledger = readLedger(store);
+  if (!ledger.ok) return ledger;
+  return success(renderCriticBrief({ runId: run.value.runId, directory: store.out }, ledger.value));
+}
+
 /** The keys a WRAPPED critic payload may carry: the critic document and the two
  *  maps the merge reads beside it. */
 const CRITIC_WRAPPER_KEYS: readonly string[] = ["critic", "reassignmentReasons", "priorLeadOwners"];
@@ -813,6 +827,9 @@ function runMergeCritic(store: Store, args: readonly string[], stdin: string): D
   const ledger = readLedger(store);
   if (!ledger.ok) return ledger;
 
+  // Before the merge: an answer about other hunts must not move the ledger.
+  const record = criticRecordOf(run.value.runId, ledger.value, critic.value);
+  if (!record.ok) return failure(describeAuditRefusal(record.error));
   const merged = mergeCritic(ledger.value, critic.value, {
     // No wave given: the critic reviewed the run's latest wave.
     wave: wave.value ?? Math.max(1, ...ledger.value.map((unit) => unit.wave)),
@@ -823,11 +840,13 @@ function runMergeCritic(store: Store, args: readonly string[], stdin: string): D
   // the one the critic judged, so the same merge can be repeated and records the
   // same answer. The other order could not be repeated: the units the critic
   // sent back would be planned already, and refused.
-  const written = writeInOrder([
-    () => store.write(FILES.critic, json(criticRecordOf(ledger.value, critic.value))),
-    () => store.write(FILES.ledger, json(merged.value.ledger)),
-  ]);
-  if (!written.ok) return written;
+  const answered = store.write(FILES.critic, json(record.value));
+  if (!answered.ok) return answered;
+  const moved = store.write(FILES.ledger, json(merged.value.ledger));
+  if (!moved.ok) {
+    return failure(`${moved.error}\n${join(store.out, FILES.critic)} already holds the critic's answer, but the ledger does not hold what it changes: ` +
+      "run the same `merge-critic` again, with the same answer, once the ledger can be written");
+  }
   return success([
     `accepted ${merged.value.accepted.length} unit(s)`,
     `reassigned ${merged.value.reassigned.length}`,
@@ -838,19 +857,27 @@ function runMergeCritic(store: Store, args: readonly string[], stdin: string): D
 }
 
 /** `waive-critic`: record that no critic will judge this run's coverage, and why
- *  (ADR-0218). It replaces an earlier answer and settles no unit. */
+ *  (ADR-0218). It replaces an earlier answer, keeps the units that answer named,
+ *  and settles none. */
 function runWaiveCritic(store: Store, args: readonly string[]): DomainResult<string, string> {
   const flags = parseFlags(args, ["--out", "--cause", "--reason"]);
   if (!flags.ok) return flags;
   const gap = gapFlags(flags.value);
   if (!gap.ok) return gap;
-  const waiver = waiveCritic(gap.value);
-  if (!waiver.ok) return failure(describeAuditRefusal(waiver.error));
   const run = openRun(store, "waive-critic");
   if (!run.ok) return run;
+  const replaced = readCriticRecord(store.out);
+  if (!replaced.ok) return replaced;
+  const waiver = waiveCritic(replaced.value, gap.value);
+  if (!waiver.ok) return failure(describeAuditRefusal(waiver.error));
   const written = store.write(FILES.critic, json(waiver.value));
   if (!written.ok) return written;
-  return success(`critic waived (${gap.value.cause}): ${gap.value.reason}\nthe run can now be published only as incomplete`);
+  const { namedUnits } = waiver.value;
+  return success([
+    `critic waived (${gap.value.cause}): ${gap.value.reason}`,
+    ...(namedUnits.length === 0 ? [] : [`it replaces an answer that named remaining work: ${namedUnits.join(", ")}`]),
+    "the run can now be published only as incomplete",
+  ].join("\n"));
 }
 
 // --- verify / findings / publish / status ---
@@ -1245,6 +1272,7 @@ const matchOperation = (
     .with("nonce", () => runNonce(store, args))
     .with("submit", () => runSubmit(store, args, stdin))
     .with("defer", () => runDefer(store, args))
+    .with("critic-brief", () => runCriticBrief(store, args))
     .with("merge-critic", () => runMergeCritic(store, args, stdin))
     .with("waive-critic", () => runWaiveCritic(store, args))
     .with("verify", () => runVerify(store, args, stdin))

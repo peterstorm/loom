@@ -67,8 +67,11 @@ export const SECURITY_AUDIT_OPERATIONS = Object.freeze({
   submit: Object.freeze({ input: "stdin", runtimeSkew: "handshake-required", runDirectory: "writes", subagent: "parent-only" }),
   /** Mark a unit (or every still-planned unit) deferred, with its reason. */
   defer: Object.freeze({ input: "flags", runtimeSkew: "handshake-required", runDirectory: "writes", subagent: "parent-only" }),
+  /** Print the brief a coverage critic is spawned with: the hunts to judge, and
+   *  the id its answer must state (ADR-0218). Derived from the ledger; writes nothing. */
+  "critic-brief": Object.freeze({ input: "flags", runtimeSkew: "available", runDirectory: "reads", subagent: "read-only" }),
   /** Fold the coverage critic's proposals, reassignments and resolutions in, and
-   *  record its answer. */
+   *  record its answer. Refuses an answer to a brief that is not the run's now. */
   "merge-critic": Object.freeze({ input: "stdin", runtimeSkew: "handshake-required", runDirectory: "writes", subagent: "parent-only" }),
   /** Record that no critic will judge the coverage, with the cause and the
    *  reason: the run can then only be incomplete (ADR-0218). */

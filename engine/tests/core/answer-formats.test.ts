@@ -117,7 +117,9 @@ describe("a stated format is the one its parser admits", () => {
     expect(formatOf("security-critic-agent")).toContain('"lifecycle"?');
   });
 
-  it("tells the critic that `stop` is required and what each value must come with (ADR-0218)", () => {
+  it("tells the critic where its `brief` comes from, that `stop` is required and what each value must come with (ADR-0218)", () => {
+    expect(formatOf("security-critic-agent")).toContain('"brief": ');
+    expect(formatOf("security-critic-agent")).toContain("brief is the id your brief states, copied exactly");
     expect(formatOf("security-critic-agent")).toContain('"stop": boolean');
     expect(formatOf("security-critic-agent")).toContain("stop is true when no work remains, and then missingUnits and reassignIds are empty");
     expect(formatOf("security-critic-agent")).toContain("stop is false when work remains, and then at least one of them names it");

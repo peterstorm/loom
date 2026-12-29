@@ -556,6 +556,24 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/each-pi-start-call-repair.xml"
       }
+    },
+    {
+      "id": "project:one-row-per-adr-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/docs/adr-index.test.ts",
+        "--outputFile=../.loom/completion-reports/one-row-per-adr-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/one-row-per-adr-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

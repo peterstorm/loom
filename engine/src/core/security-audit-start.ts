@@ -27,7 +27,7 @@ import {
   type WireViolation,
 } from "./security-audit-contract";
 import { parseCoverageSeeds, type CoverageLedger } from "./security-coverage";
-import { runStatusOf, type UnattributedDeferrals } from "./security-run-report";
+import { reportedStatusOf, runStateOf, type UnattributedDeferrals } from "./security-run-report";
 import {
   STACK_SIGNAL_NAMES,
   STACK_SIGNAL_SHAPES,
@@ -192,7 +192,7 @@ export type RunStartFacts = Readonly<{
  * Everything `start` derives — run identity, scope, lens selection — in one
  * pure step, so the shell's job is only: read the payload, write files. The
  * scope's paths are the seeds' starting paths, the lens cap is the profile's,
- * and the run's status comes from `runStatusOf` — the same derivation `publish`
+ * and the run's status comes from `runStateOf` — the same derivation `publish`
  * and `status` read. No critic has judged a run that is only starting, so it is
  * in progress whatever its seeds are (ADR-0218). A seed whose every unit is
  * settled or deferred, with a deferral that names no cause, has no status to
@@ -203,8 +203,8 @@ export function startMetadata(
   payload: SecurityAuditStart,
   ledger: CoverageLedger,
 ): DomainResult<Readonly<{ metadata: SecurityRunMetadata; selection: LensSelection }>, UnattributedDeferrals> {
-  const status = runStatusOf(ledger, { kind: "never-merged" });
-  if (!status.ok) return status;
+  const state = runStateOf(ledger, { kind: "never-merged" });
+  if (state.kind === "unattributed-deferrals") return failure(state);
   const scopePaths = [...new Set(ledger.flatMap((unit) => unit.starting_paths))].sort(compareStrings);
   const selection = selectSecurityLenses(payload.signals, { maxLenses: SECURITY_PROFILE_LENSES[facts.profile] });
   return success({
@@ -222,7 +222,7 @@ export function startMetadata(
       executionPolicy: "sandboxed-source-and-local-only",
       selectedCompanions: selection.included.map((entry) => entry.lens),
       priorRuns: [],
-      ...status.value,
+      ...reportedStatusOf(state),
       published: false,
     },
   });

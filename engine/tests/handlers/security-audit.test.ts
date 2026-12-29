@@ -29,7 +29,7 @@ import { SECURITY_AUDIT_OPERATIONS, SECURITY_AUDIT_OPERATION_ORDER, parseSecurit
 import { SECURITY_AUDIT_LIMITS } from "../../src/core/security-audit-contract";
 import type { SecurityFinding } from "../../src/core/security-findings";
 import { seedCoverageUnit, sortLedger } from "../../src/core/security-coverage";
-import { criticRecordOf } from "../../src/core/security-critic-standing";
+import { criticBriefId, criticRecordOf } from "../../src/core/security-critic-standing";
 import { aCriticResult, aRefs, aSeed, aSignals, aUnitInEveryState, nSeeds, ok } from "../security/fixtures";
 import { SOURCE, SQLI, aRun, claimPayload, isolateSubagentDir, mergeStop, publishedRun, readClaims, readLedger, readPublished, readRunMetadata, removeRuns, seedFor, startInvocation, startRun, unitIdFor, writeArtifact } from "./security-audit-harness";
 import { verifyWith } from "./security-verification-harness";
@@ -267,7 +267,7 @@ describe("status derives the run's status from the ledger and the critic's answe
     for (const [state, unit] of Object.entries(aUnitInEveryState())) {
       writeArtifact(run, "ledger.json", JSON.stringify([unit]));
       // The critic judged this very ledger and found no work left: only the unit's state varies.
-      writeArtifact(run, "critic.json", JSON.stringify(criticRecordOf([unit], aCriticResult())));
+      writeArtifact(run, "critic.json", JSON.stringify(ok(criticRecordOf(open.runId, [unit], aCriticResult({ brief: criticBriefId(open.runId, [unit]) })))));
       writeArtifact(run, "run.json", JSON.stringify(open));
       expect((await run.invoke(["status", "--json"])).error, state).toBeNull();
       const { publicationBlockers, runStatus, incompleteReason } = JSON.parse(run.stdout());

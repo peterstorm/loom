@@ -25,7 +25,10 @@ verdict yet and `security-findings.json` does not exist; neither is a gap.
 
 ## Input
 
-The brief names the run directory. Read, in this order:
+The brief names the run directory, lists the hunts to judge and states an id.
+Judge every hunt it lists, and copy the id into your answer's `brief`:
+`merge-critic` refuses an answer about other hunts than the run holds. Never guess
+an id. Read, in this order:
 
 1. `ledger.json` — every unit with its status, its attempts, and its
    archived local checks.
@@ -77,6 +80,7 @@ Return exactly one JSON object and nothing else:
 {
   "schemaVersion": 1,
   "kind": "security-coverage-critic",
+  "brief": "<the id your brief states>",
   "missingUnits": [
     {
       "refs": { "surface": "<surface>", "boundary": "<boundary>", "subsystem": "<subsystem>", "attack_class": "<attack class>" },
@@ -94,8 +98,8 @@ Return exactly one JSON object and nothing else:
 ```
 
 The field names above are the ones `merge-critic` parses; `schemaVersion`,
-`kind`, the four lists and `stop` are required (write `[]` for an empty list), and
-an invented field is refused by name. `reassignIds` may name only a unit that is
+`kind`, `brief`, the four lists and `stop` are required (write `[]` for an empty
+list), and an invented field is refused by name. `reassignIds` may name only a unit that is
 `covered`, `candidate`, `blocked` or `not_applicable`; `confirmedExclusions` only a
 `not_applicable` one, and no id belongs in both.
 

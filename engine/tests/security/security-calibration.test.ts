@@ -56,7 +56,7 @@ import { selectSecurityLenses, type StackSignals } from "../../src/core/security
 import { SECURITY_LENSES, type SecurityLens } from "../../src/core/security-lenses";
 import { securityDisposition } from "../../src/core/security-disposition";
 import { derivePublication } from "../../src/core/security-reports";
-import { BOOLEAN_SIGNALS, HUNTER_AGENT, HUNTER_ENVELOPE, aConfirmedFinding, aRefs, aRunMetadata, aSeed, aSignals, aUnitResult, aVerdict, ledgerViolations, ok } from "./fixtures";
+import { BOOLEAN_SIGNALS, HUNTER_AGENT, HUNTER_ENVELOPE, STOPPED, aConfirmedFinding, aRefs, aRunMetadata, aSeed, aSignals, aUnitResult, aVerdict, ledgerViolations, ok } from "./fixtures";
 
 const CALIBRATION_ROOT = resolve(__dirname, "../fixtures/security/calibration");
 
@@ -369,7 +369,7 @@ describe("a recorded run reaches every planted defect", () => {
       ...METADATA,
       selectedCompanions: selectSecurityLenses(DEFECTS.signals, { maxLenses: SECURITY_PROFILE_LENSES.deep }).included.map((entry) => entry.lens),
     }));
-    const report = ok(derivePublication({ metadata, ledger, critic: { kind: "no-work-remains" }, findings, locator: "/calibration", commands: loomCommandsAt("/loom") })).documents["REPORT.md"];
+    const report = ok(derivePublication({ metadata, ledger, critic: STOPPED, findings, locator: "/calibration", commands: loomCommandsAt("/loom") })).documents["REPORT.md"];
 
     for (const defect of DEFECTS.defects) {
       expect(report.split(fingerprintOf(defect))).toHaveLength(2);
@@ -452,7 +452,7 @@ describe("the fixture is not a happy-path prop", () => {
     expect(ledgerViolations(ledger)).toEqual([]);
     const sqli = findings.filter((finding) => finding.fingerprint === "calibration/cal-sqli-01");
     expect(sqli).toHaveLength(1);
-    const report = ok(derivePublication({ metadata, ledger, critic: { kind: "no-work-remains" }, findings: sqli, locator: "/calibration", commands: loomCommandsAt("/loom") })).documents["REPORT.md"];
+    const report = ok(derivePublication({ metadata, ledger, critic: STOPPED, findings: sqli, locator: "/calibration", commands: loomCommandsAt("/loom") })).documents["REPORT.md"];
     expect(report).toContain("calibration/cal-sqli-01");
     for (const defect of DEFECTS.defects.slice(1)) {
       expect(report).not.toContain(fingerprintOf(defect));

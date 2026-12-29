@@ -1,7 +1,8 @@
 /**
  * What a run reports about itself: its status, whether its coverage settled and
  * is complete, and what stands between it and publication (ADR-0203, ADR-0218).
- * `status`, `findings` and `publish` all read this one projection.
+ * `start`, `status`, `findings` and `publish` all read the one state derived
+ * here (`runStateOf`).
  *
  * An OPEN run is judged by its ledger and its critic's standing now, because
  * `run.json`'s copy of the status is only as current as the `start` that wrote
@@ -13,68 +14,91 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
-import { failure, success, type DomainResult } from "./orchestration-contract/identity";
+import { match } from "ts-pattern";
+import { concatNonEmpty, isNonEmpty, nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 import type { SecurityIncompleteReason, SecurityRunMetadata } from "./security-audit-contract";
 import {
   blockerText,
-  coverageComplete,
+  causedDeferrals,
   coverageSettled,
-  firstDeferralCause,
   publicationGaps,
   uncausedDeferrals,
+  type CoverageGap,
   type CoverageLedger,
 } from "./security-coverage";
-import { criticGaps, type CriticStanding } from "./security-critic-standing";
+import { criticHoldOf, type ClearedStanding, type CriticStanding } from "./security-critic-standing";
 
-/** The status of a run, derived in ONE place, in the fields `run.json` records.
- *  `start`, `status` and `publish` all ask this question, and answering it twice
- *  produced two predicates that disagreed about the same ledger. An incomplete
+/** The status `publish` commits, in the fields `run.json` records. An incomplete
  *  run always names its reason. */
-export type RunStatus =
-  | Readonly<{ runStatus: "in_progress" | "complete"; incompleteReason: null }>
+export type SettledStatus =
+  | Readonly<{ runStatus: "complete"; incompleteReason: null }>
   | Readonly<{ runStatus: "incomplete"; incompleteReason: SecurityIncompleteReason }>;
 
-/** Settled coverage whose deferred units do not all name a cause, so the run
- *  has no incomplete reason (ADR-0131): the units, in ledger order. */
-export type UnattributedDeferrals = Readonly<{ kind: "unattributed-deferrals"; coverageIds: readonly [string, ...string[]] }>;
+/** What a run is worth now: what holds it back, or the status it can be
+ *  published with. There is no third case, so a run nothing holds back always
+ *  has a status to commit. */
+export type RunState =
+  /** Work is open, or the critic's standing holds the run back. */
+  | Readonly<{ kind: "in-progress"; gaps: NonEmpty<CoverageGap> }>
+  /** Every unit is settled or deferred, but not every deferral names a cause, so
+   *  there is no incomplete reason to record (ADR-0131): the units, in ledger order. */
+  | Readonly<{ kind: "unattributed-deferrals"; gaps: NonEmpty<CoverageGap>; coverageIds: NonEmpty<string> }>
+  | Readonly<{ kind: "ready"; status: SettledStatus }>;
 
-const IN_PROGRESS: RunStatus = { runStatus: "in_progress", incompleteReason: null };
+export type UnattributedDeferrals = Extract<RunState, Readonly<{ kind: "unattributed-deferrals" }>>;
+
+/** The status a run without a gap has under its critic's standing. Such a run
+ *  holds no open work and no uncaused deferral, so without a deferral every unit
+ *  is settled. The reason is the waiver's cause when the critic was waived, else
+ *  the first deferred unit's, in ledger order (ADR-0131). */
+const settledStatusOf = (ledger: CoverageLedger, critic: ClearedStanding): SettledStatus =>
+  match(critic)
+    .returnType<SettledStatus>()
+    .with({ kind: "waived" }, { kind: "work-deferred" }, ({ cause }) => ({ runStatus: "incomplete", incompleteReason: cause }))
+    .with({ kind: "no-work-remains" }, () => {
+      const [deferral] = causedDeferrals(ledger);
+      return deferral === undefined
+        ? { runStatus: "complete", incompleteReason: null }
+        : { runStatus: "incomplete", incompleteReason: deferral.cause };
+    })
+    .exhaustive();
 
 /**
- * A run is `in_progress` while any unit awaits a hunt, is being hunted, or
- * awaits a critic's decision (a `blocked` hunt, an unconfirmed exclusion), and
- * while its critic has not judged the coverage as it stands or named work that
- * is not a disclosed gap. It is `complete` only when every unit is settled, none
- * is a disclosed gap and the critic's current answer is that no work remains.
- * Otherwise it is `incomplete`.
+ * The state of an open run, derived in ONE place from its ledger and its
+ * critic's standing.
  *
- * An incomplete run's reason is the waiver's cause when its critic was waived,
- * else the cause its first deferred unit recorded, in ledger order (ADR-0131).
- * Nothing is inferred: while any deferred unit names no cause, there is no
- * status to record, and the refusal names those units.
+ * A run is in progress while a unit awaits a hunt, is being hunted or awaits a
+ * critic's decision (a `blocked` hunt, an unconfirmed exclusion), and while the
+ * critic's standing holds it back (`criticHoldOf`): no answer was merged, a hunt
+ * settled after the last one, or that answer named work that is not yet
+ * deferred. A waived critic holds nothing back.
  */
-export function runStatusOf(ledger: CoverageLedger, critic: CriticStanding): DomainResult<RunStatus, UnattributedDeferrals> {
-  if (!coverageSettled(ledger)) return success(IN_PROGRESS);
-  const [unattributed, ...more] = uncausedDeferrals(ledger);
-  if (unattributed !== undefined) return failure({ kind: "unattributed-deferrals", coverageIds: [unattributed, ...more] });
-  if (criticGaps(critic).length > 0) return success(IN_PROGRESS);
-  if (critic.kind === "no-work-remains" && coverageComplete(ledger)) return success({ runStatus: "complete", incompleteReason: null });
-  const cause = critic.kind === "waived" ? critic.cause : firstDeferralCause(ledger);
-  // A critic without a gap that neither stopped nor was waived named only
-  // deferred units, so a cause exists; without one the run claims nothing.
-  return success(cause === null ? IN_PROGRESS : { runStatus: "incomplete", incompleteReason: cause });
+export function runStateOf(ledger: CoverageLedger, critic: CriticStanding): RunState {
+  const hold = criticHoldOf(critic);
+  const ledgerGaps = publicationGaps(ledger);
+  if (hold.kind === "held") return heldBack(ledger, concatNonEmpty(ledgerGaps, nonEmptyOf(hold.gap)));
+  return isNonEmpty(ledgerGaps) ? heldBack(ledger, ledgerGaps) : { kind: "ready", status: settledStatusOf(ledger, hold.standing) };
 }
 
-/** What `status` reports: the run's status, or, while a deferred unit names no
- *  cause, the run incomplete with no reason yet (ADR-0131). Only `status` and
- *  `findings` show this state; `start` and `publish` record `RunStatus` and
- *  refuse it. */
-export type ReportedRunStatus = RunStatus | Readonly<{ runStatus: "incomplete"; incompleteReason: null }>;
+const heldBack = (ledger: CoverageLedger, gaps: NonEmpty<CoverageGap>): RunState => {
+  const coverageIds = coverageSettled(ledger) ? nonEmpty(uncausedDeferrals(ledger)) : null;
+  return coverageIds === null ? { kind: "in-progress", gaps } : { kind: "unattributed-deferrals", gaps, coverageIds };
+};
 
-export function reportedRunStatus(ledger: CoverageLedger, critic: CriticStanding): ReportedRunStatus {
-  const status = runStatusOf(ledger, critic);
-  return status.ok ? status.value : { runStatus: "incomplete", incompleteReason: null };
-}
+/** The status an open run reports. One whose deferral names no cause is shown
+ *  incomplete with no reason yet (ADR-0131); `start` and `publish` refuse it. */
+export type ReportedRunStatus =
+  | SettledStatus
+  | Readonly<{ runStatus: "in_progress"; incompleteReason: null }>
+  | Readonly<{ runStatus: "incomplete"; incompleteReason: null }>;
+
+export const reportedStatusOf = (state: RunState): ReportedRunStatus =>
+  match(state)
+    .returnType<ReportedRunStatus>()
+    .with({ kind: "in-progress" }, () => ({ runStatus: "in_progress", incompleteReason: null }))
+    .with({ kind: "unattributed-deferrals" }, () => ({ runStatus: "incomplete", incompleteReason: null }))
+    .with({ kind: "ready" }, ({ status }) => status)
+    .exhaustive();
 
 /** Where publication stands. Only an open run has blockers, and only a published
  *  one has disclosures. */
@@ -96,7 +120,8 @@ export function reportRun(
   critic: CriticStanding,
   claimBlockers: readonly string[],
 ): RunReport {
-  const gaps = [...publicationGaps(ledger), ...criticGaps(critic)];
+  const state = runStateOf(ledger, critic);
+  const gaps = state.kind === "ready" ? [] : state.gaps;
   if (run.published) {
     return {
       status: { runStatus: run.runStatus, incompleteReason: run.incompleteReason },
@@ -105,7 +130,7 @@ export function reportRun(
       publication: { state: "published", disclosures: [...claimBlockers, ...gaps.map(({ fact }) => fact)] },
     };
   }
-  const status = reportedRunStatus(ledger, critic);
+  const status = reportedStatusOf(state);
   return {
     status,
     settled: coverageSettled(ledger),

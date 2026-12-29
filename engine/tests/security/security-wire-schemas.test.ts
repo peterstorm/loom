@@ -125,6 +125,7 @@ const SHAPES: readonly WireShape[] = [
     build: (prose) => json({
       schemaVersion: 1,
       kind: "security-coverage-critic",
+      brief: "critic-0123456789ab",
       missingUnits: [{
         refs: aRefs({ surface: "http:DELETE /export" }),
         startingPaths: ["src/api/export.ts"],

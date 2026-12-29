@@ -14,7 +14,7 @@ import { SECURITY_INCOMPLETE_REASONS, parseSecurityRunMetadata } from "../../src
 import { deferPlannedUnits, mergeCritic, parseLedger, seedCoverageUnit, sortLedger, type CoverageLedger } from "../../src/core/security-coverage";
 import type { CriticStanding } from "../../src/core/security-critic-standing";
 import { reportRun } from "../../src/core/security-run-report";
-import { aCriticResult, aRefs, aRunMetadata, aSeed, aUnitInEveryState, ok } from "./fixtures";
+import { STOPPED, aCriticResult, aRefs, aRunMetadata, aSeed, aUnitInEveryState, ok } from "./fixtures";
 
 const planned = ok(seedCoverageUnit(aSeed()));
 const excluded = ok(seedCoverageUnit(aSeed({ refs: aRefs({ subsystem: "worker" }), status: "not_applicable", unresolved: ["no browser surface"] })));
@@ -23,9 +23,9 @@ const deferred = ok(deferPlannedUnits([planned], { cause: "critic_budget_exhaust
 /** A deferral as a ledger written before causes were typed holds it. */
 const uncaused: CoverageLedger = ok(parseLedger(deferred.map((unit) => ({ ...unit, deferral_cause: undefined }))));
 
-const STOPPED: CriticStanding = { kind: "no-work-remains" };
 const NEVER: CriticStanding = { kind: "never-merged" };
-const WAIVED: CriticStanding = { kind: "waived", cause: "validation_budget_exhausted", reason: "no critic could be paid for" };
+const WAIVED: CriticStanding = { kind: "waived", cause: "validation_budget_exhausted", reason: "no critic could be paid for", namedUnits: [] };
+const WORK_DEFERRED: CriticStanding = { kind: "work-deferred", namedUnits: [planned.coverage_id], cause: "critic_budget_exhausted" };
 
 const CLAIM = "confirmed claim a:1 has no verification verdict";
 const OPEN_WORK = "coverage ledger still has planned, in-progress or blocked units";
@@ -60,10 +60,12 @@ describe("INV-R1: an open run is judged by its ledger and its critic's standing"
   });
 
   it("is settled but not complete over a disclosed gap", () => {
-    expect(reportRun(open, deferred, STOPPED, [])).toEqual({
-      status: { runStatus: "incomplete", incompleteReason: "critic_budget_exhausted" }, settled: true, complete: false,
-      publication: { state: "open", blockers: [] },
-    });
+    for (const critic of [STOPPED, WORK_DEFERRED]) {
+      expect(reportRun(open, deferred, critic, []), critic.kind).toEqual({
+        status: { runStatus: "incomplete", incompleteReason: "critic_budget_exhausted" }, settled: true, complete: false,
+        publication: { state: "open", blockers: [] },
+      });
+    }
   });
 
   it("is held back by a deferral that names no cause, although its coverage is settled, and says how to name one", () => {
@@ -77,11 +79,25 @@ describe("INV-R1: an open run is judged by its ledger and its critic's standing"
         ],
       },
     });
+    // It reads so while a critic holds the run back too: the missing cause is a fact of the ledger.
+    expect(reportRun(open, uncaused, NEVER, [])).toMatchObject({
+      status: { runStatus: "incomplete", incompleteReason: null },
+      publication: { blockers: [expect.stringContaining("name no cause"), expect.stringContaining(NO_ANSWER)] },
+    });
+    // While other work is open the run is in progress, not incomplete.
+    expect(reportRun(open, sortLedger([...uncaused, excluded]), STOPPED, [])).toMatchObject({
+      status: { runStatus: "in_progress", incompleteReason: null },
+      publication: { blockers: [expect.stringContaining(UNCONFIRMED), expect.stringContaining("name no cause")] },
+    });
   });
 
   it("is ready exactly when `run.json` can hold its status as published, whatever states its units and its critic are in", () => {
     const states = Object.values(aUnitInEveryState());
-    const standings: readonly CriticStanding[] = [STOPPED, NEVER, WAIVED, { kind: "outdated", unjudged: [planned.coverage_id] }];
+    const standings: readonly CriticStanding[] = [
+      STOPPED, NEVER, WAIVED, WORK_DEFERRED,
+      { kind: "outdated", unjudged: [planned.coverage_id] },
+      { kind: "work-open", namedUnits: [planned.coverage_id], open: [planned.coverage_id] },
+    ];
     fc.assert(fc.property(fc.subarray(states, { minLength: 1 }), fc.constantFrom(...standings), (units, critic) => {
       const report = reportRun(open, sortLedger(units), critic, []);
       const recorded = parseSecurityRunMetadata({ ...open, ...report.status, published: true });

@@ -27,7 +27,7 @@ import type { LoomCommands } from "./loom-cli-command";
 import type { SecurityRunMetadata } from "./security-audit-contract";
 import { success, type DomainResult } from "./orchestration-contract/identity";
 import { summarizeCoverage, unitsOfFingerprint, type CoverageLedger, type CoverageUnit } from "./security-coverage";
-import { describeCriticStanding, type CriticStanding } from "./security-critic-standing";
+import { describeCriticStanding, replacedAnswerNote, type CriticStanding } from "./security-critic-standing";
 import {
   renderDispositionHandoff,
   securityDisposition,
@@ -106,12 +106,15 @@ const coverageTable = (ledger: CoverageLedger): string => {
  *  waiver's cause, or the cause the first deferred unit recorded (ADR-0131). Each
  *  deferral's own cause and reason are listed under "Units without a hunt
  *  result". An open run may hold a deferral that names no cause yet; it is no
- *  less a partial pass. A waived critic is named here with its reason: the run
- *  may hold no other gap (ADR-0218). */
+ *  less a partial pass. A waived critic is named here with its reason, because
+ *  the waiver may be the run's only gap, with no deferred unit to explain why it
+ *  is incomplete (ADR-0218). */
 const incompleteNotice = (metadata: SecurityRunMetadata, critic: CriticStanding): string => {
   if (metadata.runStatus !== "incomplete") return "";
   const reason = metadata.incompleteReason === null ? "a deferred unit names no cause" : `\`${metadata.incompleteReason}\``;
-  const waiver = critic.kind === "waived" ? ` The coverage critic was waived, so no critic vouches for this coverage: ${critic.reason}` : "";
+  const waiver = critic.kind === "waived"
+    ? ` The coverage critic was waived${replacedAnswerNote(critic.namedUnits)}, so no critic vouches for this coverage: ${critic.reason}`
+    : "";
   return `\n**Run status: incomplete — ${reason}.** This is a partial pass: the units without a hunt result are listed below and are not evidence of coverage.${waiver}\n`;
 };
 

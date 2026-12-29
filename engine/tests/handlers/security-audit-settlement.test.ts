@@ -16,7 +16,9 @@ import {
   aRun,
   assignUnit,
   claimPayload,
+  criticBrief,
   isolateSubagentDir,
+  mergeAnswer,
   mergeStop,
   must,
   readClaims,
@@ -36,6 +38,23 @@ import { verifyWith } from "./security-verification-harness";
 
 beforeEach(() => { isolateSubagentDir(); });
 afterEach(removeRuns);
+
+describe("the harness's critic steps stop a test whose arrangement broke", () => {
+  /** A run whose `critic-brief` prints `printed` and whose every `merge-critic` is refused. */
+  const refusing = (printed: string): Run => ({
+    out: "/nowhere",
+    stdout: () => printed,
+    invoke: async ([operation]) => operation === "critic-brief" ? { ok: true, error: null } : { ok: false, error: "the run moved" },
+  });
+
+  it("throws the refusal of the merge", async () => {
+    await expect(mergeStop(refusing("critic brief critic-0123456789ab\n"))).rejects.toThrow("merge-critic: the run moved");
+  });
+
+  it("throws what was printed when it holds no brief id", async () => {
+    await expect(criticBrief(refusing("nothing to brief\n"))).rejects.toThrow("critic-brief printed no id: nothing to brief");
+  });
+});
 
 describe("coverage settlement", () => {
   it("defers a single planned unit with a reason", async () => {
@@ -151,7 +170,7 @@ const settledRun = async (unit: Record<string, unknown> = {}, findings: readonly
 describe("merge-critic", () => {
   it("accepts a bare critic document and seeds its proposals at the run's latest wave", async () => {
     const run = await settledRun();
-    const merged = await run.invoke(["merge-critic"], JSON.stringify(aCriticDocument({ missingUnits: [aProposal(1)] })));
+    const merged = await mergeAnswer(run, { missingUnits: [aProposal(1)] });
     expect(merged.error).toBeNull();
     expect(run.stdout()).toContain("accepted 1 unit(s)");
     expect(run.stdout()).toContain("reassigned 0");
@@ -165,8 +184,9 @@ describe("merge-critic", () => {
   it("accepts a wrapped critic and archives the reassigned attempt under the critic's reason", async () => {
     const run = await settledRun();
     const reason = "The first pass never read the admin route.";
+    const brief = await criticBrief(run);
     const merged = await run.invoke(["merge-critic", "--wave", "1"], JSON.stringify({
-      critic: aCriticDocument({ reassignIds: [unitIdFor(0)] }),
+      critic: aCriticDocument({ brief, reassignIds: [unitIdFor(0)] }),
       reassignmentReasons: { [unitIdFor(0)]: reason },
     }));
     expect(merged.error).toBeNull();
@@ -181,10 +201,7 @@ describe("merge-critic", () => {
 
   it("resolves a prior lead on the unit that carries it", async () => {
     const run = await settledRun({ status: "candidate", fingerprints: [SQLI], unresolved: ["lead:admin-export"] }, [aConfirmedFinding()]);
-    const merged = await run.invoke(["merge-critic"], JSON.stringify({
-      critic: aCriticDocument({ resolvedPriorLeads: ["lead:admin-export"] }),
-      priorLeadOwners: { "lead:admin-export": unitIdFor(0) },
-    }));
+    const merged = await mergeAnswer(run, { resolvedPriorLeads: ["lead:admin-export"] }, { priorLeadOwners: { "lead:admin-export": unitIdFor(0) } });
     expect(merged.error).toBeNull();
     expect(run.stdout()).toContain("resolved 1 prior lead(s)");
     expect(readLedger(run.out)[0]!.unresolved).toEqual([]);
@@ -195,7 +212,7 @@ describe("merge-critic", () => {
     const refused = await run.invoke(["publish"]);
     expect(refused.ok).toBe(false);
     expect(refused.error).toContain(`not_applicable units no critic confirmed: ${unitIdFor(0)}`);
-    expect((await run.invoke(["merge-critic"], JSON.stringify(aCriticDocument({ confirmedExclusions: [unitIdFor(0)] })))).error).toBeNull();
+    expect((await mergeAnswer(run, { confirmedExclusions: [unitIdFor(0)] })).error).toBeNull();
     expect(run.stdout()).toContain("confirmed 1 exclusion(s)");
     expect((await run.invoke(["publish"])).error).toBeNull();
     expect(readFileSync(join(run.out, "REPORT.md"), "utf8"))
@@ -226,7 +243,7 @@ describe("merge-critic", () => {
   it("refuses a reassignment without its reason, writing nothing", async () => {
     const run = await settledRun();
     const before = readFileSync(join(run.out, "ledger.json"), "utf8");
-    const refused = await run.invoke(["merge-critic"], JSON.stringify(aCriticDocument({ reassignIds: [unitIdFor(0)] })));
+    const refused = await mergeAnswer(run, { reassignIds: [unitIdFor(0)] });
     expect(refused.ok).toBe(false);
     expect(refused.error).toContain(`missing-reassignment-reason: coverageId=${unitIdFor(0)}`);
     expect(readFileSync(join(run.out, "ledger.json"), "utf8")).toBe(before);
@@ -288,9 +305,44 @@ describe("a settled run without a critic's current answer", () => {
     expect(publish).toContain(`the coverage critic's last answer predates the hunt of ${unitIdFor(0)}`);
   });
 
+  it("refuses an answer about hunts that are not the run's now, and records nothing of it", async () => {
+    const run = await startRun(aRun(), { units: nSeeds(2) });
+    const hunt = async (index: number): Promise<void> => {
+      await assignUnit(run, index);
+      await must(run, ["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [aUnitResult({ coverageId: unitIdFor(index) })] }));
+    };
+    await hunt(0);
+    // The critic is briefed, a second hunt settles, and only then its answer arrives.
+    const brief = await criticBrief(run);
+    await hunt(1);
+    const ledger = readFileSync(join(run.out, "ledger.json"), "utf8");
+    const late = await run.invoke(["merge-critic"], JSON.stringify(aCriticDocument({ brief })));
+    expect(late.error).toContain(`the answer states the brief ${brief}, which is not the brief of the hunts this run holds now`);
+    expect(late.error).toContain("`critic-brief`");
+    // The refusal does not hand out the id that would make the late answer pass.
+    expect(late.error).not.toContain(await criticBrief(run));
+    expect(readFileSync(join(run.out, "ledger.json"), "utf8")).toBe(ledger);
+    expect(existsSync(join(run.out, "critic.json"))).toBe(false);
+    expect((await standing(run)).status).toMatchObject({ runStatus: "in_progress", critic: { kind: "never-merged" } });
+    // A critic briefed on both hunts is heard.
+    await mergeStop(run);
+    expect((await standing(run)).status).toMatchObject({ runStatus: "complete" });
+  });
+
+  it("keeps an answer good across what is no hunt: an assignment and a deferral after the brief", async () => {
+    const run = await startRun(aRun(), { units: nSeeds(2) });
+    const brief = await criticBrief(run);
+    await must(run, ["defer", "--unit", unitIdFor(1), "--cause", "critic_budget_exhausted", "--reason", "cut"]);
+    await assignUnit(run, 0);
+    await must(run, ["critic-brief"]);
+    expect(run.stdout()).toContain(`critic brief ${brief}\n`);
+    expect(run.stdout()).toContain(`Still in flight: ${unitIdFor(0)}`);
+    expect((await run.invoke(["merge-critic"], JSON.stringify(aCriticDocument({ brief })))).error).toBeNull();
+  });
+
   it("publishes as incomplete, not complete, once the work the critic named is deferred", async () => {
     const run = await settledRun();
-    await must(run, ["merge-critic"], JSON.stringify(aCriticDocument({ missingUnits: [aProposal(1)] })));
+    await mergeAnswer(run, { missingUnits: [aProposal(1)] });
     expect((await standing(run)).publish).toContain(`the coverage critic's last answer says work remains: ${unitIdFor(1)}`);
     await must(run, ["defer", "--unit", unitIdFor(1), "--cause", "critic_budget_exhausted", "--reason", "cut"]);
     expect(await standing(run)).toMatchObject({ status: { runStatus: "incomplete", incompleteReason: "critic_budget_exhausted" }, publish: null });
@@ -325,6 +377,39 @@ describe("waive-critic", () => {
     expect((await standing(run)).publish).toContain("coverage ledger still has planned");
   });
 
+  it.each([
+    ["deferred", async (run: Run) => { await must(run, ["defer", "--unit", unitIdFor(1), "--cause", "validation_budget_exhausted", "--reason", "cut"]); }],
+    ["hunted", async (run: Run) => {
+      await assignUnit(run, 1);
+      await must(run, ["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [aUnitResult({ coverageId: unitIdFor(1) })] }));
+    }],
+  ])("replaces an answer whose named unit was %s, and keeps what that answer named", async (_case, settle) => {
+    const run = await settledRun();
+    expect((await mergeAnswer(run, { missingUnits: [aProposal(1)] })).error).toBeNull();
+    await settle(run);
+    const named = [unitIdFor(1)];
+    await must(run, WAIVER);
+    expect(run.stdout()).toContain(`it replaces an answer that named remaining work: ${unitIdFor(1)}`);
+    const waived = { cause: "critic_budget_exhausted", reason: "No budget is left for a critic.", namedUnits: named };
+    expect(readCritic(run.out)).toEqual({ schemaVersion: 1, answer: "waived", ...waived });
+    // A second waiver replaces the first, and still says what the answer named.
+    await must(run, WAIVER);
+    expect(readCritic(run.out)).toMatchObject({ namedUnits: named });
+    expect(await standing(run)).toMatchObject({
+      status: { runStatus: "incomplete", incompleteReason: "critic_budget_exhausted", critic: { kind: "waived", ...waived } }, publish: null,
+    });
+    const report = readFileSync(join(run.out, "REPORT.md"), "utf8");
+    expect(report).toContain(`The coverage critic was waived, replacing an answer that named remaining work (${unitIdFor(1)}), so no critic vouches for this coverage: No budget`);
+    expect(report).toContain(`Final coverage critic: waived (\`critic_budget_exhausted\`), replacing an answer that named remaining work (${unitIdFor(1)}) — No budget`);
+  });
+
+  it("refuses to replace a critic record it cannot read", async () => {
+    const run = await settledRun();
+    writeArtifact(run, "critic.json", "{not json");
+    expect((await run.invoke(WAIVER)).error).toContain(`${join(run.out, "critic.json")} is not valid JSON`);
+    expect(readFileSync(join(run.out, "critic.json"), "utf8")).toBe("{not json");
+  });
+
   it("is replaced by an answer merged later", async () => {
     const run = await settledRun();
     await must(run, WAIVER);
@@ -350,19 +435,22 @@ describe("a merge-critic whose ledger write fails", () => {
   const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
   it.skipIf(isRoot)("holds the run open, and the same merge repeated records what one merge would have", async () => {
-    const payload = JSON.stringify({
-      critic: aCriticDocument({ missingUnits: [aProposal(1)], reassignIds: [unitIdFor(0)] }),
-      reassignmentReasons: { [unitIdFor(0)]: "The first pass never read the admin route." },
-    });
+    const answer = { missingUnits: [aProposal(1)], reassignIds: [unitIdFor(0)] };
+    const maps = { reassignmentReasons: { [unitIdFor(0)]: "The first pass never read the admin route." } };
     const documents = (run: Run) => ["critic.json", "ledger.json"].map((file) => readFileSync(join(run.out, file), "utf8"));
     const undisturbed = await settledRun();
-    await must(undisturbed, ["merge-critic"], payload);
+    expect((await mergeAnswer(undisturbed, answer, maps)).error).toBeNull();
 
     const run = await settledRun();
+    // One critic's one answer, sent twice.
+    const payload = JSON.stringify({ critic: aCriticDocument({ brief: await criticBrief(run), ...answer }), ...maps });
     const ledger = join(run.out, "ledger.json");
     chmodSync(ledger, 0o444);
     try {
-      expect((await run.invoke(["merge-critic"], payload)).error).toContain(`cannot write ${ledger}`);
+      const { error } = await run.invoke(["merge-critic"], payload);
+      expect(error).toContain(`cannot write ${ledger}`);
+      expect(error).toContain(`${join(run.out, "critic.json")} already holds the critic's answer, but the ledger does not hold what it changes`);
+      expect(error).toContain("run the same `merge-critic` again");
     } finally {
       chmodSync(ledger, 0o644);
     }
@@ -401,10 +489,8 @@ describe("submit reports what consolidation absorbed", () => {
 describe("a reassigned unit, end to end", () => {
   it("re-hunts under the minted owner and publishes with an independent ballot", async () => {
     const run = await settledRun();
-    expect((await run.invoke(["merge-critic"], JSON.stringify({
-      critic: aCriticDocument({ reassignIds: [unitIdFor(0)] }),
-      reassignmentReasons: { [unitIdFor(0)]: "The first pass never read the admin route." },
-    }))).error).toBeNull();
+    const reassignmentReasons = { [unitIdFor(0)]: "The first pass never read the admin route." };
+    expect((await mergeAnswer(run, { reassignIds: [unitIdFor(0)] }, { reassignmentReasons })).error).toBeNull();
 
     // The catalog agent is named again; the ledger mints the fresh owner.
     expect((await run.invoke(["assign", "--unit", unitIdFor(0), "--agent", "security-hunter-agent"])).error).toBeNull();

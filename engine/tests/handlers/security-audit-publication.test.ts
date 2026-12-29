@@ -167,6 +167,8 @@ describe("a published run is closed", () => {
     ["assign", ["assign", "--unit", "any", "--agent", "security-hunter-agent"], ""],
     ["submit", ["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [], findings: [aNeedsValidationFinding()] })],
     ["defer", ["defer", "--cause", "critic_budget_exhausted", "--reason", "late cut"], ""],
+    // Read-only, but no critic's answer can be merged into a published run.
+    ["critic-brief", ["critic-brief"], ""],
     ["merge-critic", ["merge-critic"], JSON.stringify(aCriticDocument())],
     ["waive-critic", ["waive-critic", "--cause", "critic_budget_exhausted", "--reason", "late cut"], ""],
     ["verify", ["verify", "--from", "run.verify-w1-000000000000"], ""],

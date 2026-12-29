@@ -107,7 +107,7 @@ describe("helper operations — the split is derived from each table's subagent 
     for (const operation of ["start", "resume", "submit", "correlate", "decide", "abandon"]) {
       expect(verdict(`loom helper orchestration ${operation}`), operation).toBe("authority-helper-operation");
     }
-    for (const operation of ["nonce", "status", "findings"]) {
+    for (const operation of ["nonce", "critic-brief", "status", "findings"]) {
       expect(verdict(`loom helper security-audit ${operation} --out ${R}`), operation).toBe("allow");
     }
   });
@@ -470,7 +470,7 @@ describe("refusal text", () => {
   });
 
   it("lists the read-only operations from the tables", () => {
-    expect(render(`echo x > ${R}/ledger.json`)).toContain("security-audit findings|nonce|status; orchestration brief|inspect|status");
+    expect(render(`echo x > ${R}/ledger.json`)).toContain("security-audit critic-brief|findings|nonce|status; orchestration brief|inspect|status");
   });
 
   it("names the path for an authority write", () => {

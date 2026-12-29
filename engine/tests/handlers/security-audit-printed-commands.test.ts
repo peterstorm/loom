@@ -70,6 +70,7 @@ async function wholeRunTranscript(): Promise<ReadonlyMap<string, string>> {
   await step("submit", () => must(run, ["submit"], claimPayload(0)));
   await step("status", () => must(run, ["status"]));
   await step("status --json", () => must(run, ["status", "--json"]));
+  await step("critic-brief", () => must(run, ["critic-brief"]));
   await step("merge-critic", () => mergeStop(run));
   await step("verify", () => verifyWith(run));
   await step("publish", () => must(run, ["publish"]));

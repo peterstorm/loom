@@ -68,7 +68,7 @@ describe("each policy reads its own trait, and the decisions are the ones the ta
 
   it("security-audit: the Pi handshake exempts exactly the read-only projections", () => {
     const exempt = SECURITY_AUDIT_OPERATION_ORDER.filter((op) => !piRuntimeHandshakeRequired("helper", "security-audit", [op]));
-    expect(sorted(exempt)).toEqual(["findings", "nonce", "status"]);
+    expect(sorted(exempt)).toEqual(["critic-brief", "findings", "nonce", "status"]);
   });
 
   it("security-audit: the run directory is prepared for exactly the writing operations", () => {
@@ -77,7 +77,7 @@ describe("each policy reads its own trait, and the decisions are the ones the ta
   });
 
   it("a subagent may run exactly the read-only projections of each helper", () => {
-    expect(sorted(AUTHORITY_HELPER_OPERATIONS["security-audit"].readOnly)).toEqual(["findings", "nonce", "status"]);
+    expect(sorted(AUTHORITY_HELPER_OPERATIONS["security-audit"].readOnly)).toEqual(["critic-brief", "findings", "nonce", "status"]);
     expect(sorted(AUTHORITY_HELPER_OPERATIONS.orchestration.readOnly)).toEqual(["brief", "inspect", "status"]);
     expect(sorted(AUTHORITY_HELPER_OPERATIONS["security-audit"].known)).toEqual(sorted(Object.keys(SECURITY_AUDIT_OPERATIONS)));
     expect(sorted(AUTHORITY_HELPER_OPERATIONS.orchestration.known)).toEqual(sorted(Object.keys(ORCHESTRATION_OPERATIONS)));
