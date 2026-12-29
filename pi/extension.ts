@@ -131,7 +131,7 @@ import {
 } from "./emission-readiness";
 import { piBashCommand, writePiSpawnTask } from "./tool-input";
 import { piWriteTargetPaths } from "../engine/src/core/harness-tool-call";
-import { piAttestedBashDecision, piBashAuthorityDecision } from "./subagent-authority-gate";
+import { piAttemptBashDecision, piBashAuthorityDecision } from "./subagent-authority-gate";
 import { currentPiProcessMarker, markPiParentEnvironment, piProcessRole, unmarkedSubagentLaunchNotice } from "./subagent-process";
 import {
   registerPiEmissionLaunchBridge,
@@ -482,12 +482,13 @@ export default function (
         currentGuard = "bash-authority";
         const authority = await piBashAuthorityDecision(event, ctx);
         if (authority !== undefined) return authority;
-        // An attesting attempt changes nothing through bash either (ADR-0127,
-        // loom#323): the twin of the Claude Code hook's attestation pass, over
-        // the write mode this child's grant answers for its edits.
-        currentGuard = "attested-bash";
-        const attested = piAttestedBashDecision(event, ctx, () => grantCallerWriteMode(childWriteGrants.active.get(sessionId)));
-        if (attested !== undefined) return attested;
+        // An attesting attempt changes no file of its scope through bash
+        // either (ADR-0127, loom#323), and no attempt Git state of its project
+        // (ADR-0221): the twin of the Claude Code hook's pass, over the write
+        // mode this child's grant answers for its edits.
+        currentGuard = "attempt-bash";
+        const attempt = piAttemptBashDecision(event, ctx, () => grantCallerWriteMode(childWriteGrants.active.get(sessionId)));
+        if (attempt !== undefined) return attempt;
       }
 
       // The order a Task owes (ADR-0124), the twin of Claude Code's

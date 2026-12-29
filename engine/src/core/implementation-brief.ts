@@ -41,7 +41,7 @@ import {
   type VerificationPolicy,
   type VerificationRequirement,
 } from "./verification-policy";
-import { taskRoleOf, type TaskRole } from "./distill-task";
+import { authoredTasks, taskRoleOf, type TaskRole } from "./distill-task";
 import { match } from "ts-pattern";
 import { invariantRoles, type OwnedInvariant } from "./plan-paths";
 import { renderSettledTypesNotice } from "./settled-types-notice";
@@ -74,7 +74,7 @@ import type { EngineRunTestEvidence } from "./test-evidence-authority";
 import { samePlanPath } from "./plan-path-match";
 import { TASK_MUTATION_STOP_CHECK_MAX_BLOCKS, TASK_OWNER_STOP_CHECK_MAX_BLOCKS } from "./affected-stop-check-types";
 import { MUTANT_CAP_PER_INVARIANT, MUTANT_CAP_PER_TASK } from "./owner-verification/mutation-plan";
-import { taskMutationDuty } from "./task-mutation-check";
+import { NO_EVIDENCE_TEXT, taskMutationDuty } from "./task-mutation-check";
 import { ANSWER_OWNER_FINDINGS, taskOwnerCheckDuty, type StopObligation } from "./task-owner-check";
 import { TASK_RECORD_CHECK_BASH_TIMEOUT_MS } from "./task-record";
 import { notObservedOutcome, notPathEntries } from "./file-list-entry";
@@ -1016,14 +1016,6 @@ function inheritedRedThenGreenFailures(task: Task): NonEmpty<RedThenGreenFailure
 const hasUnsettledPredecessor = ({ active_implementation_attempt: live, implementation_attempt_history: history = [] }: Task): boolean =>
   (live !== undefined || history.length > 0) && history.every(({ transition }) => transition !== "implemented");
 
-/**
- * The Tasks whose work the repair could discard. A Distill Task's scope lists
- * the Wave's implementation files, but it runs only after every other Task of
- * the Wave settled, and a reopen returns it to pending: its pass is never
- * such work.
- */
-const authoredTasks = (roster: readonly Task[]): readonly Task[] => roster.filter((candidate) => taskRoleOf(candidate) === "authored");
-
 /** The shell's two reads for the I6 repair, each made only when the choice needs it. */
 export type RepairReads = Readonly<{
   /** The commit the repair restores from. */
@@ -1286,7 +1278,7 @@ function taskMutationSection(
     "Any later edit to a file in your file list makes the result stale, so run it after your last edit. The engine reads the result " +
       "when you stop: where the harness can keep you working, a missing, stale or surviving result does, at most " +
       `${TASK_MUTATION_STOP_CHECK_MAX_BLOCKS} times. A result of \`unavailable\` never holds you, nor does \`inconclusive\` ` +
-      "(every mutant only broke test collection or ran no test: check that your tests import the changed file). The check's own runs are not " +
+      `(every mutant only ${NO_EVIDENCE_TEXT}; the result says what to look at). The check's own runs are not ` +
       "test evidence, so your final verification run still follows it.",
     "",
     "Files it mutates:",

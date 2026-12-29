@@ -5,8 +5,10 @@
  *   `classifyReportTestcase`, so the stop refuses whatever the gate would. It
  *   also refuses a RED the gate excuses that points at its test
  *   (`unexplained-red`).
- * - `judgeFinishedRun` reads that verdict beside the runner's exit code, and
- *   `outputEnds` is what a note shows of the output when only that code failed.
+ * - `unexplainedExit` is the one rule for which failed exit such a verdict does
+ *   not explain. The Task mutation check asks it too.
+ * - `judgeFinishedRun` reads that verdict beside how the runner exited, and
+ *   `outputEnds` is what a note shows of the output when only that exit failed.
  * - `stopCheckBlockDecision` is the whole block-counter transition rule for
  *   every check in `STOP_CHECK_NAMES`, applying `blockAdmission`, the per-check cap gate.
  * - `renderAffectedBlock` and `renderStopChecksBlock` build the one combined
@@ -49,6 +51,8 @@ import { classifyReportTestcase, type AcceptanceExpectation, type ReportTestcase
 import { freeze, nonEmpty } from "./acceptance-contract/kernel";
 import type { NonEmpty } from "./orchestration-contract";
 import { oneLine } from "./json-escaped-bytes";
+import type { OutsideTest } from "./outside-tests";
+import { failedExit, type RunnerExit } from "./owner-verification/outcome";
 import { attributeReportedFile } from "./report-file-attribution";
 import { classLevelErrorOf, describeClassLevelError, reportedException, type FailedReportTestcase, type JunitTestcasesResult } from "./structured-test-report";
 import { blocksRemainingLine } from "./task-record";
@@ -91,18 +95,41 @@ export const judgeAffectedRun: JudgeAffectedRunFn = (projection, expectation, st
   return allExcused === null ? freeze({ kind: "passed", observed: "some-tests" }) : freeze({ kind: "excused", excused: allExcused });
 };
 
-/** The verdict on a run that ended by itself: its report's, or a failed exit that names no failing test to explain it. */
-export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-exit"; exitCode: number | null }>;
+/**
+ * What failed in a run whose stop would block, or null when nothing did: the
+ * Wave Gate also refuses an acceptance testcase that passed or was skipped, for
+ * its name or because it must be RED, but that is no failure of this run.
+ */
+export const failuresIn = ({ testcases }: Extract<AffectedRunVerdict, { kind: "failing" }>): NonEmpty<BlockingAffectedFinding> | null =>
+  nonEmpty(testcases.filter(({ kind, outcome }) => kind === "failing" || outcome === "failed"));
 
 /**
- * Judge a run by its report and its exit code. A pass is no answer when the
- * runner exited as failed: it may have crashed, or lost a test before reporting
- * it. A failure in the report explains the exit, an excused one included, so
- * what else such a run lost goes unseen (ADR-0028).
+ * How the runner exited as failed, when `verdict` leaves that unexplained: the
+ * runner may have crashed, or lost a test before reporting it. Null when it
+ * exited clean, or when the report names a failure: an excused one is still a
+ * failure to the runner, so what else such a run lost goes unseen (ADR-0028).
+ * An unobservable report gives its own reason, whatever the exit.
  */
-export function judgeFinishedRun(exitCode: number | null, projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed: ReadonlySet<string>): FinishedRunVerdict {
+export const unexplainedExit = (verdict: AffectedRunVerdict, exit: RunnerExit): string | null =>
+  match(verdict)
+    .with({ kind: "passed" }, () => failedExit(exit))
+    .with({ kind: "excused" }, { kind: "unobservable" }, () => null)
+    .with({ kind: "failing" }, (failing) => failing.excused.length > 0 || failuresIn(failing) !== null ? null : failedExit(exit))
+    .exhaustive();
+
+/** The verdict on a run that ended by itself: its report's, or a failed exit that names no failing test to explain it. */
+export type FinishedRunVerdict = AffectedRunVerdict | Readonly<{ kind: "failed-exit"; exit: RunnerExit }>;
+
+/**
+ * Judge a run by its report and how the runner exited, its code and its signal.
+ * A pass is no answer when the exit is unexplained. A verdict that blocks
+ * stands: its testcases must be put right whatever the exit.
+ */
+export function judgeFinishedRun(exit: RunnerExit, projection: JunitTestcasesResult, expectation: AcceptanceExpectation, stubbed: ReadonlySet<string>): FinishedRunVerdict {
   const verdict = judgeAffectedRun(projection, expectation, stubbed);
-  return verdict.kind === "passed" && exitCode !== 0 ? freeze({ kind: "failed-exit", exitCode }) : verdict;
+  return verdict.kind === "failing" || unexplainedExit(verdict, exit) === null
+    ? verdict
+    : freeze({ kind: "failed-exit", exit: freeze({ exitCode: exit.exitCode, signal: exit.signal }) });
 }
 
 /** The longest end of one output stream a note carries. */
@@ -335,8 +362,14 @@ export function stopCheckBlockDecision<C extends StopCheckPayloads>(
 
 /** How a failing affected test's reported file maps to a declared repository
  *  path: through `attributeReportedFile` (INV-5), over the files the Task
- *  declared or changed. */
-export type AffectedFileAttribution = Readonly<{ declared: readonly string[]; repositoryRoot: string | null }>;
+ *  declared or changed. `outside` are the failing files the Task may not change
+ *  (`outsideTests`, ADR-0178), which are marked, and shown by their repository
+ *  path where they have one. */
+export type AffectedFileAttribution = Readonly<{
+  declared: readonly string[];
+  repositoryRoot: string | null;
+  outside: readonly OutsideTest[];
+}>;
 
 /** One expected-RED acceptance failure as a block message or note names it. */
 export const renderExcusedAcceptanceTestcase = ({ file, name, causeUnstated }: ExcusedAcceptanceTestcase): string =>
@@ -379,7 +412,8 @@ function renderFailingFinding(finding: Extract<BlockingAffectedFinding, { kind: 
 /** What an agent does about an unanchored acceptance testcase: rename it, whatever its outcome. */
 const UNANCHORED_GUIDANCE =
   `Your Wave Gate refuses an acceptance testcase that names none of its file's declared anchors, whether it passes or fails: ` +
-  `rename each one above that says so to hold one of the listed anchors as '${ANCHOR_FORM}', the id immediately followed by a colon.`;
+  `rename each one above that says so to hold one of the listed anchors as '${ANCHOR_FORM}', the id immediately followed by a colon. ` +
+  "If your Task does not write that acceptance file, leave it alone, say so and stop.";
 
 /** What an agent does about an acceptance testcase that is not RED when it must be. */
 const NOT_RED_GUIDANCE =
@@ -394,6 +428,25 @@ const UNEXPLAINED_RED_GUIDANCE =
   "Put the test right: a null helper, a generator that cannot produce a value, a time limit. " +
   "If missing behaviour really does fail this way, or your Task does not write that acceptance file, say so and stop.";
 
+/** What an agent does about a failing test file that no unfinished Task of its Wave may change (ADR-0178). */
+const OUTSIDE_GUIDANCE =
+  "You may not change a file marked 'outside your file list'. If your change is wrong, fix it. " +
+  "If the test lists what is allowed and must admit your change, send a `scope-need` report naming the file, and stop.";
+
+/** What an agent does about a failing test file that an unfinished Task of its Wave lists. */
+const SIBLING_GUIDANCE =
+  "A file an unfinished Task may change can fail because of that Task. If your change is wrong, fix it. " +
+  "If the file must follow your change, a `scope-need` report naming it goes to that Task; otherwise say so. Then stop.";
+
+/** What an agent does before it reports a file whose repository path the report does not settle. */
+const UNPLACED_GUIDANCE =
+  "A file that 'could not be placed' is shown as the test report names it. Find its path in the repository before you name it in a `scope-need` report.";
+
+const outsideMark = ({ kind, unfinishedOwners }: OutsideTest): string => {
+  const owners = unfinishedOwners.length === 0 ? "" : `; unfinished ${unfinishedOwners.join(", ")} may change it`;
+  return ` [outside your file list${kind === "unplaced" ? "; could not be placed in the repository" : ""}${owners}]`;
+};
+
 /** The affected check's part of a block message: what is failing, what fails
  *  without blocking, and what the agent may do about it. */
 export function renderAffectedBlock(
@@ -403,8 +456,12 @@ export function renderAffectedBlock(
   runnerOutput: string,
   blocksRemaining: number,
 ): string {
-  const lines = testcases.map((testcase) =>
-    `- ${renderBlockingAffectedFinding(testcase, attributeReportedFile(attribution.declared, testcase.file, attribution.repositoryRoot) ?? testcase.file)}`);
+  const { declared, repositoryRoot, outside } = attribution;
+  const lines = testcases.map((testcase) => {
+    const marked = outside.find(({ names }) => names.includes(testcase.file));
+    const shown = marked?.kind === "placed" ? marked.path : attributeReportedFile(declared, testcase.file, repositoryRoot) ?? testcase.file;
+    return `- ${renderBlockingAffectedFinding(testcase, shown)}${marked === undefined ? "" : outsideMark(marked)}`;
+  });
   return [
     "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed, or declared by your Task, are not as this Wave needs them.",
     "Keep working until each one below is put right:",
@@ -412,6 +469,9 @@ export function renderAffectedBlock(
     ...(testcases.some(({ kind }) => kind === "unanchored") ? ["", UNANCHORED_GUIDANCE] : []),
     ...(testcases.some(({ kind }) => kind === "not-red") ? ["", NOT_RED_GUIDANCE] : []),
     ...(testcases.some(({ kind }) => kind === "unexplained-red") ? ["", UNEXPLAINED_RED_GUIDANCE] : []),
+    ...(outside.some(({ unfinishedOwners }) => unfinishedOwners.length === 0) ? ["", OUTSIDE_GUIDANCE] : []),
+    ...(outside.some(({ unfinishedOwners }) => unfinishedOwners.length > 0) ? ["", SIBLING_GUIDANCE] : []),
+    ...(outside.some(({ kind }) => kind === "unplaced") ? ["", UNPLACED_GUIDANCE] : []),
     ...(excused.length === 0 ? [] : ["", AFFECTED_EXCUSED_HEADING, ...excused.map((testcase) => `- ${renderExcusedAcceptanceTestcase(testcase)}`)]),
     "",
     "Failures can also come from a sibling Task editing concurrently; if your own code is correct, say that and stop.",

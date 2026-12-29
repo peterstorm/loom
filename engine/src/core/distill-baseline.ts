@@ -44,6 +44,7 @@ import { normalizePlanPath } from "./plan-path-match";
 import { precedesFirstImplementationWrite, readImplementationEpoch, type QualifyingRun, type UnreportedFailure } from "./red-then-green";
 import type { RunRef, TestFileResult } from "./red-then-green-types";
 import { attributeReportedFile, repositoryRelative } from "./report-file-attribution";
+import { fileFailed } from "./structured-test-report";
 import type { TestEvidencePolicy } from "./test-evidence-policy";
 import { ranTestcases } from "./test-files-run-verdict";
 
@@ -100,8 +101,7 @@ export type DistillBaselineObservation =
 
 type RedFile = Readonly<{ file: string; run: RunRef }>;
 
-const failing = (results: readonly TestFileResult[]): boolean =>
-  results.some(({ failed, collectionError }) => failed > 0 || collectionError);
+const failing = (results: readonly TestFileResult[]): boolean => results.some(fileFailed);
 
 /** The latest run that says anything about the declared `file`: a run that skipped its every testcase neither fails nor passes it. */
 const latestDeciding = (runs: readonly QualifyingRun[], file: string): QualifyingRun | undefined =>
@@ -125,7 +125,7 @@ function redDeclaredFile(runs: readonly QualifyingRun[], file: string): readonly
  */
 const redUndeclaredFiles = (run: QualifyingRun, pending: ReadonlySet<string>, repositoryRoot: string): readonly RedFile[] =>
   run.undeclaredResults
-    .filter((result) => failing([result]))
+    .filter(fileFailed)
     .filter(({ file }) => ![...pending].some((acceptance) => attributeReportedFile([acceptance], file, repositoryRoot) !== null))
     .map(({ file }) => ({ file: (repositoryRelative(normalizePlanPath(file), repositoryRoot) ?? file).trim(), run: run.ref }));
 

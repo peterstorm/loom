@@ -38,12 +38,14 @@ const LEDGER = mutantsOf("src/ledger.ts");
 const FEE = mutantsOf("src/fee.ts");
 const COUNT = LEDGER.mutants.length;
 
-const reported = (...cases: readonly JunitCase[]): MatrixTestRun =>
+const reported = (...cases: readonly JunitCase[]): Extract<MatrixTestRun, { kind: "exited" }> =>
   ({ kind: "exited", exitCode: 0, signal: null, report: { kind: "produced", bytes: junitReport(cases), runRoot: RUN_ROOT } });
 const GREEN = reported({ file: "t", name: "debits", outcome: "passed" });
 const RED = reported({ file: "t", name: "debits", outcome: "failed" });
 const BROKEN = reported({ file: "t", name: "t", outcome: "failed" });
 const NO_REPORT: MatrixTestRun = { kind: "exited", exitCode: 0, signal: null, report: { kind: "missing" } };
+/** Every reported test passed, and the runner still exited as failed. */
+const CRASHED: MatrixTestRun = { ...GREEN, exitCode: 1 };
 
 /** One test file: how long each run of it takes, what it says unmutated, and what it says of the mutant at each place of the plan. */
 type Script = Readonly<{ ms?: number; alone?: MatrixTestRun; says?: (mutant: number) => MatrixTestRun; importing?: readonly string[] }>;
@@ -96,7 +98,7 @@ describe("directTestStage", () => {
     expect(launches.some(([test]) => test === "c.test.ts")).toBe(false);
   });
 
-  it.each<[string, MatrixTestRun]>([["lets it live", GREEN], ["no longer loads", BROKEN], ["leaves no report", NO_REPORT], ["runs no test", reported()]])(
+  it.each<[string, MatrixTestRun]>([["lets it live", GREEN], ["no longer loads", BROKEN], ["leaves no report", NO_REPORT], ["runs no test", reported()], ["passes and its runner exits as failed", CRASHED]])(
     "leaves a mutant open to the wide run when the test %s", async (_how, answer) => {
       const { stage, ask } = staged({ "a.test.ts": { says: () => answer } });
       expect(await ask()).toEqual(everyMutant(null));
@@ -108,6 +110,7 @@ describe("directTestStage", () => {
     ["cannot be loaded", { alone: BROKEN }, "fails alone"],
     ["runs nothing", { alone: reported() }, "runs no test alone"],
     ["leaves no report", { alone: NO_REPORT }, "without writing its report"],
+    ["passes while its runner exits as failed", { alone: CRASHED }, "no reported test failed, but the runner exited with code 1"],
     ["hangs", { ms: 5_000 }, "still running alone after 1000 ms"],
   ])("never counts a kill by a test that %s unmutated, says so, and goes on to the next", async (_how, script, why) => {
     const { stage, ask, launches } = staged({ "a.test.ts": { says: killsAll, ...script }, "b.test.ts": {} });

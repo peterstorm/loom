@@ -80,6 +80,7 @@ import {
   type StopCheckBlockCaps,
   type StopChecksBlockParts,
 } from "../../core/affected-stop-check";
+import { describeExit } from "../../core/owner-verification/outcome";
 import {
   renderTaskMutationBlock,
   taskMutationDuty,
@@ -110,6 +111,7 @@ import type { ImplementationAuthorityDigest } from "../../core/implementation-co
 import { TASK_RECORD_CHECK_OFF, type TaskRecordStopVerdict, type TaskRecordUnavailable } from "../../core/task-record";
 import { changedFilesAtStop, NO_CHANGED_FILES } from "../../core/changed-files";
 import { NO_ATTEMPT_TREE, type AttemptTree } from "../../core/attempt-tree";
+import { outsideTests } from "../../core/outside-tests";
 import { NO_TEST_SUPPORT_REACH } from "../../core/test-support-reach";
 import { sha256Bytes } from "../../core/digest";
 import { engineStubbedContracts } from "../../core/skeleton/graph-view";
@@ -478,12 +480,17 @@ function countingOtherToolchain(taskId: string, { otherToolchain }: OnAffected, 
 }
 
 /** What the affected judge and renderer read from the TaskGraph for one Task. */
-type AffectedContext = Readonly<{ declared: readonly string[]; expectation: AcceptanceExpectation; stubbed: ReadonlySet<string> }>;
+type AffectedContext = Readonly<{
+  graph: TaskGraph;
+  task: Task | undefined;
+  expectation: AcceptanceExpectation;
+  stubbed: ReadonlySet<string>;
+}>;
 
 async function runAffected(
   taskId: string,
   plan: OnAffected,
-  { declared, expectation, stubbed }: AffectedContext,
+  { graph, task, expectation, stubbed }: AffectedContext,
   root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
@@ -498,7 +505,7 @@ async function runAffected(
   if (outcome.report.kind !== "produced") return note("no-readable-report", noReportDetail(outcome.report, outcome, run));
   const read = readBack(ports, root, outcome.report);
   if (!read.ok) return note("no-readable-report", read.reason);
-  const verdict = judgeFinishedRun(outcome.exitCode, parseJunitTestcasesUnder(read.bytes, root), expectation, stubbed);
+  const verdict = judgeFinishedRun(outcome, parseJunitTestcasesUnder(read.bytes, root), expectation, stubbed);
   switch (verdict.kind) {
     case "passed":
       return Object.freeze({ kind: "passed", note: verdict.observed === "zero-tests" ? affectedNoteText(taskId, "zero-tests") : null });
@@ -510,10 +517,20 @@ async function runAffected(
     case "unobservable":
       return note("no-readable-report", verdict.reason);
     case "failed-exit":
-      return note("failed-exit", [`exit code ${String(verdict.exitCode)}`, ...streamEnds(run)].join("; "));
+      return note("failed-exit", [describeExit(verdict.exit), ...streamEnds(run)].join("; "));
     case "failing": {
       const output = runnerOutput(run);
-      const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });
+      // The other findings are about acceptance files, whose guidance says what to do when the Task does not write them.
+      const failed = verdict.testcases.flatMap(({ kind, file }) => (kind === "failing" ? [file] : []));
+      const attribution = Object.freeze({
+        declared: [...(task?.file_list ?? []), ...affectedRunnerFiles(plan.command.cwd, plan.selections)],
+        repositoryRoot: root,
+        outside: task === undefined ? [] : outsideTests(graph, task, failed, {
+          repositoryRoot: root,
+          directories: [plan.command.cwd],
+          mayExist: (path) => ports.pathExists(root, path),
+        }),
+      });
       return Object.freeze({
         kind: "failing",
         part: (remaining) => renderAffectedBlock(verdict.testcases, verdict.excused, attribution, output, remaining),
@@ -767,7 +784,8 @@ async function runAffectedWithinBudget(
     return affectedNote(input.taskId, "budget-exhausted", `${Math.max(left, 0)} ms left, the runner needs ${plan.command.timeoutMs} ms`);
   }
   const context: AffectedContext = Object.freeze({
-    declared: graph.tasks.find(({ id }) => id === input.taskId)?.file_list ?? [],
+    graph,
+    task: graph.tasks.find(({ id }) => id === input.taskId),
     expectation: graphAcceptanceExpectation(graph, wave),
     stubbed: engineStubbedContracts(graph),
   });

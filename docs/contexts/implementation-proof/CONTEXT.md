@@ -165,7 +165,7 @@ At every implementation Agent's stop, the engine runs the manifest's affected ru
 _Avoid_: Affected gate, regression check, test cadence
 
 **Task Mutation Check**:
-The check an implementation Agent runs on its own Task before it stops: it mutates the lines the Task changed, runs the affected runner against each mutant, and names every mutant the tests did not kill. A run whose every mutant only broke collection or ran no test is inconclusive, never clean. A missing, stale or surviving result blocks the stop on Claude Code, a bounded number of times. It fails open and is never completion evidence.
+The check an implementation Agent runs on its own Task before it stops: it mutates the lines the Task changed, runs the affected runner against each mutant, and names every mutant the tests did not kill. A run whose every mutant only broke collection, ran no test, or made the runner exit as failed with no test failing is inconclusive, never clean. A missing, stale or surviving result blocks the stop on Claude Code, a bounded number of times. It fails open and is never completion evidence.
 _Avoid_: Mutation gate, mutation testing (alone — **Owner Verification** also mutates), Task-level Owner Verification (that is the Wave Gate's, over an Invariant's owner)
 
 **Task Mutation Record**:

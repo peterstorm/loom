@@ -2,8 +2,9 @@
  * CT-3 acceptance: Pi ledger capture through the shared minting rule.
  *
  * Entry points, all real:
- * - Claude Code: the PreToolUse call-start stamp (`runGuardStateFile`) and
- *   the PostToolUse recorder (`runRecordEvidence`), fed hook payloads.
+ * - Claude Code: the PreToolUse Bash guards (`runGuardStateFile`, which
+ *   stamps the call's start, and `runGuardSubagentAuthority`) and the
+ *   PostToolUse recorder (`runRecordEvidence`), fed hook payloads.
  * - Pi: the extension factory (`pi/extension.ts`) registered on a fake `pi`
  *   API. A PARENT instance admits and reserves a real implementation spawn
  *   (`tool_call` on `subagent`), which issues the child's write grant. A
@@ -43,11 +44,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { piProcess, type FakePi } from "../fixtures/fake-pi";
 import { runRecordEvidence } from "../../src/handlers/post-tool-use/record-evidence";
 import { runGuardStateFile } from "../../src/handlers/pre-tool-use/guard-state-file";
+import { runGuardSubagentAuthority } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
+import { registerTaskExecutionBatch } from "../../src/handlers/task-execution";
+import { publishImplementationAttemptSidecar } from "../../src/implementation-attempt-sidecar";
 import {
   bindMachineAgent,
   epochOf,
   eventsForEpoch,
   fsSessionRegistry,
+  markAgentActive,
+  type AgentType,
   type Evidence,
   type SessionId,
 } from "../../src/machine";
@@ -68,10 +74,10 @@ import {
 } from "../../src/runtime-compatibility";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
-import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
+import { IMPLEMENTER_TYPE, agentIdOf, agentTypeOf, sessionIdOf } from "../fixtures/machine-identities";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
 import { agentCommandGraph, i6RunnerManifest } from "../fixtures/i6-runner-manifest";
-import { piGrantIdOf, piGrantRosterLine } from "../fixtures/graph-agents";
+import { noAgentsNow, piGrantIdOf, piGrantRosterLine } from "../fixtures/graph-agents";
 
 // ─── Environment ──────────────────────────────────────────────────────────
 
@@ -359,17 +365,37 @@ function applyEffect(root: string, step: ToolStep): void {
 
 // ─── Claude Code delivery ────────────────────────────────────────────────
 
-type ClaudeAgent = Readonly<{ session: SessionId; agentId: string; root: string }>;
+type ClaudeAgent = Readonly<{ session: SessionId; agentId: string; agentType: AgentType; root: string }>;
 
-async function bindClaudeAgent(root: string): Promise<ClaudeAgent> {
+async function bindClaudeAgent(root: string, agentType: AgentType = IMPLEMENTER_TYPE): Promise<ClaudeAgent> {
   const session = sessionId();
-  const agentId = `claude-impl-${randomUUID().slice(0, 8)}`;
-  await bindMachineAgent(session, IMPLEMENTER_TYPE, agentIdOf(agentId));
-  return { session, agentId, root };
+  const agentId = `claude-agent-${randomUUID().slice(0, 8)}`;
+  await bindMachineAgent(session, agentType, agentIdOf(agentId));
+  return { session, agentId, agentType, root };
+}
+
+/** Put a bound agent on its session's roster, with the TaskGraph that session works on, as SubagentStart does. */
+async function rosterClaudeAgent({ statePath }: Repository, agent: ClaudeAgent): Promise<ClaudeAgent> {
+  writeFileSync(join(subagentDir, `${agent.session}.task_graph`), statePath);
+  await markAgentActive(agent.session, agentIdOf(agent.agentId), agent.agentType);
+  return agent;
+}
+
+/** A Claude Code implementer bound to an attempt of T1 that the production spawn registration reserved. */
+async function bindClaudeAttempt(repository: Repository): Promise<ClaudeAgent> {
+  const registered = await registerTaskExecutionBatch(
+    [{ kind: "implementation", prompt: TASK_PROMPT, description: "T1" }], "parallel", noAgentsNow(), repository.root,
+  );
+  if (registered.kind !== "registered") throw new Error(`fixture registration refused: ${registered.message}`);
+  const [authority] = registered.authorities;
+  if (authority === undefined) throw new Error("fixture registration reserved no attempt");
+  const agent = await bindClaudeAgent(repository.root);
+  publishImplementationAttemptSidecar({ sessionId: agent.session, agentId: agent.agentId, taskGraphPath: repository.statePath, authority });
+  return rosterClaudeAgent(repository, agent);
 }
 
 function claudeEpochFacts(agent: ClaudeAgent): readonly Evidence[] {
-  return eventsForEpoch(fsSessionRegistry.readEvidence(agent.session), epochOf(agentIdOf(agent.agentId), IMPLEMENTER_TYPE));
+  return eventsForEpoch(fsSessionRegistry.readEvidence(agent.session), epochOf(agentIdOf(agent.agentId), agent.agentType));
 }
 
 function claudePayload(step: ToolStep): Readonly<{ tool_name: string; tool_input: Record<string, unknown>; tool_response: unknown }> {
@@ -401,19 +427,35 @@ function claudePayload(step: ToolStep): Readonly<{ tool_name: string; tool_input
   }
 }
 
+const claudeEnvelope = (agent: ClaudeAgent) =>
+  ({ session_id: agent.session, agent_id: agent.agentId, cwd: agent.root, tool_use_id: `toolu_${randomUUID()}` });
+
+/** What each of Claude Code's Bash guards, the call-start stamp among them, blocks a call with; none for a call they admit. */
+async function claudeBashBlocks(envelope: ReturnType<typeof claudeEnvelope>, toolInput: Record<string, unknown>): Promise<readonly string[]> {
+  const stdin = JSON.stringify({ ...envelope, tool_name: "Bash", tool_input: toolInput });
+  const verdicts = [await runGuardStateFile(stdin), await runGuardSubagentAuthority(stdin)];
+  return verdicts.flatMap((verdict) => verdict.kind === "block" ? [verdict.message] : []);
+}
+
 /** Deliver steps through Claude Code's PreToolUse stamp and PostToolUse recorder. */
 async function deliverToClaude(agent: ClaudeAgent, steps: readonly ToolStep[]): Promise<void> {
   for (const step of steps) {
-    const callId = `toolu_${randomUUID()}`;
     const payload = claudePayload(step);
-    const envelope = { session_id: agent.session, agent_id: agent.agentId, cwd: agent.root, tool_use_id: callId };
+    const envelope = claudeEnvelope(agent);
     if (payload.tool_name === "Bash") {
-      const guard = await runGuardStateFile(JSON.stringify({ ...envelope, tool_name: "Bash", tool_input: payload.tool_input }));
-      expect(guard.kind, "fixture: the Claude state-file guard must admit the call").not.toBe("block");
+      expect(await claudeBashBlocks(envelope, payload.tool_input), "fixture: Claude Code's Bash guards must admit the call").toEqual([]);
     }
     applyEffect(agent.root, step);
     await runRecordEvidence(JSON.stringify({ ...envelope, ...payload }));
   }
+}
+
+/** Offer one command to Claude Code's Bash guards and return the reason they refused it; the tool never runs. */
+async function refusalByClaude(agent: ClaudeAgent, command: string): Promise<string> {
+  const [refusal, ...rest] = await claudeBashBlocks(claudeEnvelope(agent), { command });
+  expect(rest, "fixture: one guard refuses the call").toEqual([]);
+  expect(refusal, "fixture: Claude Code's guards must refuse the call").toBeDefined();
+  return refusal ?? "";
 }
 
 // ─── Pi delivery ─────────────────────────────────────────────────────────
@@ -848,12 +890,12 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
     });
   }, 120_000);
 
-  it("FR-034: a literal mv, git mv or cp mints a shell FileWrite for its destination on Claude Code and on Pi", async () => {
+  it("FR-034: a literal mv or cp mints a shell FileWrite for its destination on Claude Code and on Pi", async () => {
     await withPopulatedRepository("loom-pi-ledger-fr034-", i6RunnerManifest(), {}, async (repository) => {
       const { root } = repository;
       const steps: readonly ToolStep[] = [
         { kind: "bash", command: "mv assets/a.txt assets/b.txt", exit: 0, stdout: "" },
-        { kind: "bash", command: "git mv src/legacy.ts src/renamed.ts", exit: 0, stdout: "" },
+        { kind: "bash", command: "mv src/legacy.ts src/renamed.ts", exit: 0, stdout: "" },
         { kind: "bash", command: "cp README.md docs.md", exit: 0, stdout: "" },
       ];
       const expected = [
@@ -873,12 +915,60 @@ describe("CT-3: Pi ledger capture through the shared minting rule", () => {
     });
   }, 120_000);
 
-  it("AS-041: a renamed file is recorded under its new path through either harness, for mv, git mv and cp", async () => {
+  // ADR-0221 supersedes the `git mv` part of this contract for an implementation attempt: the call is
+  // refused before it runs. The minting rule itself stands, and the test after this one holds it.
+  it("FR-034, ADR-0221: an attempt's git mv is refused on Claude Code and on Pi, which name plain mv, and that one is recorded", async () => {
+    const command = "git mv src/legacy.ts src/renamed.ts";
+    const plain: ToolStep = { kind: "bash", command: "mv src/legacy.ts src/renamed.ts", exit: 0, stdout: "" };
+    const recorded = (root: string) => [{ kind: "FileWrite", path: resolve(root, "src/renamed.ts"), via: "shell" }];
+
+    await withPopulatedRepository("loom-pi-ledger-attempt-claude-", i6RunnerManifest(), {}, async (repository) => {
+      const attempt = await bindClaudeAttempt(repository);
+      const refusal = await refusalByClaude(attempt, command);
+      expect(refusal).toContain("is not for an implementation attempt to run (T1, ADR-0221)");
+      expect(refusal).toContain("use plain `mv`");
+      expect(claudeEpochFacts(attempt)).toEqual([]);
+
+      await deliverToClaude(attempt, [plain]);
+      expect(claudeEpochFacts(attempt)).toEqual(recorded(repository.root));
+    });
+
+    await withPopulatedRepository("loom-pi-ledger-attempt-pi-", i6RunnerManifest(), {}, async ({ root }) => {
+      const granted = await spawnGrantedChild(root);
+      const refusal = await refusalByPi(granted.child, root, granted.childSession, { kind: "bash", command, exit: 0, stdout: "" });
+      expect(refusal).toContain("is not for an implementation attempt to run (T1, ADR-0221)");
+      expect(refusal).toContain("use plain `mv`");
+      expect(piParentEpochFacts(granted)).toEqual([]);
+
+      await deliverToPi(granted.child, root, granted.childSession, [plain]);
+      expect(piParentEpochFacts(granted)).toEqual(recorded(root));
+    });
+  }, 120_000);
+
+  it("FR-034: a git mv that ran mints a shell FileWrite for its destination: on Claude Code by an Agent that is no attempt, on Pi past a guard that stood down", async () => {
+    await withPopulatedRepository("loom-pi-ledger-gitmv-", i6RunnerManifest(), {}, async (repository) => {
+      const { root } = repository;
+      const step: ToolStep = { kind: "bash", command: "git mv src/legacy.ts src/renamed.ts", exit: 0, stdout: "" };
+      const expected = [{ kind: "FileWrite", path: resolve(root, "src/renamed.ts"), via: "shell" }];
+
+      // A rostered Agent of the same TaskGraph whose calls are recorded too; the guards admit its `git mv`.
+      const hunter = await rosterClaudeAgent(repository, await bindClaudeAgent(root, agentTypeOf("security-hunter-agent")));
+      await deliverToClaude(hunter, [step]);
+      expect(claudeEpochFacts(hunter)).toEqual(expected);
+
+      // On Pi only a granted child is recorded (AS-039), and every granted child is an attempt.
+      const granted = await spawnGrantedChild(root);
+      await deliverPastGuardsToPi(granted.child, root, granted.childSession, step);
+      expect(piParentEpochFacts(granted)).toEqual(expected);
+    });
+  }, 120_000);
+
+  it("AS-041: a renamed file is recorded under its new path through either harness, for mv and cp", async () => {
     await withPopulatedRepository("loom-pi-ledger-as041-", i6RunnerManifest(), {}, async (repository) => {
       const { root } = repository;
       const cases = [
         { command: "mv assets/a.txt assets/moved.txt", destination: "assets/moved.txt" },
-        { command: "git mv src/legacy.ts src/legacy-renamed.ts", destination: "src/legacy-renamed.ts" },
+        { command: "mv src/legacy.ts src/legacy-renamed.ts", destination: "src/legacy-renamed.ts" },
         { command: "cp README.md README.copy.md", destination: "README.copy.md" },
       ] as const;
 

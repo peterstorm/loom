@@ -1,12 +1,12 @@
 #!/bin/bash
-# Run the SessionStart stale-sweep when a loom task graph is active OR the
-# subagent tracking dir has any entries — stale bindings/ledgers from a
-# session whose task graph was removed must still be swept, or they linger
+# Run the SessionStart stale-sweep when a TaskGraph may govern the session
+# (session-graph.sh) OR the subagent tracking dir has any entries — stale
+# bindings/ledgers from a session whose task graph was removed must still be swept, or they linger
 # until the next graph-active session. Otherwise drain stdin and skip.
 # Keep SUBAGENT_DIR default in sync with config.ts.
-GRAPH="${CLAUDE_PROJECT_DIR:-.}/.claude/state/active_task_graph.json"
+. "${BASH_SOURCE[0]%/*}/session-graph.sh"
 SUBAGENT_DIR="${LOOM_SUBAGENT_DIR:-/tmp/claude-subagents}"
-if [ ! -f "$GRAPH" ] && [ -z "$(ls -A "${SUBAGENT_DIR}" 2>/dev/null)" ]; then
+if no_session_graph && [ -z "$(ls -A "${SUBAGENT_DIR}" 2>/dev/null)" ]; then
   cat > /dev/null
   exit 0
 fi

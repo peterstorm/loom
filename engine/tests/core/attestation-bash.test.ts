@@ -46,6 +46,7 @@ const EARLIER = "src/journal.ts";
 
 const ATTESTING_TASK: AttestationTask = {
   id: "T7",
+  agent: "code-implementer-agent",
   implementation_attestation: true,
   file_list: [IMPL, TEST],
   files_modified: [EARLIER],
@@ -84,12 +85,12 @@ const refusal = (command: string): string | null => attestedBashRefusal("T7", sh
 describe("attestedScopeOf: the paths an attesting attempt holds", () => {
   it("is the attempt's scope: declared files, files earlier attempts modified, every attempt-baseline artifact, each once", () => {
     expect(attestedScopeOf(ATTESTING_TASK)).toEqual({ kind: "held", paths: [IMPL, TEST, EARLIER] });
-    expect(attestedScopeOf({ id: "T1", attempt_artifact_baseline: [{ artifact: "docs/a.md", snapshot: { kind: "missing" } }] }))
+    expect(attestedScopeOf({ id: "T1", agent: "code-implementer-agent", attempt_artifact_baseline: [{ artifact: "docs/a.md", snapshot: { kind: "missing" } }] }))
       .toEqual({ kind: "held", paths: ["docs/a.md"] });
   });
 
   it("is empty, as its own state, for a Task that holds no file", () => {
-    expect(attestedScopeOf({ id: "T1", implementation_attestation: true })).toEqual({ kind: "empty" });
+    expect(attestedScopeOf({ id: "T1", agent: "code-implementer-agent", implementation_attestation: true })).toEqual({ kind: "empty" });
   });
 
   it("covers every attempt-baseline artifact and is exactly attemptScope, so the guard holds every byte the Run Scope judges (architecture-tech-lead-2)", () => {
@@ -98,7 +99,7 @@ describe("attestedScopeOf: the paths an attesting attempt holds", () => {
     fc.assert(fc.property(
       fc.array(path), fc.array(path), fc.array(fc.record({ artifact: path, snapshot })),
       (file_list, files_modified, attempt_artifact_baseline) => {
-        const task: AttestationTask = { id: "T1", file_list, files_modified, attempt_artifact_baseline };
+        const task: AttestationTask = { id: "T1", agent: "code-implementer-agent", file_list, files_modified, attempt_artifact_baseline };
         const scope = attestedScopeOf(task);
         const held = scope.kind === "held" ? scope.paths : [];
         expect(held).toEqual(attemptScope(task));

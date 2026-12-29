@@ -10,6 +10,8 @@ Amended by [ADR-0178](ADR-0178-an-agents-problem-report-is-typed-and-answered.md
 that runs it, since nothing would record the report.
 Amended by [ADR-0215](ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md): D6 also refuses a subagent every
 `helper revise-contract`.
+Amended by [ADR-0218](ADR-0218-a-security-run-is-complete-only-on-its-critics-current-answer.md): D6 allows a subagent
+`security-audit critic-brief`, which only prints, and refuses it `waive-critic`.
 
 ## Current contract
 
@@ -385,6 +387,9 @@ Where the code forced a choice the ADR left open, or a deviation, it is recorded
   *Amended 2026-11-10: the split now reads an explicit `subagent: "read-only" | "parent-only"`
   trait each operation declares beside `runtimeSkew` (a separate fact: skew availability is not
   subagent authority); the lists above are unchanged.*
+  *Amended 2026-12-29: `security-audit` also allows a subagent `critic-brief`, which only
+  prints, and refuses it `waive-critic`
+  ([ADR-0218](ADR-0218-a-security-run-is-complete-only-on-its-critics-current-answer.md)).*
 - **Authority entries (amended).** The run directory's entry names have one owner,
   `core/audit-run-authority.ts`, imported by the CLI, its read seam, the disposition
   handoff and the guard. The protected set is every run document plus both facade runs

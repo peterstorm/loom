@@ -11,10 +11,11 @@
  * writes.
  *
  * Document names come from their one owner, `core/audit-run-authority.ts`
- * (shared with the subagent write guard). `readAuditSnapshot` reads the four documents adjudication and
- * verification read, ONCE, no-follow, each parsed by the core that owns it,
- * and digests the exact ledger and findings bytes — the identity a
- * verification run is issued against.
+ * (shared with the subagent write guard). `readAuditSnapshot` reads the documents
+ * adjudication and verification read, ONCE, no-follow, each parsed by the core
+ * that owns it, and digests the exact ledger and findings bytes — the identity a
+ * verification run is issued against. The critic record is not part of that
+ * identity: a critic's answer that changes no unit leaves ballots standing.
  */
 
 import { join, resolve } from "node:path";
@@ -22,6 +23,7 @@ import { sha256Hex } from "../../core/digest";
 import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
 import { isWireRecord, parseSecurityRunMetadata, type SecurityRunMetadata } from "../../core/security-audit-contract";
 import { parseLedger, type CoverageLedger } from "../../core/security-coverage";
+import { criticStandingOf, parseCriticRecord, type CriticRecord, type CriticStanding } from "../../core/security-critic-standing";
 import { parseSecurityFindings, type SecurityFinding } from "../../core/security-findings";
 import { parseVerificationVerdicts, type VerificationVerdict } from "../../core/security-adjudication";
 import { parseAuditReference, type AuditReference } from "../../core/security-verification";
@@ -29,10 +31,12 @@ import { SECURITY_AUDIT_RUN_FILES, SECURITY_AUDIT_VERIFICATION_RUNS_DIR } from "
 import { readRunFileNoFollow } from "../../utils/no-follow-fs";
 import { describeCause } from "../../utils/describe-cause";
 
-/** The four documents adjudication reads, read once, plus the audit's identity. */
+/** The documents adjudication reads, read once, plus the audit's identity. */
 export type AuditSnapshot = Readonly<{
   run: SecurityRunMetadata;
   ledger: CoverageLedger;
+  /** What the run's critic record is worth against this ledger (ADR-0218). */
+  critic: CriticStanding;
   findings: readonly SecurityFinding[];
   verdicts: readonly VerificationVerdict[];
   /** The canonical locator, run id and the digests of the exact ledger and
@@ -82,24 +86,31 @@ export function readRunText(root: string, file: string): DomainResult<string, st
 
 type ReadDocument = Readonly<{ text: string; value: unknown }>;
 
-/** One document's exact text and its JSON, or a refusal naming the file. */
-function readDocument(root: string, file: string): DomainResult<ReadDocument, string> {
+/** One document's exact text and its JSON, null when there is no such file, or a
+ *  refusal naming it. */
+function readDocumentIfPresent(root: string, file: string): DomainResult<ReadDocument | null, string> {
   const path = join(root, file);
   let text: string;
   try {
     text = readRunFileNoFollow(path);
   } catch (error) {
-    // The run wrote every document it reads back, so absence means the file
-    // was lost — never "no findings" or "no ballots".
-    return failure((error as NodeJS.ErrnoException).code === "ENOENT"
-      ? `${path} is missing — a run directory always holds it`
-      : `cannot read ${path}: ${describeCause(error)}`);
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? success(null)
+      : failure(`cannot read ${path}: ${describeCause(error)}`);
   }
   try {
     return success({ text, value: JSON.parse(text) as unknown });
   } catch (error) {
     return failure(`${path} is not valid JSON: ${describeCause(error)}`);
   }
+}
+
+/** A document `start` or a later step always leaves in the run, so absence means
+ *  the file was lost — never "no findings" or "no ballots". */
+function readDocument(root: string, file: string): DomainResult<ReadDocument, string> {
+  const document = readDocumentIfPresent(root, file);
+  if (!document.ok) return document;
+  return document.value === null ? failure(`${join(root, file)} is missing — a run directory always holds it`) : success(document.value);
 }
 
 /** Parse one read document with the core that owns it, naming the file. A
@@ -123,9 +134,18 @@ export function readRunDocument<T>(root: string, file: string, parse: (raw: unkn
   return document.ok ? parseDocument(root, file, document.value, parse) : document;
 }
 
+/** The critic record, or null when the run holds none: the one document a run
+ *  may lack, because only a critic's answer or a waiver writes it. Every other
+ *  failure is a refusal, so a damaged record never reads as an absent one. */
+export function readCriticRecord(root: string): DomainResult<CriticRecord | null, string> {
+  const document = readDocumentIfPresent(root, SECURITY_AUDIT_RUN_FILES.critic);
+  if (!document.ok) return document;
+  return document.value === null ? success(null) : parseDocument(root, SECURITY_AUDIT_RUN_FILES.critic, document.value, parseCriticRecord);
+}
+
 /** Read and parse every snapshot document, in a fixed order, stopping at the first refusal. */
 function readSnapshotDocuments(root: string): DomainResult<Readonly<{
-  run: SecurityRunMetadata; ledger: CoverageLedger; findings: readonly SecurityFinding[];
+  run: SecurityRunMetadata; ledger: CoverageLedger; critic: CriticStanding; findings: readonly SecurityFinding[];
   verdicts: readonly VerificationVerdict[]; ledgerText: string; findingsText: string;
 }>, string> {
   const files = SECURITY_AUDIT_RUN_FILES;
@@ -145,8 +165,10 @@ function readSnapshotDocuments(root: string): DomainResult<Readonly<{
   if (!findingsValue.ok) return findingsValue;
   const verdictsValue = parseDocument(root, files.verdicts, verdicts.value, parseVerificationVerdicts);
   if (!verdictsValue.ok) return verdictsValue;
-  return success({ run: runValue.value, ledger: ledgerValue.value, findings: findingsValue.value,
-    verdicts: verdictsValue.value, ledgerText: ledger.value.text, findingsText: findings.value.text });
+  const critic = readCriticRecord(root);
+  if (!critic.ok) return critic;
+  return success({ run: runValue.value, ledger: ledgerValue.value, critic: criticStandingOf(critic.value, ledgerValue.value),
+    findings: findingsValue.value, verdicts: verdictsValue.value, ledgerText: ledger.value.text, findingsText: findings.value.text });
 }
 
 /** Read an audit run directory's snapshot. Fail-closed: a missing or malformed

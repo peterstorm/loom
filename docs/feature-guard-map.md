@@ -431,7 +431,7 @@ Explicitly **defence in depth**: a ballot's authority rests on the capture-attes
 data path, not on this fence (see §8.5).
 
 **The attested-scope pass** (ADR-0127, loom#323; `attestedBashRefusal` in
-`core/attestation-writes.ts`, shell `handlers/attested-bash-guard.ts`). An attesting
+`core/attestation-writes.ts`, shell `handlers/attempt-bash-guard.ts`). An attesting
 attempt whose Edit and Write were refused once used Bash instead. It copied its scope
 away, reverted it, recorded a red engine run, restored the files `cmp`-identical and
 recorded a green. For a caller whose write mode is attesting, the command is judged
@@ -452,11 +452,32 @@ gate reads it:
 - Claude Code: `claudeHookCallerAttempt`, in `guard-subagent-authority` after the
   authority pass; a rostered implementation caller whose binding is pending or refused
   runs no command, as it makes no edit;
-- Pi: the child's write grant, in `piAttestedBashDecision` after `bash-authority`.
+- Pi: the child's write grant, in `piAttemptBashDecision` after `bash-authority`.
 
 An unobservable mode or an unresolvable project root fails closed. *Why:* a guard
 gives fast feedback but cannot see an interpreter or a script. The authority is the
 Run Scope (§4.6).
+
+**The shared-tree Git pass** (ADR-0221, loom#590; `decideSharedTreeGit` in
+`core/shared-tree-git.ts`, same shell). Attempts in one tree share its index, stash and
+`HEAD`, so one attempt's `git add`, `commit` or `stash` takes in or moves another's
+half-written files. For every attempt, implementing or attesting, each Git command on
+the line, found by the authority module's own walk (`gitInvocations`), is refused when it
+writes the index, `HEAD`, a branch, the stash or the files of the project's repository, or
+when the guard cannot tell. An attesting attempt is asked this after its own rule. One map
+(`GIT_SUBCOMMAND_JUDGMENTS`) says of each subcommand whether every form leaves that state
+alone, writes it or runs a command, or that its words say which, since many have a form
+that reads and a form that writes; `shared-tree-git-forms.test.ts` runs the allowed ones.
+The options that run a command are one table (`GIT_COMMAND_OPTIONS` in
+`core/read-only-git.ts`), shared with the classifier of read-only Git. A name the map
+does not hold may be an alias and is refused. Another repository is free, judged by the
+resolved directory (`isInRepositoryOf`); a linked worktree and a submodule are the
+project's. A script file is refused only for a certain write, here or where the
+repository could not be observed; one that cannot be read is allowed. The one exception
+is the restore call an implementing attempt's brief prints (`issuedRestoreRoot`): any call of that shape over the Task's own
+files and start commit, run from the attempt's own root. *Why:* no attempt needs a commit,
+since the engine reads its files from disk. The wall is the attempt's own worktree
+(ADR-0167): Git inside a program is not on the command line.
 
 ### 4.5 Guarded Skill Machines and the evidence ledger
 
@@ -1009,7 +1030,9 @@ A plan's `CT-N` declaration becomes **executable before implementation**:
   to the contract's frozen paths, checks it before it writes, and puts the files back
   when a step fails (`contract-patch.ts`, `revision-writes.ts`, ADR-0215); no subagent
   may run it. Code that completed Waves settled is judged by the new types before a
-  gate freezes them (ADR-0197).
+  gate freezes them (ADR-0197). When the types changed and the plan declares a
+  lifecycle, the revision and status name the contract review that compares the two
+  (`owed-contract-review.ts`, ADR-0222); it blocks nothing.
 
 *Why it works:* "the tests were green" stops being a claim — the tests existed, were
 observed red, were frozen, and a specific Task was named to make them green, with the
@@ -1064,6 +1087,11 @@ killed" — both engine-observed.
     asked for by name, a submit's fingerprints and units are checked in both directions
     before anything is recorded (`security-submission.ts`), and a `not_applicable` cell
     stays open until the critic confirms it;
+  - **complete only on the critic's current answer** (ADR-0218): `critic.json` keeps the
+    last answer and the hunts it judged, one function (`security-critic-standing.ts`)
+    says what it is worth now, and a run without one publishes only as `incomplete`
+    over a recorded waiver. The answer states the id of the brief `critic-brief`
+    printed, so a hunt that settles while the critic works is never counted as judged;
   - **one projection of a run's standing** (`security-run-report.ts`): an open run is
     told what blocks it and what to do; a published run is told facts only;
   - hunters run Read/Glob/Grep/Bash only, with **sandboxed** impact proof
@@ -1351,6 +1379,7 @@ per-mechanism *why it works* and *what remains*.
 | 46 | A behaviour-preserving fix cannot show I6's red, so it fakes one or is attested (loom#380) | Reopen scope `refactor`: a green baseline before the first implementation write, held in flight; `rescope-reopening --needs refactor` recovers a stuck full reopening (ADR-0151) | I6's own epoch reading, green rule and byte binding, inverted; a red suite turned green fails as no baseline | A Task with no test file of its own cannot be scoped; a retry's green runs over the previous attempt's bytes |
 | 47 | A bug or a scope need is reported only in a final message, and lost (loom#331) | Problem Reports: a typed receipt, a ledger fact, a protected record, one operator answer (ADR-0178) | The Wave Gate cannot start while an open report holds its Wave, and status names each with its command | An agent that says it only in prose is not heard |
 | 48 | A reviewer's cited place does not exist, or its dissent is dropped unread (loom#331) | Reviewer Protocol v6: typed citations checked at admission (ADR-0182) | A citation the frozen bytes refute refuses the payload and reaches the retry; retirement reads the type, not the prose | A place outside the scope, an `unanchored` source and a requirement ID without an issued list are checked by form only; successor reviews (v3) keep free text |
+| 49 | An implementer commits, stages or stashes in the tree its siblings share (loom#590) | The shared-tree Git pass on every Bash call of an attempt, implementing or attesting (ADR-0221) | A Git write in the project's repository, or one the guard cannot tell from it, is refused; only the brief's own restore call passes | Git started by a program is not seen; the attempt's own worktree (ADR-0167) is the wall |
 
 ---
 
@@ -1369,7 +1398,7 @@ per-mechanism *why it works* and *what remains*.
 | `guard-red-then-green` | edit+bash | fails open (stop judges I6) | red-then-green order: the first implementation write waits for a red (ADR-0124) |
 | `ready-attempt-worktree` | read (isolated agents) | crash ⇒ block | an attempt reads its own worktree only once it holds the main tree's uncommitted work (ADR-0167) |
 | `guard-state-file` | bash | crash ⇒ block | State File, evidence/bindings, machine defs |
-| `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority |
+| `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority; an attesting attempt's scope; the project's Git state while attempts run |
 | `record-evidence` | post | never blocks | ledger facts; the in-flight I6 notice (ADR-0124) |
 | `lint-file` | post | blocks on a violation or an engine error (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
 | `type-diagnostics` | post | advisory | type-check feedback in-loop |
@@ -1803,7 +1832,9 @@ pi-write-grant-marker.ts — the line by which a child's task carries its write 
 pinning-tests.ts — a declared file travels with the test that pins it, or a typed waiver (loom#300) ·
 plain-record.ts — the shared exact-parse kernel for untrusted JSON ·
 plan-design-review.ts — ADR-0070 record + gate decision ·
-contract-review.ts — which contracts are owed a review before the freeze, and what its reviewers are asked (loom#250, ADR-0170) ·
+contract-review.ts — which contracts are written, which one a contract review names, and what its reviewers are asked (loom#250, ADR-0170) ·
+contract-lifecycles.ts — the plan's lifecycles as a contract review shows them, and what is said when they cannot be (loom#250, ADR-0222) ·
+owed-contract-review.ts — the contract reviews a run owes, before the first freeze and after a revision of a lifecycle's types, and the line that says so (loom#250, ADR-0170, ADR-0222) ·
 plan-edit-removals.ts — a plan edit keeps every Removal's references in scope, refusing only what it introduces; a dependency that ran answers nothing (loom#365, loom#373, ADR-0143, ADR-0145) ·
 plan-obligations.ts — every plan AD-N and pipeline node has its Task (ADR-0129) ·
 plan-path-match.ts/plan-paths.ts — plan-declared path roles and matching ·
@@ -1815,6 +1846,7 @@ authority-digest.ts — the digest that identifies one implementation attempt, a
 problem-report-holds.ts — which reports are open, which Wave's gate each holds, and what a Task handed one reads (ADR-0193) ·
 problem-report-handover.ts — handing an open report to the pending Task that repairs it, or why it cannot be (ADR-0193) ·
 rescope-offer.ts — the `rescope-task` command that gives a Task files it does not list (ADR-0193) ·
+outside-tests.ts — the failing test files a Task may not change, named at its stop and its settlement (loom#530, ADR-0178) ·
 deferral-scope.ts — the files deferred advisories name that their Task does not list, as status shows them (ADR-0193) ·
 problem-report-brief.ts — what an implementation brief says of Problem Reports: the command, when to use it, what is none (ADR-0178) ·
 problem-report-collection.ts — how a settlement copies its attempt's reports from the ledger into the graph (ADR-0178) ·
@@ -1914,6 +1946,7 @@ retro-facts/-record/-status/-triggers.ts — friction facts, audit, report, trig
 roster-liveness.ts — Agent Liveness: live, gone or unknown from each harness's evidence (#211, ADR-0123) ·
 reservation-liveness.ts / reclaim-reason.ts — a reservation follows its agent; typed Reclaim Reasons (ADR-0123) ·
 runner-presets.ts — known runners as affectedRunner presets (#202) ·
+shared-tree-git.ts — which Git commands an implementation attempt may not run (ADR-0221) ·
 settlement-remedy.ts — what follows each settlement, rendered on both harnesses (ADR-0130) ·
 spec-amendment.ts / spec-rejudgement.ts — audited spec amendment and claim re-judgement (ADR-0087) ·
 attestation-mode.ts — the one entry to and exit from attestation mode, which gives a Task back the policy attest replaced (ADR-0188) ·

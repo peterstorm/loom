@@ -49,8 +49,8 @@ import { describeCause } from "../../utils/describe-cause";
 import { failClosedGuard } from "./pre-tool-use-input";
 import type { CallerAttempt } from "../../core/block-direct-edits";
 import type { PreToolUseInput } from "../../types";
-import { observeAttemptCodeRoot } from "../../orchestration/attempt-code-root";
-import { attestedBashBlock, type AttestedBashPorts } from "../attested-bash-guard";
+import { isInRepositoryOf, observeAttemptCodeRoot } from "../../orchestration/attempt-code-root";
+import { attemptBashBlock, type AttemptBashPorts } from "../attempt-bash-guard";
 import { claudeHookCallerAttempt } from "./block-direct-edits";
 import { isEngineCliScript } from "../../utils/engine-cli-path";
 import { isProblemReportCommand } from "../../machine/extract-evidence";
@@ -169,15 +169,17 @@ export function subagentAuthorityBlock(command: string, context: SubagentAuthori
 }
 
 /**
- * The attesting Bash guard's production ports (ADR-0127): the attempt's code
- * root, and this hook's own authority context and path spellings, so
- * the attestation pass judges a command in the world the authority pass did.
+ * The attempt Bash guard's production ports (ADR-0127, ADR-0221): the
+ * attempt's code root, the repository a directory is in, and this hook's own
+ * authority context and path spellings, so that pass judges a command in the
+ * world the authority pass did.
  */
-export const attestedBashPorts = (readRuns: () => readonly string[]): AttestedBashPorts => Object.freeze({
+export const attemptBashPorts = (readRuns: () => readonly string[]): AttemptBashPorts => Object.freeze({
   attemptRoot: observeAttemptCodeRoot,
   authorityContext: (cwd: unknown) => observeSubagentAuthorityContext(cwd, readRuns),
   spellings: pathSpellings,
   isEngineCli: isEngineCliScript,
+  isInRepositoryOf,
 });
 
 /** How the hook reads the calling subagent's attempt: a port, so a test scripts it. */
@@ -187,7 +189,7 @@ export function runGuardSubagentAuthority(
   stdin: string,
   readRuns: () => readonly string[] = registeredSecurityAuditRuns,
   callerAttempt: CallerAttemptProbe = claudeHookCallerAttempt,
-  ports: AttestedBashPorts = attestedBashPorts(readRuns),
+  ports: AttemptBashPorts = attemptBashPorts(readRuns),
 ): Promise<HookResult> {
   return failClosedGuard("guard-subagent-authority", (input) => {
     // Only Claude Code's own marker identifies a subagent; any value it carries
@@ -199,8 +201,8 @@ export function runGuardSubagentAuthority(
       return blockResult(`guard-subagent-authority: non-string Bash command (${typeof command}) — failing closed`);
     }
     const block = subagentAuthorityBlock(command, observeSubagentAuthorityContext(input.cwd, readRuns))
-      // An attesting attempt changes nothing through Bash either (ADR-0127, loom#323).
-      ?? attestedBashBlock(command, input.cwd, callerAttempt(input), ports);
+      // An attesting attempt changes no file of its scope through Bash either (ADR-0127, loom#323), and no attempt Git state (ADR-0221).
+      ?? attemptBashBlock(command, input.cwd, callerAttempt(input), ports);
     return block === null ? passthroughResult() : blockResult(block);
   })(stdin);
 }

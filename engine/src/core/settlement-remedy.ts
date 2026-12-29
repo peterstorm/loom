@@ -19,6 +19,9 @@
  * A distill pass that started from red code is told whose files fail and how
  * to reopen the Task whose code is wrong (ADR-0177).
  *
+ * An attempt whose tests fail in files its Task may not change is told which,
+ * and how each gets changed when the test must admit the change (ADR-0178).
+ *
  * Any settlement also names the Problem Reports its attempt made, and says when
  * some could not be read or were made for another attempt (ADR-0178).
  *
@@ -30,28 +33,35 @@ import { describeEnvironmentFixes, receiptFaultOf } from "./attempt-fault";
 import { declaredDeletions } from "./declared-deletions";
 import { nameRedFiles, type DistillBaselineGap } from "./distill-baseline";
 import { ENVIRONMENT_BLOCK_CAP } from "./environment-block-cap";
+import { repairInWave } from "./file-repair";
 import { describeSettlement } from "./implementation-application";
 import type { TaskGraph } from "../types";
 import type { ImplementationCompletionTransition } from "./implementation-completion";
 import { escalationRemedy } from "./implementation-window";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
+import type { OutsideTest } from "./outside-tests";
 import { samePlanPath } from "./plan-path-match";
 import type { CollectedReports } from "./problem-report-collection";
-import type { ProblemReportLog } from "./problem-report-holds";
 import { settledReportsNotice } from "./problem-report-state";
 import { isAttestationDriftFailureKind } from "./proof-obligations";
 import { wideningNote } from "./reopening-rescope";
+import { offeredCommand, rescopeOffer } from "./rescope-offer";
 import { quoteShellArgument } from "./shell-quoting";
 import { isolatesAttempts } from "./verification-manifest";
 
 /** A settled transition: every Oracle outcome but an ignored delivery. */
 export type SettledTransition = Exclude<ImplementationCompletionTransition, { kind: "ignored" }>;
 
-/** A settlement as it was applied: what settled, the graph it settled in, and what became of the attempt's Problem Reports. */
+/**
+ * A settlement as it was applied: what settled, the graph it settled in, what
+ * became of the attempt's Problem Reports, and the failing test files the Task
+ * may not change, absent when none is known.
+ */
 export type AppliedSettlement = Readonly<{
-  state: Pick<TaskGraph, "tasks" | "verification_manifest"> & ProblemReportLog;
+  state: TaskGraph;
   transition: SettledTransition;
   reports: CollectedReports;
+  outsideTests?: NonEmpty<OutsideTest>;
 }>;
 
 type JudgedSettlement = Extract<SettledTransition, { basis: "judged" }>;
@@ -181,14 +191,64 @@ function outcomeRemedy(taskId: string, { state, transition }: AppliedSettlement)
     .exhaustive();
 }
 
+/** The most failing files any repair is offered for: a brief, a reopening or a rescope. A change that breaks more than this is more likely wrong itself. */
+const MAX_OFFERED_FILES = 10;
+
+const failedItsTests = ({ failures }: JudgedSettlement): boolean =>
+  failures.some((failure) => failure.kind === "proof-obligation-failure" && failure.failure.kind === "regression-tests-failed");
+
 /**
- * What follows Task `taskId`'s settlement: the remedy of its outcome, then the
- * Problem Reports the attempt made and those that could not be recorded
- * (ADR-0178), whatever the outcome. Null when there is neither.
+ * How each of `files` gets changed when a test in it must admit the change of
+ * Task `taskId`: by the Task of its Wave that lists it, as for a Problem
+ * Report, else by the Task itself once it is given the file.
+ */
+function outsideTestRepairs(taskId: string, state: TaskGraph, files: readonly string[]): readonly string[] {
+  const wave = state.tasks.find(({ id }) => id === taskId)?.wave;
+  const judged = files.map((file) => ({ file, inWave: wave === undefined ? null : repairInWave(state, wave, file) }));
+  const listed = judged.flatMap(({ file, inWave }) => (inWave === null ? [] : [`for ${file}, ${inWave}`]));
+  const unlisted = nonEmpty(judged.flatMap(({ file, inWave }) => (inWave === null ? [file] : [])));
+  if (unlisted === null) return listed;
+  const offer = rescopeOffer(state, taskId, unlisted);
+  return [...listed, ...(offer.kind === "addable" ? [offeredCommand(offer)] : []), ...offer.barred];
+}
+
+/** The failing names no repository path is known for, counted, with who may own each. No command names them. */
+function unplacedStatement(taskId: string, unplaced: readonly OutsideTest[]): string {
+  const named = unplaced.flatMap(({ names, unfinishedOwners }) =>
+    names.map((name) => (unfinishedOwners.length === 0 ? name : `${name} (perhaps of ${unfinishedOwners.join(" or ")})`)));
+  return `${named.length} failing test file name(s) outside the list of ${taskId} could not be placed in the repository, so no command is offered for them: ${nameRedFiles(named)}`;
+}
+
+/**
+ * The failing test files a judged attempt may not change (ADR-0178), and how
+ * each gets changed if it must be, or null when it did not fail for its tests
+ * or no such file is known. Whether the change or the test is wrong, the
+ * reader judges.
+ */
+function outsideTestsRemedy(taskId: string, { state, transition, outsideTests }: AppliedSettlement): string | null {
+  if (outsideTests === undefined || !("basis" in transition) || transition.basis !== "judged" || !failedItsTests(transition)) return null;
+  const files = outsideTests.flatMap((test) => (test.kind === "placed" ? [test.path] : []));
+  const unplaced = outsideTests.filter(({ kind }) => kind === "unplaced");
+  const tooMany = outsideTests.length > MAX_OFFERED_FILES;
+  return [
+    ...(files.length === 0 ? [] : [`Its tests failed in files ${taskId} may not change: ${nameRedFiles(files)}`]),
+    ...(unplaced.length === 0 ? [] : [unplacedStatement(taskId, unplaced)]),
+    ...(tooMany ? ["That many point at the change itself"] : []),
+    ...(tooMany || files.length === 0 ? [] : [
+      `If its change is wrong, the next attempt fixes that. If a test must admit the change: ${outsideTestRepairs(taskId, state, files).join("; ")}`,
+    ]),
+  ].join(". ");
+}
+
+/**
+ * What follows Task `taskId`'s settlement: the remedy of its outcome, the
+ * failing tests it may not change, then the Problem Reports the attempt made
+ * and those that could not be recorded (ADR-0178), whatever the outcome. Null
+ * when there is none of them.
  */
 export function settlementRemedy(taskId: string, settlement: AppliedSettlement): string | null {
   const reports = settledReportsNotice(settlement.state, settlement.transition.receipt.authorityDigest, settlement.reports);
-  return [outcomeRemedy(taskId, settlement), reports].filter((part) => part !== null).join(". ") || null;
+  return [outcomeRemedy(taskId, settlement), outsideTestsRemedy(taskId, settlement), reports].filter((part) => part !== null).join(". ") || null;
 }
 
 /** A settlement as a harness reports it: what settled, then what follows it. */

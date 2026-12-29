@@ -14,8 +14,10 @@ import {
   WHOLE_RUN_SCOPE,
   attributeRegressionFailures,
   describeForeignFailures,
+  failingFilesOf,
   type RegressionScope,
 } from "./regression-attribution";
+import type { NonEmpty } from "./orchestration-contract/identity";
 
 /** A trusted run's verdict, after attributing its failures (and the clause naming any it excused). */
 type AttributedVerdict = Readonly<{ verdict: TrustedTestVerdict; excused: string | null }>;
@@ -56,6 +58,8 @@ export type ResolvedTestEvidence = Readonly<{
   result: TaskTestResult;
   /** Human-readable provenance stored beside the verdict. */
   evidence: string;
+  /** The files the deciding run reports failing, as it names them (ADR-0178). Absent unless that run is a trusted failure with per-file results; never persisted. */
+  failingFiles?: NonEmpty<string>;
 }>;
 
 type TestRunEvidence = Extract<Evidence, { kind: "TestRun" }>;
@@ -136,9 +140,11 @@ export function resolveTestEvidence(
         ? `, report: ${lastTrusted.run.report.total} tests / ${lastTrusted.run.report.failed} failed`
         : "";
       const excused = lastTrusted.excused === null ? "" : `; ${lastTrusted.excused}`;
+      const failingFiles = lastTrusted.verdict.verdict === "trusted-fail" ? failingFilesOf(lastTrusted.run) : null;
       return {
         result: lastTrusted.verdict,
         evidence: `ledger: exit ${lastTrusted.run.exit}${report}${excused} (${lastTrusted.run.command})`,
+        ...(failingFiles === null ? {} : { failingFiles }),
       };
     }
     if (lastTrusted.verdict.verdict === "trusted-pass") {
