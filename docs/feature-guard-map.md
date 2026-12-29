@@ -1724,6 +1724,7 @@ cli-child-dialect.ts — what a CLI program that writes has to say and hear, in 
 cli-child-record.ts — whether the hooks and the stream of such a program agree on what it did, and that as Pi messages (ADR-0184) ·
 cli-child-report.ts — what passes between Pi and the process that judges such a program (ADR-0184) ·
 cli-backend.ts — the two CLI backends, the issued roles they can settle, their efforts and outages (ADR-0183) ·
+cli-machine.ts — what a run on a CLI backend needs of this machine, and why one cannot run there (ADR-0183) ·
 cited-source.ts — the files a request's findings are about, and whether a worker is shown them (ADR-0183) ·
 cli-worker-request.ts — whether a CLI backend can do a task, and the schema its answer must fit (ADR-0183) ·
 cli-flag-token.ts — the value-is-a-flag rule every engine CLI grammar shares ·
@@ -1986,7 +1987,7 @@ prefer-array-methods, switch-totality.
 **utils/** — no-follow-fs (anchored fs primitives, lowest shell layer), lock, path-presence
 (ENOENT-only absence), git* (command scope, execution policy, leaves, probe, spawn
 outcome), declared-artifact-snapshot, repository-change-baseline,
-workspace-digest, agent-definition, agent-transcript-path, backend-observation, child-launch-route,
+workspace-digest, agent-definition, agent-transcript-path, backend-observation, child-launch-route, cli-machine,
 claude-config-dir, emission-environment, find-file, frontmatter, hook-diagnostic,
 loom-package-root, model-routing-context, persisted-output, pi-auth-store,
 read-settled-jsonl, read-transcript-with-retry, render-pi-agent, route-endpoint,

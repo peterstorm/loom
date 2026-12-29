@@ -2,20 +2,30 @@
  * Which backends a `firstAvailable` routing target may use, as the shell
  * observed them (functional core: no I/O, no clock).
  *
- * Three facts decide it beside what each served provider serves
+ * Four facts decide it beside what each served provider serves
  * (`core/served-model.ts`): whether Pi holds a saved login for a provider, the
- * outages the subagent launcher recorded for it, and what the operator chose
- * for this session with `/backends` (`core/session-backends.ts`). The launcher
+ * outages the subagent launcher recorded for it, what the operator chose
+ * for this session with `/backends` (`core/session-backends.ts`), and what the
+ * machine has for a run on a CLI backend (judged in `core/cli-machine.ts`). The launcher
  * reads the same facts from the same places, so Loom and the launcher pick the
  * same backend. This module parses the launcher's outage file, which is wire data. Only the
  * launcher writes it, also for a child that Loom started itself (ADR-0211).
  */
 
 import { modelName, type ModelRef } from "./model-reference";
+import type { DomainResult } from "./orchestration-contract/identity";
 import { NO_SESSION_BACKENDS, type SessionBackends } from "./session-backends";
 
 /** Why a backend is being skipped, and the instant (epoch milliseconds) it is tried again. */
 export type BackendOutage = Readonly<{ reason: string; until: number }>;
+
+/** What the machine has for a run on a CLI backend. */
+export type CliMachine = Readonly<{
+  node: boolean;
+  bun: boolean;
+  /** The files and folders of the operator's own that `agy` would run with, or why nobody could look. */
+  agyCustomizations: DomainResult<readonly string[], string>;
+}>;
 
 /** What the shell observed about backends. A provider missing from `logins` was not checked, and is not used. */
 export type BackendObservation = Readonly<{
@@ -23,13 +33,18 @@ export type BackendObservation = Readonly<{
   /** By provider, or by the model's full name for an outage of that model alone. */
   outages: Readonly<Record<string, BackendOutage>>;
   session: SessionBackends;
+  machine: CliMachine;
 }>;
 
-/** Nothing observed: no login proven, no outage known, no session choice. */
+/** What is known of a machine nobody looked at: no program was found there. */
+export const NO_CLI_MACHINE: CliMachine = Object.freeze({ node: false, bun: false, agyCustomizations: Object.freeze({ ok: false, error: "nobody looked" }) });
+
+/** Nothing observed: no login proven, no outage known, no session choice, no program found. */
 export const NO_BACKEND_OBSERVATION: BackendObservation = Object.freeze({
   logins: Object.freeze({}),
   outages: Object.freeze({}),
   session: NO_SESSION_BACKENDS,
+  machine: NO_CLI_MACHINE,
 });
 
 /** The outage that keeps `model` from taking work, its provider's or its own; undefined when there is none. */

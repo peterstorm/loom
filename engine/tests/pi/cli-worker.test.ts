@@ -67,7 +67,7 @@ describe("a task on either backend", () => {
 
   it.each([["agy", agy, "sleep"], ["claude", claude, "mute"]] as const)("tells the launcher when %s never begins to answer", async (_backend, run, mode) => {
     const result = await run(mode, {}, { ...CLI_LIMITS, firstAnswerMs: 1_500 });
-    expect(result).toMatchObject({ outcome: "timed-out", exitCode: 124, outage: { reason: "not answering" }, backendFailed: true });
+    expect(result).toMatchObject({ outcome: "timed-out", exitCode: 124, outage: { reason: "not answering" }, backendFailed: "backend" });
     expect(result.errorMessage).toContain("gave no answer in time");
   });
 
@@ -101,11 +101,11 @@ describe("a program that goes wrong", () => {
     expect(Date.now() - began).toBeLessThan(15_000);
   });
 
-  it("before the model began, or without the model, leaves the task to another backend and is no outage", async () => {
-    expect(await agy("bad-model")).toMatchObject({ errorMessage: expect.stringContaining("invalid model selection"), outage: null, backendFailed: true });
-    expect(await claude("bad-model")).toMatchObject({ errorMessage: expect.stringContaining("selected model"), outage: null, backendFailed: true });
-    expect(await claude("crash")).toMatchObject({ errorMessage: "claude ended without a result (exit 7): segfault", outage: null, backendFailed: true });
-    expect(await agy("bad-flag")).toMatchObject({ errorMessage: "agy ended without a result event (exit 2): flags provided but not defined: -x", backendFailed: true });
+  it("before the model began, or without the model, leaves the task to another backend and is no outage; only without a word is it of every model", async () => {
+    expect(await agy("bad-model")).toMatchObject({ errorMessage: expect.stringContaining("invalid model selection"), outage: null, backendFailed: "model" });
+    expect(await claude("bad-model")).toMatchObject({ errorMessage: expect.stringContaining("selected model"), outage: null, backendFailed: "model" });
+    expect(await claude("crash")).toMatchObject({ errorMessage: "claude ended without a result (exit 7): segfault", outage: null, backendFailed: "model" });
+    expect(await agy("bad-flag")).toMatchObject({ errorMessage: "agy ended without a result event (exit 2): flags provided but not defined: -x", backendFailed: "backend" });
   });
 
   it("after the model began is the task's failure", async () => {
@@ -175,7 +175,7 @@ describe("a task on claude", () => {
   });
 
   it("reports a missing login as the backend's outage", async () => {
-    expect(await claude("no-login")).toMatchObject({ outcome: "failed", errorMessage: "Not logged in · Please run /login", outage: { reason: "login refused" }, backendFailed: true });
+    expect(await claude("no-login")).toMatchObject({ outcome: "failed", errorMessage: "Not logged in · Please run /login", outage: { reason: "login refused" }, backendFailed: "backend" });
   });
 
   it("answers, and asks for no more work, once subagents used their share of the week", async () => {
@@ -192,7 +192,7 @@ describe("a task on claude", () => {
 
   it("fails without a throw when the program or the folder is gone", async () => {
     env.setEnv("CLAUDE_BIN", join(workspace, "gone"));
-    expect(await claude("text")).toMatchObject({ errorMessage: expect.stringContaining("could not be started"), backendFailed: true });
+    expect(await claude("text")).toMatchObject({ errorMessage: expect.stringContaining("could not be started"), backendFailed: "backend" });
     expect((await claude("text", { cwd: join(workspace, "no-folder") })).errorMessage).toContain("ENOENT");
   });
 });
@@ -229,14 +229,14 @@ describe("a task on agy", () => {
     env.setEnv("FAKE_AGY_RECEIPT_MODE", mode);
     const result = await agy("success");
     // Nothing is wrong with the task, so another backend may take it.
-    expect(result).toMatchObject({ outcome: "failed", answer: null, outage: null, backendFailed: true });
+    expect(result).toMatchObject({ outcome: "failed", answer: null, outage: null, backendFailed: "backend" });
     expect(result.errorMessage).toContain(AGY_WORKER_RECEIPT_FAILURE_PREFIX);
     expect(result.errorMessage).toContain(detail);
     expect(existsSync(logged().receiptDir)).toBe(false);
   });
 
   it("throws away an answer that came with a call its receipt does not have", async () => {
-    expect(await agy("unrecorded-tool")).toMatchObject({ outcome: "failed", answer: null, backendFailed: true, errorMessage: expect.stringContaining("agy reported 1 calls of run_command and its hook recorded 0") });
+    expect(await agy("unrecorded-tool")).toMatchObject({ outcome: "failed", answer: null, backendFailed: "backend", errorMessage: expect.stringContaining("agy reported 1 calls of run_command and its hook recorded 0") });
   });
 
   it("tells the worker what its copy leaves out", async () => {
@@ -272,7 +272,7 @@ describe("a task on agy", () => {
     const programs = env.tempDir();
     symlinkSync(process.execPath, join(programs, "bun-only"));
     env.setEnv("PATH", programs);
-    expect(await agy("success")).toMatchObject({ outcome: "failed", errorMessage: expect.stringContaining("there is none in PATH"), outage: null, backendFailed: true });
+    expect(await agy("success")).toMatchObject({ outcome: "failed", errorMessage: expect.stringContaining("there is none in PATH"), outage: null, backendFailed: "backend" });
     expect(existsSync(log)).toBe(false);
   });
 
@@ -286,16 +286,16 @@ describe("a task on agy", () => {
     expect((await agy("success")).outcome).toBe("success");
   });
 
-  it("reports a spent quota as the backend's outage, until the time its report names", async () => {
+  it("reports a spent quota as the outage of its model, which is all that quota is for, until the time its report names", async () => {
     const reset = new Date(Date.now() + 3_600_000).toISOString();
     env.setEnv("FAKE_AGY_USAGE", JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ buckets: [{ remaining_fraction: 0, reset_time: reset }] }] } } }));
-    expect(await agy("error")).toMatchObject({ outcome: "failed", errorMessage: "agent failed", outage: { reason: "usage limit reached", until: Date.parse(reset) }, backendFailed: true });
+    expect(await agy("error")).toMatchObject({ outcome: "failed", errorMessage: "agent failed", outage: { reason: "usage limit reached", until: Date.parse(reset), scope: "model" }, backendFailed: "model" });
   });
 
   it("reports an error with quota left, and a denied action, as the task's failure, but not a run without a result or one the model never began", async () => {
     expect(await agy("error")).toMatchObject({ outcome: "failed", outage: null, backendFailed: false });
     expect(await agy("soft-denied")).toMatchObject({ outcome: "soft-denied", outage: null });
-    for (const mode of ["empty", "broken"]) expect(await agy(mode)).toMatchObject({ outcome: "failed", outage: null, backendFailed: true });
+    for (const [mode, backendFailed] of [["empty", "backend"], ["broken", "model"]] as const) expect(await agy(mode)).toMatchObject({ outcome: "failed", outage: null, backendFailed });
   });
 
   it("does not start beside the operator's own global hooks, or in a folder whose customizations are linked elsewhere", async () => {
@@ -305,12 +305,12 @@ describe("a task on agy", () => {
     mkdirSync(join(home, ".gemini", "config"), { recursive: true });
     writeFileSync(join(home, ".gemini", "config", "hooks.json"), "{}");
     env.setEnv("HOME", home);
-    expect(await agy("success")).toMatchObject({ errorMessage: expect.stringContaining("your own global customizations"), outage: null, backendFailed: true });
+    expect(await agy("success")).toMatchObject({ errorMessage: expect.stringContaining("your own global customizations"), outage: null, backendFailed: "backend" });
     expect(existsSync(log)).toBe(false);
   });
 
   it("fails without a throw outside a Git repository, where another backend may do", async () => {
-    expect(await agy("success", { cwd: env.tempDir() })).toMatchObject({ errorMessage: expect.stringContaining("Cannot isolate agy worker workspace"), outage: null, backendFailed: true });
+    expect(await agy("success", { cwd: env.tempDir() })).toMatchObject({ errorMessage: expect.stringContaining("Cannot isolate agy worker workspace"), outage: null, backendFailed: "backend" });
   });
 
   it("tells paths as they are, also when it was started through a link to a folder below the root", async () => {
@@ -383,6 +383,8 @@ describe("the port", () => {
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     expect(port.refusal(scout, { backend: "agy", cwd: "/repo" })).toContain("your own global customizations");
     expect(port.refusal(...reader)).toContain("your own global customizations");
+    // Asked of no program in particular, it is refused only when neither can.
+    expect(port.refusal(scout)).toBeNull();
     // A look that fails says so of that backend, and leaves the others alone.
     rmSync(own, { recursive: true });
     const agents = join(process.env.HOME!, ".agents");
@@ -400,7 +402,7 @@ describe("the port", () => {
     expect(port.refusal(...reader)).toContain("runs on node, and there is none in PATH");
     expect([port.refusal(comparing, { backend: "claude", cwd: "/repo" }), port.refusal(scout, { backend: "agy", cwd: "/repo" })]).toEqual([null, null]);
     env.setEnv("PATH", "/nowhere");
-    expect([port.refusal(scout), port.refusal(scout, { backend: "claude", cwd: "/repo" })]).toEqual([expect.stringContaining("needs bun"), expect.stringContaining("needs bun")]);
+    expect([port.refusal(scout), port.refusal(scout, { backend: "claude", cwd: "/repo" })]).toEqual([expect.stringMatching(/^judging what agy does needs bun, .*; judging what claude does needs bun, /), expect.stringContaining("needs bun")]);
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("needs bun");
     expect(["agy", "claude", "openai-codex"].map(port.signedIn)).toEqual([false, false, false]);
     env.setEnv("FAKE_CLAUDE_MODE", "text");

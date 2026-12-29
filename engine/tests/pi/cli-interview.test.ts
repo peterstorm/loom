@@ -11,8 +11,8 @@ import type { DialogRelay } from "../../../pi/cli-interview";
 import type { ExtensionUiRequest } from "../../../pi/interactive-rpc";
 import { registerInteractiveSubagentTool, runInteractiveSubagent, type InteractiveAgentProgress } from "../../../pi/interactive-subagent";
 import { CLI_BACKENDS, type CliBackend } from "../../src/core/cli-backend";
+import { NO_BACKEND_OBSERVATION } from "../../src/core/backend-availability";
 import { parseModelRoutingConfig } from "../../src/core/model-routing";
-import { NO_SESSION_BACKENDS } from "../../src/core/session-backends";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
 import type { FakeCall } from "../fixtures/fake-cli-child";
 import { piProcess, type FakePi } from "../fixtures/fake-pi";
@@ -65,7 +65,7 @@ const routedTo = (backend: CliBackend) => ({
       rules: [{ id: "all", when: { parentClass: "cloud" }, use: { kind: "named", target: "list" } }],
     })),
     parentRef: { provider: "openai-codex", model: "gpt" }, served: {},
-    backends: { logins: { claude: true, agy: true, "openai-codex": true }, outages: {}, session: NO_SESSION_BACKENDS },
+    backends: { ...NO_BACKEND_OBSERVATION, logins: { claude: true, agy: true, "openai-codex": true } },
   },
 });
 

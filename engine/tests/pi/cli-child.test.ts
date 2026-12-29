@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agyLineShows } from "../../../pi/agy-worker";
-import { CLI_CHILD_LIMITS, isUnable, runCliChild, type CliChildEnd } from "../../../pi/cli-child";
+import { CLI_CHILD_LIMITS, unableScope, runCliChild, type CliChildEnd } from "../../../pi/cli-child";
 import { runCliWorker } from "../../../pi/cli-worker";
 import { CLI_BACKENDS, type CliBackend, type CliStep } from "../../src/core/cli-backend";
 import { fsSessionRegistry, parseSessionId } from "../../src/machine";
@@ -110,14 +110,14 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi implementer", (program) => 
   });
 
   it.each([
-    ["the model does not exist", { FAKE_CHILD_BREAKS: "no-model" }, "There is no such model."],
-    ["it breaks before it begins", { FAKE_CHILD_BREAKS: "crash" }, "(exit 7)"],
-    ["there is no bun", { PATH: join(temp, "bin") }, `bun, which judges ${program}, could not be started`],
-  ])("is counted as out for a while when %s, so that the Task's retry goes elsewhere", async (_what, env, reason) => {
+    ["the model does not exist", { FAKE_CHILD_BREAKS: "no-model" }, "There is no such model.", "model"],
+    ["it breaks before it begins", { FAKE_CHILD_BREAKS: "crash" }, "(exit 7)", "backend"],
+    ["there is no bun", { PATH: join(temp, "bin") }, `bun, which judges ${program}, could not be started`, "backend"],
+  ])("is counted as out for a while when %s, so that the Task's retry goes elsewhere", async (_what, env, reason, scope) => {
     writeFileSync(at("calls"), "[]");
     const undo = applyEnvOverlayUntilRestored(env);
     try {
-      expect(await port()).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, errorMessage: expect.stringContaining(reason), outage: { reason: "could not start", until: expect.any(Number) } });
+      expect(await port()).toMatchObject({ outcome: "failed", messages: null, backendFailed: false, errorMessage: expect.stringContaining(reason), outage: { reason: "could not start", until: expect.any(Number), scope } });
     } finally { undo(); }
   });
 
@@ -272,12 +272,12 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi child that reads and runs c
   });
 
   it.each([
-    ["the model does not exist", { FAKE_CHILD_BREAKS: "no-model" }],
-    ["it breaks before it begins", { FAKE_CHILD_BREAKS: "crash" }],
-  ])("leaves the task to the next backend when %s, and the backend to tasks with another model", async (_what, env) => {
+    ["the model does not exist", { FAKE_CHILD_BREAKS: "no-model" }, "model"],
+    ["it breaks before it says a word", { FAKE_CHILD_BREAKS: "crash" }, "backend"],
+  ])("leaves the task to the next backend when %s, and says whether another model of it may do", async (_what, env, scope) => {
     const undo = applyEnvOverlayUntilRestored(env);
     try {
-      expect(await read([])).toMatchObject({ outcome: "failed", messages: null, backendFailed: true, outage: null });
+      expect(await read([])).toMatchObject({ outcome: "failed", messages: null, backendFailed: scope, outage: null });
     } finally { undo(); }
   });
 
@@ -367,6 +367,15 @@ describe("claude's own setup", () => {
     expect(optionOf("--setting-sources")).toBe("");
   });
 
+  it("says that the program is not there, which is so for every model of it", async () => {
+    backend = "claude";
+    writeFileSync(at("calls"), "[]");
+    const undo = applyEnvOverlayUntilRestored({ CLAUDE_BIN: join(temp, "gone") });
+    try {
+      expect(await port()).toMatchObject({ outcome: "failed", errorMessage: expect.stringContaining("claude could not be started: "), outage: { reason: "could not start", scope: "backend" } });
+    } finally { undo(); }
+  });
+
   it("lets one that reads in an attempt's worktree read the project that belongs to", async () => {
     backend = "claude";
     writeFileSync(at("calls"), JSON.stringify([running("pwd")]));
@@ -394,7 +403,7 @@ describe("agy's own setup", () => {
     const undo = applyEnvOverlayUntilRestored({ PATH: `${join(temp, "bin")}:${bin}` });
     try {
       const end = await runCliChild({ backend, work: "document-from-files", task: "Compare them.", systemPrompt: "You compare.", model: "a-model", effort: "high", cwd: root, limits: CLI_CHILD_LIMITS.agy, onLine: () => "answering" });
-      expect([isUnable(end), end.report]).toEqual([true, { kind: "unable", reason: expect.stringContaining("needs node") }]);
+      expect([unableScope(end), end.report]).toEqual(["backend", { kind: "unable", scope: "backend", reason: expect.stringContaining("needs node") }]);
     } finally { undo(); }
   });
 
