@@ -5,10 +5,12 @@
  * repository as they were.
  *
  * The rule once held a list of subcommand names that were taken to read, and
- * two of them also write. So here every subcommand the guard knows is in one
- * of three places: forms that are run, a stated reason not to run it, or a
- * judgment that never lets it through. The last test shows that the comparison
- * sees a write.
+ * two of them also write. So here every subcommand whose judgment lets some
+ * form through, by its declared class, has forms that are run or a stated
+ * reason not to run it. The last test shows that the comparison sees a write.
+ *
+ * The judgments were read from Git 2.56. An older Git lacks some subcommands
+ * and refuses some forms: those are reported as skipped, never as passed.
  */
 
 import { spawnSync } from "node:child_process";
@@ -42,7 +44,7 @@ const FORMS: Readonly<Record<string, readonly (string | Form)[]>> = {
   column: [{ command: "column --mode=column", stdin: "a\nb\n" }],
   "commit-graph": ["commit-graph write --reachable", "commit-graph verify"],
   "commit-tree": ["commit-tree HEAD^{tree} -p HEAD -m x"],
-  config: ["config user.name", "config --get user.name", "config --null --get-regexp ^user", "config list", "config get user.name", "config -l", "config --local user.name"],
+  config: ["config user.name", "config --get user.name", "config --null --get-regexp ^user", "config list", "config get user.name", "config -l", "config --local user.name", "config --type=path --get user.name", "config --type path --get user.name", "config --path --get user.name", "config --default x --get user.name", "config -f .git/config --list"],
   "count-objects": ["count-objects -v"],
   describe: ["describe --tags"],
   diagnose: ["diagnose -o OUT -s x"],
@@ -95,6 +97,7 @@ const FORMS: Readonly<Record<string, readonly (string | Form)[]>> = {
   refs: ["refs list", "refs exists refs/heads/main", "refs verify", "refs optimize"],
   remote: ["remote", "remote -v", "remote show origin", "remote -v show", "remote get-url origin", "remote update", "remote prune origin"],
   repack: ["repack", "repack -a"],
+  replace: ["replace", "replace -l", "replace --list v*", "replace --format=long -l", "replace --format long --list"],
   repo: ["repo info --all", "repo structure"],
   "request-pull": ["request-pull main~1 OUT/../origin.git main"],
   rerere: ["rerere diff", "rerere status", "rerere remaining"],
@@ -243,17 +246,16 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 describe("the forms the shared-tree Git rule allows leave the shared state alone", () => {
   it("runs, or says why it does not, every subcommand that has a form the guard lets through", () => {
-    for (const [name, judge] of GIT_SUBCOMMAND_JUDGMENTS) {
-      const isCovered = name in FORMS || name in NOT_RUN;
-      const isRefused = [[], ["list"], ["-n"], ["x"], ["--", "x"]].every((args) => judge(args) !== "leaves");
-      expect(isCovered || isRefused, name).toBe(true);
-      expect(name in FORMS && name in NOT_RUN, name).toBe(false);
+    for (const [name, { kind }] of GIT_SUBCOMMAND_JUDGMENTS) {
+      const letsSomeFormThrough = kind === "leaves" || kind === "by-words";
+      expect([name in FORMS, name in NOT_RUN].filter(Boolean), name).toHaveLength(letsSomeFormThrough ? 1 : 0);
     }
   });
 
-  it.each(Object.entries(FORMS))("git %s", (name, forms) => {
-    // An older Git lacks some subcommands; from the version the judgments were read from on, each must run.
-    if (!known.has(name) && !isListedVersion) return;
+  it.for(Object.entries(FORMS))("git %s", ([name, forms], { skip }) => {
+    // From the version the judgments were read from on, each subcommand must be there and each form must run.
+    if (!known.has(name) && !isListedVersion) skip(`this Git has no ${name}`);
+    const refusedByThisGit: string[] = [];
     for (const form of forms) {
       const { command, stdin, status = 0 }: Form = typeof form === "string" ? { command: form } : form;
       const words = wordsOf(command);
@@ -261,8 +263,10 @@ describe("the forms the shared-tree Git rule allows leave the shared state alone
       const before = protectedState();
       const ran = run(words, stdin);
       if (isListedVersion) expect({ status: ran.status, error: ran.status === status ? "" : ran.error }, command).toEqual({ status, error: "" });
+      else if (ran.status !== status) refusedByThisGit.push(command);
       expect(changed(before, protectedState()), command).toEqual([]);
     }
+    if (refusedByThisGit.length > 0) skip(`this Git does not run: ${refusedByThisGit.join("; ")}`);
   });
 
   it("sees the writes: each of these is refused, and does change the state", () => {
@@ -277,7 +281,10 @@ describe("the forms the shared-tree Git rule allows leave the shared state alone
       ["reflog expire --expire=now --all", "reflogs"],
       ["checkout -q -- .", "files"],
       ["symbolic-ref HEAD refs/heads/side", "HEAD"],
+      ["config --type=bool user.name true", "configuration"],
+      ["fetch -q --prune --prune-tags origin", "refs/tags/unpushed"],
     ];
+    git("tag", "unpushed");
     writeFileSync(join(repo(), "a.txt"), "one\ntwo\nthree\n");
     for (const [command, name] of writes) {
       const words = wordsOf(command);

@@ -23,6 +23,7 @@
  */
 
 import { resolve } from "node:path";
+import { match, P } from "ts-pattern";
 import type { AttemptRootObservation } from "../attempt-workspace";
 import {
   attestedBashRefusal,
@@ -36,6 +37,7 @@ import { issuedRestoreRoot } from "../core/i6-restore-scope";
 import { decideSharedTreeGit, sharedTreeGitRefusal, type Repository } from "../core/shared-tree-git";
 import type { SubagentAuthorityContext } from "../core/subagent-authority";
 import { isEngineTestRunCommand, isProblemReportCommand } from "../machine/extract-evidence";
+import type { RepositoryQuestion } from "../orchestration/attempt-code-root";
 import { describeCause } from "../utils/describe-cause";
 
 /**
@@ -53,8 +55,8 @@ export type AttemptBashPorts = Readonly<{
   spellings: (path: string) => readonly string[];
   /** Whether `scriptWord`, resolved against `cwd`, is this package's own CLI. */
   isEngineCli: (cwd: string, scriptWord: string) => boolean;
-  /** Whether `directory` is in the repository of `tree`, both canonical. Throws when it cannot be read. */
-  isInRepositoryOf: (tree: string, directory: string) => boolean;
+  /** Whether the directory is in the repository of the project's tree. Throws when it cannot be read. */
+  isInRepositoryOf: (question: RepositoryQuestion) => boolean;
 }>;
 
 /** An attempt whose write mode is `Kind`, by its Task. */
@@ -113,14 +115,14 @@ function sharedTreeGitBlock(
   const { canonicalize } = context.filesystem;
   const root = (): AttemptRootObservation => ports.attemptRoot(mode.taskGraphPath, taskId);
 
-  const restore = mode.kind === "implementing" ? restoreCall(command, mode.restorable, context, root) : "none";
-  if (restore === "issued") return null;
+  const restore: RestoreCall = mode.kind === "implementing" ? restoreCall(command, mode.restorable, context, root) : { kind: "not-a-restore" };
+  if (restore.kind === "issued") return null;
 
   const repositoryAt = (directory: string): Repository => {
     const attemptRoot = root();
     if (!attemptRoot.ok) return { kind: "unobserved", reason: `the project root of ${mode.taskGraphPath} cannot be resolved: ${attemptRoot.reason}` };
     try {
-      return { kind: ports.isInRepositoryOf(canonicalize(attemptRoot.root), canonicalize(directory)) ? "project" : "elsewhere" };
+      return { kind: ports.isInRepositoryOf({ projectTree: canonicalize(attemptRoot.root), directory: canonicalize(directory) }) ? "project" : "elsewhere" };
     } catch (error) {
       return { kind: "unobserved", reason: `the repository of ${directory} cannot be read: ${describeCause(error)}` };
     }
@@ -128,32 +130,42 @@ function sharedTreeGitBlock(
   const write = decideSharedTreeGit(command, context, repositoryAt);
   if (write === null) return null;
   const refusal = sharedTreeGitRefusal(taskId, write);
-  return restore === "none" ? refusal : `${refusal}\n${misplacedRestoreText(restore)}`;
+  return match(restore)
+    // Where the attempt's root is not known, the Git rule's own refusal says why.
+    .with({ kind: P.union("not-a-restore", "root-unresolved") }, () => refusal)
+    .with({ kind: "misplaced" }, (misplaced) => `${refusal}\n${misplacedRestoreText(misplaced)}`)
+    .exhaustive();
 }
 
-/** A call of the shape the brief's restore has, that would not run from the attempt's own root. */
-type MisplacedRestore = Readonly<{ runsFrom: string; attemptRoot: string }>;
+/** What a command is to the restore call the attempt's brief prints. */
+type RestoreCall =
+  /** That call, run from the attempt's own root. */
+  | Readonly<{ kind: "issued" }>
+  | Readonly<{ kind: "not-a-restore" }>
+  /** A call of its shape, where the attempt's root cannot be resolved. */
+  | Readonly<{ kind: "root-unresolved" }>
+  /** A call of its shape that would not run from the attempt's own root. */
+  | Readonly<{ kind: "misplaced"; runsFrom: string; attemptRoot: string }>;
 
 /**
  * Whether `command` is the restore call a brief of this attempt prints, run
  * from the attempt's own root: only there are the paths it names the
- * attempt's own. `none` too where that root cannot be resolved; the Git rule
- * then says why.
+ * attempt's own.
  */
 function restoreCall(
   command: string,
   restorable: AttemptIn<"implementing">["mode"]["restorable"],
   { cwd, filesystem: { canonicalize } }: SubagentAuthorityContext,
   root: () => AttemptRootObservation,
-): "issued" | "none" | MisplacedRestore {
+): RestoreCall {
   const restoreRoot = issuedRestoreRoot(command, restorable);
-  if (restoreRoot === null) return "none";
+  if (restoreRoot === null) return { kind: "not-a-restore" };
   const attemptRoot = root();
-  if (!attemptRoot.ok) return "none";
+  if (!attemptRoot.ok) return { kind: "root-unresolved" };
   const runsFrom = resolve(cwd ?? "/", restoreRoot);
-  return canonicalize(runsFrom) === canonicalize(attemptRoot.root) ? "issued" : { runsFrom, attemptRoot: attemptRoot.root };
+  return canonicalize(runsFrom) === canonicalize(attemptRoot.root) ? { kind: "issued" } : { kind: "misplaced", runsFrom, attemptRoot: attemptRoot.root };
 }
 
-const misplacedRestoreText = ({ runsFrom, attemptRoot }: MisplacedRestore): string =>
+const misplacedRestoreText = ({ runsFrom, attemptRoot }: Extract<RestoreCall, { kind: "misplaced" }>): string =>
   `This has the form of the restore call your brief prints, which you may run, but here it would restore in ${runsFrom}. ` +
   `Your attempt's root is ${attemptRoot}: run the call as printed, from there.`;

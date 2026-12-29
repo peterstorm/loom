@@ -77,8 +77,14 @@ const ports = (overrides: Partial<AttemptBashPorts> = {}): AttemptBashPorts => (
 
 const repo = () => join(root, "repo");
 
+/** Lists the calling subagent `agent-7` of session `s-1` as a live Agent of this type. */
+function rosterAgent(agentType: string): void {
+  mkdirSync(join(root, "subagents"), { recursive: true });
+  writeFileSync(join(root, "subagents", "s-1.active"), `agent-7\t${agentType}\n`);
+}
+
 describe("attemptBashBlock", () => {
-  it("leaves a caller that is no rostered implementation Agent, and an implementing attempt, alone", () => {
+  it("leaves a caller that is no rostered implementation Agent alone, and the plain file writes of an implementing attempt", () => {
     expect(attemptBashBlock("rm src/ledger.ts", repo(), undefined, ports())).toBeNull();
     expect(attemptBashBlock("rm src/ledger.ts", repo(), implementing(), ports())).toBeNull();
   });
@@ -102,6 +108,16 @@ describe("attemptBashBlock", () => {
   it("admits the bare engine test run the recorder mints, recognised by the engine-CLI port", () => {
     const run = "bun /loom/engine/src/cli.ts helper run-tests --files src/ledger.test.ts";
     expect(attemptBashBlock(run, repo(), attesting(), ports({ isEngineCli: (_cwd, word) => word === "/loom/engine/src/cli.ts" }))).toBeNull();
+  });
+
+  it("resolves the CLI where the call runs, or in the attempt's root when the harness names no directory", () => {
+    // An attempt whose scope is empty runs nothing but a recognised engine call.
+    const empty = bound({ taskId: "T3", mode: { kind: "attesting", scope: { kind: "empty" }, taskGraphPath: GRAPH } });
+    const run = "bun engine/src/cli.ts helper run-tests --files src/ledger.test.ts";
+    for (const [cwd, resolvedIn] of [[join(repo(), "src"), join(repo(), "src")], [undefined, repo()]] as const) {
+      expect(attemptBashBlock(run, cwd, empty, ports({ isEngineCli: (from) => from === resolvedIn })), resolvedIn).toBeNull();
+      expect(attemptBashBlock(run, cwd, empty, ports({ isEngineCli: (from) => from !== resolvedIn })), resolvedIn).toContain("its attempt holds no file");
+    }
   });
 
   it("refuses every other command of an attempt whose scope is empty, saying so", () => {
@@ -294,8 +310,7 @@ describe("guard-subagent-authority runs the attempt's pass (Claude Code)", () =>
   });
 
   it("blocks a rostered implementation subagent whose binding is refused, through the production probe", async () => {
-    mkdirSync(join(root, "subagents"), { recursive: true });
-    writeFileSync(join(root, "subagents", "s-1.active"), "agent-7\tcode-implementer-agent\n");
+    rosterAgent("code-implementer-agent");
     const result = await runGuardSubagentAuthority(subagent("cat src/ledger.ts"), () => [], undefined, ports());
     expect(result).toMatchObject({ kind: "block", message: expect.stringContaining("implementation authority binding") });
   });
@@ -312,14 +327,12 @@ describe("claudeHookCallerAttempt", () => {
   });
 
   it("is unbound for a rostered implementation Agent whose binding cannot be made, never undefined", () => {
-    mkdirSync(join(root, "subagents"), { recursive: true });
-    writeFileSync(join(root, "subagents", "s-1.active"), "agent-7\tcode-implementer-agent\n");
+    rosterAgent("code-implementer-agent");
     expect(claudeHookCallerAttempt(input({ agent_id: "agent-7" }))).toMatchObject({ kind: "unbound", binding: { kind: expect.stringMatching(/^(?:pending|refused)$/) } });
   });
 
   it("is undefined for a rostered Agent that is no implementation Agent", () => {
-    mkdirSync(join(root, "subagents"), { recursive: true });
-    writeFileSync(join(root, "subagents", "s-1.active"), "agent-7\tcode-reviewer\n");
+    rosterAgent("code-reviewer");
     expect(claudeHookCallerAttempt(input({ agent_id: "agent-7" }))).toBeUndefined();
   });
 });

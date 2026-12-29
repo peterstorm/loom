@@ -9,8 +9,8 @@
  *   proved against Git itself in `shared-tree-git-forms.test.ts`;
  * - `decideSharedTreeGit` judges a command line: a write is refused in this
  *   project's repository and where the repository cannot be told, and allowed
- *   in another one. A script file is judged only on what it certainly does,
- *   unless the repository could not be observed;
+ *   in another one. A script file is refused only for a certain write, in this
+ *   project's repository or one that could not be observed;
  * - the commands are the ones the subagent authority guard's own line walk
  *   finds, so wrappers, `bash -c`, substitutions, scripts and `cd` are read
  *   once, there.
@@ -100,13 +100,17 @@ describe("gitEffect: what one invocation does to the shared index, HEAD, branche
     "remote add o u", "remote remove o", "remote -v rename o p", "remote set-url o u", "remote set-head o -a",
     "init --separate-git-dir=/x", "init --template /x", "init-db --separate-git-dir /x", "daemon --enable=receive-pack", "rerere", "rerere clear",
     "stash -m list", "stash --message list", "stash -q list", "stash export --to-ref refs/x",
+    "repack --drop-filtered", "init --shared", "tag --force v1", "apply --intent-to-add x.patch",
+    "replace a b", "replace -d a", "replace --graft a b", "replace --convert-graft-file", "replace --edit a", "replace -f a b", "replace --format=short a b",
+    "config --type=bool core.bare true", "config --type bool core.bare true", "config --bool core.bare true", "config --default x core.bare true",
+    "config --type --get core.bare true", "config --file x core.bare true", "config -f x --unset core.bare", "config --types bool --get core.bare",
   ])("writes, though the same subcommand also has a form that reads: git %s", (command) => {
     expect(effect(command)).toBe("writes");
   });
 
   it.each([
     "fetch origin main:topic", "fetch origin +main:topic", "fetch . main:topic", "fetch . -- main:topic", "fetch -u origin main", "fetch --update-head-ok origin", "fetch -f origin",
-    "fetch --refmap=x origin main", "fetch --stdin origin", "fetch --depth 1 origin a:refs/heads/a", "fetch origin a:refs/remotes", "fetch --set-upstream origin main",
+    "fetch --force origin", "fetch --prune --prune-tags origin", "fetch --prune-tags", "fetch -p -P", "fetch -pP", "fetch --refmap=x origin main", "fetch --stdin origin", "fetch --depth 1 origin a:refs/heads/a", "fetch origin a:refs/remotes", "fetch --set-upstream origin main",
     "push . HEAD:main", "push .", "push -q . main", "push -q ../shop main", "push ../shop main", "push /work/shop main", "push file:///work/shop main", "push ~/shop main", "push x/y main",
     "push origin HEAD:main", "push origin :main", "push origin +main", "push -f", "push --force-with-lease origin", "push --delete origin x", "push --mirror", "push -u origin x",
     "push --repo=/work/shop", "push ext::sh main", "send-pack . main",
@@ -116,7 +120,7 @@ describe("gitEffect: what one invocation does to the shared index, HEAD, branche
 
   it.each([
     "for-each-repo --config=x stash", "hook run pre-commit", "hook run --to-stdin=x pre-push", "difftool -x cmd", "difftool -yx cmd", "difftool --extcmd=cmd", "grep -Ocmd x",
-    "grep --open-files-in-pager=cmd x", "ls-remote --upload-pack=cmd .", "archive --remote=. --exec=cmd HEAD", "clone -u cmd a b", "clone --upload-pack cmd a b", "fetch-pack --exec=cmd . x",
+    "grep --open-files-in-pager=cmd x", "ls-remote --upload-pack=cmd .", "ls-remote --exec=cmd .", "ls-remote -u cmd .", "fetch --upload-pack=cmd . main", "fetch --upload-pack cmd . main", "archive --remote=. --exec=cmd HEAD", "clone -u cmd a b", "clone --upload-pack cmd a b", "fetch-pack --exec=cmd . x",
   ])("is unread where it runs a command of its own that the guard does not read: git %s", (command) => {
     expect(effect(command)).toBe("unread");
   });
@@ -125,6 +129,9 @@ describe("gitEffect: what one invocation does to the shared index, HEAD, branche
     "refs list", "refs exists refs/heads/x", "refs verify", "refs optimize", "reflog show main", "reflog main", "reflog -n 5", "reflog --all", "reflog exists HEAD", "reflog list",
     "prune -n", "repack", "repack -a", "maintenance is-needed", "tag", "tag -l v*", "tag -a v1 -m x", "tag -v v1", "notes", "notes list", "notes get-ref",
     "config --get user.name", "config --global --get user.name", "config --null --get-regexp ^remote", "config list", "config get user.name", "config -l", "config --local user.name",
+    "config --type=bool --get core.bare", "config --type bool --get core.bare", "config --bool --get core.bare", "config --type=bool core.bare", "config --no-type --get core.bare",
+    "config --default=x --get core.bare", "config --default x --get core.bare", "config -f x --get core.bare", "config --file=x --list", "config --blob HEAD:x -l",
+    "replace", "replace -l", "replace --list x*", "replace --format=long -l", "replace --format long --list", "fetch --prune",
     "remote", "remote show origin", "remote -v show", "remote get-url origin", "remote update", "init -q -b main x", "init --bare x", "daemon", "rerere diff", "hook list pre-commit",
     "fetch", "fetch -q --tags origin", "fetch --all --prune", "fetch origin main", "fetch origin main:", "fetch https://x.org/y.git main", "fetch git@x.org:y.git main",
     "fetch --depth 1 https://x.org/y.git", "fetch origin +refs/heads/*:refs/remotes/origin/*", "fetch . main",
@@ -158,9 +165,9 @@ describe("gitEffect: what one invocation does to the shared index, HEAD, branche
   });
 
   it("is unread for a subcommand that is not Git's own, one the shell completes, and none at all", () => {
-    expect(gitEffect(["ci", "-m", "x"])).toEqual({ kind: "unread", subcommand: "ci" });
-    expect(gitEffect([null, "x"])).toEqual({ kind: "unread", subcommand: null });
-    expect(gitEffect(["--no-pager", null])).toEqual({ kind: "unread", subcommand: null });
+    expect(gitEffect(["ci", "-m", "x"])).toEqual({ kind: "unread", cause: "unknown-name", subcommand: "ci" });
+    expect(gitEffect([null, "x"])).toEqual({ kind: "unread", cause: "no-name" });
+    expect(gitEffect(["--no-pager", null])).toEqual({ kind: "unread", cause: "no-name" });
   });
 
   it("leaves everything alone when no subcommand is given: Git prints its usage", () => {
@@ -169,12 +176,16 @@ describe("gitEffect: what one invocation does to the shared index, HEAD, branche
   });
 
   it("is unread when a word the shell completes may be the option that writes", () => {
-    for (const subcommand of ["branch", "apply", "stash", "worktree", "symbolic-ref", "tag", "config", "fetch", "push", "refs", "reflog", "remote", "notes"]) {
-      expect(gitEffect([subcommand, null]), subcommand).toEqual({ kind: "unread", subcommand });
+    for (const subcommand of ["branch", "apply", "stash", "worktree", "symbolic-ref", "tag", "config", "fetch", "push", "refs", "reflog", "remote", "notes", "replace", "hook"]) {
+      expect(gitEffect([subcommand, null]), subcommand).toEqual({ kind: "unread", cause: "form", subcommand });
     }
+    // The value of an option is a word too: unquoted, the shell may complete it into several.
+    expect(gitEffect(["config", "--type", null, "core.bare"]).kind).toBe("unread");
     expect(gitEffect(["apply", "--", null]).kind).toBe("leaves");
     expect(gitEffect(["log", null]).kind).toBe("leaves");
     expect(gitEffect(["grep", null]).kind).toBe("leaves");
+    expect(gitEffect(["config", "--type", null, "core.bare", "true"]).kind).toBe("writes");
+    expect(gitEffect(["replace", "-d", null]).kind).toBe("writes");
     expect(gitEffect(["branch", "-d", null]).kind).toBe("writes");
     expect(gitEffect(["fetch", "-u", null]).kind).toBe("writes");
     expect(gitEffect(["config", "user.name", null]).kind).toBe("writes");
@@ -182,7 +193,7 @@ describe("gitEffect: what one invocation does to the shared index, HEAD, branche
 
   it("reads no dry run off a line with a word it cannot read: that is unread, and without a dry run it still writes", () => {
     for (const subcommand of ["add", "clean", "rm", "mv", "prune"]) {
-      expect(gitEffect([subcommand, "-n", null]), subcommand).toEqual({ kind: "unread", subcommand });
+      expect(gitEffect([subcommand, "-n", null]), subcommand).toEqual({ kind: "unread", cause: "form", subcommand });
       expect(gitEffect([subcommand, null]).kind, subcommand).toBe("writes");
       expect(gitEffect([subcommand, "-n", "--", null]).kind, subcommand).toBe("leaves");
     }
@@ -206,7 +217,7 @@ describe("gitEffect: what one invocation does to the shared index, HEAD, branche
   });
 
   it("does not take a name every object has for a subcommand it knows", () => {
-    for (const name of ["constructor", "toString", "__proto__"]) expect(gitEffect([name])).toEqual({ kind: "unread", subcommand: name });
+    for (const name of ["constructor", "toString", "__proto__"]) expect(gitEffect([name])).toEqual({ kind: "unread", cause: "unknown-name", subcommand: name });
   });
 
   it("no global option hides the subcommand after it", () => {
@@ -279,6 +290,7 @@ describe("decideSharedTreeGit: another repository", () => {
     "cd /work/fixture && git add . && git commit -m x",
     "git -C /work/fixture commit -m x",
     "git -C /work -C fixture commit -m x",
+    "git -c user.name=me -C /work/fixture commit -m x",
     "cd /work && git -C fixture commit -m x",
     "git -C ~/fixture add .",
     "git -C '/work/a fixture' add .",
@@ -367,18 +379,69 @@ describe("decideSharedTreeGit: a repository or a command that cannot be told", (
   });
 
   it("refuses an unknown subcommand here, since an alias may write, and says it is unread", () => {
-    expect(decide("git ci -m x")).toEqual({ segment: "git ci -m x", effect: { kind: "unread", subcommand: "ci" }, repository: { kind: "project" } });
-    expect(decide("git $CMD")?.effect).toEqual({ kind: "unread", subcommand: null });
-    expect(decide("echo add . | xargs git")?.effect).toEqual({ kind: "unread", subcommand: null });
+    expect(decide("git ci -m x")).toEqual({ segment: "git ci -m x", effect: { kind: "unread", cause: "unknown-name", subcommand: "ci" }, repository: { kind: "project" } });
+    expect(decide("git $CMD")?.effect).toEqual({ kind: "unread", cause: "no-name" });
+    expect(decide("echo add . | xargs git")?.effect).toEqual({ kind: "unread", cause: "no-name" });
     expect(verdict(`git -C ${OTHER} ci -m x`)).toBe("allowed");
   });
 
   it("reads the words xargs adds as words it cannot see, after the ones the command writes", () => {
     expect(verdict("git branch --merged | xargs git branch -d")).toBe("project");
-    expect(decide("git branch --merged | xargs git branch")?.effect).toEqual({ kind: "unread", subcommand: "branch" });
-    expect(decide("echo x | xargs -n 1 git -C src")?.effect).toEqual({ kind: "unread", subcommand: null });
+    expect(decide("git branch --merged | xargs git branch")?.effect).toEqual({ kind: "unread", cause: "form", subcommand: "branch" });
+    expect(decide("echo x | xargs -n 1 git -C src")?.effect).toEqual({ kind: "unread", cause: "no-name" });
     expect(verdict("git ls-files | xargs git log --oneline --")).toBe("allowed");
     expect(verdict("git ls-files | xargs grep -n x")).toBe("allowed");
+  });
+
+  it.each([
+    "--max-args 1", "--max-args=1", "--max-a 1", "--max-procs 2", "--max-chars 90", "--delimiter ,", "--arg-file x", "--process-slot-var S",
+    "--max-lines=1", "--max-lines", "--replace", "--eof", "-r", "--no-run-if-empty", "-0 -n 1", "-0n 1", "-rI {}", "-iX", "-lP", "'-n' 1", "-i", "-l", "-e", "-n1 --", "-J %", "-R 1", "-S 90",
+  ])("finds the command after the options of xargs %s", (options) => {
+    expect(verdict(`ls | xargs ${options} git add`)).toBe("project");
+    expect(verdict(`ls | xargs ${options} git log --`)).toBe("allowed");
+  });
+
+  it("reads the body of a function defined on the line, which runs wherever it is called", () => {
+    for (const definition of ["f(){ git add .; }", "f () { git add .; }", "function f { git add .; }", "f() (git add .)", "if true; then f(){ git add .; }; fi"]) {
+      expect(verdict(`${definition}; f`), definition).toBe("unknown");
+    }
+    expect(verdict(`f(){ git -C ${OTHER} add .; }; f`)).toBe("allowed");
+    expect(verdict("f(){ git status; }; f")).toBe("allowed");
+    expect(verdict("f(){ xargs git add; }; ls | f")).toBe("unknown");
+    expect(decide("f(){ git add .; }; f")?.segment).toBe("git add .");
+    expect(verdict("bash f.sh", scripted({ [`${PROJECT}/f.sh`]: "f(){ git add .; }\n" }))).toBe("allowed");
+  });
+
+  it.each(["$(which git)", "\"$(command -v git)\"", "`which git`", "$(type -p git)", "sudo $(which git)", "$(which -a git)", "$(which /usr/bin/git)", "G=$(which git); $G"])("reads %s as Git, the program it looks up", (head) => {
+    expect(decide(`${head} add .`)).toMatchObject({ effect: { kind: "writes", subcommand: "add" }, repository: { kind: "project" } });
+    expect(verdict(`${head} status`)).toBe("allowed");
+    expect(verdict(`${head} -C ${OTHER} add .`)).toBe("allowed");
+  });
+
+  it("takes no other substitution for Git", () => {
+    for (const head of ["$(which node)", "$(which git-lfs)", "$(git config core.editor)", "$(command cat git)", "x$(which git)"]) expect(verdict(`${head} add .`), head).toBe("allowed");
+    expect(verdict("echo $(which git) add .")).toBe("allowed");
+    // In a script the program such a word names is its runtime's to know.
+    expect(verdict("bash up.sh", scripted({ [`${PROJECT}/up.sh`]: "$(which git) add .\n" }))).toBe("allowed");
+  });
+
+  it("cannot tell whether a name with more values than it spells out runs Git: typed, that is refused unless Git would leave everything alone", () => {
+    const many = (line: string) => `for G in ${Array.from({ length: 20 }, (_, index) => `tool${index}`).join(" ")} git; do ${line}; done`;
+    expect(decide(many("$G add ."))?.effect).toEqual({ kind: "unread", cause: "command-name" });
+    expect(decide(many("$G build"))?.effect).toEqual({ kind: "unread", cause: "command-name" });
+    for (const line of ["$G --version", "command -v $G", "echo $G", `$G -C ${OTHER} add .`]) expect(verdict(many(line)), line).toBe("allowed");
+    expect(verdict("bash many.sh", scripted({ [`${PROJECT}/many.sh`]: `${many("$G add .")}\n` }))).toBe("allowed");
+    expect(decide("for G in node git; do $G add .; done")?.effect).toEqual({ kind: "writes", subcommand: "add" });
+  });
+
+  it("judges a program the line itself writes as typed, whichever way the shell is fed it", () => {
+    for (const command of ["echo 'git ci -m x' | bash", "bash <<< 'git ci -m x'", "bash <<'EOF'\ngit ci -m x\nEOF"]) {
+      expect(decide(command)?.effect, command).toEqual({ kind: "unread", cause: "unknown-name", subcommand: "ci" });
+      expect(verdict(command), command).toBe("project");
+    }
+    for (const command of ["bash <<< 'git -C \"$D\" commit -m x'", "echo 'git -C \"$D\" commit -m x' | bash"]) expect(verdict(command), command).toBe("unknown");
+    // The same text in a file is a script's.
+    expect(verdict("bash < save.sh", scripted({ [`${PROJECT}/save.sh`]: "git ci -m x\ngit -C \"$D\" commit -m x\n" }))).toBe("allowed");
   });
 
   it("allows asking where Git is", () => {
@@ -414,6 +477,10 @@ describe("decideSharedTreeGit: a script file is judged on what it certainly does
     expect(run("git \"$@\"\n")).toBe("allowed");
     expect(run("git lfs pull\n")).toBe("allowed");
     expect(run("echo $(git add\n")).toBe("allowed");
+  });
+
+  it("finds no Git invocation in a script's other commands", () => {
+    expect(gitInvocations("bash build.sh", context(scripted({ [`${PROJECT}/build.sh`]: "npm add x\n\"$TOOL\" add .\n" })))).toEqual([]);
   });
 
   it("allows a script it cannot read", () => {
@@ -466,8 +533,13 @@ describe("sharedTreeGitRefusal: what the Agent is told", () => {
   it("says that an unknown name may be an alias, and that a completed one cannot be read", () => {
     expect(refusal("git ci")).toContain("`git ci` is not one of the Git commands Loom knows, so it may be an alias that writes");
     expect(refusal("git $CMD")).toContain("the guard cannot read which Git command it runs");
-    for (const [command, name] of [["git branch $NAME", "branch"], ["git hook run pre-commit", "hook"]] as const) {
-      expect(refusal(command)).toContain(`\`git ${name}\` may change the repository, and the guard cannot read this form: the shell completes one of its words at runtime, or it runs a command of its own`);
+    expect(refusal("for G in a b c d e f g h i j k l m n o p q git; do $G add .; done")).toContain("the guard cannot read which program it runs, and it may be Git");
+  });
+
+  it("says why a form of a known subcommand cannot be read: a word the shell completes, or a command of its own", () => {
+    expect(refusal("git branch $NAME")).toContain("`git branch` may change the repository, and the guard cannot read this form: the shell completes one of its words at runtime");
+    for (const [command, name] of [["git hook run pre-commit", "hook"], ["git grep -Ocmd x", "grep"], ["git for-each-repo --config=x stash", "for-each-repo"]] as const) {
+      expect(refusal(command)).toContain(`\`git ${name}\`, as written here, runs a command of its own, which the guard does not read`);
     }
   });
 });

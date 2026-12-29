@@ -418,7 +418,7 @@ describe("piAttemptBashDecision: an attempt's child changes no Git state, and an
   });
 
   it.each([["implementing", implementing], ["attesting", attesting]] as const)("refuses an %s child's Git write in its project, exactly as the Claude Code hook does (ADR-0221)", async (_mode, caller) => {
-    const shared = (): AttemptBashPorts => ({ ...ports(), isInRepositoryOf: (tree, directory) => directory.startsWith(tree) });
+    const shared = (): AttemptBashPorts => ({ ...ports(), isInRepositoryOf: ({ projectTree, directory }) => directory.startsWith(projectTree) });
     for (const command of [
       "git add package.json", "git commit -am x", "cd /repo/src && git stash", "git reset --hard", "git switch -c topic", "git merge topic", "git refs delete refs/heads/x", "git ci",
       "git -C /elsewhere commit -m x", "git status", "npm test",

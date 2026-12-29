@@ -41,20 +41,29 @@ stash or the files of this project's repository, or when Loom cannot tell that i
 - **What it does.** Each form of a subcommand leaves that state alone, writes it, or cannot be read. The judgments were
   made from the manual page of each subcommand of Git 2.56. The records the state rests on count with it: an existing
   tag or note, a reflog, a worktree's record, the configuration, and objects that nothing refers to any more. So a new
-  tag, a plain `fetch` and a plain `push` to a remote are allowed. A refspec that names where to store, a forced update,
-  a repository given as a path, `gc` and a setting are not. A form that runs a command of its own is unread.
+  tag, a plain `fetch` and a plain `push` to a remote are allowed. A `fetch` refspec that stores anywhere but among the
+  copies of a remote's refs, a `push` refspec that names or forces its destination, a repository to push to given as a
+  path, pruning tags, `gc` and a setting are not. A form that runs a command of its own is unread; one table names the
+  options that do (`GIT_COMMAND_OPTIONS`), shared with the classifier of read-only Git.
+- **A command that edits the files it is given, as an Edit does, is allowed**: `apply` without an option that also
+  changes the index, and `merge-file`. An attempt may edit its files, and these name the ones they edit.
+- **Each judgment declares its class as data**: every form leaves, every form writes, every form runs a command, or its
+  words say which. What may write on a line that cannot be parsed is read from it, and so is what the next test must run.
 - **The forms that are allowed are run.** `shared-tree-git-forms.test.ts` runs them in a scratch repository and compares
   the refs, `HEAD`, the index, the stash, the reflogs, the configuration and the files before and after. It also fails
-  for a subcommand that has an allowed form and is neither run nor listed with a reason.
+  for a subcommand whose class lets some form through and that is neither run nor listed with a reason. A form that an
+  older Git does not have is reported as skipped.
 - **A name Loom does not know is refused**, because Git runs an alias or an external program for it and either may
-  write. The refusal says so and asks for the Git command it stands for.
+  write. The refusal says so and asks for the Git command it stands for. A typed command whose own name may be more
+  things than the walk spells out is refused too, unless its words would have Git leave everything alone.
 - **Whose repository.** By the directory the command runs in, moved by `cd`, `-C`, `--git-dir` and `--work-tree` and
   resolved through symlinks. It is this project's when it shares the attempt's Git directory, as a linked worktree does,
   or keeps its own inside it, as a submodule does. Another repository is not this rule's concern. One that cannot be told
   is treated as this project's.
 - **A script file is refused only for a certain write**, here or where Loom failed to observe the repository. A test
   harness makes its repositories at runtime and has no other way to write that down, so what the script's own words
-  leave open is allowed. A failure of Loom's own is not such a case, and the refusal gives its cause.
+  leave open is allowed, and so is a script Loom cannot read. A failure to observe the repository is not such a case, and
+  the refusal gives its cause.
 - **The issued restore stays allowed** (`issuedRestoreRoot`): a call of the shape the brief's own renderer prints, from
   the Task's start commit, that names only files this Task alone lists. Which of those files the brief itself named is
   not checked, since restoring any of them is within the Task. It must run from the attempt's own root; from elsewhere it
@@ -77,16 +86,16 @@ The decision was run over the Bash commands of recorded implementer sessions: 1,
 | Allowed as the issued restore | 3 | right |
 | Refused: writes this project (`mv`, `rm`, `add`, `restore`, `worktree add`) | 10 | right |
 | Refused: the issued restore, in a form an earlier engine printed | 16 | not a cost: today's form is allowed |
-| Refused: the attempt's own scratch repository, which Loom could not tell from this one | 16 | wrong; one retry each |
+| Refused: the attempt's own scratch repository, which Loom could not tell from this one | 17 | wrong; one retry each |
 
-That is 16 wrong refusals in 25,685 commands. Each of those lines kept the directory in a variable, went on after a `cd`
+That is 17 wrong refusals in 25,685 commands. Each of those lines kept the directory in a variable, went on after a `cd`
 that may have failed, or held a loop, so the directory Git would run in could not be told. The refusal names two forms
-that can be. No command failed to be judged, and the slowest took 41 ms. Judging the forms instead of the names cost one
-of the 16.
+that can be. No command failed to be judged, and the slowest took between 42 and 72 ms in five runs. Judging the forms
+instead of the names cost one of the 17, and reading the body of a function defined on the line another.
 
 Allowing such lines was considered and left out. After a `cd` that fails, Git runs in the project. For a variable set on
-the line, the walk knows the values it may hold, not the one it must. Reading variables would have passed none of the 16,
-and assuming that every `cd` succeeds as well would have passed 6.
+the line, the walk knows the values it may hold, not the one it must. Of the first 16, reading variables would have
+passed none, and assuming that every `cd` succeeds as well would have passed 6.
 
 ## Consequences
 **Positive:**
@@ -96,6 +105,9 @@ and assuming that every `cd` succeeds as well would have passed 6.
 **Negative:**
 - It is feedback, not containment. Git started by a program, such as a test runner or interpreter code, is not on the
   command line. The worktree of ADR-0167 remains the wall.
+- Some of what is on the command line is not read either. Three kinds are known: a script file Loom cannot read; part of
+  what a function defined on the line does, and an alias or a function from an earlier call; and a command name that a
+  substitution or an unknown variable prints, unless the substitution looks Git up.
 - A tool that reads only files Git knows does not see a new file until it is staged. Three of the ten right refusals
   were `git add` for that reason. A Nix flake can be named as `path:<directory>` instead.
 - A subcommand a later Git adds is refused until it gets a judgment. A new writing option of one Loom knows is not

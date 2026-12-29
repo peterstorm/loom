@@ -143,6 +143,7 @@ import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
+import { namesLongOption } from "./option-words";
 import { substitutionViews } from "./shell-substitution";
 import { stripComment, type SegmentOp } from "./shell-command";
 import { plainReading, type PlainReading } from "./shell-line-lexer";
@@ -165,6 +166,7 @@ import {
   splitFusedRedirect,
   unquote,
   viewedPipeChains,
+  withoutDefinition,
   withoutQuotes,
   withoutReservedWords,
 } from "./shell-command-head";
@@ -216,7 +218,7 @@ import {
   type LiteralFields,
   type LiteralText,
 } from "./shell-word-parts";
-import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
+import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 
 // ── Inputs and decision ──────────────────────────────────────────────────────
 
@@ -1384,7 +1386,21 @@ type Judged = JudgedRefusal | null;
 const refuseUnparseable = (segment: string): JudgedRefusal =>
   ({ rule: "unparseable-authority-command", segment });
 
-const XARGS_VALUE_FLAGS: ReadonlySet<string> = new Set(["-I", "-i", "-n", "-P", "-L", "-l", "-d", "-E", "-e", "-s", "-a"]);
+/** The long options of GNU `xargs` that must have a value; `--replace`, `--max-lines` and `--eof` take one only after `=`. */
+const XARGS_VALUE_OPTIONS: readonly string[] = ["arg-file", "delimiter", "max-args", "max-chars", "max-procs", "process-slot-var"];
+/**
+ * A bundle of short `xargs` options whose last letter needs a value it does not
+ * hold (`-n`, `-0n`): the first letter that may take one is the last of all.
+ * GNU's `-i`, `-l` and `-e` take only a value fused to them; `-J`, `-R` and
+ * `-S` are BSD's.
+ */
+const XARGS_VALUE_BUNDLE = /^-[^adEILnPsJRSeil-]*[adEILnPsJRS]$/;
+
+/** Does this option of `xargs` take the next word as its value? */
+function takesNextWord(option: string): boolean {
+  if (!option.startsWith("--")) return XARGS_VALUE_BUNDLE.test(option);
+  return option !== "--" && !option.includes("=") && namesLongOption(option, XARGS_VALUE_OPTIONS);
+}
 
 /** `find` actions that run the words after them as a command, up to `;`/`+`. */
 const FIND_EXEC_ACTIONS: ReadonlySet<string> = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
@@ -1405,7 +1421,7 @@ function executedPrograms(head: string, args: readonly string[], reading: Interp
   if (head === "eval") return { programs: [args.join(" ")], words: new Set(args) };
   if (head === "xargs") {
     let index = 0;
-    while (index < args.length && args[index].startsWith("-")) index += XARGS_VALUE_FLAGS.has(args[index]) ? 2 : 1;
+    while (index < args.length && unquote(args[index]).startsWith("-")) index += takesNextWord(unquote(args[index])) ? 2 : 1;
     const command = args.slice(index);
     return command.length === 0 ? none : { programs: [command.join(" ")], words: new Set(command) };
   }
@@ -1424,13 +1440,17 @@ function executedPrograms(head: string, args: readonly string[], reading: Interp
   return none;
 }
 
+/** The command a segment runs behind its wrappers, its words as bash splits them, or null when it runs none. */
+function commandAsSplit(segment: string): Readonly<{ head: string; args: readonly string[] }> | null {
+  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
+  return analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
+}
+
 /** The commands `xargs` or `find -exec` runs, their words with the quotes that `executedPrograms` no longer sees:
  *  `xargs bash -c "echo \"it's\"; …"` hands on one program word. */
 function quotedCommands(segment: string): readonly string[] {
-  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
-  if (analyzed === null) return [];
-  const { head, args } = resolvedCommand(analyzed) ?? analyzed;
-  return head === "xargs" || head === "find" ? executedPrograms(head, args, null).programs : [];
+  const command = commandAsSplit(segment);
+  return command?.head === "xargs" || command?.head === "find" ? executedPrograms(command.head, command.args, null).programs : [];
 }
 
 // ── Programs a segment is FED (scripts, pipes, here-strings, interpreters) ───
@@ -1656,7 +1676,21 @@ type SegmentSite = Readonly<{
   /** The programs the segment executes as shell text of their own, each
    *  parsed one level deeper, and the argument words they are made of. */
   executed: Readonly<{ programs: readonly ParsedLine[]; words: ReadonlySet<string> }>;
+  /** The programs the line's substitutions look up (`lookedUpPrograms`): one of them may be what a completed word of the
+   *  segment names. */
+  lookedUp: readonly string[];
 }>;
+
+/** The builtins and programs that print where another program is. */
+const LOOKUP_HEADS: ReadonlySet<string> = new Set(["which", "type"]);
+
+/** The programs a substitution's body asks the path of: `which git`, `type -P git`, `command -v git`. */
+const lookedUpPrograms = (body: string): readonly string[] =>
+  pipeChains(body).flat().flatMap((segment) => {
+    const { head, args } = analyzeCommandHead(segment, "as-bash-splits") ?? { head: "", args: [] };
+    const isLookup = LOOKUP_HEADS.has(head) || (head === "command" && args[0] === "-v");
+    return isLookup ? args.map((word) => headBase(unquote(word))) : [];
+  });
 
 /**
  * One command line as both authority judgments read it — the refusal walk
@@ -1762,6 +1796,7 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
   const deeper = (program: string): ParsedLine => parse(program, depth + 1);
   // What a substitution may print for a program to be.
   const printed = heredocsAsLines(views.bodies);
+  const lookedUp = views.bodies.flatMap(lookedUpPrograms);
   return {
     kind: "parsed",
     text,
@@ -1786,6 +1821,7 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
         return {
           segment, known, opBefore, opAfter, chain, index, command, inlineCode: inlineCodeOf(command),
           move: writtenMove(segment), executed: { programs: [...programs].map(deeper), words: executed.words },
+          lookedUp,
         };
       });
     }),
@@ -2191,7 +2227,7 @@ function verifyInvocationOf(segment: string, invocation: HelperInvocation | null
  *  search for a name in its place), or a script file it could not read. */
 type UnreadText =
   | Readonly<{ kind: "too-deep"; text: string }>
-  | Readonly<{ kind: "unparseable"; text: string; spellings: readonly string[] }>
+  | Readonly<{ kind: "unparseable"; text: string; spellings: NonEmpty<string> }>
   | Readonly<{ kind: "script"; line: string; segment: string; path: string }>;
 
 /** What a collector reads at each place of a line: what it finds in one simple
@@ -2245,8 +2281,8 @@ function collectScoped<Found extends Readonly<{ segment: string }>>(
     ...line.nested.flatMap((body) => collectFromLine(body, context, everywhere, reader)),
     ...line.code.flatMap((body) => reader.code(heredocProgram(body), body.reader)),
   ];
-  const spellings = line.unparseable ? [line.text, ...line.unreadable] : line.unreadable;
-  if (spellings.length > 0) found.push(...reader.unread({ kind: "unparseable", text: line.text, spellings }, everywhere));
+  const spellings = nonEmpty(line.unparseable ? [line.text, ...line.unreadable] : line.unreadable);
+  if (spellings !== null) found.push(...reader.unread({ kind: "unparseable", text: line.text, spellings }, everywhere));
   for (const { site, scope } of chains.flat()) {
     for (const program of fedPrograms(site, scope, context.filesystem)) {
       found.push(...match(program)
@@ -2309,8 +2345,10 @@ export const securityAuditVerifyInvocations = (
  * One `git` invocation a command line may make (ADR-0221), as
  * `core/shared-tree-git` judges it: the words after `git`, each with its one
  * spelling (`~` at home) or null when the shell completes it, and where it
- * starts. `origin` is `script` for one a script FILE holds, which is judged on
- * what it says literally (`ScopeMode`).
+ * starts. `program` is `unread` when the command's name has more spellings than
+ * the walk builds, so it may be Git and may be another program. `origin` is
+ * `script` for one a script FILE holds, which is judged on what it says
+ * literally (`ScopeMode`).
  *
  * `unparseable` is a typed line the walk cannot cut into commands, whole,
  * with every text to search for a command in its place.
@@ -2331,15 +2369,35 @@ type FoundGitInvocation =
   | Readonly<{
       kind: "read";
       segment: string;
+      program: "git" | "unread";
       words: readonly (string | null)[];
       start: GitStart;
       origin: ScopeMode;
     }>
-  | Readonly<{ kind: "unparseable"; segment: string; spellings: readonly string[] }>;
+  | Readonly<{ kind: "unparseable"; segment: string; spellings: NonEmpty<string> }>;
 
-/** May this command name run Git: `git`, by any path and in any spelling, or a variable the line binds to it? */
-const namesGit = (head: string, scope: PathScope): boolean =>
-  (boundSpellings(head, scope) ?? []).some((spelled) => (wordViews(spelled) ?? []).some((view) => headBase(view) === "git"));
+/** Is this word one substitution's output and nothing else, quoted or not? */
+function isOneOutput(word: string): boolean {
+  const [part, ...others] = wordParts(unquote(word));
+  return part?.kind === "opaque" && others.length === 0;
+}
+
+/**
+ * Does this command name run Git: `git`, by any path and in any spelling, a
+ * variable the line binds to it, or a substitution where the line looks it up?
+ * `unread` when it has more spellings than the walk builds; null for another
+ * program. In a script such a name is its runtime's to know, as every word it
+ * completes is.
+ */
+function gitProgram(head: string, lookedUp: readonly string[], scope: PathScope): "git" | "unread" | null {
+  const isTyped = scope.mode === "typed";
+  const spellings = boundSpellings(head, scope);
+  const views = (spellings ?? []).map(wordViews);
+  if (views.some((spelled) => spelled?.some((view) => headBase(view) === "git"))) return "git";
+  if (!isTyped) return null;
+  if (lookedUp.includes("git") && spellings?.some(isOneOutput)) return "git";
+  return spellings === null || views.includes(null) ? "unread" : null;
+}
 
 /** A word's one spelling with an unquoted leading `~/` at home, or null when the shell completes it. */
 function spelledAtHome(word: string, scope: PathScope): string | null {
@@ -2350,23 +2408,23 @@ function spelledAtHome(word: string, scope: PathScope): string | null {
 }
 
 /** The Git invocations one simple command makes, its words as bash splits them:
- *  its own, or for `xargs` its command's, which ends in words it reads at runtime. */
-const gitInvocationsOf = ({ segment, command: { head } }: SegmentSite, scope: PathScope): readonly FoundGitInvocation[] =>
-  head === "xargs"
-    ? quotedCommands(segment).flatMap((command) => gitInvocationOf(command, scope, [null]))
-    : gitInvocationOf(segment, scope, []);
-
-function gitInvocationOf(segment: string, scope: PathScope, appended: readonly null[]): readonly FoundGitInvocation[] {
-  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
-  const command = analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
-  if (command === null || !namesGit(command.head, scope)) return [];
-  return [{
-    kind: "read",
-    segment,
-    words: [...command.args.map((word) => spelledAtHome(word, scope)), ...appended],
-    start: gitStart(scope),
-    origin: scope.mode,
-  }];
+ *  its own, or for `xargs` its command's, which ends in words it reads at runtime.
+ *  The first command of a function's body stands behind the definition
+ *  (`f() { git add .`) and runs wherever the function is called. */
+function gitInvocationsOf({ segment, lookedUp }: SegmentSite, scope: PathScope): readonly FoundGitInvocation[] {
+  const opened = withoutReservedWords(segment);
+  const body = withoutReservedWords(withoutDefinition(opened));
+  const start: GitStart = body === opened ? gitStart(scope) : { kind: "unknown" };
+  const invocationOf = (text: string, appended: readonly null[]): readonly FoundGitInvocation[] => {
+    const command = commandAsSplit(text);
+    const program = command === null ? null : gitProgram(command.head, lookedUp, scope);
+    if (command === null || program === null) return [];
+    const words = [...command.args.map((word) => spelledAtHome(word, scope)), ...appended];
+    return [{ kind: "read", segment: text, program, words, start, origin: scope.mode }];
+  };
+  return commandAsSplit(body)?.head === "xargs"
+    ? quotedCommands(body).flatMap((command) => invocationOf(command, [null]))
+    : invocationOf(body, []);
 }
 
 function gitStart({ cwds, cwdUnresolved, shell }: PathScope): GitStart {
@@ -2375,14 +2433,16 @@ function gitStart({ cwds, cwdUnresolved, shell }: PathScope): GitStart {
   return directories === null ? { kind: "unknown" } : { kind: "known", directories };
 }
 
-/** The collector of `git` invocations. Interpreter code and a script the guard
- *  cannot read are not shell text, so what they run is not found here. */
+/** The collector of `git` invocations. Interpreter code is not shell text, so
+ *  what it runs is not found here. A script file the guard cannot read is let
+ *  through unjudged, a stated limit (ADR-0221): a script is refused only for a
+ *  certain write, and one nobody read holds none. */
 const GIT_READER: LineReader<FoundGitInvocation> = {
   segment: gitInvocationsOf,
   code: () => [],
   unread: (unread, { mode }) => {
     if (unread.kind === "script" || mode === "script") return [];
-    return [{ kind: "unparseable", segment: unread.text, spellings: unread.kind === "too-deep" ? [unread.text] : unread.spellings }];
+    return [{ kind: "unparseable", segment: unread.text, spellings: unread.kind === "too-deep" ? nonEmptyOf(unread.text) : unread.spellings }];
   },
   fed: (found) => found,
 };

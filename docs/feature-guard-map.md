@@ -465,13 +465,16 @@ half-written files. For every attempt, implementing or attesting, each Git comma
 the line, found by the authority module's own walk (`gitInvocations`), is refused when it
 writes the index, `HEAD`, a branch, the stash or the files of the project's repository, or
 when the guard cannot tell. An attesting attempt is asked this after its own rule. One map
-(`GIT_SUBCOMMAND_JUDGMENTS`) judges each subcommand by its words, since many have a form
+(`GIT_SUBCOMMAND_JUDGMENTS`) says of each subcommand whether every form leaves that state
+alone, writes it or runs a command, or that its words say which, since many have a form
 that reads and a form that writes; `shared-tree-git-forms.test.ts` runs the allowed ones.
-A name the map does not hold may be an alias and is refused. Another repository is free,
-judged by the resolved directory (`isInRepositoryOf`); a linked worktree and a submodule
-are the project's. A script file is refused only for a certain write, here or where the
-repository could not be observed. The one exception is the restore call an implementing
-attempt's brief prints (`issuedRestoreRoot`): any call of that shape over the Task's own
+The options that run a command are one table (`GIT_COMMAND_OPTIONS` in
+`core/read-only-git.ts`), shared with the classifier of read-only Git. A name the map
+does not hold may be an alias and is refused. Another repository is free, judged by the
+resolved directory (`isInRepositoryOf`); a linked worktree and a submodule are the
+project's. A script file is refused only for a certain write, here or where the
+repository could not be observed; one that cannot be read is allowed. The one exception
+is the restore call an implementing attempt's brief prints (`issuedRestoreRoot`): any call of that shape over the Task's own
 files and start commit, run from the attempt's own root. *Why:* no attempt needs a commit,
 since the engine reads its files from disk. The wall is the attempt's own worktree
 (ADR-0167): Git inside a program is not on the command line.
