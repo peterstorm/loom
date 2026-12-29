@@ -452,7 +452,8 @@ gate reads it:
 - Claude Code: `claudeHookCallerAttempt`, in `guard-subagent-authority` after the
   authority pass; a rostered implementation caller whose binding is pending or refused
   runs no command, as it makes no edit;
-- Pi: the child's write grant, in `piAttemptBashDecision` after `bash-authority`.
+- Pi: the child's write grant (`childAttemptAuthority`), in `piAttemptBashDecision` after
+  `bash-authority`; a child whose grant was rejected runs no command, as it makes no edit.
 
 An unobservable mode or an unresolvable project root fails closed. *Why:* a guard
 gives fast feedback but cannot see an interpreter or a script. The authority is the

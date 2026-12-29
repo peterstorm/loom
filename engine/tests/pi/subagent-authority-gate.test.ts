@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+import type { ChildAttemptAuthority } from "../../../pi/child-write-grant";
 import { piAttemptBashDecision, piBashAuthorityDecision } from "../../../pi/subagent-authority-gate";
 import type { CallerWriteMode } from "../../src/core/block-direct-edits";
 import type { AttemptBashPorts } from "../../src/handlers/attempt-bash-guard";
@@ -401,6 +402,7 @@ describe("piAttemptBashDecision: an attempt's child changes no Git state, and an
     taskId: "T3",
     mode: { kind: "implementing", restorable: { startSha: null, files: ["src/ledger.ts"] }, taskGraphPath: GRAPH },
   });
+  const working = (caller: () => CallerWriteMode) => (): ChildAttemptAuthority => ({ kind: "implementation", caller: caller() });
   const ports = (): AttemptBashPorts => ({
     ...attemptBashPorts(() => []),
     attemptRoot: () => ({ ok: true, root: attemptRootAt("/repo") }),
@@ -408,7 +410,7 @@ describe("piAttemptBashDecision: an attempt's child changes no Git state, and an
 
   it("refuses the attesting child's write of a scope file, exactly as the Claude Code hook does", async () => {
     for (const command of ["rm src/ledger.ts", "mv src/ledger.ts /tmp/aside.ts", "git checkout -- src/ledger.ts"]) {
-      const pi = piAttemptBashDecision(bash(command), SUBAGENT(), attesting, ports());
+      const pi = piAttemptBashDecision(bash(command), SUBAGENT(), working(attesting), ports());
       const claude = await runGuardSubagentAuthority(JSON.stringify({
         session_id: "s", tool_name: "Bash", tool_input: { command }, cwd: "/repo", agent_id: "a",
       }), () => [], () => ({ kind: "bound", caller: attesting() }), ports());
@@ -423,7 +425,7 @@ describe("piAttemptBashDecision: an attempt's child changes no Git state, and an
       "git add package.json", "git commit -am x", "cd /repo/src && git stash", "git reset --hard", "git switch -c topic", "git merge topic", "git refs delete refs/heads/x", "git ci",
       "git -C /elsewhere commit -m x", "git status", "npm test",
     ]) {
-      const pi = piAttemptBashDecision(bash(command), SUBAGENT(), caller, shared());
+      const pi = piAttemptBashDecision(bash(command), SUBAGENT(), working(caller), shared());
       const claude = await runGuardSubagentAuthority(JSON.stringify({
         session_id: "s", tool_name: "Bash", tool_input: { command }, cwd: "/repo", agent_id: "a",
       }), () => [], () => ({ kind: "bound", caller: caller() }), shared());
@@ -434,18 +436,27 @@ describe("piAttemptBashDecision: an attempt's child changes no Git state, and an
     }
   });
 
-  it("admits a read, an implementing child and a child with no implementation grant, asking the mode only for bash", () => {
+  it("admits a read, an implementing child and a child with no implementation grant, asking the authority only for bash", () => {
     let asked = 0;
-    const count = (mode: CallerWriteMode | undefined) => () => { asked += 1; return mode; };
-    expect(piAttemptBashDecision(bash("cat src/ledger.ts"), SUBAGENT(), attesting, ports())).toBeUndefined();
-    expect(piAttemptBashDecision(bash("rm src/ledger.ts"), SUBAGENT(), count(implementing()), ports()))
+    const count = (authority: ChildAttemptAuthority) => () => { asked += 1; return authority; };
+    expect(piAttemptBashDecision(bash("cat src/ledger.ts"), SUBAGENT(), working(attesting), ports())).toBeUndefined();
+    expect(piAttemptBashDecision(bash("rm src/ledger.ts"), SUBAGENT(), count(working(implementing)()), ports()))
       .toBeUndefined();
-    expect(piAttemptBashDecision(bash("rm src/ledger.ts"), SUBAGENT(), count(undefined), ports())).toBeUndefined();
-    expect(piAttemptBashDecision({ toolName: "edit", input: {} } as never, SUBAGENT(), count(attesting()), ports())).toBeUndefined();
-    expect(asked).toBe(2);
+    for (const kind of ["ungranted", "phase"] as const) {
+      expect(piAttemptBashDecision(bash("git commit -am x"), SUBAGENT(), count({ kind }), ports()), kind).toBeUndefined();
+    }
+    expect(piAttemptBashDecision({ toolName: "edit", input: {} } as never, SUBAGENT(), count({ kind: "refused" }), ports())).toBeUndefined();
+    expect(asked).toBe(3);
+  });
+
+  it("runs no command of a child whose grant was rejected, and says what to do", () => {
+    for (const command of ["git commit -am x", "git status", "cat src/ledger.ts", 42]) {
+      expect(piAttemptBashDecision(bash(command), SUBAGENT(), () => ({ kind: "refused" }), ports()), String(command))
+        .toEqual({ block: true, reason: expect.stringMatching(/write grant was rejected when it started[^]*Stop here[^]*final answer/u) });
+    }
   });
 
   it("fails closed on a malformed command from a bound attempt", () => {
-    expect(piAttemptBashDecision(bash(42), SUBAGENT(), attesting, ports())?.reason).toContain("malformed Pi bash input");
+    expect(piAttemptBashDecision(bash(42), SUBAGENT(), working(attesting), ports())?.reason).toContain("malformed Pi bash input");
   });
 });

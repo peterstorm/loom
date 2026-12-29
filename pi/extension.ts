@@ -113,6 +113,7 @@ import { piDurableClaimReleasePorts } from "./spawn-claim-shell";
 import { dispatchPiSubagentStop } from "./subagent-stop";
 import {
   activatePiChildWriteGrant,
+  childAttemptAuthority,
   createPiChildWriteGrants,
   grantAttemptTree,
   grantCallerWriteMode,
@@ -484,10 +485,10 @@ export default function (
         if (authority !== undefined) return authority;
         // An attesting attempt changes no file of its scope through bash
         // either (ADR-0127, loom#323), and no attempt Git state of its project
-        // (ADR-0221): the twin of the Claude Code hook's pass, over the write
-        // mode this child's grant answers for its edits.
+        // (ADR-0221): the twin of the Claude Code hook's pass, over what this
+        // child's grant says of its attempt. A rejected grant runs no command.
         currentGuard = "attempt-bash";
-        const attempt = piAttemptBashDecision(event, ctx, () => grantCallerWriteMode(childWriteGrants.active.get(sessionId)));
+        const attempt = piAttemptBashDecision(event, ctx, () => childAttemptAuthority(childWriteGrants, sessionId));
         if (attempt !== undefined) return attempt;
       }
 

@@ -64,10 +64,13 @@ stash or the files of this project's repository, or when Loom cannot tell that i
   harness makes its repositories at runtime and has no other way to write that down, so what the script's own words
   leave open is allowed, and so is a script Loom cannot read. A failure to observe the repository is not such a case, and
   the refusal gives its cause.
-- **The issued restore stays allowed** (`issuedRestoreRoot`): a call of the shape the brief's own renderer prints, from
-  the Task's start commit, that names only files this Task alone lists. Which of those files the brief itself named is
-  not checked, since restoring any of them is within the Task. It must run from the attempt's own root; from elsewhere it
-  is refused, and the refusal says from where to run it.
+- **The issued restore stays allowed for an implementing attempt** (`issuedRestoreRoot`): a call of the shape the brief's
+  own renderer prints, from the Task's start commit or, where none was recorded, from any full commit id, that names only
+  files this Task alone lists. Which of those files the brief itself named is not checked, since restoring any of them is
+  within the Task. It must run from the attempt's own root; from elsewhere it is refused, and the refusal says from where
+  to run it. An attesting attempt restores nothing.
+- **An attempt Loom cannot name runs no command.** On Claude Code that is a caller whose binding is pending or refused;
+  on Pi, a child whose write grant was rejected when it started. Its edits are blocked too, and the refusal says so.
 - **An attempt in a worktree of its own is held the same way.** The stash and the branches are still shared, a commit
   there is not what gets installed, and nothing in Loom relies on one.
 - **`git mv` and `git rm` are refused on the Task's own files too**, and the refusal names plain `mv` or `rm`. Both also
@@ -94,8 +97,8 @@ that can be. No command failed to be judged, and the slowest took between 42 and
 instead of the names cost one of the 17, and reading the body of a function defined on the line another.
 
 Allowing such lines was considered and left out. After a `cd` that fails, Git runs in the project. For a variable set on
-the line, the walk knows the values it may hold, not the one it must. Of the first 16, reading variables would have
-passed none, and assuming that every `cd` succeeds as well would have passed 6.
+the line, the walk knows the values it may hold, not the one it must. Of the 17 wrong refusals, reading variables would
+have passed none, and assuming that every `cd` succeeds as well would have passed 6.
 
 ## Consequences
 **Positive:**

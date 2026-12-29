@@ -5,7 +5,7 @@
  * roster entries therefore cannot authorize child Edit/Write calls. A child
  * consumes the one-time capability injected into its own task and binds its
  * own session before the first model turn; a child whose grant was rejected
- * keeps direct edits blocked for the rest of its session. This module owns
+ * keeps direct edits and commands blocked for the rest of its session. This module owns
  * that per-process registry, the activation, and both halves of the binding's
  * cleanup-authority lifecycle as pure decisions: what a rejected activation's
  * partial binding still owes (`rejectedChildWriteGrantDebt`), and a bound
@@ -68,7 +68,7 @@ export type ActiveChildWriteGrant = ActiveChildWriteGrantScope & (
 /** The child grants one Pi process holds, keyed by raw session id. */
 export type PiChildWriteGrants = Readonly<{
   active: Map<string, ActiveChildWriteGrant>;
-  /** Sessions whose grant was rejected: their direct edits stay blocked. */
+  /** Sessions whose grant was rejected: their direct edits and their commands stay blocked. */
   rejectedSessions: Set<string>;
 }>;
 
@@ -87,6 +87,12 @@ export function rejectedChildWriteGrantBlock(rejected: boolean): Readonly<{ bloc
     ? { block: true, reason: "Loom Pi write grant was rejected for this session; direct edits remain blocked." }
     : null;
 }
+
+/** The refusal of every command of a child whose grant was rejected. */
+export const REJECTED_GRANT_COMMAND_REFUSAL =
+  "BLOCKED: this session's Loom write grant was rejected when it started, so Loom cannot tell which Task it works on. " +
+  "Its commands stay blocked, as its edits do, and no retry changes that. " +
+  "Stop here, and say in your final answer that the write grant was rejected, so that the orchestrator starts the Task again.";
 
 /** The Loom agent identity a child's rendered system prompt carries, or null
  *  unless it carries exactly one. A session with one is a Loom subagent child. */
@@ -210,7 +216,8 @@ async function rejectChildWriteGrant(
   grants: PiChildWriteGrants,
   ports: PiChildWriteGrantPorts,
 ): Promise<BeforeAgentStartEventResult> {
-  if (parseSessionId(rejectedSession)) grants.rejectedSessions.add(rejectedSession);
+  // Also an id that does not parse, which may be why the grant was rejected.
+  grants.rejectedSessions.add(rejectedSession);
   const cleanupErrors: readonly string[] = partial === null
     ? Object.freeze([])
     : await runPiCleanupActions([{
@@ -297,4 +304,31 @@ export function grantCallerWriteMode(
   const task = grantedTaskOf(grant);
   if (task === null) return undefined;
   return modeOf(task.taskId, () => new StateManager(task.taskGraphPath), `write grant ${task.taskId}`);
+}
+
+/** What a session's grant says of the attempt it works on, for the guard of its commands (ADR-0221). */
+export type ChildAttemptAuthority =
+  /** No grant was given, or the one there was has ended and only its cleanup is owed. */
+  | Readonly<{ kind: "ungranted" }>
+  /** An active grant for a phase's or a panel's document: no implementation attempt. */
+  | Readonly<{ kind: "phase" }>
+  | Readonly<{ kind: "implementation"; caller: CallerWriteMode }>
+  /** Its grant was rejected, so which Task it works on is not known. */
+  | Readonly<{ kind: "refused" }>;
+
+/**
+ * The attempt authority of `session`. A rejection is read from the rejected
+ * sessions alone: a cleanup-pending entry is left by a rejected activation and
+ * by an attempt that ended, so it proves neither.
+ */
+export function childAttemptAuthority(
+  grants: PiChildWriteGrants,
+  session: string,
+  modeOf: typeof callerWriteModeOf = callerWriteModeOf,
+): ChildAttemptAuthority {
+  if (grants.rejectedSessions.has(session)) return { kind: "refused" };
+  const grant = grants.active.get(session);
+  const caller = grantCallerWriteMode(grant, modeOf);
+  if (caller !== undefined) return { kind: "implementation", caller };
+  return { kind: grant?.kind === "active" ? "phase" : "ungranted" };
 }
