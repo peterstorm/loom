@@ -232,6 +232,7 @@ describe("loadRules", () => {
         "no-io-in-pure-modules",
         "switch-totality",
         "no-wire-cast",
+        "no-unread-failure",
         "no-duplicate-block",
         "no-dangling-doc-reference",
       ]);

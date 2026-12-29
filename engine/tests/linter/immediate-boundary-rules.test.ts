@@ -36,12 +36,13 @@ function lintCoreFile(content: string): LintResult {
 }
 
 describe("immediate tier programmatic rules", () => {
-  it("are exactly the rules whose own tier is immediate: the import-boundary pair, switch totality, the copied block, the wire cast and the dangling doc reference", () => {
+  it("are exactly the rules whose own tier is immediate: the import-boundary pair, switch totality, the copied block, the wire cast, the unread failure and the dangling doc reference", () => {
     expect(programmaticNames(loadRules(DEFAULT_RULES_DIR, null, "immediate"))).toEqual([
       "no-cross-boundary-imports",
       "no-dangling-doc-reference",
       "no-duplicate-block",
       "no-io-in-pure-modules",
+      "no-unread-failure",
       "no-wire-cast",
       "switch-totality",
     ]);
@@ -75,6 +76,16 @@ describe("immediate tier programmatic rules", () => {
       label: "refuse wire output typed by annotation when the file is edited",
       content: "export type View = { id: string };\nexport function readView(text: string): View {\n  const view: View = JSON.parse(text);\n  return view;\n}\n",
       expected: { kind: "violations", violations: [expect.objectContaining({ rule: "no-wire-cast", line: 3 })] },
+    },
+    {
+      label: "refuse a failure nobody reads when the file is edited",
+      content: "export function viewOf(read: Read): View | null {\n  return read.ok ? read.value : null;\n}\n",
+      expected: { kind: "violations", violations: [expect.objectContaining({ rule: "no-unread-failure", line: 2 })] },
+    },
+    {
+      label: "pass the same failure once the reason it is dropped is written above it",
+      content: "export function viewOf(read: Read): View | null {\n  // unread-failure: a view that cannot be read is drawn as absent\n  return read.ok ? read.value : null;\n}\n",
+      expected: { kind: "pass" },
     },
     {
       label: "pass wire output bound as unknown and handed to a parser",

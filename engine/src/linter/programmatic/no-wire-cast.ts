@@ -47,7 +47,21 @@
 import { match } from "ts-pattern";
 import type { Violation } from "../types";
 import { makeViolation } from "../types";
-import { lexicalSpans } from "../source-segments";
+import {
+  CLOSERS,
+  OPENERS,
+  countBefore,
+  isGrouping,
+  isWordChar,
+  located,
+  scriptText,
+  significantBefore,
+  significantFrom,
+  wordAt,
+  wordStart,
+  type Extent,
+  type ScriptText as Source,
+} from "../script-text";
 import { isTestFile } from "./config";
 import { baselineCounter, baselineKey, projectRelative, type Baseline, type BaselineKey } from "./baseline";
 
@@ -90,127 +104,14 @@ type WireCast = Readonly<{
  *  initializer's `=` (null when it has none). */
 type Declaration = Readonly<{ name: string; at: number; type: string | null; initializer: number | null }>;
 
-/** The file as the rule reads it. */
-type Source = Readonly<{
-  /** The raw text: what messages and keys quote. */
-  content: string;
-  /** The text with every string, comment, template text and regex literal
-   *  blanked to spaces — newlines kept, so every offset and line is the raw one. */
-  code: string;
-  /** The matching bracket of each `(`, `[`, `{` and its closer; -1 elsewhere. */
-  partner: Int32Array;
-  /** The innermost `{` open at each offset; -1 at the top level. */
-  block: Int32Array;
-}>;
-
 const WIRE_CALL = /(?<![\w$])JSON\s*\.\s*parse\s*\(|\??\.\s*json\s*\(\s*\)/g;
 /** A declaration keyword and what it binds: a name, or the bracket opening a destructuring pattern. */
 const DECLARATOR = /(?<![\w$.])((?:const|let|var)\s*)(?:(?<=\s)([A-Za-z_$][\w$]*)|([{[]))/g;
-const OPENERS = "([{";
-const CLOSERS = ")]}";
-const BRACKET_UNITS: ReadonlySet<number> = new Set([...OPENERS, ...CLOSERS].map((bracket) => bracket.charCodeAt(0)));
-/** Words a `(` after which is a grouping, never a call's argument list. */
-const BEFORE_GROUPING: ReadonlySet<string> = new Set([
-  "return", "await", "typeof", "void", "yield", "throw", "case", "in", "of", "else", "do", "delete",
-]);
 /** Operators that end the type of an assertion and never appear in one. */
 const AFTER_ASSERTED_TYPE = "?:!+-*/%^";
 /** What an assignment's target follows when it starts a statement or an expression. */
 const BEFORE_ASSIGNMENT_TARGET = "{};(),=";
 const MAX_QUOTED_TYPE = 80;
-
-/** An identifier character (`[A-Za-z0-9_$]`), read by code unit: this is asked per character of every type the rule walks. */
-const isWordChar = (char: string | undefined): boolean => {
-  if (char === undefined) return false;
-  const unit = char.charCodeAt(0);
-  return (unit >= 97 && unit <= 122) || (unit >= 65 && unit <= 90) || (unit >= 48 && unit <= 57) || unit === 95 || unit === 36;
-};
-
-/** White space as the code holds it: a space, a tab or line break, or one of the Unicode separators a source may carry. */
-const isSpaceAt = (code: string, at: number): boolean => {
-  const unit = code.charCodeAt(at);
-  return unit === 32 || (unit >= 9 && unit <= 13) || unit === 160 || unit === 0x2028 || unit === 0x2029 || unit === 0xfeff;
-};
-
-/** The offset of the last non-space character before `before`, or -1. */
-function significantBefore(code: string, before: number): number {
-  let at = before - 1;
-  while (at >= 0 && isSpaceAt(code, at)) at -= 1;
-  return at;
-}
-
-/** The offset of the first non-space character at or after `from`, or the text's length. */
-function significantFrom(code: string, from: number): number {
-  let at = from;
-  while (at < code.length && isSpaceAt(code, at)) at += 1;
-  return at;
-}
-
-/** The offset where the word whose last character is at `last` begins. */
-function wordStart(code: string, last: number): number {
-  let at = last;
-  while (at > 0 && isWordChar(code[at - 1])) at -= 1;
-  return at;
-}
-
-/** Is `word` written at `at`, as a whole word? */
-const wordAt = (code: string, at: number, word: string): boolean =>
-  at >= 0 && code.startsWith(word, at) && !isWordChar(code[at - 1]) && !isWordChar(code[at + word.length]);
-
-/** The code of a text: every span that is not code blanked, offsets kept. */
-function codeOf(content: string): string {
-  return lexicalSpans(content)
-    .map(({ kind, start, end }) => (kind === "code" ? content.slice(start, end) : content.slice(start, end).replace(/[^\n]/g, " ")))
-    .join("");
-}
-
-/**
- * Pair every bracket of the code in one pass, and name the block each offset
- * sits in. A closer with no opener of its kind is left unpaired; one whose
- * opener lies under unclosed brackets pairs with it and leaves those unpaired,
- * so one stray bracket does not unpair the rest of the file.
- *
- * Typed arrays written in place: this runs once per linted file inside the
- * per-edit budget, and an offset-indexed lookup is what keeps every later
- * question about a site constant-time.
- */
-function pairBrackets(code: string): Pick<Source, "partner" | "block"> {
-  const partner = new Int32Array(code.length).fill(-1);
-  const block = new Int32Array(code.length);
-  const open: number[] = [];
-  const braces: number[] = [];
-  const unclosed = [0, 0, 0];
-  for (let at = 0; at < code.length; at++) {
-    if (!BRACKET_UNITS.has(code.charCodeAt(at))) {
-      block[at] = braces.length === 0 ? -1 : braces[braces.length - 1];
-      continue;
-    }
-    const char = code.charAt(at);
-    const closes = CLOSERS.indexOf(char);
-    if (closes !== -1 && unclosed[closes] > 0) {
-      let depth = open.length - 1;
-      while (code[open[depth]] !== OPENERS[closes]) depth -= 1;
-      const opener = open[depth];
-      for (const dropped of open.splice(depth)) unclosed[OPENERS.indexOf(code.charAt(dropped))] -= 1;
-      while (braces.length > 0 && braces[braces.length - 1] >= opener) braces.pop();
-      partner[at] = opener;
-      partner[opener] = at;
-    }
-    block[at] = braces.at(-1) ?? -1;
-    const opens = OPENERS.indexOf(char);
-    if (opens !== -1) {
-      open.push(at);
-      unclosed[opens] += 1;
-      if (char === "{") braces.push(at);
-    }
-  }
-  return { partner, block };
-}
-
-function sourceOf(content: string): Source {
-  const code = codeOf(content);
-  return { content, code, ...pairBrackets(code) };
-}
 
 /** A type as a message and a baseline key quote it: on one line, and bounded. */
 function quoted(source: Source, start: number, end: number): string {
@@ -301,16 +202,6 @@ function assertionAfter(source: Source, end: number): Assertion {
   return chained.kind === "none" ? { kind: "unknown" } : chained;
 }
 
-/** Is the `(` at `open` a grouping — not the argument list of a call? */
-function isGrouping(code: string, open: number): boolean {
-  const before = significantBefore(code, open);
-  if (before === -1) return true;
-  const char = code.charAt(before);
-  if (char === ">") return code[before - 1] === "=";
-  if (isWordChar(char)) return BEFORE_GROUPING.has(code.slice(wordStart(code, before), before + 1));
-  return !")].".includes(char);
-}
-
 /**
  * Where the receiver of the member access at `access` begins: back over a
  * chain of names, member dots, non-null `!` and bracketed parts. White space
@@ -333,9 +224,6 @@ function receiverStart({ code, partner }: Source, access: number): number {
     else return at;
   }
 }
-
-/** An expression's extent in the code. */
-type Extent = Readonly<{ start: number; end: number }>;
 
 /** The expression with its `await` and every pair of grouping parentheses around it taken in. */
 function widened(source: Source, { start, end }: Extent): Extent {
@@ -392,24 +280,13 @@ function indexDeclarations(source: Source): Declarations {
     initializedAt: (equals) => byInitializer.get(equals),
     nearestVisible: (name, at) => {
       const named = byName.get(name) ?? [];
-      for (let index = countBefore(named, at) - 1; index >= 0; index -= 1) {
+      // By bisection, so a name declared a thousand times costs no more to look up.
+      for (let index = countBefore(named, at, (declaration) => declaration.at) - 1; index >= 0; index -= 1) {
         if (encloses(named[index], at)) return named[index];
       }
       return undefined;
     },
   };
-}
-
-/** How many of the declarations, in source order, stand before `at` — by bisection, so a name declared a thousand times costs no more to look up. */
-function countBefore(declarations: readonly Declaration[], at: number): number {
-  let low = 0;
-  let high = declarations.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (declarations[middle].at < at) low = middle + 1;
-    else high = middle;
-  }
-  return low;
 }
 
 /** The offset where the assignment operator ending in the `=` at `equals` begins, or null when that `=` assigns nothing. */
@@ -491,7 +368,7 @@ function wireCalls(source: Source): readonly WireCallSite[] {
 function wireCasts(content: string, filePath: string, options: WireCastOptions): readonly WireCast[] {
   if (isTestFile(projectRelative(filePath, options.projectRoot))) return [];
   if (!content.includes("JSON") && !content.includes("json")) return [];
-  const source = sourceOf(content);
+  const source = scriptText(content);
   const calls = wireCalls(source);
   if (calls.length === 0) return [];
   const declarations = indexDeclarations(source);
@@ -521,22 +398,6 @@ const describe = ({ wire, typing }: WireCast): string =>
     .with({ kind: "annotated-binding" }, ({ name, type }) => `${wire} output is bound to \`${name}: ${type}\` without being parsed`)
     .with({ kind: "typed-assignment" }, ({ name, type }) => `${wire} output is assigned to \`${name}\`, declared \`${type}\`, without being parsed`)
     .exhaustive();
-
-/** One site with the 1-based line it is reported on and that line's text. */
-type LocatedWireCast = Readonly<{ site: WireCast; line: number; text: string }>;
-
-/** Each site's line, counted once across the file: the sites arrive in source order. */
-function located(content: string, sites: readonly WireCast[]): readonly LocatedWireCast[] {
-  let line = 1;
-  let counted = 0;
-  return sites.map((site): LocatedWireCast => {
-    line += content.slice(counted, site.at).split("\n").length - 1;
-    counted = site.at;
-    const lineEnd = content.indexOf("\n", site.at);
-    const text = content.slice(content.lastIndexOf("\n", site.at) + 1, lineEnd === -1 ? content.length : lineEnd);
-    return { site, line, text };
-  });
-}
 
 export function handler(
   content: string,

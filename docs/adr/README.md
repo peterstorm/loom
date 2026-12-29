@@ -231,3 +231,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0216](ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md) | A Pi child is held open by the same stop checks | Accepted (2026-12-28) | implements loom#571; amends ADR-0028, ADR-0171, ADR-0202 |
 | [ADR-0217](ADR-0217-parts-of-a-split-review-are-cut-along-imports.md) | Parts of a split review are cut along imports | Accepted (2026-12-28) | part of loom#295; extends ADR-0166; extended by ADR-0219 |
 | [ADR-0219](ADR-0219-a-reviewer-of-a-part-is-shown-the-imports-that-leave-it.md) | A reviewer of a part is shown the imports that leave it | Accepted (2026-12-29) | second part of loom#295; extends ADR-0217 |
+| [ADR-0223](ADR-0223-a-failure-nobody-reads-is-refused-at-the-edit.md) | A failure nobody reads is refused at the edit | Accepted (2026-12-29) | implements loom#598; follows ADR-0072, ADR-0095 |

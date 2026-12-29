@@ -2,8 +2,9 @@
  * no-wire-cast answers a file whose text holds neither `JSON` nor `json`
  * before it lexes it (ADR-0072). This is pinned by watching the lexer, not by
  * a timing ratio whose fast side is under a millisecond and so is decided by
- * timer noise. The rule imports `lexicalSpans` directly, so a module mock
- * stands in for it and delegates every call to the real lexer. It lives in its
+ * timer noise. The rule reads its file through `script-text.ts`, which imports
+ * `lexicalSpans`, so a module mock stands in for that and delegates every call
+ * to the real lexer. It lives in its
  * own file so that no other suite, and none of the rule's cost measurements,
  * runs through the spy.
  */

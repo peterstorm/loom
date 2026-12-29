@@ -84,6 +84,8 @@ const parseWith = <T>(schema: z.ZodType<T>, raw: unknown): Result<T, ParseError>
 
 **Wire data is parsed, never cast.** Bind `JSON.parse` / `.json()` output as `unknown` and parse it: `const raw: unknown = JSON.parse(text); return parseWith(orderSchema, raw);`. `as T` (or a `: T` annotation) on wire data is refused by the `no-wire-cast` lint rule.
 
+**A failure is read or explained, never dropped.** `found.ok ? found.value : []` and `catch { return null; }` turn "could not tell" into "nothing there". Return or name the error; where dropping it is right, say why at the site: `// unread-failure: a missing cache is a cold start`. The `no-unread-failure` lint rule enforces this on every edit.
+
 Types: discriminated unions for states, `readonly` by default, derived from one source of truth (Zod schema, DB types), no `any`.
 
 ## Totality

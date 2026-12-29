@@ -17,15 +17,17 @@
  *                   neither configured nor declined), then baseline existing debt
  *   --tier=full     Run full tier (default: full)
  *   --tier=immediate  Run immediate tier only (regex rules, the import-boundary rules, switch-totality,
- *                   no-duplicate-block, no-wire-cast and no-dangling-doc-reference, fast)
+ *                   no-duplicate-block, no-wire-cast, no-unread-failure and
+ *                   no-dangling-doc-reference, fast)
  *   --no-baseline-check  Skip the staleness pass (grandfathered baselines and
  *                   scoping entries — exclusions, pure roots, shells, boundaries,
  *                   external names — that no longer name anything)
  *   --write-baseline  Record every pre-existing totality site, copied block, wire cast,
- *                   dangling doc reference and over-long function in the project's config.json
- *                   (switchTotalityBaseline, discriminantBranchingBaseline,
- *                   duplicateBlockBaseline, wireCastBaseline, docReferenceBaseline,
- *                   maxFunctionLinesBaseline), then exit
+ *                   unread failure, dangling doc reference and over-long function in the
+ *                   project's config.json (switchTotalityBaseline,
+ *                   discriminantBranchingBaseline, duplicateBlockBaseline, wireCastBaseline,
+ *                   unreadFailureBaseline, docReferenceBaseline, maxFunctionLinesBaseline),
+ *                   then exit
  *   --json          Output raw JSON violations
  *   --summary       Show only summary counts
  *   --fix-hints     Show fix hints (default: true)
@@ -210,6 +212,7 @@ const INIT_NEXT_STEPS: readonly string[] = [
   "  duplicateBlockMinTokens / duplicateBlockMinLines — how long a copy is (default: 100 tokens, 8 lines)",
   "  duplicateBlockBaseline — grandfathered copies",
   "  wireCastBaseline — grandfathered JSON.parse / .json() casts (no-wire-cast)",
+  "  unreadFailureBaseline — grandfathered failures nobody reads (no-unread-failure)",
   "  docReferences — { govern, plans, exclude, sourceRoots, externalNames } whose references must resolve (no-dangling-doc-reference)",
   "  docReferenceBaseline — grandfathered dangling doc references",
   "",
@@ -374,9 +377,10 @@ function baselineDrift(config: LinterConfig.ProgrammaticConfig): string[] {
 
 /**
  * Record every site each baselined rule flags today as that rule's baseline,
- * so a project adopts the totality rules, no-duplicate-block, no-wire-cast and
- * no-dangling-doc-reference without every pre-existing switch, copy, wire cast
- * or dangling reference blocking the next edit to its file. Written into the project's one
+ * so a project adopts the totality rules, no-duplicate-block, no-wire-cast,
+ * no-unread-failure and no-dangling-doc-reference without every pre-existing
+ * switch, copy, wire cast, dropped failure or dangling reference blocking the
+ * next edit to its file. Written into the project's one
  * `config.json`, creating it when absent. Which sites are
  * recorded and what the next config holds are the engine's pure decision
  * (`recordedBaselines`, `configWithBaselines`: every other field kept, an

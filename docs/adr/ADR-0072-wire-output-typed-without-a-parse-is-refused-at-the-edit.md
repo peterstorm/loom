@@ -16,7 +16,8 @@ assertion to a named type passes both. The advisory type diagnostics see nothing
 well-typed: that is the defect.
 
 The linter reads text. ADR-0042 and ADR-0053 keep the TypeScript compiler API out of `engine/src/linter`
-(a boundary grant, enforced by `no-cross-boundary-imports`), and the edit hook's per-file budget is 50 ms.
+(a boundary grant, enforced by `no-cross-boundary-imports`), and the edit hook's per-file budget is 50 ms
+(100 ms since 2026-12-29, ADR-0002).
 
 ## Options Considered
 
