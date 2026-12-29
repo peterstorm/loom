@@ -49,6 +49,7 @@ export function readReviewOf({ done, lineage, registration }: AuthenticatedStand
     survivingCriticals: criticals.map(({ file }) => ({ file })),
     answers: answersOf(registration),
     reviewed,
+    ...('lifecyclePlan' in registration ? { lifecyclePlan: registration.lifecyclePlan } : {}),
   });
   return { ok: true, value: Object.freeze({ record, criticals }) };
 }

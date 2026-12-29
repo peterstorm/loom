@@ -6,6 +6,8 @@ Accepted (2026-12-28). Closes loom#377. Leaves the decision of 2 December in
 [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) and
 [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md), which let a verifier and a judge answer
 through a tool.
+Amended by [ADR-0220](ADR-0220-a-hook-script-only-rules-a-taskgraph-out.md): where the hook script cannot rule a
+TaskGraph out, the engine chooses the gate.
 
 ## Context
 A pinned run executes the engine of one revision. The definitions of its agents come from the installed plugin, which

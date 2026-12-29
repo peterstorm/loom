@@ -4,6 +4,8 @@
 Accepted (2026-12-26). Closes loom#393. Amends
 [ADR-0057](ADR-0057-contract-revision-refreshes-only-untouched-skeletons.md): a refresh may reach an untouched skeleton
 of a completed Task.
+Amended by [ADR-0222](ADR-0222-a-contract-review-compares-the-types-with-the-plans-lifecycles.md): a revision of a
+lifecycle's types owes a contract review.
 
 ## Context
 A Contract Revision was refused as soon as one claimant of the contract sat in a completed Wave. That Wave had been

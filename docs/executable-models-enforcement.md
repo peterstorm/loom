@@ -160,6 +160,11 @@ reviews are byte-identical to what they were.
    Wave's review and suite authority.
    Completed Waves stay closed: the next gate judges what they settled by the
    new bytes, and the current Wave repairs what fails (ADR-0197).
+   When the revision changed the types file and the plan declares a lifecycle,
+   it prints the input of a contract review that compares the two. While the
+   contract stays `revised`, status repeats it until a contract review has
+   compared those types with the plan's lifecycles. It blocks nothing
+   ([ADR-0222](adr/ADR-0222-a-contract-review-compares-the-types-with-the-plans-lifecycles.md)).
 
 ## What the engine does with export bindings
 

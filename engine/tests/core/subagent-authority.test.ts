@@ -58,6 +58,14 @@ const FAKE_FILESYSTEM: SubagentFilesystemView = {
     : { kind: "text", text: SCRIPTS[path]! },
 };
 
+/** Where a test puts a script of its own: `bash s.sh` runs it. */
+const SCRIPT_AT = "/repo/s.sh";
+/** The fake filesystem with `text` as the script at `SCRIPT_AT`. */
+const scriptReading = (text: string): SubagentFilesystemView => ({
+  ...FAKE_FILESYSTEM,
+  readScript: (path) => (path === SCRIPT_AT ? { kind: "text", text } : FAKE_FILESYSTEM.readScript(path)),
+});
+
 const context = (overrides: Partial<SubagentAuthorityContext> = {}): SubagentAuthorityContext => ({
   cwd: "/repo",
   home: "/home/u",
@@ -583,9 +591,7 @@ describe("fence normalisations (F)", () => {
   describe("a script that loads another nobody can read", () => {
     const HOOK = "bun /opt/loom/engine/src/cli.ts subagent-stop dispatch";
     /** What `bash s.sh` is refused for when the script holds `lines`. */
-    const refusedFor = (...lines: readonly string[]) => refusalOf("bash s.sh", context({
-      filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => (path === "/repo/s.sh" ? { kind: "text", text: `${lines.join("\n")}\n` } : FAKE_FILESYSTEM.readScript(path)) },
-    }));
+    const refusedFor = (...lines: readonly string[]) => refusalOf("bash s.sh", context({ filesystem: scriptReading(`${lines.join("\n")}\n`) }));
 
     it("is refused as the hook entrypoint it is, on its own line, in a pipe or through a further script", () => {
       for (const line of [HOOK, `cat x | ${HOOK}`, "bash ./forged-hook.sh; echo helper"])
@@ -593,7 +599,12 @@ describe("fence normalisations (F)", () => {
       expect(refusedFor(`. ./missing.sh | ${HOOK}`)).toMatchObject({ rule: "harness-hook-entrypoint" });
     });
 
-    it("is refused for the first script nobody could read whatever else it does, or does nothing else", () => {
+    // Known limit: the refusal is held back only for a script loaded by the script's own lines, not by a body nested in one.
+    it("is refused as unreadable, not as the hook entrypoint it also is, when a nested body loads the other script", () => {
+      expect(refusedFor("x=$(. ./missing.sh; echo helper)", HOOK)).toMatchObject({ rule: "unreadable-script", path: "/repo/missing.sh" });
+    });
+
+    it("is refused for the first unreadable script when nothing else in it is a hook entrypoint", () => {
       for (const line of ["bash ./second.sh; echo helper","loom helper security-audit submit --out /x", "bash ./forge.sh; echo helper", `echo x > ${R}/verdicts.json`, "echo helper"])
         expect(refusedFor(". ./missing.sh", line), line).toMatchObject({ rule: "unreadable-script", path: "/repo/missing.sh" });
     });
@@ -1515,12 +1526,6 @@ describe("every refusal and verify invocation shows a substitution's output as i
  * spelling gets another one), so a field the walk skipped would fail here.
  */
 describe("every text of the context is read as outside text (ADR-0125)", () => {
-  const SCRIPT_AT = "/repo/s.sh";
-  const scriptReading = (text: string): SubagentFilesystemView => ({
-    ...FAKE_FILESYSTEM,
-    readScript: (path) => (path === SCRIPT_AT ? { kind: "text", text } : FAKE_FILESYSTEM.readScript(path)),
-  });
-
   it.each<[string, (spelled: string) => SubagentAuthorityContext, string]>([
     ["cwd", (spelled) => context({ cwd: `/srv/${spelled}`, protectedDirectories: ["/srv/\uFFFD"] }), "echo x > f"],
     ["home", (spelled) => context({ home: `/h/${spelled}`, protectedDirectories: ["/h/\uFFFD"] }), "echo x > ~/f"],
