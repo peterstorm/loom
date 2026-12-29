@@ -24,7 +24,8 @@
  *     over that collection reads the failures or picks them out: a list split
  *     into its successes and its failures, or one whose first failure was
  *     looked for (`rows.find((row) => !row.ok)`, `rows.every((row) => row.ok)`).
- *     One that picks only the successes settles nothing.
+ *     One that picks only the successes settles nothing, and neither does one
+ *     over a list whose binding is not seen (`this.rows`, a destructured `rows`).
  *
  * A test that decides nothing where it stands is not reported
  * (`rows.filter((row) => row.ok)`, `const good = found.ok`), and neither is
@@ -367,10 +368,12 @@ export function unreadResults(text: ScriptText): readonly UnreadResult[] {
   if (text.code.search(TAG_READS) === -1) return [];
   const byName = Map.groupBy(bindingsOf(text), ({ name }) => name);
   const judged = judgedNames(text, byName);
-  /** One key for each collection: its path, and where the path's first name is bound. Null for a name that is no element. */
+  /** One key for each collection: where the path's first name is bound, and the path. Null for a name that is no element, and
+   *  for a first name with no binding here (`this`, a destructured one): two of those may be two lists. */
   const collectionKey = ({ binding }: Judged): string | null => {
     const collection = collectionOf(text, binding);
-    return collection === null ? null : `${bindingAt(byName.get(collection.root) ?? [], binding.at)?.at ?? "unbound"}:${collection.path}`;
+    const root = collection === null ? undefined : bindingAt(byName.get(collection.root) ?? [], binding.at);
+    return collection === null || root === undefined ? null : `${root.at}:${collection.path}`;
   };
   const dropped = judged
     // A test that decides nothing here only asks: the answer goes to whoever asked.

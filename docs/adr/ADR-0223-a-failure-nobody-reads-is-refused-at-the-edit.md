@@ -69,10 +69,12 @@ Three shapes leave a failure unread and are not drops:
   The cause is lost, which is the weaker defect: whoever called still learns that it failed.
 - **The caller asked whether.** The function that holds the Result returns the test itself:
   `return found.ok && found.value.open`.
-- **The list was split.** Another callback or loop over the same collection (`rows`, `input.rows`,
-  `this.rows`; not one that is computed) reads its failures, or asks
+- **The list was split.** Another callback or loop over the same collection (`rows`, `input.rows`;
+  not one that is computed) reads its failures, or asks
   for one (`rows.some((row) => !row.ok)`, `rows.every((row) => row.ok)`). One that picks only the
-  successes does not count.
+  successes does not count. The same collection means the same path from the same binding. A first name
+  whose binding the rule does not see (`this`, a destructured name, an import) settles nothing: by its
+  path alone, one function or class would silence another in the file.
 
 ### 3. The waiver
 An intended drop is explained where it happens:
@@ -115,6 +117,12 @@ the full tier fails on an entry no site consumes.
 - **A failure it does not recognise, and reports.** One built earlier and returned by its name
   (`return refusal`), and a Result handed on by the assignment that binds it (`note(found = next())`). A
   waiver, or the plainer spelling, answers the report.
+- **A split it does not recognise, and reports.** `this.rows`, or a destructured `rows`, whose failures
+  are read by one callback and whose successes are kept by another beside it. A waiver answers it, and so
+  does giving the list a name of its own (`const rows = this.rows`). This repository had no such site.
+- **A name that hides another.** A destructured name is not seen to hide an outer one spelled the same, so
+  its uses count as the outer one's and can silence it. In a `catch`, a nested function's own parameter
+  spelled like the caught error counts as its use.
 - **A test whose answer is kept is not followed.** `const good = found.ok` and a test of `good` later, and
   `rows.filter((row) => row.ok).map((row) => row.value)`, are not reported. The filter is left alone on
   purpose: a predicate only asks, and what its caller does with the shorter list is outside its text.

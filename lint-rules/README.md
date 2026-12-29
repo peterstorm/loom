@@ -466,7 +466,10 @@ of `console`, `stdout`, `stderr` or a logger, or a function whose name begins wi
 
 A list's successes pass only beside a callback that reads the failures or asks
 for one (`!row.ok`, or `rows.every((row) => row.ok)`), not beside
-`rows.filter((row) => row.ok)`. What is done with the answer to a test
+`rows.filter((row) => row.ok)`. The list must have a name declared in the file or
+taken as a plain parameter: a split of `this.rows` or of a destructured `rows` is
+reported, so name it first (`const rows = this.rows`) or give the reason. What is
+done with the answer to a test
 (`const good = found.ok`, a filter followed by a `map`) is not followed.
 
 An intended drop gives its reason where it happens, in a comment that opens

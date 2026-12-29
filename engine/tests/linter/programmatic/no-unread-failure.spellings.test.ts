@@ -209,6 +209,12 @@ const HANDED_ON: readonly string[] = [
   "try { if (!found.ok) return null; return found.value; } finally { close(found); }",
 ];
 
+/** A function whose lists are parameters. */
+const ofLists = (body: string): string => `function split(rows: Rows, input: Input, output: Input) { ${body} }`;
+/** What reads the failures of `rows`, and what keeps only its successes. */
+const FAILURES = "return rows.filter((row) => !row.ok);";
+const SUCCESSES = "return rows.flatMap((row) => row.ok ? [row.value] : []);";
+
 /** Whole files, and the keys each is reported under. */
 const FILES: readonly (readonly [source: string, expected: readonly string[]])[] = [
   // Loops and callbacks
@@ -218,14 +224,30 @@ const FILES: readonly (readonly [source: string, expected: readonly string[]])[]
   ["rows.map(async row => row.ok ? row.value : null);", ["row.ok"]],
   ["rows.forEach(async(row) => { if (row.ok) use(row.value); });", ["row.ok"]],
   ["rows.forEach(async(row) => { if (!row.ok) await report(row); else use(row.value); });", []],
-  ["rows.map(async(row) => (row.ok ? row.value : null)); rows.map(async (row) => row.ok ? null : row.error);", []],
-  ["rows.map(async row => row.ok ? row.value : null); rows.filter((row) => !row.ok);", []],
-  ["rows.map(function (row) { return row.ok ? row.value : null; }); rows.filter((row) => !row.ok);", []],
-  ["input.rows.flatMap((row) => row.ok ? [row.value] : []); input.rows.filter((row) => !row.ok);", []],
-  ["this.rows.flatMap((row) => row.ok ? [row.value] : []); this.rows.filter((row) => !row.ok);", []],
-  ["for (const row of input.rows) { if (row.ok) use(row.value); } input.rows.filter((row) => !row.ok);", []],
-  ["for (const row of input.rows) { if (row.ok) use(row.value); } output.rows.filter((row) => !row.ok);", ["row.ok"]],
-  ["input.rows.flatMap((row) => row.ok ? [row.value] : []); input.lines.filter((row) => !row.ok);", ["row.ok"]],
+  [ofLists("rows.map(async(row) => (row.ok ? row.value : null)); rows.map(async (row) => row.ok ? null : row.error);"), []],
+  [ofLists("rows.map(async row => row.ok ? row.value : null); rows.filter((row) => !row.ok);"), []],
+  [ofLists("rows.map(function (row) { return row.ok ? row.value : null; }); rows.filter((row) => !row.ok);"), []],
+  [ofLists("input.rows.flatMap((row) => row.ok ? [row.value] : []); input.rows.filter((row) => !row.ok);"), []],
+  [ofLists("for (const row of input.rows) { if (row.ok) use(row.value); } input.rows.filter((row) => !row.ok);"), []],
+  [ofLists("for (const row of input.rows) { if (row.ok) use(row.value); } output.rows.filter((row) => !row.ok);"), ["row.ok"]],
+  [ofLists("input.rows.flatMap((row) => row.ok ? [row.value] : []); input.lines.filter((row) => !row.ok);"), ["row.ok"]],
+  // One list's failures say nothing of another's of the same name: the binding tells them apart, and these names show none
+  [`function bad({ rows }: Input) { ${FAILURES} } function good({ rows }: Input) { ${SUCCESSES} }`, ["row.ok"]],
+  ["const bad = ({ rows }: Input) => rows.filter((row) => !row.ok); const good = ({ rows }: Input) => rows.flatMap((row) => row.ok ? [row.value] : []);", ["row.ok"]],
+  [`function bad() { const { rows } = read(1); ${FAILURES} } function good() { const { rows } = read(2); ${SUCCESSES} }`, ["row.ok"]],
+  [`function bad() { const [rows] = read(1); ${FAILURES} } function good() { const [rows] = read(2); ${SUCCESSES} }`, ["row.ok"]],
+  [`class Bad { run() { ${FAILURES.replace("rows", "this.rows")} } } class Good { run() { ${SUCCESSES.replace("rows", "this.rows")} } }`, ["row.ok"]],
+  ["class Bad { run() { for (const row of this.rows) if (!row.ok) log(row.error); } } class Good { run() { for (const row of this.rows) if (row.ok) use(row.value); } }", ["row.ok"]],
+  [`function bad({ rows }: Input) { ${FAILURES} } function good(rows: Rows) { ${SUCCESSES} }`, ["row.ok"]],
+  // The price: a split of such a list is reported in the one function or class too
+  [`function split({ rows }: Input) { log(rows.filter((row) => !row.ok)); ${SUCCESSES} }`, ["row.ok"]],
+  [`function split() { const { rows } = read(); log(rows.filter((row) => !row.ok)); ${SUCCESSES} }`, ["row.ok"]],
+  ["class Split { run() { this.rows.filter((row) => !row.ok); return this.rows.flatMap((row) => row.ok ? [row.value] : []); } }", ["row.ok"]],
+  // A list bound around two functions is one list
+  [`const rows = read(); function bad() { ${FAILURES} } function good() { ${SUCCESSES} }`, []],
+  // A destructured name is not seen to hide an outer one: its uses count as the outer one's, and silence it
+  [`const rows = read(); function bad({ rows }: Input) { ${FAILURES} } function good() { ${SUCCESSES} }`, []],
+  ["const found = lookUp(); function tell({ found }: Input) { log(found.error); } export const order = found.ok ? found.value : null;", []],
   ["read(1).flatMap((row) => row.ok ? [row.value] : []); read(2).filter((row) => !row.ok);", ["row.ok"]],
   // Two calls give two lists, and two functions' parameters are two inputs
   ["read().flatMap((row) => row.ok ? [row.value] : []); read().filter((row) => !row.ok);", ["row.ok"]],
@@ -264,6 +286,9 @@ const FILES: readonly (readonly [source: string, expected: readonly string[]])[]
   ["try { load(); } catch (error) { state = { error: null }; }", ["catch"]],
   ["try { load(); } catch (error) { return { id, error: null }; } finally { close(); }", ["catch"]],
   ["try { load(); } catch (error) { let kept: { error?: string } = {}; }", ["catch"]],
+  ["try { load(); } catch (error) { clean(); } try { save(); } catch (error) { log(error); }", ["catch"]],
+  // A callback's own name inside the clause is not told from the caught one, and counts as its use
+  ["try { load(); } catch (error) { seen.forEach((error) => log(error)); }", []],
   ["try { load(); } catch (error) { return { error }; }", []],
   ["try { load(); } catch (error) { return strict ? error : null; }", []],
   ["try { load(); } catch (error) { if (error instanceof Missing) return null; throw NEW; }", []],
