@@ -8,8 +8,8 @@ Accepted (2026-12-29). The second part of loom#295.
   or what must be read ([ADR-0022](ADR-0022-engine-observed-standalone-read-coverage.md)).
 
 ## Context
-ADR-0217 cuts a change that is too large for one review so that files that import each other share a part where they fit.
-Not all do: a change of twenty parts keeps more than half of its crossing imports. A reviewer of one part was not told
+ADR-0217 cuts a change that is too large for one review so as to bring files together with those they import. It cannot
+join them all: a change of twenty parts keeps more than half of its crossing imports. A reviewer of one part was not told
 which of its files are used by, or use, changed files that another review reads. It could not know where to look.
 
 ## Options Considered
@@ -33,10 +33,18 @@ which of its files are used by, or use, changed files that another review reads.
   names taken. Imports between two sources come first, then those with a test at one end.
 - **Bounded.** At most 4,000 units, so one page of the packet reader (4,096) shows all of it. Imports that do not fit are
   counted, with how many of them join two sources.
-- **Unknown is said.** The section counts the files that may import more than Loom knows: those it could not read in full,
-  and those of kinds it reads no imports of. It also counts the files outside whose uncommitted changes it does not see.
+- **Unknown is said.** Up to five files in scope that Loom could not read in full are named, each with the reason, before
+  imports take the space. The section counts the others that may import more than Loom knows: those it could not read in
+  full, and those of kinds it reads no imports of. It also counts the files outside whose uncommitted changes it does not
+  see.
+- **The change cannot speak in it.** The section is the engine's word, but names, paths and reasons come from the files
+  under review, and JavaScript allows any text as an imported name. A name that is no plain identifier, a path with a
+  character that is not seen, and every reason are written as one JSON string on one line, and names and reasons are cut
+  at 80 and 200 characters.
 - **From what the packet is bound to.** A file in scope is read from its frozen bytes. Every other file, a tsconfig.json
   and a package.json too, is read as the packet's head revision has it. The live worktree outside the scope is not read.
+  A symlink outside the scope is followed within that revision, as `helper branch-review` follows it on disk. Only an
+  absolute target differs: it is taken for one outside the repository.
 - **One instruction.** Where an import bears on what the reviewer judges, open the other side with `git show` at that
   revision and judge the hand-off: who invalidates a value that is kept, whether a value taken as parsed was parsed, who
   bounds a wait. No answer is owed, and a finding still names a file in scope.
@@ -54,6 +62,6 @@ which of its files are used by, or use, changed files that another review reads.
 - The section is a pointer. Whether a reviewer followed it is not observed.
 - Only direct imports are listed. A value handed on through a file the branch did not change is not.
 - In a very large change most crossing imports may be left out. They are taken by path, not by importance.
-- Every start of a part reads the imports of the whole change. ADR-0217 measured 6 to 14 seconds for the Java imports of a
+- Every start of a part reads the imports of the whole change, though no file of a kind it reads no imports of. ADR-0217 measured 6 to 14 seconds for the Java imports of a
   branch of 400 to 660 files; each part of such a branch now pays that once more.
 - A stray untracked file outside the scope makes a review that names every other file a review of a part.

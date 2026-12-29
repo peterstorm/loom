@@ -161,7 +161,7 @@ The engine's answer to whether a branch, as it stands, has been reviewed: some c
 _Avoid_: Approved, review status, clean review
 
 **Review Part**:
-The files one full review reads of a change too large for a single review. The Branch Review cuts the parts, each within the read-coverage budget, so that files that import each other share one where they fit (ADR-0217). Each part is its own Standalone Review Run, whose reviewers are shown the imports that leave it (ADR-0219).
+The files one full review reads of a change too large for a single review. The Branch Review cuts the parts, each within the read-coverage budget, and moves files between them while that brings more files together with those they import (ADR-0217). Each part is its own Standalone Review Run, whose reviewers are shown the imports that leave it (ADR-0219).
 _Avoid_: Partition, chunk, batch
 
 **Self-Inflicted Advisory**:

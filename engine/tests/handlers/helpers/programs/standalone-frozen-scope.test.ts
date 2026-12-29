@@ -10,12 +10,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { contextPacketPage } from "../../../../src/core/context-packet-projection";
 import type { ContextPacket } from "../../../../src/core/context-packets";
-import { CROSSING_IMPORTS_SECTION, partOfChange } from "../../../../src/core/crossing-imports";
+import { CROSSING_IMPORTS_SECTION } from "../../../../src/core/crossing-imports";
 import { frozenSourceFile } from "../../../../src/core/frozen-source-file";
 import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
 import { classifyScope } from "../../../../src/core/scope-classification";
 import type { StandaloneReviewKind } from "../../../../src/core/standalone-review-kinds";
-import { deriveChangedPaths } from "../../../../src/handlers/helpers/programs/changed-paths";
+import { deriveChangedPaths, type CanonicalChangedPaths } from "../../../../src/handlers/helpers/programs/changed-paths";
 import { frozenScopeDiff, frozenScopeFile, frozenScopeFiles, standalonePackets, standaloneReadCoverageStart } from "../../../../src/handlers/helpers/programs/standalone-requests";
 import { parseCanonicalRepositoryRoot } from "../../../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
@@ -40,10 +40,15 @@ afterEach(() => {
 const since = (...whole: readonly string[]) => ({ obligation: "baseline-diff", baselineRevision: headOf(repository), whole }) as const;
 
 describe("the imports that leave a part of a change (ADR-0219)", () => {
-  const packetsOf = (kind: StandaloneReviewKind, scope: readonly string[]) => {
+  /** The packets of a review of `scope`; `holding` replaces the files the change is said to hold. */
+  const packetsOf = (kind: StandaloneReviewKind, scope: readonly string[], holding: Partial<CanonicalChangedPaths> = {}) => {
     const changed = deriveChangedPaths();
-    return standalonePackets("review-1", classifyScope(kind, scope, new Set(), 0), scope, changed.authority.head_revision, REVIEWER_PROTOCOL_V6,
-      standaloneReadCoverageStart(kind, changed, scope), kind === "fix" ? { label: "fix-review-lens", text: "lens" } : undefined, partOfChange(scope, changed.authority)).packets;
+    return standalonePackets("review-1", classifyScope(kind, scope, new Set(), 0), scope, { ...changed.authority, ...holding }, REVIEWER_PROTOCOL_V6,
+      standaloneReadCoverageStart(kind, changed, scope), kind === "fix" ? { label: "fix-review-lens", text: "lens" } : undefined).packets;
+  };
+  const commit = (message: string) => {
+    git(repository, ["add", "-A"]);
+    git(repository, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message]);
   };
   const labelsOf = (packet: ContextPacket) => packet.fixedContext.map(({ label }) => label);
   const crossingOf = (packet: ContextPacket) => packet.fixedContext.filter(({ label }) => label === CROSSING_IMPORTS_SECTION)
@@ -56,8 +61,7 @@ describe("the imports that leave a part of a change (ADR-0219)", () => {
     write(repository, "in.ts", 'import { open } from "./out";\nexport const lease = open;\n');
     write(repository, "out.ts", "export const open = 1;\n");
     write(repository, "user.ts", 'import { lease } from "@/in";\n');
-    git(repository, ["add", "-A"]);
-    git(repository, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "change"]);
+    commit("change");
   };
 
   it("are in every reviewer's packet, both attempts, and a page of the reader shows them whole", () => {
@@ -88,8 +92,23 @@ describe("the imports that leave a part of a change (ADR-0219)", () => {
   it("count a file that is no text among those whose imports are not known", () => {
     branch();
     writeFileSync("user.ts", BINARY);
-    git(repository, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qam", "no text"]);
+    commit("no text");
     expect(crossingOf(packetsOf("code", ["in.ts"])[0])).toContain("1 file Loom could not read in full, 1 file of kinds");
+  });
+
+  it("follow a committed symlink to a config, and say of a file in scope what a config that leads in a circle keeps unknown", () => {
+    branch();
+    write(repository, "config/base.json", '{ "compilerOptions": { "paths": { "@/*": ["./*"] } } }');
+    rmSync("tsconfig.json");
+    symlinkSync("config/base.json", "tsconfig.json");
+    write(repository, "in.ts", 'import { open } from "@/out";\n');
+    commit("a linked config");
+    expect(crossingOf(packetsOf("code", ["in.ts"])[0])).toContain("- `out.ts`\n  - imported by `in.ts`: open\n- `user.ts`\n  - imports `in.ts`: lease\n");
+    rmSync("tsconfig.json");
+    symlinkSync("tsconfig.json", "tsconfig.json");
+    commit("a config that is itself");
+    expect(crossingOf(packetsOf("code", ["in.ts"])[0]))
+      .toContain('- `in.ts`: "its import aliases are unknown: tsconfig.json cannot be read: it leads through more symlinks than can be followed"\n');
   });
 
   it("are in no packet of a review of the whole change, whose bytes stay what they were", () => {
@@ -99,16 +118,13 @@ describe("the imports that leave a part of a change (ADR-0219)", () => {
     expect(new Set(whole.flatMap(labelsOf))).toEqual(new Set([
       "standalone-review-authority", "standalone-frozen-source", "standalone-frozen-diff", "reviewer-payload-schema", "reviewer-impact-rubric",
     ]));
-    const changed = deriveChangedPaths();
-    expect(whole.map(({ digest }) => digest)).toEqual(standalonePackets("review-1", classifyScope("all", scope, new Set(), 0), scope,
-      changed.authority.head_revision, REVIEWER_PROTOCOL_V6, standaloneReadCoverageStart("all", changed, scope)).packets.map(({ digest }) => digest));
+    const ofNoChange = packetsOf("all", scope, { committed: [] });
+    expect(whole.map(({ digest }) => digest)).toEqual(ofNoChange.map(({ digest }) => digest));
   });
 
   it("add one section and leave every other as it is, what must be read included", () => {
     branch();
-    const changed = deriveChangedPaths();
-    const without = standalonePackets("review-1", classifyScope("code", ["in.ts"], new Set(), 0), ["in.ts"], changed.authority.head_revision,
-      REVIEWER_PROTOCOL_V6, standaloneReadCoverageStart("code", changed, ["in.ts"])).packets[0];
+    const without = packetsOf("code", ["in.ts"], { committed: ["in.ts"] })[0];
     const packet = packetsOf("code", ["in.ts"])[0];
     expect(packet.fixedContext.filter(({ label }) => label !== CROSSING_IMPORTS_SECTION)).toEqual(without.fixedContext);
     expect(packet.fixedContext).toHaveLength(without.fixedContext.length + 1);
@@ -147,7 +163,7 @@ describe("the frozen scope of a standalone review", () => {
     writeFileSync("gone.ts/inner.ts", "two\n");
     expect(frozenScopeFiles(["gone.ts", "same.ts/inner.ts"], since())).toEqual([frozenSourceFile("gone.ts", null), frozenSourceFile("same.ts/inner.ts", null)]);
     const scope = ["gone.ts", "same.ts"];
-    const packets = standalonePackets("review-1", classifyScope("code", scope, new Set(), 0), scope, headOf(repository), REVIEWER_PROTOCOL_V6, since());
+    const packets = standalonePackets("review-1", classifyScope("code", scope, new Set(), 0), scope, deriveChangedPaths().authority, REVIEWER_PROTOCOL_V6, since());
     expect(packets.scopeSafety).toEqual([{ path: "gone.ts", status: "absent" }, { path: "same.ts", status: "safe" }]);
     expect(packets.frozenDiff?.files.map(({ path, kind }) => [path, kind])).toEqual([["gone.ts", "text-diff"], ["same.ts", "no-diff"]]);
   });

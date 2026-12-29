@@ -45,11 +45,11 @@ import { publishReviewInitialBatch } from './request-publication';
 import { durableRestartedRequest } from './slot-restart-requests';
 import { freezeDiff, STANDALONE_FROZEN_DIFF_SECTION, type FrozenDiff, type FrozenDiffSide } from '../../../core/standalone-read-coverage';
 import { changedPathUnion } from '../../../core/scope-classification';
-import { importsAmong } from '../../../core/change-imports';
-import { CROSSING_IMPORTS_SECTION, renderCrossingImports, type PartOfChange } from '../../../core/crossing-imports';
-import type { ModuleRead } from '../../../core/owner-verification/types';
+import { importsAmong, type ImportingFile } from '../../../core/change-imports';
+import { CROSSING_IMPORTS_SECTION, partOfChange, renderCrossingImports, type PartOfChange } from '../../../core/crossing-imports';
+import { describeCause } from '../../../utils/describe-cause';
 import { remembered } from '../../../core/remembered';
-import { baselineBlob, filesAt, isFileDeletedSince, isSubmodule, reviewBaseline, type DerivedChangedPaths } from './changed-paths';
+import { baselineBlob, filesAt, isFileDeletedSince, isSubmodule, reviewBaseline, type CanonicalChangedPaths, type DerivedChangedPaths } from './changed-paths';
 import { gitAt } from './observed-branch';
 import type { ProgramParse } from './program-result';
 
@@ -187,11 +187,13 @@ function lensSections(lens: StandaloneReviewProfile["lens"], role: StandaloneRev
     .exhaustive();
 }
 
+const unreadable = (detail: string): ImportingFile => ({ kind: "unreadable", failure: { detail } });
+
 /** A frozen file as the import reader reads one. */
-const moduleOf = (file: FrozenSourceFile): ModuleRead => match(file)
-  .with({ kind: "text" }, ({ content }) => ({ kind: "text" as const, text: content }))
-  .with({ kind: "absent" }, () => ({ kind: "absent" as const }))
-  .with({ kind: "binary" }, ({ path }) => ({ kind: "unreadable" as const, failure: { kind: "repository-file-unreadable" as const, detail: `${path} is not UTF-8 text` } }))
+const importingFile = (file: FrozenSourceFile): ImportingFile => match(file)
+  .with({ kind: "text" }, ({ content }): ImportingFile => ({ kind: "text", text: content }))
+  .with({ kind: "absent" }, (): ImportingFile => ({ kind: "absent" }))
+  .with({ kind: "binary" }, ({ path }) => unreadable(`${path} is not UTF-8 text`))
   .exhaustive();
 
 /**
@@ -202,22 +204,35 @@ const moduleOf = (file: FrozenSourceFile): ModuleRead => match(file)
 function crossingImportsSection(part: PartOfChange, files: readonly FrozenSourceFile[], headRevision: string): ByteSection {
   const frozen = new Map(files.map((file) => [file.path, file]));
   const committed = filesAt(headRevision);
-  const read = remembered((path): ModuleRead => moduleOf(frozen.get(path) ?? frozenSourceFile(path, committed(path))));
-  return lensSection({ label: CROSSING_IMPORTS_SECTION, text: renderCrossingImports(part, headRevision, importsAmong([...part.scope, ...part.outside], read)) });
+  const committedFile = (path: string): ImportingFile => match(committed.read(path))
+    .with({ kind: "bytes" }, ({ bytes }) => importingFile(frozenSourceFile(path, bytes)))
+    .with({ kind: "absent" }, () => importingFile(frozenSourceFile(path, null)))
+    .with({ kind: "refused" }, ({ cause }) => unreadable(`${path} cannot be read: ${describeCause(cause)}`))
+    .exhaustive();
+  const imports = importsAmong([...part.scope, ...part.outside], {
+    holds: (path) => {
+      const file = frozen.get(path);
+      return file === undefined ? committed.holds(path) : file.kind !== "absent";
+    },
+    read: remembered((path) => {
+      const file = frozen.get(path);
+      return file === undefined ? committedFile(path) : importingFile(file);
+    }),
+  });
+  return lensSection({ label: CROSSING_IMPORTS_SECTION, text: renderCrossingImports(part, headRevision, imports) });
 }
 
 export function standalonePackets(
   runId: string,
   reviewMetadata: StandaloneReviewMetadata,
   scope: readonly string[],
-  headRevision: string,
+  /** The change the review is started on: its head revision, and every file it changed, of which the scope may hold a part. */
+  change: CanonicalChangedPaths,
   /** The descriptor the review is registered under: its packets are issued under that one. */
   reviewerProtocol: StandaloneReviewerProtocolDescriptor,
   readCoverage?: StandaloneReadCoverageStart,
   /** The lens the start prepared, for a kind whose profile asks for one. */
   preparedLens?: ReviewLens,
-  /** The scope as a part of the change under review, or null when it is all of it. */
-  part: PartOfChange | null = null,
 ): Readonly<{
   contexts: readonly Readonly<{ attempts: readonly [string, string] }>[];
   packets: readonly ContextPacket[];
@@ -228,12 +243,14 @@ export function standalonePackets(
 }> {
   const reviewers = selectStandaloneReviewers(reviewMetadata);
   const profile = standaloneReviewProfile(reviewMetadata.requestedKinds);
+  const headRevision = change.head_revision;
   const files = frozenScopeFiles(scope, readCoverage);
   const sourceSection = frozenSourceSection(files, headRevision);
   const frozenDiff = readCoverage === undefined ? null : frozenScopeDiff(files, readCoverage, headRevision);
   const diffSection = frozenDiff === null ? null : encodeByteSection(STANDALONE_FROZEN_DIFF_SECTION, JSON.stringify(frozenDiff));
   if (diffSection !== null && !diffSection.ok) throw new Error(diffSection.error.message);
-  const crossingSections = part !== null && profile.showsCrossingImports ? [crossingImportsSection(part, files, headRevision)] : [];
+  const part = profile.showsCrossingImports ? partOfChange(scope, change) : null;
+  const crossingSections = part === null ? [] : [crossingImportsSection(part, files, headRevision)];
   const packets: ContextPacket[] = [];
   const contexts = reviewers.map((role) => {
     const buildAttempt = (attempt: 1 | 2) => {

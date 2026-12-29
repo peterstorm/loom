@@ -228,6 +228,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md) | The architecture panel's judges are an issued program | Accepted (2026-12-28) | amends ADR-0096; completes ADR-0016; follows ADR-0067, ADR-0212 |
 | [ADR-0214](ADR-0214-a-request-states-the-format-of-the-answer-the-engine-parses.md) | A request states the format of the answer the engine parses | Accepted (2026-12-28) | closes loom#377; follows ADR-0115, ADR-0212, ADR-0213 |
 | [ADR-0215](ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md) | A Contract Revision can apply the patch it records | Accepted (2026-12-28) | closes loom#259; extends ADR-0057, ADR-0185; amends ADR-0067 |
-| [ADR-0217](ADR-0217-parts-of-a-split-review-are-cut-along-imports.md) | Parts of a split review are cut along imports | Accepted (2026-12-28) | part of loom#295; extends ADR-0166 |
 | [ADR-0217](ADR-0217-parts-of-a-split-review-are-cut-along-imports.md) | Parts of a split review are cut along imports | Accepted (2026-12-28) | part of loom#295; extends ADR-0166; extended by ADR-0219 |
 | [ADR-0219](ADR-0219-a-reviewer-of-a-part-is-shown-the-imports-that-leave-it.md) | A reviewer of a part is shown the imports that leave it | Accepted (2026-12-29) | second part of loom#295; extends ADR-0217 |

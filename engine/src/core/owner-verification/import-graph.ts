@@ -130,14 +130,14 @@ const edgeOf = (node: ts.Node): EdgeAt | null => {
 };
 
 /** Every edge occurrence of a module, in source order, unmerged. */
-function edgesAt(path: string, text: string): readonly EdgeAt[] {
+function edgesAt(source: ts.SourceFile): readonly EdgeAt[] {
   const edges: EdgeAt[] = [];
   const visit = (node: ts.Node): void => {
     const found = edgeOf(node);
     if (found !== null) edges.push(found);
     ts.forEachChild(node, visit);
   };
-  visit(parseModule(path, text));
+  visit(source);
   return edges;
 }
 
@@ -152,17 +152,23 @@ const mergeEdges = (edges: readonly Edge[]): ModuleEdges => {
   return [...merged.values()];
 };
 
-export const moduleEdges = (path: string, text: string): ModuleEdges => mergeEdges(edgesAt(path, text).map(({ edge }) => edge));
+export const moduleEdges = (path: string, text: string): ModuleEdges => mergeEdges(edgesAt(parseModule(path, text)).map(({ edge }) => edge));
+
+/** Add `names` to what `taken` holds under `key`: each name once, in first-seen order. */
+export function addNames(taken: Map<string, readonly string[]>, key: string, names: readonly string[]): void {
+  taken.set(key, [...new Set([...(taken.get(key) ?? []), ...names])]);
+}
 
 /**
- * What a module takes of each specifier its edges name, both in first-seen
- * order: a name as the other module exports it, `default`, or `*` where any
- * export can be reached (a namespace, `export *`, `import()`, `require()`).
- * An import that binds nothing takes no name.
+ * What a parsed module takes of each specifier its edges name, both in
+ * first-seen order: a name as the other module exports it, `default`, or `*`
+ * where any export can be reached (a namespace, `export *`, `import()`,
+ * `require()`). An import that binds nothing takes no name. A name written as
+ * a string literal may hold any text.
  */
-export function importedNames(path: string, text: string): ReadonlyMap<string, readonly string[]> {
+export function importedNames(source: ts.SourceFile): ReadonlyMap<string, readonly string[]> {
   const taken = new Map<string, readonly string[]>();
-  for (const { edge: { specifier }, names } of edgesAt(path, text)) taken.set(specifier, [...new Set([...(taken.get(specifier) ?? []), ...names])]);
+  for (const { edge: { specifier }, names } of edgesAt(source)) addNames(taken, specifier, names);
   return taken;
 }
 
@@ -183,4 +189,4 @@ const delimiterOf = (literal: ts.StringLiteralLike): SpecifierDelimiter => {
  * is written with: what a skeleton copies its quote character from.
  */
 export const specifierLiterals = (path: string, text: string): readonly SpecifierLiteral[] =>
-  edgesAt(path, text).map(({ edge, literal }) => Object.freeze({ specifier: edge.specifier, delimiter: delimiterOf(literal) }));
+  edgesAt(parseModule(path, text)).map(({ edge, literal }) => Object.freeze({ specifier: edge.specifier, delimiter: delimiterOf(literal) }));

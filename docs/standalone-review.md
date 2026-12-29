@@ -410,31 +410,37 @@ never makes more parts than path order, and the same change is always cut the sa
 way. An import between two sources counts ten times one that a test is an end of: a
 `.test` or `.spec` file of TypeScript or JavaScript, or a file under src/test/java.
 Test suffixes a project declares itself are not taken into account. The cut makes at
-most 200 moves and trades; the answer says when it stopped there.
+most 200 moves and trades; the answer says when it stopped there. A cut that ended
+before that has no single move or trade left that helps. Several together still might, so
+two files that would fit in one part can be apart.
 
 It reads the imports of TypeScript, JavaScript, and Java under a Maven source root
 (src/main/java or src/test/java). The answer says of how many files Loom may not know
 every import. Files Loom reads no imports of (another language, a `.d.ts` file, or
 Java outside a source root) are counted. A file is named with the reason when it does
 not parse, when its tsconfig.json or jsconfig.json does not resolve, or when it
-imports a name Loom cannot place: one that resolves to no file of the repository
-through `paths` or `baseUrl`, and that no `package.json` above the file declares.
-Such a file is still read in full; it may only be parted from what it imports.
+imports a name Loom cannot place. That is a relative name no file answers to, or any
+other that resolves to no file of the repository through `paths` or `baseUrl` and is not
+shown to come from outside: it is no module of the runtime (`fs`), has no scheme
+(`node:fs`), and no `package.json` above the file declares it. Such a file is still read in full; it may only be parted from what it imports.
 
 A declared package is taken for one from outside the repository, unless its version
 starts with `workspace:`, `file:`, `link:` or `portal:`. An npm workspace declares its
 own packages by a plain version, so Loom does not see those imports, and does not say so.
 
-An import that does not fit in one part still crosses two, and the answer does not
+An import the cut could not bring into one part crosses two, and the answer does not
 list it. In a very large change many do. The reviewers of a part are shown them: when
 a review of kind `all`, `code` or a single lens names some of the changed files and not
 all, each packet has a `crossing-imports` section
 ([ADR-0219](adr/ADR-0219-a-reviewer-of-a-part-is-shown-the-imports-that-leave-it.md)).
 It lists the imports between the files in scope and the changed files outside, in both
 directions and with the names taken, those between two sources first. It holds at most
-4,000 units and counts what it leaves out, the files that may import more than Loom
-knows, and the files outside whose uncommitted changes it does not see. The files
-outside are read at the packet's head revision, not in the worktree.
+4,000 units. It names up to five files in scope that Loom could not read in full, with
+the reason. It counts the imports it leaves out, the other files that may import more
+than Loom knows, and the files outside whose uncommitted changes it does not see. The
+files outside are read at the packet's head revision, not in the worktree. An odd name
+or path, and every reason, is quoted on one line, so the change under review can write
+no line of the section.
 
 The reviewer opens the other side where an import bears on what they judge. They owe no
 answer for each import, a finding still names a file in scope, and what counts as

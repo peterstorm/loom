@@ -1,16 +1,18 @@
 /** Which files of a change import each other, and of which files that is unknown (loom#295, ADR-0217). */
 import { describe, expect, it } from "vitest";
-import { importsAmong } from "../../src/core/change-imports";
-import type { ModuleRead, ReadModule } from "../../src/core/owner-verification/types";
+import { importsAmong, type ChangeFiles, type ImportingFile } from "../../src/core/change-imports";
 
 /** A repository of these texts; null is a file the filesystem refuses. */
-const reading = (texts: Readonly<Record<string, string | null>>): ReadModule => (path): ModuleRead => {
-  const text = texts[path];
-  if (text === undefined) return { kind: "absent" };
-  return text === null
-    ? { kind: "unreadable", failure: { kind: "repository-file-unreadable", detail: `${path} cannot be read: EACCES` } }
-    : { kind: "text", text };
-};
+const reading = (texts: Readonly<Record<string, string | null>>): ChangeFiles => ({
+  holds: (path) => texts[path] !== undefined,
+  read: (path): ImportingFile => {
+    const text = texts[path];
+    if (text === undefined) return { kind: "absent" };
+    return text === null
+      ? { kind: "unreadable", failure: { detail: `${path} cannot be read: EACCES` } }
+      : { kind: "text", text };
+  },
+});
 /** The imports among every file of `texts` but its configs and manifests, each as `from > to`. */
 const among = (texts: Readonly<Record<string, string | null>>, paths = Object.keys(texts).filter((path) => !/(?:config|package)\.json$/.test(path))) => {
   const { between, unknown } = importsAmong(paths, reading(texts));
@@ -35,6 +37,22 @@ describe("importsAmong TypeScript and JavaScript files", () => {
 
   it("leaves out what is outside the change, and a file's import of itself", () => {
     expect(among({ "a.ts": 'import "./a";\nimport "./unchanged";\nimport "node:fs";\n', "unchanged.ts": "" }, ["a.ts"])).toEqual({ between: [], unknown: [] });
+  });
+
+  it("takes the file the repository resolves an import to, not the next one that is in the change", () => {
+    const texts = { "a.ts": 'import "./b";\nimport "@/b";\n', "b.ts": "", "b/index.ts": "", "tsconfig.json": '{ "compilerOptions": { "paths": { "@/*": ["./*"] } } }' };
+    expect(among(texts, ["a.ts", "b/index.ts"])).toEqual({ between: [], unknown: [] });
+    expect(among(texts, ["a.ts", "b.ts", "b/index.ts"]).between).toEqual(["a.ts > b.ts"]);
+  });
+
+  it("does not know what a relative import names that no file answers to, and blames no manifest for it", () => {
+    expect(among({ "package.json": "{", "a.ts": 'import "./gone";\nimport "./b";\n', "b.ts": "" })).toEqual({
+      between: ["a.ts > b.ts"], unknown: [{ kind: "not-read", path: "a.ts", why: 'Loom cannot tell what it imports as "./gone"' }],
+    });
+  });
+
+  it("writes a name it cannot place on one line, whatever the name holds", () => {
+    expect(among({ "a.ts": 'import "x\\n## y";\n' }).unknown).toEqual([{ kind: "not-read", path: "a.ts", why: 'Loom cannot tell what it imports as "x\\n## y"' }]);
   });
 
   it("follows the path aliases of the nearest config", () => {
@@ -170,6 +188,19 @@ describe("importsAmong other files", () => {
 
   it("takes a deleted file for one that imports nothing and that nothing imports", () => {
     expect(among({ "a.ts": 'import "./b";\n', "b/index.ts": "" }, ["a.ts", "b.ts", "b/index.ts", "gone.md"])).toEqual({ between: ["a.ts > b/index.ts"], unknown: [] });
+  });
+
+  it("reads only files whose imports it knows how to read, and asks of any other whether it is there", () => {
+    const files = reading({ "a.ts": 'import "./b.json";\nimport "./unchanged";\n', "b.json": "{}", "README.md": "", "unchanged.ts": "" });
+    const read: string[] = [];
+    const { between, unknown } = importsAmong(["a.ts", "b.json", "README.md", "gone.ts"], { ...files, read: (path) => { read.push(path); return files.read(path); } });
+    expect(between).toEqual([{ from: "a.ts", to: "b.json", names: [] }]);
+    expect(unknown).toEqual([{ kind: "no-reader", path: "b.json" }, { kind: "no-reader", path: "README.md" }]);
+    expect(read.filter((path) => path !== "package.json")).toEqual(["a.ts"]);
+  });
+
+  it("knows nothing of a file that goes before it is read", () => {
+    expect(importsAmong(["a.ts"], { holds: () => true, read: () => ({ kind: "absent" }) }).unknown).toEqual([{ kind: "not-read", path: "a.ts", why: "it was removed while Loom read the change" }]);
   });
 
   it("knows nothing of a file it cannot read", () => {

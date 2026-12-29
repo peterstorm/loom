@@ -122,7 +122,7 @@ function describeCut({ parts, ended, unknownImports }: SplitPlan): string {
   ].join(", and ");
   return [
     ended === "settled"
-      ? "Files that import each other share a part where the budget allows."
+      ? "No single move or trade of files between these parts brings more imports together."
       : `The cut stopped after ${CUT_STEP_LIMIT} steps, so files that import each other may be apart although one part could hold them.`,
     unknownImports.length === 0
       ? `Loom could place every import it found in the ${files} files.`

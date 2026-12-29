@@ -154,7 +154,7 @@ describe("parseModule and syntaxErrorsOf: the parse both INV-1 seams share", () 
 });
 
 describe("importedNames", () => {
-  const named = (text: string) => Object.fromEntries(importedNames("src/x.ts", text));
+  const named = (text: string) => Object.fromEntries(importedNames(parseModule("src/x.ts", text)));
 
   it("loom#295: gives each name as the imported module spells it, whatever it is bound to", () => {
     expect(named([
@@ -177,7 +177,7 @@ describe("importedNames", () => {
   it("loom#295: joins what every edge to one specifier names, each once, under the specifiers of moduleEdges", () => {
     const text = 'import { a } from "./a";\nexport { b } from "./b";\nimport type { A, a as again } from "./a";\nimport "./b";\n';
     expect(named(text)).toEqual({ "./a": ["a", "A"], "./b": ["b"] });
-    expect([...importedNames("src/x.ts", text).keys()]).toEqual([...new Set(specifiers("src/x.ts", text))]);
+    expect([...importedNames(parseModule("src/x.ts", text)).keys()]).toEqual([...new Set(specifiers("src/x.ts", text))]);
   });
 });
 
