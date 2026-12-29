@@ -1816,7 +1816,12 @@ function judgeReadings(written: ScopedLine, context: LiteralContext, scope: Path
 const namesAuthority = (text: string, everywhere: PathScope): boolean =>
   segmentTouches(text, everywhere) !== null || /security-audit|orchestration/.test(text);
 
+/** The first refusal of a line in one spelling. In a script file's own text one refusal outranks an earlier one: a hook
+ *  entrypoint says what the script is, a script it loads that nobody could read only what was not seen. That refusal is
+ *  held for the segments after it, and never dropped. */
 function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: LiteralContext): Judged {
+  let unreadable: Judged = null;
+  const refusing = (found: JudgedRefusal): JudgedRefusal => found.rule === "harness-hook-entrypoint" ? found : unreadable ?? found;
   // What the line does to the shell reaches its nested bodies too (`T=/tmp; echo $(rm -rf $T/x)`).
   for (const body of line.nested) {
     const judged = judgeLine(body, context, everywhere);
@@ -1840,11 +1845,16 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
     const facts: SegmentFacts[] = [];
     for (const { site, move, scope } of chain) {
       const fed = judgeFedPrograms(line, site, context, scope);
-      if (fed !== null) return fed;
+      if (fed?.rule === "unreadable-script" && scope.mode === "script") {
+        unreadable ??= fed;
+        continue;
+      }
+      if (fed !== null) return refusing(fed);
       const judged = judgeSegment(site, move, context, scope);
-      if (judged.kind === "refused") return judged.refusal;
+      if (judged.kind === "refused") return refusing(judged.refusal);
       facts.push(judged.facts);
     }
+    if (unreadable !== null) continue;
     for (const fact of facts) {
       if (fact.redirectTouch !== null) return { rule: "authority-path-write", segment: fact.segment, path: fact.redirectTouch };
     }
@@ -1855,7 +1865,7 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
       return { rule: "authority-path-write", segment: writer.segment, path: touched };
     }
   }
-  return null;
+  return unreadable;
 }
 
 /** Judge every program a segment is fed: shell text as lines of their own,

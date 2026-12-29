@@ -10,6 +10,8 @@ import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } fro
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LOOM_INTERACTIVE_SUBAGENT_TOOL } from "../../../pi/interactive-subagent";
+import { readKeptStopChecks } from "../../src/orchestration/open-stop-checks-store";
 import { StateManager } from "../../src/state-manager";
 import type { TaskGraph } from "../../src/types";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -19,6 +21,7 @@ import { piProcess, type FakePi } from "../fixtures/fake-pi";
 import { fixturePiAgentDirectory } from "../fixtures/fixture-pi-agent-directory";
 import { committedRepository, write } from "../fixtures/git-repository";
 import { frozenDocument } from "../fixtures/manifest-documents";
+import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
 import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
@@ -239,5 +242,53 @@ describe("a batch whose items name a directory without a graph", () => {
     await settle(pi, [DONE]);
     expect(boundaries.mock.calls.map(([{ kind }]) => kind)).toEqual(["restoring", "restoring", "restoring"]);
     expect(JSON.stringify(onlyTask(sessionProject)?.implementation_attempt_history)).toContain("result-processing-crashed");
+  });
+});
+
+describe("a child of a session's project in a process of another, held before it ends (ADR-0216)", () => {
+  const CHILD = "019fca39-f989-7510-8e62-50dadbcaf002";
+  const childContext = (entries: readonly unknown[]) => ({
+    cwd: sessionProject, hasUI: false, sessionManager: { getSessionId: () => CHILD, getEntries: () => entries },
+  });
+  /** Spawn `agent` from the session's project and start it, as a child whose process runs in the other project. */
+  const startChild = async (toolName: string, agent: string, task: string): Promise<FakePi> => {
+    const input = { agent, task, agentScope: "user" };
+    expect(await toolCall(sessionProject, toolName, input)).toBeUndefined();
+    const child = piProcess();
+    const prompt = { messageType: "user", prompt: `Task: ${input.task}`, systemPrompt: `<!-- LOOM_PI_AGENT_ID:${agent} -->` };
+    await child.emit("before_agent_start", prompt, childContext([]));
+    return child;
+  };
+  /** What the child is told when its run would end. */
+  const heldOver = async (child: FakePi, entries: readonly unknown[] = []) =>
+    JSON.stringify(await child.emit("agent_before_settle", { entries: [], continue: false, outcome: "completed" }, childContext(entries)));
+
+  it("judges an implementation child by its session's graph and files, and counts the hold for that attempt", async () => {
+    for (const root of [processProject, sessionProject]) orchestrate(root, "T1");
+    const untouched = graphBytes(processProject);
+    const child = await startChild("subagent", "code-implementer-agent", "Task ID: T1\nUse the code-implementer skill. Implement and test.");
+    const path = "engine/src/one.ts";
+    write(sessionProject, path, ["export const one = (n: number): string => n > 0", "  ? \"+\"", "  : n < 0", "    ? \"-\"", "    : \"0\";", ""].join("\n"));
+    await child.emit("tool_result", { toolName: "write", toolCallId: "w", input: { path }, content: [], isError: false }, childContext([]));
+    expect(await heldOver(child)).toContain(`${path}:3 [no-nested-ternary]`);
+    const attempt = onlyTask(sessionProject)?.active_implementation_attempt?.authorityDigest;
+    if (attempt === undefined) throw new Error("the dispatch reserved an attempt");
+    expect(readKeptStopChecks(attempt)).toMatchObject({ ok: true, value: { holds: 1 } });
+    expect(graphBytes(processProject)).toBe(untouched);
+  });
+
+  it("judges a phase child by the document in its session's project, not by the accepted one in the process's", async () => {
+    const specDir = ".claude/specs/2026-12-28-run";
+    const spec = `${specDir}/spec.md`;
+    for (const [root, text] of [[processProject, CANONICAL_SPEC], [sessionProject, "# spec\n"]] as const) {
+      write(root, spec, text);
+      write(root, GRAPH, JSON.stringify({
+        current_phase: "specify", phase_artifacts: {}, skipped_phases: ["brainstorm"], spec_file: null, plan_file: null,
+        spec_dir: specDir, tasks: [], wave_gates: {},
+      }));
+    }
+    const child = await startChild(LOOM_INTERACTIVE_SUBAGENT_TOOL, "specify-agent", `Use the specify skill. Write the specification to ${spec}.`);
+    const wrote = { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "w", name: "write", arguments: { path: spec } }] } };
+    expect(await heldOver(child, [wrote])).toContain(`spec file ${spec} is not a canonical specification`);
   });
 });

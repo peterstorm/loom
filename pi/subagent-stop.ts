@@ -60,7 +60,7 @@ import {
   REPORT_ONLY_STOP_CHECK_PORTS,
   type StopCheckShellPorts,
 } from "../engine/src/handlers/subagent-stop/acceptance-stop-check";
-import { epochChangedFiles, runStopChecks, stopChecksReportLine, type StopChecksInput } from "../engine/src/handlers/subagent-stop/stop-checks";
+import { epochChangedFiles, reportOnlyBlockNote, runStopChecks, stopChecksReportLine, type StopChecksInput } from "../engine/src/handlers/subagent-stop/stop-checks";
 import { contractStubStopNote, type ContractStubStore } from "../engine/src/orchestration/contract-stub-materialization";
 import { observeTaskMutation } from "../engine/src/orchestration/task-mutation-record";
 import { observeTaskOwnerCheck } from "../engine/src/orchestration/task-owner-check-record";
@@ -106,6 +106,8 @@ import {
   reservedSlotsAnswered,
   unrecordableMissingEvidenceDiagnostic,
 } from "./reserved-results";
+import { childStopKey, describeChildStop, forgetChildStop, readChildStop, type ChildStopKey } from "./child-stop-record";
+import { piGrantedAgentId } from "./write-grant";
 import { piSpawnRosterId } from "./tool-input";
 import type { PiEmissionLaunchBridge } from "./emission-launch-bridge";
 import {
@@ -207,14 +209,15 @@ export const endedImplementationOf = (slot: ReservedSlot | undefined): EndedImpl
     : Object.freeze({ taskId: slot.taskId, attempt: implementationAuthorityOf(slot)?.authorityDigest ?? null });
 
 /**
- * The stop checks, report-only: Pi settles after the subagent has ended, so
- * a failing owed acceptance testcase or affected test, a Task mutation check
- * that is missing, stale or left survivors (ADR-0071), and a Task owner check
- * that is missing, stale or left a finding the Task answers (ADR-0092), or a
- * changed file that fails full-tier lint (ADR-0164), is an
- * operator note here, never a block. The affected check runs over the changed files of
- * the child's own epoch in the parent ledger (`ledger`, FR-035), the same epoch
- * settlement judges. The checks are total, so they never raise a processing
+ * The stop checks, report-only: the parent settles after the subagent has
+ * ended, whatever the child's own checks said before (ADR-0216). So a failing
+ * owed acceptance testcase or affected test, a Task mutation check that is
+ * missing, stale or left survivors (ADR-0071), a Task owner check that is
+ * missing, stale or left a finding the Task answers (ADR-0092), or a changed
+ * file that fails full-tier lint (ADR-0164) is an operator note here, never a
+ * block. The affected check runs over the changed files of the child's own
+ * epoch in the parent ledger (`ledger`, FR-035), the same epoch settlement
+ * judges. The checks are total, so they never raise a processing
  * error. Prints the report line to the operator and returns it as the note the
  * parent model also gets (#121), or null when there is nothing to say.
  */
@@ -241,6 +244,7 @@ export async function reportImplementationStopChecks(
     taskOwnerCheck,
     lint,
     hookStartedAtMs: ports.now(),
+    undelivered: async (blockMessage) => reportOnlyBlockNote(taskId, blockMessage),
   }, ports);
   const line = stopChecksReportLine(taskId, outcome);
   if (line === null) return null;
@@ -351,6 +355,19 @@ type PiStopBatch = Readonly<{
 /** The ledger epoch of the child in the batch's slot `index`: what every settlement of that slot reads. */
 const batchChildLedger = (batch: Pick<PiStopBatch, "resultSessionId" | "grantTokens">, index: number, agentType: string): LedgerObservation =>
   piImplementationLedger(batch.resultSessionId, batch.grantTokens.get(index) ?? null, agentType, fsSessionRegistry);
+
+/** The key each spawn slot's child kept its stops under (ADR-0216). A slot without a grant has none. */
+const batchChildStopKeys = ({ owner, grantTokens }: Pick<PiStopBatch, "owner" | "grantTokens">): ReadonlyMap<number, ChildStopKey> =>
+  new Map(owner === null ? [] : [...grantTokens].flatMap(([slot, token]) => {
+    const agentId = piGrantedAgentId(token);
+    return agentId === null ? [] : [[slot, childStopKey(owner.sessionId, agentId)] as const];
+  }));
+
+/** What the note over slot `index` adds about its child's own stops, or null when there is nothing to add. */
+function batchChildStopText(batch: PiStopBatch, index: number): string | null {
+  const key = batchChildStopKeys(batch).get(index);
+  return key === undefined ? null : describeChildStop(readChildStop(key));
+}
 
 /** How one batch's reservation resolved against its owner. */
 type PiStopReservationResolution = Readonly<{
@@ -1030,15 +1047,19 @@ async function processPiResult(
         projectBoundary,
         readLedger: () => batchChildLedger(batch, resultIndex, agentType),
       }));
-    case "phase":
-      return emit(await applyPhaseAgentPiResult({
+    case "phase": {
+      const applied = await applyPhaseAgentPiResult({
         store,
         agentType,
         completedPhase: route.applier.phase,
         result,
         now: new Date().toISOString(),
         phaseArtifactBaseDir: projectBoundary.root,
-      }));
+      });
+      // Told beside a refusal only: a phase that advanced needs no more said about its agent.
+      const childStop = applied.processingErrors.length === 0 ? null : batchChildStopText(batch, resultIndex);
+      return emit(childStop === null ? applied : { ...applied, processingErrors: [...applied.processingErrors, `${agentType}: ${childStop}`] });
+    }
     case "decompose": {
       // The decompose agent's answer is captured and admitted where it is
       // produced (ADR-0129), under the spawning call's id and its place in the batch.
@@ -1072,7 +1093,11 @@ async function processPiResult(
       const note = await reportImplementationStopChecks(
         mgr, endedImplementationOf(reservedItem), ledger, REPORT_ONLY_STOP_CHECK_PORTS, batch.notifyOperator,
       );
-      if (note !== null) stopCheckNotes.push(note);
+      if (note !== null) {
+        const childStop = batchChildStopText(batch, resultIndex);
+        if (childStop !== null) batch.notifyOperator(`${note.taskId}: ${childStop}`);
+        stopCheckNotes.push(childStop === null ? note : Object.freeze({ taskId: note.taskId, message: `${note.message}\n(${childStop})` }));
+      }
       return emit(await applyImplementationPiResult({
         store,
         repository,
@@ -1302,6 +1327,10 @@ export async function dispatchPiSubagentStop(
   } else {
     const sessionId = ctx.sessionManager.getSessionId() ?? "unknown";
     processingErrors.push(...await settleBatchResults(batch, reviewWitnesses, sessionId, rawResults, entries, stopCheckNotes));
+  }
+  // Every child of the batch has ended and was settled: its counts and its word are read no more.
+  for (const key of batchChildStopKeys(batch).values()) {
+    for (const fault of forgetChildStop(key)) process.stderr.write(`loom(pi): a child's stop record could not be removed: ${fault}\n`);
   }
   // The pointer lease is released once, last, after every result settled.
   processingErrors.push(...await releaseSettledClaims(batch, pointerLeaseOnly));

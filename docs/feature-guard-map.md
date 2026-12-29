@@ -569,8 +569,10 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   Acceptance Stop Check enforces what a claimant owes when its agent tries to stop
   with contract obligations open (skeleton conformance included).
 - **Open Stop Checks (ADR-0171)**: what a stop let through without an answer (undecided,
-  or failed at its cap) stays listed in `helper orchestration status` for the Wave, on
-  Claude Code and Pi. It blocks nothing and is not completion evidence.
+  or failed at its cap) stays listed in `helper orchestration status` for the Wave, with how
+  often the stops were held, on Claude Code and Pi. It blocks nothing and is not completion evidence.
+- **A Pi child is held too (ADR-0216)**: from Pi 0.87.0 a child runs its stop checks, or judges
+  the end of its phase, before it ends, and works on when they fail. The parent judges again.
 - **Lint settles a Task (ADR-0164)**: the Wave Gate's full-tier lint also runs over a
   Task's changed files at its stop (blocks) and at its settlement (refuses), so the
   agent that wrote a violation fixes it, not a remediation after the Wave.
@@ -1007,7 +1009,9 @@ A plan's `CT-N` declaration becomes **executable before implementation**:
   to the contract's frozen paths, checks it before it writes, and puts the files back
   when a step fails (`contract-patch.ts`, `revision-writes.ts`, ADR-0215); no subagent
   may run it. Code that completed Waves settled is judged by the new types before a
-  gate freezes them (ADR-0197).
+  gate freezes them (ADR-0197). When the types changed and the plan declares a
+  lifecycle, the revision and status name the contract review that compares the two
+  (`owed-contract-review.ts`, ADR-0222); it blocks nothing.
 
 *Why it works:* "the tests were green" stops being a claim — the tests existed, were
 observed red, were frozen, and a specific Task was named to make them green, with the
@@ -1062,6 +1066,11 @@ killed" — both engine-observed.
     asked for by name, a submit's fingerprints and units are checked in both directions
     before anything is recorded (`security-submission.ts`), and a `not_applicable` cell
     stays open until the critic confirms it;
+  - **complete only on the critic's current answer** (ADR-0218): `critic.json` keeps the
+    last answer and the hunts it judged, one function (`security-critic-standing.ts`)
+    says what it is worth now, and a run without one publishes only as `incomplete`
+    over a recorded waiver. The answer states the id of the brief `critic-brief`
+    printed, so a hunt that settles while the critic works is never counted as judged;
   - **one projection of a run's standing** (`security-run-report.ts`): an open run is
     told what blocks it and what to do; a published run is told facts only;
   - hunters run Read/Glob/Grep/Bash only, with **sandboxed** impact proof
@@ -1801,7 +1810,9 @@ pi-write-grant-marker.ts — the line by which a child's task carries its write 
 pinning-tests.ts — a declared file travels with the test that pins it, or a typed waiver (loom#300) ·
 plain-record.ts — the shared exact-parse kernel for untrusted JSON ·
 plan-design-review.ts — ADR-0070 record + gate decision ·
-contract-review.ts — which contracts are owed a review before the freeze, and what its reviewers are asked (loom#250, ADR-0170) ·
+contract-review.ts — which contracts are written, which one a contract review names, and what its reviewers are asked (loom#250, ADR-0170) ·
+contract-lifecycles.ts — the plan's lifecycles as a contract review shows them, and what is said when they cannot be (loom#250, ADR-0222) ·
+owed-contract-review.ts — the contract reviews a run owes, before the first freeze and after a revision of a lifecycle's types, and the line that says so (loom#250, ADR-0170, ADR-0222) ·
 plan-edit-removals.ts — a plan edit keeps every Removal's references in scope, refusing only what it introduces; a dependency that ran answers nothing (loom#365, loom#373, ADR-0143, ADR-0145) ·
 plan-obligations.ts — every plan AD-N and pipeline node has its Task (ADR-0129) ·
 plan-path-match.ts/plan-paths.ts — plan-declared path roles and matching ·
@@ -2010,7 +2021,8 @@ readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); questions to the
 their rules and dialogs, ask-user-question — the Pi tool; ADR-0198: cli-interview, question-desk, question-server.mjs —
 the same for a CLI program); capability machinery
 (write-grant, child-write-grant, cleanup-actions, session-shutdown); evidence
-(evidence-recorder — child → parent ledger under its grant's epoch; write-order-feedback —
+(evidence-recorder — child → parent ledger under its grant's epoch; child-hold — a child's own stop checks and
+phase end, which hold it open, ADR-0216; child-stop-record — what it tells its parent of them; write-order-feedback —
 the in-flight refusal and notice of the order the grant's attempt owes, ADR-0124, ADR-0151); review machinery
 (review-capture, review-run-authority, trusted-review-witness); adapters
 (review-request-expansion and implementation-brief-expansion — spawn preparation expands

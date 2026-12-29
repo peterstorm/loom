@@ -367,6 +367,12 @@
           ],
           "reason": "the coverage ledger, seeds, unit results and critic result are parsed by strict zod schemas; CoverageUnit is derived from them"
         },
+        "engine/src/core/security-critic-standing.ts": {
+          "allow": [
+            "zod/v4"
+          ],
+          "reason": "critic.json is parsed by one strict zod schema; CriticRecord is derived from it (ADR-0218)"
+        },
         "engine/src/core/security-adjudication.ts": {
           "allow": [
             "zod/v4"
@@ -900,7 +906,6 @@
     "engine/src/handlers/helpers/wave-completion-suite.ts::failure.kind",
     "engine/src/handlers/pre-tool-use/claude-transcript-events.ts::block[\"name\"]",
     "engine/src/handlers/pre-tool-use/claude-transcript-events.ts::entry[\"type\"]",
-    "engine/src/handlers/subagent-stop/stop-checks.ts::outcome.kind",
     "engine/src/handlers/subagent-stop/stop-checks.ts::verdict.kind",
     "engine/src/machine/ledger.ts::read.kind",
     "engine/src/orchestration/completion-check-runner.ts::decision.kind",

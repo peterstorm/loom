@@ -142,37 +142,26 @@ describe("the Claude Code stop shell (dispatch.ts)", () => {
 describe("stopCheckDecision: the contract stub note joined with the stop checks' outcome", () => {
   const STUB_NOTE = "contract stubs of T1: not every stub could be written; its acceptance tests cannot import what is missing";
   const CHECK = "acceptance stop check: AS-001 still fails";
-  /** A finality read that counts how often the decision asked. */
-  const finality = (handedBack: boolean) => {
-    const asked = { count: 0 };
-    return { asked, read: async () => { asked.count += 1; return handedBack; } };
-  };
 
-  it("FR-023: a blocking stop check blocks with the stub note, then the check's message", async () => {
-    const { asked, read } = finality(false);
-    expect(await stopCheckDecision(STUB_NOTE, { kind: "block", message: CHECK }, read))
+  it("FR-023: a blocking stop check blocks with the stub note, then the check's message", () => {
+    expect(stopCheckDecision(STUB_NOTE, { kind: "block", message: CHECK }))
       .toEqual({ kind: "block", message: `${STUB_NOTE}\n${CHECK}` });
-    expect(asked.count).toBe(1);
   });
 
-  it("FR-023: a handed-back agent settles with a note carrying the stub note, then the handed-back block note", async () => {
-    const { read } = finality(true);
-    expect(await stopCheckDecision(STUB_NOTE, { kind: "block", message: CHECK }, read))
+  it("FR-023: a block a handed-back agent never got settles with the stub note, then the handed-back block note", () => {
+    expect(stopCheckDecision(STUB_NOTE, { kind: "note", message: handedBackBlockNote(CHECK), unanswered: ["it failed"] }))
       .toEqual({ kind: "settle", note: `${STUB_NOTE}\n${handedBackBlockNote(CHECK)}` });
   });
 
-  it("a block with no stub note is the check's message alone", async () => {
-    expect(await stopCheckDecision(null, { kind: "block", message: CHECK }, finality(false).read))
-      .toEqual({ kind: "block", message: CHECK });
+  it("a block with no stub note is the check's message alone", () => {
+    expect(stopCheckDecision(null, { kind: "block", message: CHECK })).toEqual({ kind: "block", message: CHECK });
   });
 
-  it("a noting check settles with the stub note, then its note; finality is read only for a block", async () => {
-    const { asked, read } = finality(true);
-    expect(await stopCheckDecision(STUB_NOTE, { kind: "note", message: CHECK }, read))
+  it("a noting check settles with the stub note, then its note; one that passed or had nothing to do with the stub note alone", () => {
+    expect(stopCheckDecision(STUB_NOTE, { kind: "note", message: CHECK, unanswered: [] }))
       .toEqual({ kind: "settle", note: `${STUB_NOTE}\n${CHECK}` });
-    expect(await stopCheckDecision(STUB_NOTE, { kind: "passed" }, read)).toEqual({ kind: "settle", note: STUB_NOTE });
-    expect(await stopCheckDecision(null, { kind: "skip" }, read)).toEqual({ kind: "settle", note: null });
-    expect(asked.count).toBe(0);
+    expect(stopCheckDecision(STUB_NOTE, { kind: "passed" })).toEqual({ kind: "settle", note: STUB_NOTE });
+    expect(stopCheckDecision(null, { kind: "skip" })).toEqual({ kind: "settle", note: null });
   });
 });
 

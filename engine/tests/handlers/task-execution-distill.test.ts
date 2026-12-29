@@ -7,7 +7,7 @@
  * is persisted; and Proof reconcile leaves a Distill Task exactly as it is.
  */
 import { attemptRootAt } from "../fixtures/attempt-code-root";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DistillSnapshotPort } from "../../src/core/distill-snapshot";
@@ -110,6 +110,16 @@ const taskOf = (repo: Repo, id = "T3"): Task => {
 const read = (repo: Repo, path: string): string => readFileSync(join(repo.root, path), "utf-8");
 const stdout = (repo: Repo, args: readonly string[]): string => gitResult(repo.root, args).stdout.trim();
 const distillRefs = (repo: Repo): readonly string[] => distillSnapshotRefs(repo.root);
+
+/** Run `act` while the project is no Git repository. */
+async function withoutRepository(repo: Repo, act: () => Promise<void>): Promise<void> {
+  renameSync(join(repo.root, ".git"), join(repo.root, "git-away"));
+  try {
+    await act();
+  } finally {
+    renameSync(join(repo.root, "git-away"), join(repo.root, ".git"));
+  }
+}
 
 /** The spawn the engine owes `T3` now: its marker and the appendices its dispatch carries. */
 function spawnOf(repo: Repo) {
@@ -258,23 +268,31 @@ describe("registering a Distill Task attempt", () => {
     expect(taskOf(repo).active_implementation_attempt).toBeUndefined();
   });
 
+  it("discards it in the graph's own repository, wherever the session was launched", async () => {
+    const repo = repository();
+    const authority = await register(repo);
+    const elsewhere = canonicalTempDir("loom-distill-elsewhere-");
+    roots.push(elsewhere);
+    process.env.CLAUDE_PROJECT_DIR = elsewhere;
+
+    await expect(rollbackTaskExecutionRegistration([authority])).resolves.toEqual({ kind: "allow" });
+
+    expect(distillRefs(repo)).toEqual([]);
+  });
+
   it("rolls back and names the snapshot it left behind when the repository cannot be resolved", async () => {
     const repo = repository();
     const authority = await register(repo);
     const ref = distillSnapshotRef(authority.authorityDigest);
-    // The rollback resolves its State File from LOOM_STATE_PATH and its repository from here: no repository.
-    const elsewhere = canonicalTempDir("loom-distill-no-repository-");
-    roots.push(elsewhere);
-    process.env.CLAUDE_PROJECT_DIR = elsewhere;
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await expect(rollbackTaskExecutionRegistration([authority])).resolves.toEqual({ kind: "allow" });
+    await withoutRepository(repo, () => expect(rollbackTaskExecutionRegistration([authority])).resolves.toEqual({ kind: "allow" }));
 
     expect(taskOf(repo).active_implementation_attempt).toBeUndefined();
     expect(distillRefs(repo)).toEqual([ref]);
     const notes = stderr.mock.calls.map(([chunk]) => String(chunk)).filter((line) => line.includes("distill snapshot note"));
     expect(notes).toHaveLength(1);
-    expect(notes[0]).toContain(`${ref} left in place for rolled-back T3: cannot resolve repository root and HEAD from ${elsewhere}`);
+    expect(notes[0]).toContain(`${ref} left in place for rolled-back T3: cannot resolve repository root and HEAD from ${repo.root}`);
   });
 
   it("writes no snapshot note when the rolled-back Task is no Distill Task, whatever the repository", async () => {
@@ -284,12 +302,10 @@ describe("registering a Distill Task attempt", () => {
       [{ kind: "implementation", prompt: "Task ID: T1", description: "" }], "parallel", NOT_STALE, repo.root, REFUSING_DISTILL_SNAPSHOTS,
     );
     if (outcome.kind !== "registered") throw new Error(`registration refused: ${outcome.message}`);
-    const elsewhere = canonicalTempDir("loom-distill-no-repository-");
-    roots.push(elsewhere);
-    process.env.CLAUDE_PROJECT_DIR = elsewhere;
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await expect(rollbackTaskExecutionRegistration(outcome.authorities, undefined, REFUSING_DISTILL_SNAPSHOTS)).resolves.toEqual({ kind: "allow" });
+    await withoutRepository(repo, () =>
+      expect(rollbackTaskExecutionRegistration(outcome.authorities, undefined, REFUSING_DISTILL_SNAPSHOTS)).resolves.toEqual({ kind: "allow" }));
 
     expect(stderr.mock.calls.map(([chunk]) => String(chunk)).filter((line) => line.includes("distill snapshot note"))).toEqual([]);
   });

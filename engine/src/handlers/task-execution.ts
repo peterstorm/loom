@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
+import { match } from "ts-pattern";
 import type { HookResult, TaskGraph } from "../types";
 import {
   locateDeclaredTaskGraph,
@@ -31,7 +32,8 @@ import { parseTaskBaselineField, type ArtifactBaseline } from "../core/artifact-
 import { describeEscalation } from "../core/implementation-window";
 import { captureDeclaredArtifactBaseline } from "../utils/declared-artifact-snapshot";
 import { captureRepositoryChangeBaseline } from "../utils/repository-change-baseline";
-import { repositoryContext } from "../utils/git";
+import { repositoryContext, type GitRepositoryContext } from "../utils/git";
+import { observeGraphProject } from "../orchestration/graph-project";
 import {
   reclaimableFrom,
   reservationLivenessByTask,
@@ -125,13 +127,16 @@ function sweepBeforeRegistering(statePath: string, { tasks }: TaskGraph): void {
   }
 }
 
-type SpawnTaskGraph = Readonly<{ statePath: string; base: ResolvedBaseDirectory | undefined }>;
+/** The graph governing the process, or the one governing the cwd a spawn declares, with that cwd. */
+type SpawnTaskGraph =
+  | Readonly<{ kind: "runtime"; statePath: string }>
+  | Readonly<{ kind: "declared"; statePath: string; base: ResolvedBaseDirectory }>;
 
 /**
- * The State File one registration, or its rollback, targets, with the base it
- * was located from: the runtime graph (`locateRuntimeTaskGraph`, which
- * honours `LOOM_STATE_PATH`) when the spawn declares no cwd, else the graph
- * governing the declared cwd (`locateDeclaredTaskGraph`, ADR-0116). Both
+ * The graph one registration, or its rollback, targets: the runtime graph
+ * (`locateRuntimeTaskGraph`, which honours `LOOM_STATE_PATH`) when the spawn
+ * declares no cwd, else the graph governing the declared cwd
+ * (`locateDeclaredTaskGraph`, ADR-0116). Both
  * answer on one typed channel: a cwd that cannot be resolved and a Git
  * observation failure are refusals, never a throw, and never the cwd's
  * logical spelling. Registration and rollback share this one function, so one
@@ -140,11 +145,24 @@ type SpawnTaskGraph = Readonly<{ statePath: string; base: ResolvedBaseDirectory 
 function spawnTaskGraph(spawnCwd: string | undefined): DomainResult<SpawnTaskGraph, TaskGraphLocationRefusal> {
   if (spawnCwd === undefined) {
     const runtime = locateRuntimeTaskGraph();
-    return runtime.ok ? success({ statePath: runtime.value, base: undefined }) : runtime;
+    return runtime.ok ? success({ kind: "runtime", statePath: runtime.value }) : runtime;
   }
   const declared = locateDeclaredTaskGraph(spawnCwd);
-  return declared.ok ? success({ statePath: declared.value.graphPath, base: declared.value.base }) : declared;
+  return declared.ok ? success({ kind: "declared", statePath: declared.value.graphPath, base: declared.value.base }) : declared;
 }
+
+/**
+ * The repository one registration, or its rollback, works in: the declared
+ * cwd's, else that of the graph's own project, which its settlement reads too.
+ * The directory a session was launched in names neither.
+ */
+const spawnRepository = (graph: SpawnTaskGraph): GitRepositoryContext => match(graph)
+  .with({ kind: "declared" }, ({ base }) => repositoryContext(base))
+  .with({ kind: "runtime" }, ({ statePath }) => {
+    const project = observeGraphProject(statePath);
+    return project.ok ? repositoryContext(project.value.root) : project;
+  })
+  .exhaustive();
 
 /**
  * Whether an agent's hooks, started inside a worktree of `root`, will find this
@@ -167,8 +185,9 @@ function governsAgentWorktrees(statePath: string, root: string): boolean {
  * declared repository: the graph that governs a repository lives IN that
  * repository, so a batch whose items declare a linked worktree registers in
  * the worktree's graph and snapshots the worktree's baselines, while the
- * orchestrator runtime itself stays rooted wherever it is. The no-argument
- * call preserves the historical runtime-cwd resolution exactly.
+ * orchestrator runtime itself stays rooted wherever it is. Without one, the
+ * graph is the one governing the process's directory, and the baselines are
+ * its own project's (`spawnRepository`).
  *
  * A Distill Task's attempt scope is snapshotted (`captureDistillSnapshots`)
  * once its authority is minted and before the locked update commits the
@@ -187,13 +206,14 @@ export async function registerTaskExecutionBatch(
   );
   if (inputs.length === 0) return NOTHING_REGISTERED;
   let statePath = "<unresolved>";
-  let base: ResolvedBaseDirectory | undefined;
+  let graph: SpawnTaskGraph;
   let manager: StateManager;
   let state: TaskGraph;
   try {
     const located = spawnTaskGraph(spawnCwd);
     if (!located.ok) return { kind: "block", message: `BLOCKED: ${located.error.reason}; refusing unchecked implementation spawn` };
-    ({ statePath, base } = located.value);
+    graph = located.value;
+    statePath = graph.statePath;
     // Fail CLOSED on an unreadable graph: `existsSync` collapses EACCES/ELOOP/
     // ENOTDIR/EIO into `false`, which would wave the whole implementation batch
     // through with no ownership, staleness, or baseline check and no trace.
@@ -236,7 +256,7 @@ export async function registerTaskExecutionBatch(
     if (decision.kind === "ineligible") return { kind: "block", message: `BLOCKED: ${decision.reason}` };
   }
 
-  const repository = repositoryContext(base);
+  const repository = spawnRepository(graph);
   if (!repository.ok) {
     return {
       kind: "block",
@@ -418,11 +438,11 @@ export function registrationFailureMessage(error: unknown): string {
  */
 function discardRolledBackDistillSnapshots(
   rolledBack: readonly ImplementationAttemptAuthority[],
-  base: ResolvedBaseDirectory | undefined,
+  graph: SpawnTaskGraph,
   snapshots: DistillSnapshotPort<ResolvedBaseDirectory>,
 ): void {
   const digests = rolledBack.map(({ authorityDigest }) => authorityDigest);
-  const repository = repositoryContext(base);
+  const repository = spawnRepository(graph);
   if (repository.ok) {
     discardDistillSnapshots(repository.root, digests, snapshots);
     return;
@@ -461,7 +481,7 @@ export async function rollbackTaskExecutionRegistration(
       value: new Set(state.tasks.filter(isDistillTask).map(({ id }): string => id)),
     }));
     const rolledBackDistill = authorities.filter(({ taskId }) => distillTaskIds.has(taskId));
-    if (rolledBackDistill.length > 0) discardRolledBackDistillSnapshots(rolledBackDistill, located.value.base, distillSnapshots);
+    if (rolledBackDistill.length > 0) discardRolledBackDistillSnapshots(rolledBackDistill, located.value, distillSnapshots);
     return { kind: "allow" };
   } catch (error) {
     return {

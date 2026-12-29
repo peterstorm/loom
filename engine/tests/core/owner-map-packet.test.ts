@@ -316,6 +316,7 @@ describe("AS-027: standalone review never sees the owner map", () => {
     "engine/src/core/standalone-review.ts",
     "engine/src/handlers/helpers/programs/standalone-requests.ts",
     "engine/src/core/context-packets.ts",
+    "engine/src/core/crossing-imports.ts",
   ];
 
   it.each(STANDALONE_BUILDERS)("AS-027: %s imports nothing from core/owner-verification/", (path) => {

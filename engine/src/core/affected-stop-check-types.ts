@@ -301,7 +301,7 @@ export type ExcusedAcceptanceTestcase = Readonly<{ file: string; name: string; c
 
 /** The verdict on one affected run's JUnit report. A report with zero
  *  testcases is `passed` with `zero-tests` (AS-023). The stop reads a pass
- *  beside the runner's exit code (`judgeFinishedRun`).
+ *  beside how the runner exited (`judgeFinishedRun`).
  *  A run whose every failure is expected RED is `excused`, and the stop notes
  *  them; a `failing` run blocks for its other failures and still names the
  *  excused ones (CT-2 amendment A1). An unanchored testcase is never excused
@@ -328,8 +328,9 @@ export type StopChecksOutcome =
   | Readonly<{ kind: "passed" }>
   /** The same agent keeps working; one combined message, with a heading per contributing check. */
   | Readonly<{ kind: "block"; message: string }>
-  /** The stop proceeds, and the operator is told what each check noted. */
-  | Readonly<{ kind: "note"; message: string }>;
+  /** The stop proceeds, and the operator is told what each check noted. `unanswered` says why each check that did not
+   *  pass could not hold the agent; it is empty when the notes only inform. */
+  | Readonly<{ kind: "note"; message: string; unanswered: readonly string[] }>;
 
 /** Every stop check, in the order a stop decides them. The one list of check
  *  names: `StopCheckName` is derived from it, so the two cannot drift.

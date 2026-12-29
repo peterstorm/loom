@@ -51,7 +51,7 @@ What the contract Wave's accepted gate stamps on an **Acceptance Contract**: the
 _Avoid_: Snapshot, lock, baseline
 
 **Contract Review**:
-A Standalone Review of kind `contract` that reads one **Acceptance Contract**'s files after its **Contract Task** wrote them and before the **Acceptance Freeze**: two reviewers, for type design and for what the tests let through. One is owed per contract and orchestration; status names it, and it blocks nothing (ADR-0170).
+A Standalone Review of kind `contract` that reads one **Acceptance Contract**'s files while they are not frozen: after its **Contract Task** wrote them, or after a **Contract Revision**. Two reviewers, for type design and for what the tests let through; when the plan declares lifecycles, they see those beside the types. One is owed per contract and orchestration before the first **Acceptance Freeze** (ADR-0170), and one for each revision that changed the types file of a plan with lifecycles, settled once a review put the plan's lifecycles beside the file's present bytes (ADR-0222). Status names it, and it blocks nothing.
 _Avoid_: Pre-gate, contract gate, stop review
 
 **Red Window**:

@@ -149,6 +149,7 @@ describe("--force starts a new run (INV-S2b)", () => {
     writeFileSync(join(run.out, "disposition.json"), JSON.stringify({ entries: [] }));
     writeFileSync(join(run.out, "REPORT.md"), "# stale report\n");
     writeFileSync(join(run.out, "verdicts.json"), JSON.stringify([{ fingerprint: "stale/one", vote: "critical" }]));
+    writeFileSync(join(run.out, "critic.json"), JSON.stringify({ schemaVersion: 1, answer: "no-work-remains", judged: [] }));
 
     const { args, stdin } = startInvocation(run, { signals: { languages: ["typescript"] }, flags: ["--force"] });
     const restarted = await run.invoke(args, stdin);

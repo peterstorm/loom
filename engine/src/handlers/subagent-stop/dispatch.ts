@@ -82,25 +82,16 @@ export type StopCheckDecision =
 
 /**
  * The stop's decision from the contract stub note and the stop checks'
- * outcome. The checks' own message comes first: a note, a block, or — when
- * `handedBack` says the agent already ended its turn with SubagentHandback,
- * read only for a block — the handed-back block note the stop settles with.
- * The stub note is prefixed once, here, to whichever message the stop reports.
+ * outcome. The stub note is prefixed once, here, to whichever message the
+ * stop reports. A `block` outcome reaches the agent already: the checks asked.
  */
-export async function stopCheckDecision(
-  stubNote: string | null,
-  outcome: StopChecksOutcome,
-  handedBack: () => Promise<boolean>,
-): Promise<StopCheckDecision> {
-  const checked: StopCheckDecision = outcome.kind === "block"
-    ? await handedBack()
-      ? { kind: "settle", note: handedBackBlockNote(outcome.message) }
-      : { kind: "block", message: outcome.message }
-    : { kind: "settle", note: outcome.kind === "note" ? outcome.message : null };
+export function stopCheckDecision(stubNote: string | null, outcome: StopChecksOutcome): StopCheckDecision {
   const prefixed = (message: string): string => (stubNote === null ? message : `${stubNote}\n${message}`);
-  return match(checked)
-    .with({ kind: "block" }, ({ message }): StopCheckDecision => ({ kind: "block", message: prefixed(message) }))
-    .with({ kind: "settle" }, ({ note }): StopCheckDecision => ({ kind: "settle", note: note === null ? stubNote : prefixed(note) }))
+  return match(outcome)
+    .returnType<StopCheckDecision>()
+    .with({ kind: "block" }, ({ message }) => ({ kind: "block", message: prefixed(message) }))
+    .with({ kind: "note" }, ({ message }) => ({ kind: "settle", note: prefixed(message) }))
+    .with({ kind: "skip" }, { kind: "passed" }, () => ({ kind: "settle", note: stubNote }))
     .exhaustive();
 }
 
@@ -438,12 +429,13 @@ export const runDispatch = async (
       taskOwnerCheck: observeTaskOwnerCheck(LOOM_COMMANDS),
       lint: observeChangedFileLint,
       hookStartedAtMs,
+      // A block keeps the agent working only if the harness can hold it open. An
+      // agent that already delivered its SubagentHandback has ended: blocking it
+      // would drop this stop's settlement and strand the Task's authority, so the
+      // block becomes a note and the stop settles (the Wave Gate still judges).
+      undelivered: async (blockMessage) => await stopFinality(input) ? handedBackBlockNote(blockMessage) : null,
     }, stopCheckPorts);
-    // A block keeps the agent working only if the harness can hold it open. An
-    // agent that already delivered its SubagentHandback has ended: blocking it
-    // would drop this stop's settlement and strand the Task's authority, so the
-    // block becomes a note and the stop settles (the Wave Gate still judges).
-    const decision = await stopCheckDecision(stubNote, outcome, () => stopFinality(input));
+    const decision = stopCheckDecision(stubNote, outcome);
     if (decision.kind === "block") return { kind: "block", message: decision.message };
     const { note } = decision;
     if (note !== null) {

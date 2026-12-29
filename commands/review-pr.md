@@ -90,8 +90,8 @@ before any reviewer runs:
 
 When `start` refuses the branch's change for size, let the engine cut it with
 `bun "$LOOM_DIR/engine/src/cli.ts" helper branch-review`. It prints the start
-input of each part, cut so that files that import each other are read together
-where they fit ([ADR-0217](../docs/adr/ADR-0217-parts-of-a-split-review-are-cut-along-imports.md)).
+input of each part, cut to bring files together with those they import
+([ADR-0217](../docs/adr/ADR-0217-parts-of-a-split-review-are-cut-along-imports.md)).
 Start each in a fresh run of its own, with its `files` unchanged; when the user
 asked for one kind of review, put that in `kind`. Choose `files` by hand only for a scope
 that is not the branch's change, at most about 230 KB of `git diff` for each run,

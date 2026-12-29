@@ -6,6 +6,8 @@ Accepted (2026-12-24). Undecided-state part of loom#279.
 - Amends [ADR-0028](ADR-0028-one-stop-shell-runs-both-checks-sequence-lock-budget-and-counters.md): the stop's outcome
   still carries text only, and the stop now also leaves a record beside it.
 - Keeps INV-3: nothing a stop check observes is completion evidence.
+- Amended by [ADR-0216](ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md) (2026-12-28): the record also counts the
+  stops that held the agent, and stays while that count is above zero.
 
 ## Context
 Every stop check fails open. A runner that times out, a lock another stop holds, a budget that ran out, a mutation

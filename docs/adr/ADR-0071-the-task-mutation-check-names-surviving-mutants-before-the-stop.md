@@ -5,6 +5,8 @@ Accepted (2026-11-12). Implemented in PR #160. Implements Q4 of the deterministi
 
 Amended by [ADR-0172](ADR-0172-a-mutants-time-limit-is-measured-from-its-unmutated-tests.md) (2026-12-24): a mutant's limit is measured from the unmutated run, not a constant 60 s, and the unmutated run may use whatever time the deadline leaves.
 
+Amended 2026-12-29 (loom#469): the runner's exit is read beside its report. See "A failed exit no failing test explains" under Rulings.
+
 ## Context
 A test that passes without asserting what the Task changed is the test-quality finding reviewers raise most:
 a guard added with no test that makes it fire, a boundary tested on one side. Loom already finds some of
@@ -59,7 +61,7 @@ The implementer is the one agent that can write the missing test cheaply, and on
 - **Runs.** Per mutated file, one isolated worktree (`withMutationWorkspace`, the Wave Gate's own): the
   frozen `affectedRunner` over that file unmutated, then once per mutant. The real workspace is only read.
 - **Judgment.** Each JUnit report is judged by the affected-test stop check's judge, so a failure the Wave
-  Gate excuses as expected RED is not a failure here. The runner's exit code is not read.
+  Gate excuses as expected RED is not a failure here. The runner's exit is read only when tests ran and none failed (Rulings).
 - **Runs.** The selection, the base read and the runner execution are the steps Owner Verification takes,
   from one shared shell module (`orchestration/mutation-run-steps.ts`), so the two checks cannot drift on
   how changed lines or runner commands are formed.
@@ -117,8 +119,30 @@ will be mutated, how to answer a survivor, and that the check's runs are not its
 - **A mutant that only breaks collection, or runs no testcase, is no evidence.** It is counted as `invalid`,
   apart from kills, and is not a survivor. A run whose every mutant is invalid is `inconclusive`, never
   clean: a mutated file that fails to import would otherwise read as "your tests killed every mutant" when
-  no test ran against one. It notes and proceeds, like `unavailable`, and its message says to check that the
-  tests import the changed file and run.
+  no test ran against one. It notes and proceeds, like `unavailable`, and says what to do about each cause it
+  met: for these two, check that the tests import the changed file and run.
+- **A failed exit no failing test explains decides nothing** *(loom#469)*. When tests ran, none failed, and
+  the runner still exited as failed or on a signal, it crashed, lost a test before reporting it, or failed a
+  check of its own. The report alone read that as a green baseline, or as a survivor.
+  - *The unmutated run:* `unavailable`, with the exit in the reason. A project whose runner always exits as
+    failed, for a coverage threshold say, so gets no mutation check, and each record and stop note says why.
+  - *A mutant's run:* `invalid`. It is not killed: no assertion failed, and the crash may have nothing to do
+    with the mutant. It has not survived either: the run did not pass, and a survivor would ask for a test of
+    a line that may already be answered. So it never holds a stop. It is counted with the other invalid
+    mutants, and a run of only those is `inconclusive`.
+  - *What is kept:* the result holds each distinct exit in `crashes`, with its number of mutants, and the
+    report, the stop note and the Change Gate print them beside the invalid count and say to find why the
+    runner fails. The record holds that key only when a mutant crashed the runner. An engine older than it
+    calls such a record unreadable, so its stop notes and proceeds, over survivors too; any other record
+    reads the same in both.
+  - *Unchanged:* a report with no testcase reads as "no test ran" whatever the exit, since many runners exit
+    as failed when they find none. A run stopped at a limit is still a kill. An excused RED explains the exit,
+    so a crash beside one goes unseen, as in ADR-0028.
+  - *The same reading elsewhere:* a test run alone (ADR-0208) that crashes unmutated is not asked, and one
+    that crashes on a mutant leaves it to the full run. The Change Gate's fix proof is undecided.
+  - One function, `failedExit`, decides what a failed exit is for this check, the affected-test stop check,
+    the Change Gate and Owner Verification. It reads an exit code and a signal, so it holds for any runner.
+    `unexplainedExit` decides for all but Owner Verification which report leaves it unexplained.
 - **TypeScript and JavaScript only.** The operators read the TypeScript parser's tree.
 - **No waiver grammar.** An equivalent mutant is named in the implementer's final report. The cap of 2
   blocks is what lets the stop proceed.

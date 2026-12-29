@@ -16,7 +16,8 @@
 
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { PreToolUseInput } from "../../types";
+import type { HookHandler, PreToolUseInput } from "../../types";
+import { runtimeTaskGraphExists } from "../../config";
 import { SUBAGENT_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import {
   isLoomNamespacedAgent,
@@ -339,4 +340,14 @@ function grandfatheredModelAuthorization(
 /** This veto, as `SPAWN_VETOES` composes it: a spawn marker is judged as the text it expands to. */
 export const AGENT_MODEL_VETO: SpawnVetoEntry = Object.freeze({ name: "validate-agent-model", judges: "expanded-prompt", handler });
 
-export default spawnVetoRoute(AGENT_MODEL_VETO);
+const route = spawnVetoRoute(AGENT_MODEL_VETO);
+
+/**
+ * The hook route: the veto, for a spawn a TaskGraph governs. Its script starts
+ * it wherever it cannot rule a graph out, so the route asks, as its siblings'
+ * handlers do. The veto itself judges any spawn, for the whole gate runs it on
+ * a graphless one that mentions a marker.
+ */
+const governedRoute: HookHandler = async (stdin, args) => runtimeTaskGraphExists() ? route(stdin, args) : { kind: "allow" };
+
+export default governedRoute;

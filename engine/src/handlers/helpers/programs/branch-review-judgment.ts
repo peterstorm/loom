@@ -6,7 +6,7 @@ import { failure, success, type DomainResult } from "../../../core/orchestration
 import { obligatedUnits } from "../../../core/standalone-read-coverage";
 import type { StandaloneReviewKind } from "../../../core/standalone-review-kinds";
 import { repositoryLedger, type BranchReviewLedger } from "../../../orchestration/branch-review-ledger";
-import { readRepositoryText } from "../../../orchestration/mutation-run-steps";
+import { readRepositoryText, repositoryHoldsFile } from "../../../orchestration/mutation-run-steps";
 import { describeCause } from "../../../utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../../utils/workspace-digest";
 import type { DerivedChangedPaths } from "./changed-paths";
@@ -63,7 +63,10 @@ export async function judgeBranchAt(cwd: string): Promise<DomainResult<BranchRev
   if (!("next" in verdict)) return success(verdict);
   const files: BranchFiles = {
     measure: (scope) => sizesOf(root.value, "all", branch.value.derived, scope),
-    importsAmong: (paths) => importsAmong(paths, (path) => readRepositoryText(root.value, path)),
+    importsAmong: (paths) => importsAmong(paths, {
+      holds: (path) => repositoryHoldsFile(root.value, path),
+      read: (path) => readRepositoryText(root.value, path),
+    }),
   };
   const plan = async (next: NextReview): Promise<ReviewPlan> => {
     if (next.kind === "full-review") return planFullReview(next, files);

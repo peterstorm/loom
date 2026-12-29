@@ -46,7 +46,7 @@ import { publishRestartedRequests } from './slot-restart-requests';
 import { readPublishedStandaloneResult, durableRequests, recoverOrPublishStandaloneRetry, standalonePackets, standalonePublicationEffectId, standaloneReadCoverageStart, type ReviewLens } from './standalone-requests';
 import { deriveChangedPaths, gitText, metadata, type DerivedChangedPaths } from './changed-paths';
 import type { PreparedFixReview } from './fix-review-start';
-import type { PreparedContractReview } from './contract-review';
+import type { ContractReviewLens, PreparedContractReview } from './contract-review';
 import { deriveReviewScope, recordsOnlyRefusal } from '../../../core/scope-classification';
 import { STANDALONE_READ_COVERAGE_V1, readCoverageBudgetProblem } from '../../../core/standalone-read-coverage';
 import { decideRefutationTranscriptRead, refutationRejectionDiagnostic } from '../../../core/reviewer-retry';
@@ -57,7 +57,7 @@ import { renderIssuedRequestBatch } from './spawn-task';
 import { observeStandaloneRestart, observeStandaloneRetry, standaloneProtocolVersion } from './retry-appendix-observation';
 import { licensedAppendixKind, type RetryAppendix } from '../../../core/issued-request-task';
 import { publishLegacyInitialBatch, publishReviewInitialBatch } from './request-publication';
-import { type BranchReviewStartInput, type FreshReviewStartInput, type RegisteredStandaloneProgram } from './registration';
+import type { BranchReviewStartInput, ContractReviewStartInput, FixReviewStartInput, RegisteredStandaloneProgram } from './registration';
 import { CURRENT_PI_CATALOG, type PiCatalog } from '../../../core/model-profiles';
 
 const preparedSuccessorStarts = new WeakSet<object>();
@@ -173,15 +173,25 @@ function reportLeftOutRecords(runId: string, records: readonly string[]): void {
 
 /** Start a review that needs no preflight. A successor, a Fix Review and a contract review each start from what theirs prepared. */
 export const startStandaloneFacade = (handle: RunDirHandle, input: BranchReviewStartInput): Promise<FacadeDriveResult> =>
-  startFreshReview(handle, input, () => ({ changed: deriveChangedPaths(), scope: input.files }));
+  startFreshReview(handle, { input }, () => ({ changed: deriveChangedPaths(), scope: input.files }));
 
-/** Start the contract review its preflight prepared (`prepareContractReviewStart`). */
-export const startPreparedContractReview = (handle: RunDirHandle, { input, lens }: PreparedContractReview): Promise<FacadeDriveResult> =>
-  startFreshReview(handle, input, () => ({ changed: deriveChangedPaths(), scope: input.files, lens }));
+/**
+ * Start the contract review its preflight prepared (`prepareContractReviewStart`).
+ * One whose plan could not be read says so on stderr: it judges the types
+ * without the lifecycles, so it does not settle a Contract Revision (ADR-0222).
+ */
+export async function startPreparedContractReview(handle: RunDirHandle, prepared: PreparedContractReview): Promise<FacadeDriveResult> {
+  const started = await startFreshReview(handle, prepared, () => ({ changed: deriveChangedPaths(), scope: prepared.input.files }));
+  if (started.ok && prepared.unread !== null) {
+    process.stderr.write(`${JSON.stringify({ kind: "contract-review-lifecycles-unread", runId: handle.runId, reason: prepared.unread,
+      review: "it reads the types without the plan's lifecycles; once the plan can be read, start another" })}\n`);
+  }
+  return started;
+}
 
 /** Start the Fix Review its preflight prepared (`prepareFixReviewStart`). */
 export const startPreparedFixReview = (handle: RunDirHandle, prepared: PreparedFixReview): Promise<FacadeDriveResult> =>
-  startFreshReview(handle, prepared.input, () => prepared);
+  startFreshReview(handle, prepared, () => prepared);
 
 /** The scope a fresh review reads: the files the operator named, or the derived change without its Orchestration Records. */
 function freshScope(files: readonly string[] | null, changed: DerivedChangedPaths) {
@@ -193,14 +203,39 @@ function freshScope(files: readonly string[] | null, changed: DerivedChangedPath
   return parsed.ok ? { ok: true as const, scope: parsed.value } : { ok: false as const, message: parsed.errors.join("; ") };
 }
 
+/**
+ * A review that continues no other, with the lens its preflight prepared. Only
+ * a contract review's lens can name a plan: its record says that the plan's
+ * lifecycles were compared with the types, which settles a Contract Revision.
+ */
+export type FreshReview =
+  | Readonly<{ input: BranchReviewStartInput; lens?: never }>
+  | Readonly<{ input: FixReviewStartInput; lens: ReviewLens & Readonly<{ lifecyclePlan?: never }> }>
+  | Readonly<{ input: ContractReviewStartInput; lens: ContractReviewLens }>;
+
+/** What a fresh review registers: its input and authority, and the plan its lens names, if it names one. */
+function freshRegistration({ input, lens }: FreshReview, authority: FrozenStandaloneReviewAuthority): RegisteredStandaloneProgram {
+  const lifecyclePlan = lens?.lifecyclePlan;
+  return Object.freeze({
+    schemaVersion: 2,
+    reviewerProtocol: REVIEWER_PROTOCOL_V6,
+    readCoverage: STANDALONE_READ_COVERAGE_V1,
+    kind: "standalone-review",
+    input,
+    authority: JSON.parse(serializeStandaloneReviewAuthority(authority)),
+    ...(lifecyclePlan === undefined ? {} : { lifecyclePlan }),
+  });
+}
+
 async function startFreshReview(
   handle: RunDirHandle,
-  input: FreshReviewStartInput,
-  /** The change, the files the review names (null leaves them to the change), and the lens its preflight prepared. */
-  observe: () => Readonly<{ changed: DerivedChangedPaths; scope: readonly string[] | null; lens?: ReviewLens }>,
+  review: FreshReview,
+  /** The change, and the files the review names (null leaves them to the change). */
+  observe: () => Readonly<{ changed: DerivedChangedPaths; scope: readonly string[] | null }>,
 ): Promise<FacadeDriveResult> {
   try {
-    const { changed, scope: named, lens } = observe();
+    const { input, lens } = review;
+    const { changed, scope: named } = observe();
     const resolved = freshScope(named, changed);
     if (!resolved.ok) return failed(resolved.message);
     const { scope } = resolved;
@@ -209,8 +244,7 @@ async function startFreshReview(
     // each reviewer must be engine-observed reading the scope's whole frozen
     // diff. A scope too large for one reviewer to read is refused here, before
     // anything is registered or issued.
-    const reviewerProtocol = REVIEWER_PROTOCOL_V6;
-    const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority.head_revision, reviewerProtocol,
+    const packetSet = standalonePackets(handle.runId, reviewMetadata, scope, changed.authority, REVIEWER_PROTOCOL_V6,
       standaloneReadCoverageStart(input.kind, changed, scope), lens);
     const budget = packetSet.frozenDiff === null ? "read-coverage frozen diff was not built" : readCoverageBudgetProblem(packetSet.frozenDiff);
     if (budget !== null) return failed(budget);
@@ -223,14 +257,7 @@ async function startFreshReview(
       reviewerContexts: packetSet.contexts,
     });
     if (!prepared.ok) return failed(prepared.error.errors.join("; "));
-    const registration: RegisteredStandaloneProgram = Object.freeze({
-      schemaVersion: 2,
-      reviewerProtocol,
-      readCoverage: STANDALONE_READ_COVERAGE_V1,
-      kind: "standalone-review",
-      input,
-      authority: JSON.parse(serializeStandaloneReviewAuthority(prepared.value.authority)),
-    });
+    const registration = freshRegistration(review, prepared.value.authority);
     const registered = await handle.registerProgram(registration);
     if (!registered.ok) return failed(registered.error.message);
     // Publish every attempt-1 AND attempt-2 context up front. Attempt 2 is the

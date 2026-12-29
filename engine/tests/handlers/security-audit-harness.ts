@@ -19,12 +19,13 @@ import type { DomainResult } from "../../src/core/orchestration-contract/identit
 import { parseVerificationVerdicts, type VerificationVerdict } from "../../src/core/security-adjudication";
 import { canonicalCoverageId, parseSecurityRunMetadata, type SecurityProfile, type SecurityRunMetadata } from "../../src/core/security-audit-contract";
 import { parseLedger, type CoverageLedger } from "../../src/core/security-coverage";
+import { parseCriticRecord, type CriticRecord } from "../../src/core/security-critic-standing";
 import { parseSecurityFindings, type SecurityFinding } from "../../src/core/security-findings";
 import { readRunDocument } from "../../src/handlers/helpers/security-audit-run";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import { isJsonArray } from "../fixtures/json-wire";
 import type { StackSignals } from "../../src/core/security-lens-select";
-import { HUNTER_ENVELOPE, aConfirmedFinding, aSignals, aUnitResult, nSeeds, ok } from "../security/fixtures";
+import { HUNTER_ENVELOPE, aConfirmedFinding, aCriticDocument, aSignals, aUnitResult, nSeeds, ok } from "../security/fixtures";
 import { invokeAt, type Run } from "./security-audit-run-seam";
 import { verifyWith } from "./security-verification-harness";
 
@@ -75,6 +76,8 @@ const readDocument = <T>(out: string, file: string, parse: (raw: unknown) => Dom
 
 export const readRunMetadata = (out: string): SecurityRunMetadata => readDocument(out, SECURITY_AUDIT_RUN_FILES.run, parseSecurityRunMetadata);
 export const readLedger = (out: string): CoverageLedger => readDocument(out, SECURITY_AUDIT_RUN_FILES.ledger, parseLedger);
+/** The critic's last answer, or its waiver (`critic.json`). */
+export const readCritic = (out: string): CriticRecord => readDocument(out, SECURITY_AUDIT_RUN_FILES.critic, parseCriticRecord);
 /** The claims the hunt filed (`findings.json`). */
 export const readClaims = (out: string): readonly SecurityFinding[] => readDocument(out, SECURITY_AUDIT_RUN_FILES.findings, parseSecurityFindings);
 /** The adjudicated records `publish` wrote (`security-findings.json`). */
@@ -204,10 +207,39 @@ export async function huntedRun(options: HuntOptions = {}): Promise<Run> {
   return run;
 }
 
-/** A hunted run whose claim was verified through the real program and
- *  published: the closed, committed end of the lifecycle. */
+/** The id `critic-brief` prints for the run as it stands: the one its critic states. */
+export async function criticBrief(run: Run): Promise<string> {
+  await must(run, ["critic-brief"]);
+  const id = /^critic brief (critic-[0-9a-f]{12})$/m.exec(run.stdout())?.[1];
+  if (id === undefined) throw new Error(`critic-brief printed no id: ${run.stdout()}`);
+  return id;
+}
+
+/** What a critic briefed on the run as it stands answers. */
+const briefedCritic = async (run: Run, answer: Readonly<Record<string, unknown>> = {}) =>
+  aCriticDocument({ brief: await criticBrief(run), ...answer });
+
+/** `merge-critic` with what a critic briefed on the run as it stands answers,
+ *  wrapped when `maps` holds the parent's reasons or lead owners. */
+export async function mergeAnswer(
+  run: Run,
+  answer: Readonly<Record<string, unknown>> = {},
+  maps?: Readonly<Record<string, unknown>>,
+): ReturnType<Run["invoke"]> {
+  const critic = await briefedCritic(run, answer);
+  return run.invoke(["merge-critic"], JSON.stringify(maps === undefined ? critic : { critic, ...maps }));
+}
+
+/** Merge the answer of a critic that found no work left in the run as it stands. */
+export const mergeStop = async (run: Run): Promise<void> =>
+  must(run, ["merge-critic"], JSON.stringify(await briefedCritic(run)));
+
+/** A hunted run whose claim was verified through the real program, whose critic
+ *  found no work left, and that was published: the closed, committed end of the
+ *  lifecycle. */
 export async function publishedRun(run: Run = aRun()): Promise<Run> {
   await huntedRun({ run });
+  await mergeStop(run);
   await verifyWith(run);
   await must(run, ["publish"]);
   return run;

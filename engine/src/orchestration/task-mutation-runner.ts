@@ -31,7 +31,7 @@
  * over a diff that belongs to no TaskGraph.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { graphAcceptanceExpectation, type AcceptanceExpectation } from "../core/acceptance-contract";
 import { shortenedTo } from "../core/completion-suite";
 import { failure, nonEmpty, success, type DomainResult, type NonEmpty } from "../core/orchestration-contract/identity";
@@ -128,7 +128,13 @@ export async function runFileMutants(
     if (late !== null) return stopped(late, runs);
     const outcome = classifyTaskMutantRun(await run({ kind: "mutant", text: applyMutant(text, mutant) }, limitMs), expectation);
     if (outcome.kind === "unobservable") return stopped(`a mutant run of ${path} could not be observed: ${outcome.reason}`, runs);
-    runs.push(outcome.kind === "killed" ? { mutant, outcome: "killed", by: null } : { mutant, outcome: outcome.kind });
+    runs.push(match(outcome)
+      .returnType<TaskMutantRun>()
+      .with({ kind: "killed" }, () => ({ mutant, outcome: "killed", by: null }))
+      .with({ kind: "survived" }, () => ({ mutant, outcome: "survived" }))
+      .with({ kind: "invalid", why: "exit-unexplained" }, ({ exit }) => ({ mutant, outcome: "invalid", exit }))
+      .with({ kind: "invalid", why: P.union("collection-broke", "ran-no-test") }, () => ({ mutant, outcome: "invalid", exit: null }))
+      .exhaustive());
   }
   return success(runs);
 }
@@ -182,7 +188,7 @@ async function askQuick(quick: readonly QuickRun[], { mutants }: FileMutants, te
           settled.set(mutant, { mutant, outcome: "killed", by: killer.path });
           order = [killer, ...order.filter((run) => run !== killer)];
         })
-        .with({ kind: "invalid" }, () => { settled.set(mutant, { mutant, outcome: "invalid" }); })
+        .with({ kind: "invalid" }, () => { settled.set(mutant, { mutant, outcome: "invalid", exit: null }); })
         .with({ kind: "let-live" }, () => { letLive.push(mutant); })
         .with({ kind: "unanswered" }, () => undefined)
         .exhaustive();

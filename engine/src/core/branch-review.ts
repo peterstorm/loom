@@ -46,6 +46,12 @@ const branchReviewRecordSchema = z.strictObject({
   answers: z.array(digest).readonly(),
   /** Each path the review read, with the sha256 of its bytes, or null for a path that held no file. */
   reviewed: z.array(z.strictObject({ path: z.string().min(1), sha256: digest.nullable() }).readonly()).min(1).readonly(),
+  /**
+   * The digest of the plan whose lifecycles a contract review put to its
+   * reviewers (ADR-0222). Absent when it put none: the plan declared none or
+   * could not be read, or the review is of another kind or older than the field.
+   */
+  lifecyclePlan: digest.optional(),
 }).readonly();
 export type BranchReviewRecord = z.infer<typeof branchReviewRecordSchema>;
 type SurvivingCritical = BranchReviewRecord["survivingCriticals"][number];

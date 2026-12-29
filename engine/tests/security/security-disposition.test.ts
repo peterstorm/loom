@@ -25,7 +25,7 @@ import { parseStandaloneDispositionStartBytes } from "../../src/core/standalone-
 import { parseSecurityFindings, type SecurityFinding } from "../../src/core/security-findings";
 import { derivePublication } from "../../src/core/security-reports";
 import { parseCoverageSeeds } from "../../src/core/security-coverage";
-import { aConfirmedFinding, aNeedsValidationFinding, aRejectedFinding, aRunMetadata, aSeed, ok } from "./fixtures";
+import { STOPPED, aConfirmedFinding, aNeedsValidationFinding, aRejectedFinding, aRunMetadata, aSeed, ok } from "./fixtures";
 
 const METADATA = aRunMetadata({ budget: 12, selectedCompanions: ["WEB-PROTOCOL-AND-AUTH.md"] });
 
@@ -175,7 +175,7 @@ describe("the report's handoff section", () => {
     const ledger = ok(parseCoverageSeeds([aSeed()]));
     const published = findings();
     const disposition = ok(securityDisposition({ metadata: METADATA, locator: "/out", findings: published }));
-    const report = ok(derivePublication({ metadata: METADATA, ledger, findings: published, locator: "/out", commands: loomCommandsAt("/opt/loom") })).documents["REPORT.md"];
+    const report = ok(derivePublication({ metadata: METADATA, ledger, critic: STOPPED, findings: published,locator: "/out", commands: loomCommandsAt("/opt/loom") })).documents["REPORT.md"];
     expect(report).toContain("## Disposition handoff");
     const paths = dispositionHandoffPaths("/out", METADATA.runId);
     expect(report).toContain(`--runs-root '${paths.runsRoot}'`);
@@ -187,7 +187,7 @@ describe("the report's handoff section", () => {
 
   it("names no command for a clean run, because there is nothing to load", () => {
     const ledger = ok(parseCoverageSeeds([aSeed()]));
-    const report = ok(derivePublication({ metadata: METADATA, ledger, findings: [], locator: "/out", commands: loomCommandsAt("/opt/loom") })).documents["REPORT.md"];
+    const report = ok(derivePublication({ metadata: METADATA, ledger, critic: STOPPED, findings: [],locator: "/out", commands: loomCommandsAt("/opt/loom") })).documents["REPORT.md"];
     expect(report).toContain("## Disposition handoff");
     expect(report).toContain("nothing to remediate");
     expect(report).not.toContain("standalone-disposition --runs-root");

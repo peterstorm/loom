@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSecurityAuditHandler } from "../../src/handlers/helpers/security-audit";
 import { registeredSecurityAuditRuns } from "../../src/orchestration/security-audit-run-registry";
 import { aSignals, aVerdict } from "../security/fixtures";
-import { STARTED, aRun, claimPayload, isolateSubagentDir, readLedger, removeRuns, seedFor, startRun, unitIdFor } from "./security-audit-harness";
+import { STARTED, aRun, claimPayload, isolateSubagentDir, readLedger, removeRuns, seedFor, startInvocation, startRun, unitIdFor } from "./security-audit-harness";
 import { invokeAt as invokeCli } from "./security-audit-run-seam";
 
 beforeEach(() => { isolateSubagentDir(); });
@@ -65,6 +65,40 @@ describe("the run directory reads", () => {
     expect(status.error ?? "").toContain("is missing");
   });
 
+  it("reads an absent critic record as no answer, and refuses a damaged one instead of reading it as absent (ADR-0218)", async () => {
+    const run = await startRun(aRun());
+    const critic = join(run.out, "critic.json");
+    expect((await run.invoke(["status"])).error).toBeNull();
+    expect(run.stdout()).toContain("critic: no answer was merged");
+
+    const refusal = async (): Promise<string> => (await run.invoke(["status"])).error ?? "";
+    writeFileSync(critic, "{not json");
+    expect(await refusal()).toContain(`${critic} is not valid JSON`);
+    writeFileSync(critic, JSON.stringify({ schemaVersion: 1, answer: "no-work-remains", judged: [], stop: true }));
+    expect(await refusal()).toContain(`${critic} is malformed`);
+    rmSync(critic);
+    mkdirSync(critic);
+    expect(await refusal()).toContain(`cannot read ${critic}`);
+    rmSync(critic, { recursive: true });
+    const elsewhere = join(run.out, "elsewhere.json");
+    symlinkSync(elsewhere, critic);
+    // A dangling link is no absent record either.
+    expect(await refusal()).toContain(`cannot read ${critic}`);
+  });
+
+  it("starts no run over the critic's answer about an earlier one, unless forced to clear it (ADR-0218)", async () => {
+    const run = aRun();
+    const critic = join(run.out, "critic.json");
+    writeFileSync(critic, JSON.stringify({ schemaVersion: 1, answer: "no-work-remains", judged: [] }));
+    const { args, stdin } = startInvocation(run);
+    const refused = await run.invoke(args, stdin);
+    expect(refused.error).toContain(`${critic} already exists`);
+    expect(refused.error).toContain("--force");
+    expect(existsSync(join(run.out, "run.json"))).toBe(false);
+    expect((await run.invoke([...args, "--force"], stdin)).error).toBeNull();
+    expect(existsSync(critic)).toBe(false);
+  });
+
   it("refuses a missing findings document on a WRITING path too, with the same words", async () => {
     // `submit` reads findings through the same reader the snapshot uses: the
     // refusal must not depend on which operation met the damage.
@@ -102,6 +136,7 @@ describe("a read-only projection over a run directory that does not exist", () =
   it.each([
     ["status", []],
     ["findings", []],
+    ["critic-brief", []],
     ["nonce", ["--artifact", "agents/security-hunter-agent/artifacts/repro.txt"]],
   ] as const)("%s errors and creates nothing", async (operation, extra) => {
     const parent = mkdtempSync(join(tmpdir(), "loom-security-audit-missing-"));
