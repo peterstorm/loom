@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  claudeCouldNotRun,
   claudeFailure,
   claudeSpent,
+  claudeUnable,
   NO_CLAUDE_RUN,
   parseClaudeLine,
   parseClaudeShare,
@@ -121,16 +121,17 @@ describe("which failures are the backend's", () => {
     expect(claudeSpent(runOf(rejected, DONE), 1, NOW)).toEqual(outage);
   });
 
-  it("could not run the task at all when it ended before the model began, or has no such model", () => {
+  it("could not run the task at all when it ended before the model began, or has no such model; without a word, on no model", () => {
     // As `claude` 2.1.354 answers for a model it does not know: a message of its own, then a 404.
     const synthetic = { type: "assistant", error: "model_not_found", message: { model: "<synthetic>", content: [{ type: "text", text: "no such model" }] } };
     const thinking = { type: "system", subtype: "thinking_tokens" };
     expect(runOf(synthetic).began).toBe(false);
-    expect(claudeCouldNotRun(runOf())).toBe(true);
-    expect(claudeCouldNotRun(runOf(synthetic, failed({ api_error_status: 404, api_error_type: "not_found_error" })))).toBe(true);
-    expect(claudeCouldNotRun(runOf(thinking))).toBe(false);
-    expect(claudeCouldNotRun(runOf(thinking, failed({ subtype: "error_max_turns" })))).toBe(false);
-    expect(claudeCouldNotRun(runOf(DONE))).toBe(false);
+    expect(claudeUnable(runOf())).toBe("backend");
+    expect(claudeUnable(runOf({ type: "system", subtype: "init", model: "a-model" }))).toBe("model");
+    expect(claudeUnable(runOf(synthetic, failed({ api_error_status: 404, api_error_type: "not_found_error" })))).toBe("model");
+    expect(claudeUnable(runOf(thinking))).toBeNull();
+    expect(claudeUnable(runOf(thinking, failed({ subtype: "error_max_turns" })))).toBeNull();
+    expect(claudeUnable(runOf(DONE))).toBeNull();
   });
 
   it("is none for a run that crashed", () => {

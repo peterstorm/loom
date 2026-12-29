@@ -2,7 +2,7 @@
 
 import { fileURLToPath } from "node:url";
 import { parseCliChildReport, type CliChildJob, type CliChildReport } from "../engine/src/core/cli-child-report";
-import type { CliBackend } from "../engine/src/core/cli-backend";
+import type { CliBackend, OutageScope } from "../engine/src/core/cli-backend";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import type { CliWorkerEnd } from "../engine/src/core/worker-result";
 import { runCliProcess, type CliLimits, type CliLineShows, type CliProcessEnd } from "./cli-process";
@@ -48,7 +48,7 @@ export async function runCliChild(request: CliChildRequest): Promise<CliChildEnd
 
 const unreported = (backend: string, { spawnError }: CliProcessEnd): CliChildReport => Object.freeze(spawnError === null
   ? { kind: "fault", reason: `the process that judges ${backend} ended without a report` }
-  : { kind: "unable", reason: `bun, which judges ${backend}, could not be started: ${spawnError}` });
+  : { kind: "unable", scope: "backend", reason: `bun, which judges ${backend}, could not be started: ${spawnError}` });
 
 async function runHost({ limits, signal, onLine, dialogs: _dialogs, ...job }: CliChildRequest, directory: string, waitedMs?: () => number): Promise<CliChildEnd> {
   let report: CliChildReport | null = null;
@@ -72,8 +72,8 @@ async function runHost({ limits, signal, onLine, dialogs: _dialogs, ...job }: Cl
   return Object.freeze({ end, report: report ?? unreported(job.backend, end) });
 }
 
-/** Whether the program never got to work, so that a retry should go elsewhere for a while. */
-export const isUnable = ({ end, report }: CliChildEnd): boolean => report.kind === "unable" && end.stopped === null;
+/** What the program never got to work with, so that a retry should pass it over for a while; null when it did. */
+export const unableScope = ({ end, report }: CliChildEnd): OutageScope | null => report.kind === "unable" && end.stopped === null ? report.scope : null;
 
 /**
  * How a judged run ended. `said` is what the program's own stream tells,

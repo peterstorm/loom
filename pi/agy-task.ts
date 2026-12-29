@@ -21,13 +21,15 @@ import {
 } from "../engine/src/core/agy-worker-receipt";
 import { couldNotStart, heldOutage, type CliOutage, type CliStep, type JudgedWork } from "../engine/src/core/cli-backend";
 import { CLI_QUESTION_TOOL, QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
+import { agyCustomizationRefusal, READER_NEEDS_NODE } from "../engine/src/core/cli-machine";
 import { abortedCliWorkerResult, cliWorkerResult, type CliWorkerEnd, type CliWorkerResult } from "../engine/src/core/worker-result";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
-import { agyLineShows, agyStepOf, agyWorkerResult, globalAgyRefusal, promptArgument, READER_NEEDS_NODE, runAgyWorker, type AgyProgress, type AgyWorkerResult } from "./agy-worker";
+import { observeAgyCustomizations } from "../engine/src/utils/cli-machine";
+import { agyLineShows, agyStepOf, agyUnable, agyWorkerResult, promptArgument, runAgyWorker, type AgyProgress, type AgyWorkerResult } from "./agy-worker";
 import { AGY_WORKER_AGENT_NAME, installReadOnlyAgyWorkerBoundary } from "./agy-worker-boundary";
 import { runAgyWorkerWithReceipt } from "./agy-worker-receipt";
 import { withAgyWorkerWorkspace, type AgyWorkspace } from "./agy-workspace";
-import { isUnable, judgedEnd, runCliChild } from "./cli-child";
+import { judgedEnd, runCliChild, unableScope } from "./cli-child";
 import { cliEnvironment, runCliProcess } from "./cli-process";
 import { cliWorkerBriefText, deliverCliWorkerBrief, type CliWorkerBrief } from "./cli-worker-brief";
 import { isGrantSpent, QUESTION_NOTE, type AnsweringTaskRun, type CliTaskRun, type JudgedTaskRun } from "./cli-task-run";
@@ -183,17 +185,18 @@ async function runJudged({ request, model, effort, systemPrompt, task, cwd, limi
   const result = agyWorkerResult(ended.end);
   const said = agyEnd(result, (text) => text);
   const outage = await outageAfter(result, said, model, signal);
+  const unable = unableScope(ended);
   if (said.kind === "failed" && signal?.aborted) return abortedCliWorkerResult("agy", model);
   return cliWorkerResult({
     backend: "agy", end: judgedEnd(ended, said, result.reported && result.outcome === "failed"), model: result.model ?? model, usage: result.usage, stderr: result.stderr,
-    outage: outage ?? (isUnable(ended) && isGrantSpent(request) ? couldNotStart(Date.now()) : null),
-    backendFailed: outage !== null || isUnable(ended),
+    outage: outage ?? (unable !== null && isGrantSpent(request) ? couldNotStart(unable, Date.now()) : null),
+    backendFailed: outage?.scope ?? unable ?? false,
   });
 }
 
 export async function runAgyTask(taskRun: CliTaskRun): Promise<CliWorkerResult> {
   // Asked before the run was given to `agy` too; the files can have come since.
-  const refusal = globalAgyRefusal(process.env);
+  const refusal = agyCustomizationRefusal(observeAgyCustomizations(process.env));
   if (refusal !== null) throw new Error(refusal);
   const { request } = taskRun;
   return request.kind === "judged" ? runJudged({ ...taskRun, request }) : runReader({ ...taskRun, request });
@@ -229,7 +232,7 @@ async function runReader({ request, model, effort, systemPrompt, task, cwd, limi
     const outage = await outageAfter(run, end, model, signal);
     // Also when the parent gave up while the quota was asked for: that is no longer a failure to act on.
     if (end.kind === "failed" && signal?.aborted) return abortedCliWorkerResult("agy", model);
-    return cliWorkerResult({ backend: "agy", end, model: run.model ?? model, usage: run.usage, stderr: run.stderr, outage, backendFailed: outage !== null || run.blame === "program" });
+    return cliWorkerResult({ backend: "agy", end, model: run.model ?? model, usage: run.usage, stderr: run.stderr, outage, backendFailed: outage?.scope ?? agyUnable(run) ?? false });
   });
   return leftover === null ? result : withLeftover(result, leftover);
 }

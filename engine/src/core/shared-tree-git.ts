@@ -224,8 +224,7 @@ function repositoryAndRefspecs(args: readonly string[]): Readonly<{ repository: 
 /** Does this refspec store what it fetches in a ref that is not a copy of a remote's? A URL is none. */
 function storesInLocalRef(refspec: string): boolean {
   const colon = refspec.indexOf(":");
-  if (colon === -1 || refspec.includes("://")) return false;
-  const destination = refspec.slice(colon + 1);
+  const destination = colon === -1 || refspec.includes("://") ? "" : refspec.slice(colon + 1);
   return destination !== "" && !destination.startsWith("refs/remotes/");
 }
 
@@ -432,12 +431,12 @@ function under(base: string | null, path: string): string | null {
 const movesWorktree = ({ name, value }: GlobalOption): boolean =>
   name === "--config-env" || (name === "-c" && (value === null || /^core\.worktree(?:=|$)/i.test(value)));
 
-/** The directories Git works on when it starts in `from`: where it finds the repository, and the tree it writes. Null when a word hides one. */
-function workedDirectories(globals: readonly GlobalOption[], from: string | null): readonly string[] | null {
-  if (globals.some(movesWorktree)) return null;
+/** The directories Git works on when it starts in `from`: where it finds the repository, and the tree it writes. None when a word hides one. */
+function workedDirectories(globals: readonly GlobalOption[], from: string | null): readonly string[] {
+  if (globals.some(movesWorktree)) return [];
   let base = from;
   for (const { value } of globals.filter(({ name }) => name === "-C")) {
-    if (value === null) return null;
+    if (value === null) return [];
     base = under(base, value);
   }
   const located = (option: string): string | null => {
@@ -447,14 +446,14 @@ function workedDirectories(globals: readonly GlobalOption[], from: string | null
     return given.value === null || given.value.startsWith("~") ? null : under(base, given.value);
   };
   const directories = [located("--git-dir"), located("--work-tree")];
-  return directories.every((directory) => directory !== null) ? directories : null;
+  return directories.every((directory) => directory !== null) ? directories : [];
 }
 
 const isUnobserved = ({ kind }: WorkedRepository): boolean => kind === "unobserved";
 
 /** Whose repository the invocation works on when it starts in `from`. It reads one directory's repository and writes the other's files: either one is enough. */
 function repositoryFrom(globals: readonly GlobalOption[], from: string | null, repositoryAt: RepositoryProbe): WorkedRepository {
-  const worked = workedDirectories(globals, from)?.map(repositoryAt) ?? [];
+  const worked = workedDirectories(globals, from).map(repositoryAt);
   return worked.find(({ kind }) => kind === "project") ?? worked.find(isUnobserved) ?? worked[0] ?? UNKNOWN;
 }
 

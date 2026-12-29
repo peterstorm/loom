@@ -73,7 +73,7 @@ async function runJob(job: CliChildJob, stopping: AbortSignal): Promise<CliChild
     try {
       const prompt = [asked, ...session.notes].join("\n\n");
       const launched = launchable(() => launch({ job, root, project, prompt, hookCommand: bridge.hookCommand }));
-      if (!launched.ok) return { kind: "unable", reason: launched.error };
+      if (!launched.ok) return { kind: "unable", scope: "backend", reason: launched.error };
       // A signal is heard only once the event loop turns, and one that came before the program is there does not reach it.
       await setImmediate();
       if (stopping.aborted) return { kind: "fault", reason: "the run was stopped before it began" };

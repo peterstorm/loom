@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import contract from "../fixtures/routing-contract.json";
-import type { BackendOutage } from "../../src/core/backend-availability";
+import { NO_BACKEND_OBSERVATION, type BackendOutage } from "../../src/core/backend-availability";
 import { issuedCliRefusal } from "../../src/core/cli-backend";
 import { resolveAgentPolicy, workKindOf } from "../../src/core/model-profiles";
 import { parseSessionBackends, NO_SESSION_BACKENDS, type SessionBackends } from "../../src/core/session-backends";
@@ -18,6 +18,7 @@ import {
   type ServedModels,
 } from "../../src/core/model-routing";
 import type { ModelRef } from "../../src/core/model-reference";
+import { READY_MACHINE } from "../fixtures/agy-test-env";
 
 const ref = (raw: string): ModelRef => {
   const parsed = parseModelRef(raw);
@@ -61,7 +62,9 @@ describe("the routing contract shared with Pi's subagent launcher", () => {
 
   it.each(contract.cases)("$name", ({ parent, agent, profile, work, route }) => {
     expectCatalogEntry(agent, profile, work);
-    const launch = resolveAgentLaunchBinding(agent, { config, parentRef: ref(parent), served: servedModels(contract.served) });
+    const launch = resolveAgentLaunchBinding(agent, {
+      config, parentRef: ref(parent), served: servedModels(contract.served), backends: { ...NO_BACKEND_OBSERVATION, machine: READY_MACHINE },
+    });
     if (!launch.ok) throw new Error(launch.error.message);
     expect(`${launch.value.effective.provider}/${launch.value.effective.model}`).toBe(route);
   });
@@ -77,7 +80,7 @@ describe("the routing contract shared with Pi's subagent launcher", () => {
         config: fallback,
         parentRef: ref(parent),
         served: servedModels(served),
-        backends: { logins: present<boolean>(logins), outages: present<BackendOutage>(outages), session: sessionOf(session) },
+        backends: { logins: present<boolean>(logins), outages: present<BackendOutage>(outages), session: sessionOf(session), machine: READY_MACHINE },
       });
       expect(launch.ok
         ? { route: `${launch.value.effective.provider}/${launch.value.effective.model}` }

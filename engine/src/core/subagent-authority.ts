@@ -730,7 +730,8 @@ const GIT_LOCATION_VARIABLES: readonly string[] = [
   "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
 ];
 
-const NO_SHELL: LineShell = Object.freeze({
+/** A line that changes nothing. Whether Git is relocated is not its to say: the inherited environment may do that (`gitRelocated`). */
+const NO_SHELL: Omit<LineShell, "gitRelocated"> = Object.freeze({
   variables: new Map(),
   pinned: new Set<string>(),
   workingDirectoryRebound: false,
@@ -739,7 +740,6 @@ const NO_SHELL: LineShell = Object.freeze({
   splittingRebound: false,
   separatorsUnreliable: false,
   commandsRebound: false,
-  gitRelocated: false,
 });
 
 /** Literal path characters and plain `$NAME`/`${NAME}` references: literal

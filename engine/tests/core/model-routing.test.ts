@@ -641,7 +641,7 @@ describe("a choice made with /backends", () => {
   });
   const launch = (choice: object, workload: Partial<RoutingWorkload> = {}, parentRef: ModelRef | null = codexRef) => resolveEffectivePiBinding(declared, {
     config, parentRef, served: {},
-    backends: { logins: { google: true, "openai-codex": true, "github-copilot": true }, outages: {}, session: parseSessionBackends(JSON.stringify({ off: [], everything: null, work: {}, agents: {}, ...choice })) },
+    backends: { ...NO_BACKEND_OBSERVATION, logins: { google: true, "openai-codex": true, "github-copilot": true }, outages: {}, session: parseSessionBackends(JSON.stringify({ off: [], everything: null, work: {}, agents: {}, ...choice })) },
   }, { ...REVIEWER, ...workload });
   const only = (...backends: unknown[]) => ({ everything: { only: true, backends } });
 

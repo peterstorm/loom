@@ -463,6 +463,17 @@ describe("decideSharedTreeGit: a repository or a command that cannot be told", (
     expect(verdict(`${head} -C ${OTHER} add .`)).toBe("allowed");
   });
 
+  it("finds no command in an `xargs` that is given only options", () => {
+    for (const command of ["ls | xargs", "ls | xargs -0", "ls | xargs -0 -n 1", "ls | xargs -n"]) expect(verdict(command), command).toBe("allowed");
+  });
+
+  it("says which program an invocation runs: Git, or a name it cannot read", () => {
+    const programs = (command: string) => gitInvocations(command, context()).map((found) => found.kind === "read" ? found.program : found.kind);
+    expect(programs("git status")).toEqual(["git"]);
+    expect(programs("$(which git) status")).toEqual(["git"]);
+    expect(programs("for G in a b c d e f g h i j k l m n o p q git; do $G status; done")).toEqual(["unread"]);
+  });
+
   it("takes no other substitution for Git", () => {
     for (const head of ["$(which node)", "$(which git-lfs)", "$(git config core.editor)", "$(command cat git)", "x$(which git)"]) expect(verdict(`${head} add .`), head).toBe("allowed");
     expect(verdict("echo $(which git) add .")).toBe("allowed");

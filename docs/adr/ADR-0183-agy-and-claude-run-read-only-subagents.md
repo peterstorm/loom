@@ -5,6 +5,7 @@ Accepted (2026-12-25). Amends [ADR-0180](ADR-0180-a-routing-target-may-list-back
 consequence said that `agy` and `claude` are passed over until they get a launcher. This is that launcher. Amended by
 [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which adds reviewers and Agents that run commands.
 Amended by [ADR-0184](ADR-0184-claude-runs-implementers.md) and [ADR-0186](ADR-0186-agy-runs-implementers.md), which add implementers.
+Amended (2026-12-29): Loom's own routing knows what this machine lacks, and a failure says whether another model of the program may do.
 
 ## Context
 The operator pays for subscriptions that Pi cannot use as a model provider: Google's terms allow the `agy` program to be
@@ -36,7 +37,10 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
   when a file its findings name is kept from the worker, or when none of them is in the repository. A security verifier
   needs the audited repository with no tracked file changed since the pinned commit, committed or not.
 - **When they may not.** A list passes them over and names the reason. A rule that names only one of them refuses the
-  spawn (`backend-unfit`). The runner asks the same rule again. A generated Agent definition keeps its declared model under
+  spawn (`backend-unfit`). The runner asks the same rule again. What a program needs of the machine is such a reason too:
+  `node` or `bun` on `PATH`, and for `agy` no global customizations of the operator's own. One pure rule judges it
+  (`core/cli-machine.ts`) for the launcher's port and for the route that Loom admits. Before, Loom could send a verifier to
+  an `agy` that could not run there. A generated Agent definition keeps its declared model under
   such a rule, since only the launch knows the task.
 - **The port.** Loom answers the launcher on `loom:cli-worker:v1`: whether a program is signed in, why it cannot do a task,
   and a run. The launcher parses no output of either program.
@@ -44,7 +48,8 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
   backend that ended this run (`backendFailed`). Only the second moves the task to the next backend. A task that failed by
   itself after the week's share was used up has the first and not the second, and an aborted run never has the second.
   A program that ends before the model began, that lacks the model, or whose receipt does not hold has the second and not
-  the first: it could not do this task, and may do others.
+  the first: it could not do this task, and may do others. The second also says whether the program's other models are worth a try
+  ([ADR-0211](ADR-0211-an-outage-may-be-of-one-model-and-the-launcher-keeps-them-all.md)).
 - **An answer that arrived counts.** A program that stays after its result is ended after 10 seconds, and one that then
   exits badly has still answered. For `agy` the receipt must hold all the same. A worktree that cannot be removed is
   reported with the answer, not in place of it.

@@ -5,7 +5,7 @@
  */
 
 import { match } from "ts-pattern";
-import { isCliBackend, JUDGED_WORK, type CliBackend, type JudgedWork } from "./cli-backend";
+import { isCliBackend, JUDGED_WORK, type CliBackend, type JudgedWork, type OutageScope } from "./cli-backend";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord } from "./plain-record";
 
@@ -36,7 +36,8 @@ export function parseCliChildJob(raw: unknown): DomainResult<CliChildJob, string
 /** How the run may be settled: from its messages, or not at all. `unable` is a program that never got to work, or cannot be judged, which would be so the next time too. */
 export type CliChildReport =
   | Readonly<{ kind: "messages"; messages: readonly unknown[] }>
-  | Readonly<{ kind: "fault" | "unable"; reason: string }>;
+  | Readonly<{ kind: "fault"; reason: string }>
+  | Readonly<{ kind: "unable"; scope: OutageScope; reason: string }>;
 
 const LINE_TYPE = "loom_cli_child";
 
@@ -51,10 +52,11 @@ export function parseCliChildReport(line: string): CliChildReport | null {
     return null;
   }
   if (!isRecord(raw) || raw.type !== LINE_TYPE || !isRecord(raw.report)) return null;
-  const { kind, messages, reason } = raw.report;
+  const { kind, messages, scope, reason } = raw.report;
   return match(kind)
     .returnType<CliChildReport | null>()
     .with("messages", () => Array.isArray(messages) ? Object.freeze({ kind: "messages", messages: Object.freeze([...messages as readonly unknown[]]) }) : null)
-    .with("fault", "unable", (kind) => typeof reason === "string" ? Object.freeze({ kind, reason }) : null)
+    .with("fault", (kind) => typeof reason === "string" ? Object.freeze({ kind, reason }) : null)
+    .with("unable", (kind) => typeof reason === "string" && (scope === "backend" || scope === "model") ? Object.freeze({ kind, scope, reason }) : null)
     .otherwise(() => null);
 }
