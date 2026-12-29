@@ -101,11 +101,12 @@ attempt baseline, and an I6 red counts only over pre-implementation bytes.**
   - Claude Code: `claudeHookCallerAttempt` in the `guard-subagent-authority` hook, after the authority pass. A
     rostered implementation caller whose binding is still pending (retriable) or refused (final) is `unbound`, and
     its commands are refused as its writes are;
-  - Pi: the child's write grant, in `piAttestedBashDecision` after `bash-authority`. Pi binds authority at spawn,
-    so a granted child is always bound.
+  - Pi: the child's write grant, in `piAttemptBashDecision` after `bash-authority`. Pi binds authority at spawn,
+    so a granted child is always bound, and one whose grant was rejected runs no command (ADR-0221).
 
   An unobservable mode, an unresolvable project root or a root that is not absolute refuses the command (fail
-  closed). An implementing caller, and a caller that is no rostered implementation Agent, is untouched.
+  closed). This scope rule leaves an implementing caller untouched, and one that is no rostered implementation Agent;
+  the Git writes of every attempt are the rule of ADR-0221.
 - **The text.** The brief's Verification Policy states, for an attesting Task: no red is owed; earlier failure kinds
   are not this attempt's to satisfy; the files stay byte for byte as they were, never moved or restored even for a
   moment; and runs over other bytes are refused as evidence. The template's retry paragraph exempts the attestation

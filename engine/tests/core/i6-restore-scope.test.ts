@@ -14,8 +14,10 @@ import { proofBaselineOf, type BaselineRead } from "../../src/core/attempt-bytes
 import {
   baselineRestoreCommand,
   changedSinceProofBaseline,
+  issuedRestoreRoot,
   NO_I6_REPAIR,
   ownFileRepair,
+  restorableFilesOf,
   restorePlan,
   type I6Repair,
   type RestorePlan,
@@ -362,5 +364,63 @@ describe("the I6 repair of a retry", () => {
     const roster = [task("T12", ["a.test.ts", "z.ts", "y.ts"], { "z.ts": bytes("1"), "y.ts": bytes("1") })];
     expect(remedy(roster, ["z.ts"], AT_START)).toContain(`\`z.ts\` (the snapshot read from \`${START}\` has no entry for it)`);
     expect(remedy(roster, ["y.ts"], UNREAD_RESTORE_SOURCE)).toContain("`y.ts` (the start commit could not be read (the fixture reads no commit))");
+  });
+});
+
+describe("issuedRestoreRoot: the one restore call an attempt may run (ADR-0221)", () => {
+  const owner = task("T12", ["a.ts", "src/it's b.ts", "shared.ts", "a.test.ts"]);
+  const distill = { ...task("T90", ["a.ts"]), agent: "distill-agent" } as Task;
+  const roster = [owner, task("T13", ["shared.ts", "other.ts"]), distill];
+  const restorable = restorableFilesOf(owner, roster);
+  const issued = (steps: Parameters<typeof baselineRestoreCommand>[0], root = ROOT): string => baselineRestoreCommand(steps, root);
+
+  it("may name the Task's own files from its start commit: not a co-owner's, and a Distill Task owns none", () => {
+    expect(restorable).toEqual({ startSha: START, files: ["a.ts", "src/it's b.ts", "a.test.ts"] });
+    expect(restorableFilesOf({ id: "T1" } as Task, [])).toEqual({ startSha: null, files: [] });
+  });
+
+  it("reads back the root of every call the brief can print, whatever the paths and the root hold", () => {
+    const path = fc.string({ minLength: 1, maxLength: 12 }).filter((text) => !text.includes("\0"));
+    const paths = fc.uniqueArray(path, { minLength: 1, maxLength: 4 });
+    fc.assert(fc.property(paths, fc.array(fc.boolean(), { minLength: 4, maxLength: 4 }), path, (files, isDeleted, root) => {
+      const restored = files.filter((_, index) => index === 0 || isDeleted[index] !== true);
+      const deleted = files.filter((file) => !restored.includes(file));
+      const command = issued(restoreFrom(START, restored, deleted), root);
+      expect(issuedRestoreRoot(command, { startSha: START, files })).toBe(root);
+      expect(issuedRestoreRoot(` ${command}\n`, { startSha: START, files })).toBe(root);
+      expect(issuedRestoreRoot(command, { startSha: START, files: files.slice(1) })).toBeNull();
+    }));
+  });
+
+  it("is null for another commit, unless none was recorded and a full commit id stands in", () => {
+    const other = "b".repeat(40);
+    expect(issuedRestoreRoot(issued(restoreFrom(other, ["a.ts"])), restorable)).toBeNull();
+    expect(issuedRestoreRoot(issued(restoreFrom(other, ["a.ts"])), { ...restorable, startSha: null })).toBe(ROOT);
+    expect(issuedRestoreRoot(issued(restoreFrom("HEAD", ["a.ts"])), { ...restorable, startSha: null })).toBeNull();
+  });
+
+  it("is null for a file that is not the Task's own, restored or deleted", () => {
+    for (const steps of [restoreFrom(START, ["shared.ts"]), restoreFrom(START, ["a.ts", "other.ts"]), restoreFrom(START, ["a.ts"], ["shared.ts"])]) {
+      expect(issuedRestoreRoot(issued(steps), restorable)).toBeNull();
+    }
+  });
+
+  it("is null for any other text, however close", () => {
+    const command = issued(restoreFrom(START, ["a.ts"], ["a.test.ts"]));
+    const changed = [
+      `${command} && git stash`,
+      `git stash; ${command}`,
+      `${command}\ngit stash`,
+      command.replace("'a.ts'", "'a.ts' $(git stash)"),
+      command.replace("'a.ts'", "a.ts"),
+      command.replace(`--source '${START}'`, "--source 'HEAD'"),
+      command.replace(`'${START}^0'`, "'HEAD^0'"),
+      command.replace("git restore", "git restore --staged"),
+      command.replace("|| exit 1", "|| git stash"),
+      command.slice(1, -1),
+      `git restore --source '${START}' -- 'a.ts'`,
+      "",
+    ];
+    for (const text of changed) expect(issuedRestoreRoot(text, restorable), text).toBeNull();
   });
 });

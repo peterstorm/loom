@@ -174,7 +174,7 @@ describe("createPiEvidenceRecorder — the Pi child's tool_result recorder", () 
   it("AS-039: a child whose grant was rejected records nothing and its stderr names grant-rejected", () => {
     const { registry, stderr, ports } = harness();
     const grants = createPiChildWriteGrants();
-    grants.rejectedSessions.add(child);
+    grants.rejectedSessions.set(child, "spent");
     const recorder = createPiEvidenceRecorder(grants, ports);
 
     recorder.recordToolResult(readEvent("/repo/README.md"), ctx(child));

@@ -186,6 +186,9 @@ describe("helper invocation forms", () => {
     ["sh -c double quotes", (rest) => `sh -c "bun /p/engine/src/cli.ts helper ${rest}"`],
     ["eval", (rest) => `eval 'loom helper ${rest}'`],
     ["xargs", (rest) => `echo x | xargs -n 1 loom helper ${rest}`],
+    ["xargs with a long option and its value", (rest) => `echo x | xargs --max-args 1 loom helper ${rest}`],
+    ["xargs with a bundle that ends in a value option", (rest) => `echo x | xargs -0n 1 loom helper ${rest}`],
+    ["xargs with an option whose value is only ever fused", (rest) => `echo x | xargs -i loom helper ${rest}`],
     ["after &&", (rest) => `cd /repo && loom helper ${rest}`],
     ["in a pipe", (rest) => `cat r.json | loom helper ${rest}`],
     ["in a substitution", (rest) => `echo "$(loom helper ${rest})"`],
@@ -744,6 +747,13 @@ describe("securityAuditVerifyInvocations — fed forms are never static (F)", ()
     const found = invocations(command);
     expect(found.length).toBeGreaterThan(0);
     expect(found.every((invocation) => invocation.kind === "unresolved")).toBe(true);
+  });
+
+  it("finds none in code or in a line it cannot parse that names no verification run, and one in such a line that does", () => {
+    expect(invocations("python3 -c \"import os; os.system('loom helper security-audit status')\"")).toEqual([]);
+    expect(invocations("python3 -c \"verify()\"")).toEqual([]);
+    expect(invocations("echo $(npm test")).toEqual([]);
+    expect(invocations("echo $(loom helper security-audit verify").map(({ kind }) => kind)).toContain("unresolved");
   });
 
   it.each([

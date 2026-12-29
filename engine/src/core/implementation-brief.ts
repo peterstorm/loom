@@ -41,7 +41,7 @@ import {
   type VerificationPolicy,
   type VerificationRequirement,
 } from "./verification-policy";
-import { taskRoleOf, type TaskRole } from "./distill-task";
+import { authoredTasks, taskRoleOf, type TaskRole } from "./distill-task";
 import { match } from "ts-pattern";
 import { invariantRoles, type OwnedInvariant } from "./plan-paths";
 import { renderSettledTypesNotice } from "./settled-types-notice";
@@ -1015,14 +1015,6 @@ function inheritedRedThenGreenFailures(task: Task): NonEmpty<RedThenGreenFailure
  */
 const hasUnsettledPredecessor = ({ active_implementation_attempt: live, implementation_attempt_history: history = [] }: Task): boolean =>
   (live !== undefined || history.length > 0) && history.every(({ transition }) => transition !== "implemented");
-
-/**
- * The Tasks whose work the repair could discard. A Distill Task's scope lists
- * the Wave's implementation files, but it runs only after every other Task of
- * the Wave settled, and a reopen returns it to pending: its pass is never
- * such work.
- */
-const authoredTasks = (roster: readonly Task[]): readonly Task[] => roster.filter((candidate) => taskRoleOf(candidate) === "authored");
 
 /** The shell's two reads for the I6 repair, each made only when the choice needs it. */
 export type RepairReads = Readonly<{

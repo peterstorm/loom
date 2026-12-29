@@ -50,28 +50,57 @@ export type RiskyOptions = Readonly<{
  */
 const DIFF_WRITERS: readonly string[] = ["output", "ext-diff"];
 
-const risky = (long: readonly string[] = [], short: readonly string[] = []): RiskyOptions =>
-  ({ long: [...DIFF_WRITERS, ...long], short });
-
 /**
- * Each subcommand that writes nothing outside `.git` — at most the index's
- * cached stat data, or for `fetch` the repository's objects and refs — with
- * its risky options:
+ * The options whose value is a command Git runs, by the subcommand that takes
+ * them: the one table of them, read here and by the shared-tree Git rule
+ * (`shared-tree-git.ts`), so neither knows one the other does not.
  *
  * - grep's `--open-files-in-pager`/`-O[<pager>]` runs a pager (diff's `-O<file>`
  *   only reads an order file);
  * - `--upload-pack` names the command a remote runs, which for a local path is
- *   this machine; ls-remote also takes it as the hidden `--exec`, and older git
- *   as `-u <exec>`. fetch's `-u` is `--update-head-ok`, which moves only a ref.
+ *   this machine; ls-remote and fetch-pack also take it as the hidden `--exec`,
+ *   clone as `-u <exec>`, and so does ls-remote in older git. fetch's `-u` is
+ *   `--update-head-ok`, which moves only a ref;
+ * - archive's `--exec` names the command the remote of `--remote` runs;
+ * - daemon's `--access-hook` runs for each connection;
+ * - difftool's `--extcmd`/`-x` is the diff program itself;
+ * - send-email sends with `--sendmail-cmd`, and the other three print addresses or headers.
  */
-export const READ_ONLY_GIT_SUBCOMMANDS: ReadonlyMap<string, RiskyOptions> = new Map([
-  ...["status", "log", "show", "diff", "rev-parse", "ls-files", "ls-tree", "cat-file", "blame", "describe",
-    "shortlog", "rev-list", "merge-base", "for-each-ref", "show-ref", "name-rev", "version", "check-ignore"]
-    .map((subcommand): [string, RiskyOptions] => [subcommand, risky()]),
-  ["grep", risky(["open-files-in-pager"], ["O"])],
-  ["ls-remote", risky(["upload-pack", "exec"], ["u"])],
-  ["fetch", risky(["upload-pack"])],
-]);
+const COMMAND_OPTIONS = {
+  "archive": { long: ["exec"], short: [] },
+  "clone": { long: ["upload-pack"], short: ["u"] },
+  "daemon": { long: ["access-hook"], short: [] },
+  "difftool": { long: ["extcmd"], short: ["x"] },
+  "fetch": { long: ["upload-pack"], short: [] },
+  "fetch-pack": { long: ["upload-pack", "exec"], short: [] },
+  "grep": { long: ["open-files-in-pager"], short: ["O"] },
+  "ls-remote": { long: ["upload-pack", "exec"], short: ["u"] },
+  "send-email": { long: ["sendmail-cmd", "to-cmd", "cc-cmd", "header-cmd"], short: [] },
+} as const satisfies Readonly<Record<string, RiskyOptions>>;
+
+/** A subcommand with such an option. The shared-tree rule must judge each one, or it does not compile. */
+export type CommandOptionSubcommand = keyof typeof COMMAND_OPTIONS;
+
+/** The same, looked up by a name a command line spells. */
+export const GIT_COMMAND_OPTIONS: ReadonlyMap<string, RiskyOptions> = new Map(Object.entries(COMMAND_OPTIONS));
+
+/** The risky options of a subcommand: the diff options that write, and its own that run a command. */
+function riskyOptionsOf(subcommand: string): RiskyOptions {
+  const { long, short } = GIT_COMMAND_OPTIONS.get(subcommand) ?? { long: [], short: [] };
+  return { long: [...DIFF_WRITERS, ...long], short };
+}
+
+/**
+ * Each subcommand that writes nothing outside `.git` — at most the index's
+ * cached stat data, or for `fetch` the repository's objects and refs — with
+ * its risky options.
+ */
+export const READ_ONLY_GIT_SUBCOMMANDS: ReadonlyMap<string, RiskyOptions> = new Map(
+  ["status", "log", "show", "diff", "rev-parse", "ls-files", "ls-tree", "cat-file", "blame", "describe",
+    "shortlog", "rev-list", "merge-base", "for-each-ref", "show-ref", "name-rev", "version", "check-ignore",
+    "grep", "ls-remote", "fetch"]
+    .map((subcommand): [string, RiskyOptions] => [subcommand, riskyOptionsOf(subcommand)]),
+);
 
 /** Global options that take no value and change nothing git writes. */
 const SAFE_GLOBAL_FLAGS: ReadonlySet<string> = new Set(["--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"]);

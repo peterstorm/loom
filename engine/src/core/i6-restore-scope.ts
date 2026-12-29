@@ -40,6 +40,7 @@
 import { match } from "ts-pattern";
 import { snapshotEquals, type ArtifactBaseline, type ArtifactSnapshot } from "./artifact-baseline";
 import type { BaselineRead } from "./attempt-bytes";
+import { authoredTasks } from "./distill-task";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import type { RedThenGreenFailureKind } from "./red-then-green-types";
 import { entryFor } from "./run-scope";
@@ -277,6 +278,58 @@ export function baselineRestoreCommand(steps: RestoreSteps, repositoryRoot: stri
   ];
   const remove = steps.deleted.length === 0 ? [] : [`for f in ${quoted(steps.deleted)}; do rm -f -- "$f"; done`];
   return `(${[`cd ${quoteShellArgument(repositoryRoot)}`, ...restore, ...remove].join(" && ")})`;
+}
+
+/**
+ * What the restore call of one Task's brief may name (ADR-0221): the Task's
+ * start commit, null when none was recorded, and the files only this Task
+ * lists, a superset of the ones its plan restores and deletes.
+ */
+export type RestorableFiles = Readonly<{ startSha: string | null; files: readonly string[] }>;
+
+/** What the restore call of `task`'s brief may name, among the Tasks of its TaskGraph. */
+export const restorableFilesOf = (
+  task: Readonly<{ id: string; start_sha?: string; file_list?: readonly string[] }>,
+  tasks: readonly (RosterTask & Readonly<{ agent: string }>)[],
+): RestorableFiles =>
+  Object.freeze({ startSha: task.start_sha ?? null, files: ownershipSplit(task.id, task.file_list ?? [], authoredTasks(tasks)).own });
+
+/** One argument as `quoteShellArgument` writes it. */
+const QUOTED = String.raw`'(?:[^']|'\\'')*'`;
+const QUOTED_LIST = `${QUOTED}(?: ${QUOTED})*`;
+/** Reads the root, the files, the revision and the deleted files out of a call that restores. What the call is, `baselineRestoreCommand` alone says. */
+const RESTORE_CALL = new RegExp(
+  `^\\(cd (${QUOTED}) && git rev-parse --verify --quiet ${QUOTED} && for f in (${QUOTED_LIST}); do git restore --source (${QUOTED}) -- "\\$f" \\|\\| exit 1; done` +
+    `(?: && for f in (${QUOTED_LIST}); do rm -f -- "\\$f"; done)?\\)$`,
+);
+
+/** The arguments `quoteShellArgument` wrote. */
+const quotedArguments = (list: string | undefined): readonly string[] =>
+  [...(list ?? "").matchAll(new RegExp(QUOTED, "g"))].map(([word]) => word.slice(1, -1).replaceAll("'\\''", "'"));
+
+/** Is `revision` the commit the Task's brief restores from: its start commit, or the full id that stands in when none was recorded? */
+const isRestoreSource = (revision: string, { startSha }: RestorableFiles): boolean =>
+  startSha === null ? /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision) : revision === startSha;
+
+/**
+ * The repository root of the restore call `command` is, or null for any other
+ * text. Any call of the shape `baselineRestoreCommand` renders is one, when it
+ * restores from the Task's start commit and restores and deletes only files in
+ * `restorable`: which of them the brief's own plan lists is not checked. What
+ * is read is compared with what the renderer makes of it, so the renderer
+ * stays the only definition of the call.
+ */
+export function issuedRestoreRoot(command: string, restorable: RestorableFiles): string | null {
+  const text = command.trim();
+  const read = RESTORE_CALL.exec(text);
+  // A text of another shape gives no files, and an empty revision, which is no source.
+  const [root = ""] = quotedArguments(read?.[1]);
+  const files = nonEmpty(quotedArguments(read?.[2]));
+  const [revision = ""] = quotedArguments(read?.[3]);
+  const deleted = quotedArguments(read?.[4]);
+  if (files === null || !isRestoreSource(revision, restorable)) return null;
+  if (![...files, ...deleted].every((file) => restorable.files.includes(file))) return null;
+  return baselineRestoreCommand({ fromCommit: { revision, files }, deleted }, root) === text ? root : null;
 }
 
 const codeList = (paths: readonly string[]): string => paths.map((path) => `\`${path}\``).join(", ");

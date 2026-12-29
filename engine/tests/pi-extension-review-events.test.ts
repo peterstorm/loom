@@ -1304,12 +1304,12 @@ describe("Pi extension review tool_result integration", () => {
   it("makes rejected child write grants an unconditional direct-edit denial", async () => {
     const extensionSpecifier = "../../pi/child-write-grant.ts";
     const module = await import(/* @vite-ignore */ extensionSpecifier) as {
-      rejectedChildWriteGrantBlock: (rejected: boolean) => unknown;
+      rejectedChildWriteGrantBlock: (rejection: string | undefined) => unknown;
     };
-    expect(module.rejectedChildWriteGrantBlock(false)).toBeNull();
-    expect(module.rejectedChildWriteGrantBlock(true)).toEqual({
+    expect(module.rejectedChildWriteGrantBlock(undefined)).toBeNull();
+    expect(module.rejectedChildWriteGrantBlock("spent")).toEqual({
       block: true,
-      reason: "Loom Pi write grant was rejected for this session; direct edits remain blocked.",
+      reason: "Loom Pi write grant was rejected for this session (spent); direct edits remain blocked.",
     });
   });
 
@@ -1541,7 +1541,7 @@ describe("Pi extension review tool_result integration", () => {
       }, { cwd: ROOT, sessionManager: { getSessionId: () => childSession } });
       expect(result).toContainEqual({
         block: true,
-        reason: "Loom Pi write grant was rejected for this session; direct edits remain blocked.",
+        reason: expect.stringMatching(/^Loom Pi write grant was rejected for this session \([^]+\); direct edits remain blocked\.$/u),
       });
     }
   });
