@@ -720,7 +720,8 @@ const GIT_LOCATION_VARIABLES: readonly string[] = [
   "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
 ];
 
-const NO_SHELL: LineShell = Object.freeze({
+/** A line that changes nothing. Whether Git is relocated is not its to say: the inherited environment may do that (`gitRelocated`). */
+const NO_SHELL: Omit<LineShell, "gitRelocated"> = Object.freeze({
   variables: new Map(),
   pinned: new Set<string>(),
   workingDirectoryRebound: false,
@@ -729,7 +730,6 @@ const NO_SHELL: LineShell = Object.freeze({
   splittingRebound: false,
   separatorsUnreliable: false,
   commandsRebound: false,
-  gitRelocated: false,
 });
 
 /** Literal path characters and plain `$NAME`/`${NAME}` references: literal
@@ -1403,6 +1403,16 @@ function takesNextWord(option: string): boolean {
   return option !== "--" && !option.includes("=") && namesLongOption(option, XARGS_VALUE_OPTIONS);
 }
 
+/** The command `xargs` runs: its words after its own options and their values. */
+function xargsCommand(args: readonly string[]): readonly string[] {
+  for (let index = 0; index < args.length; index++) {
+    const word = unquote(args[index]);
+    if (!word.startsWith("-")) return args.slice(index);
+    if (takesNextWord(word)) index++;
+  }
+  return [];
+}
+
 /** `find` actions that run the words after them as a command, up to `;`/`+`. */
 const FIND_EXEC_ACTIONS: ReadonlySet<string> = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
@@ -1421,9 +1431,7 @@ function executedPrograms(head: string, args: readonly string[], reading: Interp
   }
   if (head === "eval") return { programs: [args.join(" ")], words: new Set(args) };
   if (head === "xargs") {
-    let index = 0;
-    while (index < args.length && unquote(args[index]).startsWith("-")) index += takesNextWord(unquote(args[index])) ? 2 : 1;
-    const command = args.slice(index);
+    const command = xargsCommand(args);
     return command.length === 0 ? none : { programs: [command.join(" ")], words: new Set(command) };
   }
   if (head === "find") {

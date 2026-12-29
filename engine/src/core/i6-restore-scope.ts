@@ -322,11 +322,12 @@ const isRestoreSource = (revision: string, { startSha }: RestorableFiles): boole
 export function issuedRestoreRoot(command: string, restorable: RestorableFiles): string | null {
   const text = command.trim();
   const read = RESTORE_CALL.exec(text);
-  const [root] = quotedArguments(read?.[1]);
+  // A text of another shape gives no files, and an empty revision, which is no source.
+  const [root = ""] = quotedArguments(read?.[1]);
   const files = nonEmpty(quotedArguments(read?.[2]));
-  const [revision] = quotedArguments(read?.[3]);
+  const [revision = ""] = quotedArguments(read?.[3]);
   const deleted = quotedArguments(read?.[4]);
-  if (root === undefined || files === null || revision === undefined || !isRestoreSource(revision, restorable)) return null;
+  if (files === null || !isRestoreSource(revision, restorable)) return null;
   if (![...files, ...deleted].every((file) => restorable.files.includes(file))) return null;
   return baselineRestoreCommand({ fromCommit: { revision, files }, deleted }, root) === text ? root : null;
 }
