@@ -346,16 +346,29 @@ describe("Pi spawn input parsing", () => {
     const loomAgents = AGENT_POLICIES.map(({ agent }) => agent);
     fc.assert(fc.property(
       fc.array(fc.record({
-        agent: fc.constantFrom(...loomAgents).chain((agent) => fc.constantFrom(agent, `loom:${agent}`)),
+        agent: fc.constantFrom(...loomAgents),
         task: fc.string({ minLength: 1 }).filter((task) => task.trim() !== ""),
       }), { minLength: 1, maxLength: 6 }),
       (tasks) => {
         const classified = classifyPiSpawnItems({ tasks });
         expect(classified.ok).toBe(true);
         if (!classified.ok || classified.value.kind !== "loom-owned") throw new Error("expected a Loom-owned batch");
-        expect(classified.value.items).toEqual(tasks.map(({ agent, task }) => ({
-          agent: agent.startsWith("loom:") ? agent.slice("loom:".length) : agent, task,
-        })));
+        expect(classified.value.items).toEqual(tasks);
+      },
+    ));
+  });
+
+  it("property: one namespaced Loom name anywhere refuses the batch, and every such name is told its Pi name", () => {
+    const item = fc.record({ agent: fc.constantFrom(...AGENT_POLICIES.map(({ agent }) => agent)), prefix: fc.constantFrom("", "loom:", "other:") });
+    fc.assert(fc.property(
+      fc.array(item, { minLength: 1, maxLength: 6 }).filter((items) => items.some(({ prefix }) => prefix !== "")),
+      (items) => {
+        const classified = classifyPiSpawnItems({ tasks: items.map(({ agent, prefix }) => ({ agent: `${prefix}${agent}`, task: "x" })) });
+        if (classified.ok) throw new Error("a name Pi cannot launch was admitted");
+        expect(classified.error.kind).toBe("unknown-agent");
+        for (const { agent, prefix } of items.filter((named) => named.prefix !== "")) {
+          expect(classified.error.message).toContain(`spawn agent "${agent}", not "${prefix}${agent}"`);
+        }
       },
     ));
   });

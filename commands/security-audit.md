@@ -19,7 +19,8 @@ table, with every refusal). Run the audit through the registered
 The commands the engine prints for the next step already name that CLI by its
 absolute path: run them as printed.
 
-This file adds only what the parent session does around the operations.
+This file adds only what the parent session does around the operations. It names
+Agents as Claude Code does (`loom:<agent>`); under Pi, spawn the bare `<agent>`.
 
 ## Briefing a hunter
 

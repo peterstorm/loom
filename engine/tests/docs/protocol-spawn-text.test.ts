@@ -21,7 +21,9 @@
  *  - every concrete marker a governed doc shows reads as a marker through the
  *    one production reader, `parseReviewRequestMarker`, whatever fence it sits
  *    in (Pi's tool arguments included);
- *  - no governed doc instructs copying a request's task text.
+ *  - no governed doc instructs copying a request's task text;
+ *  - an orchestrator doc that names an Agent `loom:<agent>`, as Claude Code
+ *    launches it, also says how Pi does: by the bare name.
  */
 
 import { posix } from "node:path";
@@ -192,6 +194,14 @@ describe("no protocol document tells the orchestrator to copy request text", () 
     });
     expect(refused).toEqual([]);
     expect(shown.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("says how Pi names an Agent wherever it gives Claude Code's name", () => {
+    const naming = docs.filter((doc) =>
+      ORCHESTRATOR_ROOTS.some((root) => doc.file.startsWith(root)) && /`loom:[<a-z]/.test(doc.text));
+    expect(naming.map(({ file }) => file)).toEqual(expect.arrayContaining([RULE_DOC, "commands/security-audit.md"]));
+    const silent = naming.filter(({ text }) => !/\bunder Pi\b.{0,60}\bbare\b|\bbare\b.{0,60}\bunder Pi\b|`pi\.agent`/.test(unwrapped(text)));
+    expect(silent.map(({ file }) => file)).toEqual([]);
   });
 
   it("gives every exemption a reason a reader can act on", () => {
