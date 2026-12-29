@@ -215,6 +215,13 @@ describe("the critic record", () => {
     expect(parsed.ok ? [] : parsed.error.violations.map((entry) => entry.path)).toEqual(paths);
   });
 
+  it.each([
+    ["no object", null, "expected an object"],
+    ["an answer outside the three", { schemaVersion: 1, answer: "stop", judged: [] }, "expected one of no-work-remains, work-remains, waived"],
+  ])("says of %s what was expected in its place", (_case, raw, message) => {
+    expect(parseCriticRecord(raw)).toMatchObject({ ok: false, error: { violations: [{ message }] } });
+  });
+
   it("keeps in a waiver the units the replaced answer named, also through a second waiver", () => {
     const hunted = hunt(start(1), idAt(0));
     const replaced = recordOf(hunted, { missingUnits: [proposalAt(1)] });

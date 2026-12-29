@@ -1,8 +1,8 @@
 #!/bin/bash
 # Stdout from this hook injects context into the conversation post-/clear.
+# Sourced before `set -e`: a helper that does not load must not end the script, the engine runs then.
+. "${BASH_SOURCE[0]%/*}/session-graph.sh"
 set -euo pipefail
-# A helper that does not load must not end the script here: the engine runs then.
-. "${BASH_SOURCE[0]%/*}/session-graph.sh" || true
 if no_session_graph; then
   cat > /dev/null
   exit 0

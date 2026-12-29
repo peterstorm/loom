@@ -995,22 +995,18 @@ export type CoverageCriticResult =
   | (CriticStatement & Readonly<{ answer: "no-work-remains"; missingUnits: readonly []; reassignIds: readonly [] }>)
   | (CriticStatement & CriticWork & Readonly<{ answer: "work-remains" }>);
 
-const coverageCriticSchema = coverageCriticShape.transform(
-  ({ stop, missingUnits, reassignIds, brief, confirmedExclusions, resolvedPriorLeads }, ctx): CoverageCriticResult => {
-    const statement: CriticStatement = { brief, confirmedExclusions, resolvedPriorLeads };
-    const work = criticWorkOf(missingUnits, reassignIds);
-    if (stop && work === null) return { ...statement, answer: "no-work-remains", missingUnits: [], reassignIds: [] };
-    if (!stop && work !== null) return { ...statement, ...work, answer: "work-remains" };
-    ctx.addIssue({
-      code: "custom",
-      path: ["stop"],
-      message: stop
-        ? "true says no work remains, but missingUnits or reassignIds names a unit; send false, or leave both lists empty"
-        : "false says work remains, but missingUnits and reassignIds name none; name the units, or send true",
-    });
-    return z.NEVER;
-  },
-);
+/** What a critic's document answers, or the refusal of one whose `stop` and lists disagree. */
+function criticAnswerOf(
+  { stop, missingUnits, reassignIds, brief, confirmedExclusions, resolvedPriorLeads }: z.output<typeof coverageCriticShape>,
+): DomainResult<CoverageCriticResult, CoverageError> {
+  const statement: CriticStatement = { brief, confirmedExclusions, resolvedPriorLeads };
+  const work = criticWorkOf(missingUnits, reassignIds);
+  if (stop && work === null) return success({ ...statement, answer: "no-work-remains", missingUnits: [], reassignIds: [] });
+  if (!stop && work !== null) return success({ ...statement, ...work, answer: "work-remains" });
+  return failure(invalid([wireViolation("critic.stop", stop
+    ? "true says no work remains, but missingUnits or reassignIds names a unit; send false, or leave both lists empty"
+    : "false says work remains, but missingUnits and reassignIds name none; name the units, or send true")]));
+}
 
 /**
  * Parse a coverage critic's answer. `mergeCritic` decides what each proposal
@@ -1019,8 +1015,8 @@ const coverageCriticSchema = coverageCriticShape.transform(
  * like "the critic found nothing", and `stop` never disagrees with the lists.
  */
 export function parseCriticResult(raw: unknown): DomainResult<CoverageCriticResult, CoverageError> {
-  const parsed = parseWire(coverageCriticSchema, raw, "critic");
-  return parsed.ok ? parsed : failure(invalid(parsed.error));
+  const parsed = parseWire(coverageCriticShape, raw, "critic");
+  return parsed.ok ? criticAnswerOf(parsed.value) : failure(invalid(parsed.error));
 }
 
 /** One `string → string` map. Absent is `{}`; anything else that is not an

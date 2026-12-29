@@ -69,6 +69,7 @@ describe("coverage settlement", () => {
   it("defers every planned unit when no unit is named", async () => {
     const run = await startRun(aRun(), { units: nSeeds(2) });
     expect((await run.invoke(["defer", "--cause", "critic_budget_exhausted", "--reason", "scope_narrowed"])).error).toBeNull();
+    expect(run.stdout()).toContain("deferred 2 planned unit(s) (critic_budget_exhausted): scope_narrowed");
     expect(readLedger(run.out).every((unit) => unit.status === "deferred")).toBe(true);
   });
 
@@ -337,6 +338,14 @@ describe("a settled run without a critic's current answer", () => {
     expect(run.stdout()).toBe("");
   });
 
+  it("briefs no critic over a ledger it cannot read", async () => {
+    const run = await settledRun();
+    writeArtifact(run, SECURITY_AUDIT_RUN_FILES.ledger, "{not json");
+    const refused = await run.invoke(["critic-brief"]);
+    expect(refused.error).toContain(`${join(run.out, "ledger.json")} is not valid JSON`);
+    expect(run.stdout()).toBe("");
+  });
+
   it("keeps an answer good across what is no hunt: an assignment and a deferral after the brief", async () => {
     const run = await startRun(aRun(), { units: nSeeds(2) });
     const brief = await criticBrief(run);
@@ -430,6 +439,7 @@ describe("waive-critic", () => {
     ["a cause outside the closed list", ["--cause", "ran_out_of_time", "--reason", "cut"], "--cause must be one of"],
     ["no reason", ["--cause", "critic_budget_exhausted"], "--reason is required"],
     ["a blank reason", ["--cause", "critic_budget_exhausted", "--reason", "  "], "reason: "],
+    ["a flag it does not know", [...WAIVER.slice(1), "--untli"], "unknown argument(s): --untli"],
   ])("refuses a waiver with %s, and records none", async (_case, flags, expected) => {
     const run = await settledRun();
     const refused = await run.invoke(["waive-critic", ...flags]);
