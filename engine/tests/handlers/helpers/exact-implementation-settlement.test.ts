@@ -243,11 +243,9 @@ describe("shared exact implementation settlement shell", () => {
   it.each(TRANSPORTS)("hands back a %s settlement the Oracle refused as it is, whatever files its tests failed in", (transport) => {
     const attempt = authority(`outside-refused-${transport}`);
     const initial = regressionGraph(attempt);
-    // Failed, with a Proof that is not: a Task the Oracle refuses to settle.
-    const state: TaskGraph = {
-      ...initial,
-      tasks: initial.tasks.map((task) => ({ ...task, status: "failed" as const, file_list: ["src/ledger.ts"] })),
-    };
+    // Failed, with a Proof that is not: the type refuses this Task, and so does the Oracle.
+    const failedWithoutFailedProof = (task: Task): Task => ({ ...task, status: "failed", file_list: ["src/ledger.ts"] }) as unknown as Task;
+    const state: TaskGraph = { ...initial, tasks: initial.tasks.map(failedWithoutFailedProof) };
     const settled = settleExactImplementation(state, {
       ...facts(transport, attempt),
       test: { result: { verdict: "trusted-fail" }, evidence: "red", failingFiles: ["tests/scan.test.ts"] },
