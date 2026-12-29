@@ -329,6 +329,14 @@ describe("a settled run without a critic's current answer", () => {
     expect((await standing(run)).status).toMatchObject({ runStatus: "complete" });
   });
 
+  it("briefs no critic when it is given a flag it does not know", async () => {
+    const run = await settledRun();
+    const refused = await run.invoke(["critic-brief", "--wvae"]);
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain("unknown argument(s): --wvae");
+    expect(run.stdout()).toBe("");
+  });
+
   it("keeps an answer good across what is no hunt: an assignment and a deferral after the brief", async () => {
     const run = await startRun(aRun(), { units: nSeeds(2) });
     const brief = await criticBrief(run);
@@ -457,6 +465,30 @@ describe("a merge-critic whose ledger write fails", () => {
     expect((await standing(run)).publish).toContain("says work remains");
     await must(run, ["merge-critic"], payload);
     expect(documents(run)).toEqual(documents(undisturbed));
+  });
+});
+
+describe("a critic record that cannot be written", () => {
+  const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+
+  it.skipIf(isRoot).each([
+    ["merge-critic", (run: Run) => mergeAnswer(run, { missingUnits: [aProposal(1)] })],
+    ["waive-critic", (run: Run) => run.invoke(WAIVER)],
+  ])("refuses %s, and leaves the run as it was", async (_operation, answer) => {
+    const run = await settledRun();
+    await must(run, WAIVER);
+    const documents = () => ["critic.json", "ledger.json"].map((file) => readFileSync(join(run.out, file), "utf8"));
+    const before = documents();
+    const critic = join(run.out, "critic.json");
+    chmodSync(critic, 0o444);
+    try {
+      const refused = await answer(run);
+      expect(refused.ok).toBe(false);
+      expect(refused.error).toContain(`cannot write ${critic}`);
+    } finally {
+      chmodSync(critic, 0o644);
+    }
+    expect(documents()).toEqual(before);
   });
 });
 

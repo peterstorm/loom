@@ -78,6 +78,14 @@ describe("what a backend can usually do for an Agent", () => {
     }
   });
 
+  it("judges an Agent whose work is issued as its issued request is", () => {
+    for (const agent of ["code-reviewer", "spec-check-invoker", "review-verifier-agent", "security-verifier-agent"]) {
+      for (const tools of [READ_ONLY, [...READ_ONLY, "bash"], ["read", "bash", "write"]])
+        expect(usualCliRefusal({ agent, tools }, "claude")).toBe(refusalOf({ agent, tools, task: ISSUED }));
+    }
+    expect(usualCliRefusal({ agent: "code-reviewer", tools: READ_ONLY }, "claude")).toBe("code-reviewer must prove what it read, and may run no command that would");
+  });
+
   it("says why not, by the tools", () => {
     expect(usualCliRefusal({ agent: "security-hunter-agent", tools: ["read", "write"] }, "claude")).toBe("security-hunter-agent may use write, and only a Loom Agent that is given a permission writes on this backend");
     expect(usualCliRefusal({ agent: "worker", tools: ["read", "write"] }, "agy")).toBe("worker may use write, and only a Loom Agent that is given a permission writes on this backend");
