@@ -673,8 +673,7 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
   const graph = input.loadGraph();
   const resolvedRoot = ports.attemptRoot(input.stateFilePath, taskId);
   const { observation, plan } = observedPlan(input, graph, resolvedRoot, ports);
-  const task = graph.tasks.find(({ id }) => id === taskId);
-  if (plan.kind === "unknown-task" || task === undefined) return Object.freeze({ outcome: Object.freeze({ kind: "skip" }), open: [] });
+  if (plan.kind === "unknown-task") return Object.freeze({ outcome: Object.freeze({ kind: "skip" }), open: [] });
 
   const planned = Object.freeze({
     acceptance: acceptanceArm(taskId, plan.acceptance, resolvedRoot.ok ? null : resolvedRoot.reason),
@@ -705,7 +704,7 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
       ...unlocked,
     }, issued, ports, []);
   }
-  const ran = await runAdmitted(input, { acceptance, affected }, Object.freeze({ graph, task, wave: plan.wave }), root, ports);
+  const ran = await runAdmitted(input, { acceptance, affected }, Object.freeze({ graph, task: plan.task }), root, ports);
   // Released on every path, and its fault named on every path: a crash under the lock still reports it.
   const releaseFault = lock.release();
   const notes = [
@@ -723,8 +722,8 @@ async function decide(input: StopChecksInput, ports: StopCheckShellPorts): Promi
 type Ran = Readonly<{ results: Pick<Results, "acceptance" | "affected">; crash: string | null }>;
 type RanArm = Readonly<{ result: CheckResult; crash: string | null }>;
 
-/** The TaskGraph a known Task's stop was planned from, the Task, and its Wave. */
-type PlannedTask = Readonly<{ graph: TaskGraph; task: Task; wave: number }>;
+/** The TaskGraph a known Task's stop was planned from, and the Task. */
+type PlannedTask = Readonly<{ graph: TaskGraph; task: Task }>;
 
 /** Run one arm; an arm that is not runnable is already its result. */
 async function ranArm<Plan>(arm: Arm<Plan>, run: (plan: Plan) => Promise<CheckResult>): Promise<RanArm> {
@@ -774,7 +773,7 @@ const resultOf = <Plan>(arm: Arm<Plan>): CheckResult => isRunnable(arm) ? IDLE :
 async function runAffectedWithinBudget(
   input: StopChecksInput,
   plan: OnAffected,
-  { graph, task, wave }: PlannedTask,
+  { graph, task }: PlannedTask,
   root: AttemptRepositoryRoot,
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
@@ -786,7 +785,7 @@ async function runAffectedWithinBudget(
   const context: AffectedContext = Object.freeze({
     graph,
     task,
-    expectation: graphAcceptanceExpectation(graph, wave),
+    expectation: graphAcceptanceExpectation(graph, task.wave),
     stubbed: engineStubbedContracts(graph),
   });
   return countingOtherToolchain(input.taskId, plan, await runAffected(input.taskId, plan, context, root, ports));

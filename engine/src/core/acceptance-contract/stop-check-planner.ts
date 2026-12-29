@@ -164,7 +164,7 @@ export const planStopChecks: PlanStopChecksFn = (graph, taskId, changed, tree): 
   if (task === undefined) return freeze({ kind: "unknown-task" });
   return freeze({
     kind: "known",
-    wave: task.wave,
+    task,
     acceptance: acceptancePlan(graph, task),
     affected: affectedPlan(graph.verification_manifest, task, changed, tree),
   });
