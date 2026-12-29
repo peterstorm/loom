@@ -25,10 +25,10 @@ import {
   TERMINAL_DISPOSITIONS,
   admitArtifactNonce,
   assignUnits,
-  coverageBlockers,
+  blockerText,
+  publicationGaps,
   unitsOfFingerprint,
   catalogAgentOfOwner,
-  coverageComplete,
   coverageSettled,
   deferPlannedUnits,
   deferUnit,
@@ -40,8 +40,6 @@ import {
   parseOwnedArtifactPath,
   parseUnitResults,
   recordUnitResult,
-  reportedRunStatus,
-  runStatusOf,
   seedCoverageUnit,
   sortLedger,
   summarizeCoverage,
@@ -58,10 +56,19 @@ import {
   type TerminalDisposition,
   type UnitResult,
 } from "../../src/core/security-coverage";
-import { failure, success, type DomainResult } from "../../src/core/orchestration-contract/identity";
+import { failure, type DomainResult } from "../../src/core/orchestration-contract/identity";
 import { AGENT_POLICIES } from "../../src/core/model-profiles";
 import { canonicalCoverageId, isSecurityAgentId, SECURITY_AUDIT_LIMITS, SECURITY_INCOMPLETE_REASONS, type SecurityAgentId } from "../../src/core/security-audit-contract";
-import { HUNTER_AGENT as HUNTER, HUNTER_ENVELOPE, aConfirmedFinding, aCriticResult, anAgentId, aRefs, aSeed, aUnitResult, ledgerViolations, nSeeds, ok } from "./fixtures";
+import { reportedStatusOf, runStateOf } from "../../src/core/security-run-report";
+import { HUNTER_AGENT as HUNTER, HUNTER_ENVELOPE, STOPPED,aConfirmedFinding, aCriticDocument, aCriticResult, anAgentId, aRefs, aSeed, aUnitResult, ledgerViolations, nSeeds, ok } from "./fixtures";
+
+/** This suite asks what the LEDGER lets a run claim, so its critic has found no
+ *  work left; the critic's half is `security-critic-standing.test.ts`. */
+const stateOf = (ledger: CoverageLedger) => runStateOf(ledger, STOPPED);
+const statusOf = (ledger: CoverageLedger) => reportedStatusOf(stateOf(ledger));
+const IN_PROGRESS = { runStatus: "in_progress", incompleteReason: null };
+const COMPLETE = { runStatus: "complete", incompleteReason: null };
+const coverageBlockers = (ledger: CoverageLedger): readonly string[] => publicationGaps(ledger).map(blockerText);
 
 const require = createRequire(import.meta.url);
 const FIXTURES = join(import.meta.dirname, "..", "fixtures", "security", "upstream");
@@ -363,10 +370,10 @@ describe("coverage ledger: state machine", () => {
     const a = seed({ refs: aRefs({ surface: "s1", boundary: "b", subsystem: "s", attack_class: "injection" }) });
     const b = seed({ refs: aRefs({ surface: "s2", boundary: "b", subsystem: "s", attack_class: "access-control" }) });
     const ledger = sortLedger([a, b]);
-    expect(coverageComplete(ledger)).toBe(false);
+    expect(statusOf(ledger)).toEqual(IN_PROGRESS);
     const deferred = ok(deferPlannedUnits(ledger, { cause: "budget_cannot_reserve_critics_and_validation", reason: "the budget ran out" }));
     expect(coverageSettled(deferred)).toBe(true);
-    expect(coverageComplete(deferred)).toBe(false);
+    expect(statusOf(deferred)).toEqual({ runStatus: "incomplete", incompleteReason: "budget_cannot_reserve_critics_and_validation" });
     expect(summarizeCoverage(deferred).deferred).toHaveLength(2);
     expect(ledgerViolations(deferred)).toEqual([]);
     expect(upstreamValid(deferred)).toBe(true);
@@ -613,13 +620,9 @@ describe("coverage ledger: present-but-malformed wire fields are named, never dr
   it("parses exclusions once, the same way for a seed and a critic proposal", () => {
     const malformed = [{ block: "CLIENT-SIDE.md#dom-and-object-state-attack-classes", reason: " " }];
     const fromSeed = refusedPaths(parseCoverageSeeds([{ ...aSeed(), excluded_blocks: malformed }]));
-    const fromCritic = refusedPaths(parseCriticResult({
-      schemaVersion: 1,
-      kind: "security-coverage-critic",
+    const fromCritic = refusedPaths(parseCriticResult(aCriticDocument({
       missingUnits: [{ refs: aSeed().refs, startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: malformed }],
-      reassignIds: [],
-      confirmedExclusions: [], resolvedPriorLeads: [],
-    }));
+    })));
     expect(fromSeed).toEqual(["units[0].excluded_blocks[0].reason"]);
     expect(fromCritic).toEqual(["critic.missingUnits[0].excludedBlocks[0].reason"]);
   });
@@ -742,13 +745,9 @@ describe("parseHunterResult", () => {
 
 describe("parseCriticResult parses each proposal's refs", () => {
   it("refuses a proposal whose refs are not a canonical tuple, at the proposal's own path", () => {
-    const refused = parseCriticResult({
-      schemaVersion: 1,
-      kind: "security-coverage-critic",
+    const refused = parseCriticResult(aCriticDocument({
       missingUnits: [{ refs: { surface: "x" }, startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: [] }],
-      reassignIds: [],
-      confirmedExclusions: [], resolvedPriorLeads: [],
-    });
+    }));
     expect(refused.ok).toBe(false);
     expect(refused.ok ? [] : refused.error.violations.map((entry) => entry.path)).toEqual(["critic.missingUnits[0].refs"]);
   });
@@ -788,7 +787,7 @@ describe("a defect is reported once, wherever it sits", () => {
     expect(archivedViolations).toEqual([{ path: "$[0].attempts[0].reviewed_paths[0]", message: unsafe }]);
   });
 
-  const CRITIC: Readonly<Record<string, unknown>> = { schemaVersion: 1, kind: "security-coverage-critic", missingUnits: [], reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [] };
+  const CRITIC = aCriticDocument();
 
   it.each([
     ["missingUnits", "expected an array of proposals"],
@@ -861,10 +860,9 @@ describe("seeds and critic proposals: a malformed optional field is named, never
   });
 
   it("refuses a proposal whose ordinary block is not prose, instead of reading it as none", () => {
-    const proposal = (ordinaryAttackClassBlock: unknown) => parseCriticResult({
-      schemaVersion: 1, kind: "security-coverage-critic", reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [],
+    const proposal = (ordinaryAttackClassBlock: unknown) => parseCriticResult(aCriticDocument({
       missingUnits: [{ refs: aSeed().refs, startingPaths: ["src/a.ts"], ordinaryAttackClassBlock, selectedCompanionBlocks: [], excludedBlocks: [] }],
-    });
+    }));
     expect(refusedPaths(proposal(42))).toEqual(["critic.missingUnits[0].ordinaryAttackClassBlock"]);
     expect(refusedPaths(proposal(" "))).toEqual(["critic.missingUnits[0].ordinaryAttackClassBlock"]);
     expect(ok(proposal(null)).missingUnits[0]?.ordinaryAttackClassBlock).toBeNull();
@@ -883,26 +881,27 @@ describe("the coverage lifecycle has one definition", () => {
   it("keeps a run in progress while a blocked unit awaits a critic's decision", () => {
     const blocked = blockedLedger();
     expect(coverageSettled(blocked)).toBe(false);
-    expect(coverageComplete(blocked)).toBe(false);
-    expect(runStatusOf(blocked)).toEqual(success({ runStatus: "in_progress", incompleteReason: null }));
+    expect(statusOf(blocked)).toEqual(IN_PROGRESS);
+    // A ledger with no unit covers nothing, so it claims nothing.
+    expect(statusOf([])).toEqual(IN_PROGRESS);
   });
 
   it("takes an incomplete run's reason from the cause its first deferred unit recorded, never inferring one (ADR-0131)", () => {
     const unit = seed();
     const recorded = ok(deferPlannedUnits([unit], { cause: "critic_budget_exhausted", reason: "the admin surface was unreachable" }));
     expect(recorded[0]).toMatchObject({ status: "deferred", deferral_cause: "critic_budget_exhausted", unresolved: ["the admin surface was unreachable"] });
-    expect(runStatusOf(recorded)).toEqual(success({ runStatus: "incomplete", incompleteReason: "critic_budget_exhausted" }));
+    expect(statusOf(recorded)).toEqual({ runStatus: "incomplete", incompleteReason: "critic_budget_exhausted" });
     // A ledger written before causes were typed: a token among the reasons
     // still names the cause; prose alone names none, and nothing is inferred.
     const { deferral_cause: _cause, ...uncaused } = recorded[0] as Extract<CoverageUnit, { status: "deferred" }>;
     const stored = (units: readonly unknown[]): CoverageLedger => ok(parseLedger(JSON.parse(JSON.stringify(units))));
     const legacyToken = stored([{ ...uncaused, unresolved: ["validation_budget_exhausted"] }]);
-    expect(runStatusOf(legacyToken)).toEqual(success({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" }));
+    expect(statusOf(legacyToken)).toEqual({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" });
     const legacyProse = stored([uncaused]);
-    expect(runStatusOf(legacyProse)).toEqual(failure({ kind: "unattributed-deferrals", coverageIds: [unit.coverage_id] }));
+    expect(stateOf(legacyProse)).toMatchObject({ kind: "unattributed-deferrals", coverageIds: [unit.coverage_id] });
     // Deferring that unit again records its cause; a caused deferral stays settled.
     const recaused = ok(deferUnit(legacyProse, unit.coverage_id, { cause: "validation_budget_exhausted", reason: "out of validation budget" }));
-    expect(runStatusOf(recaused)).toEqual(success({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" }));
+    expect(statusOf(recaused)).toEqual({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" });
     expect(deferUnit(recaused, unit.coverage_id, { cause: "critic_budget_exhausted", reason: "again" }))
       .toMatchObject({ ok: false, error: { kind: "unit-not-planned" } });
   });
@@ -913,17 +912,16 @@ describe("the coverage lifecycle has one definition", () => {
     // The first cause is neither the last nor the most frequent one.
     const causes = ["validation_budget_exhausted", "critic_budget_exhausted", "critic_budget_exhausted", "critic_budget_exhausted"] as const;
     const caused = ids.reduce((current, id, index) => ok(deferUnit(current, id, { cause: causes[index]!, reason: `gap ${index}` })), ledger);
-    expect(runStatusOf(caused)).toEqual(success({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" }));
+    expect(statusOf(caused)).toEqual({ runStatus: "incomplete", incompleteReason: "validation_budget_exhausted" });
     // Units 1 and 3 lose their cause, as a ledger written before causes were typed.
     const uncaused = ok(parseLedger(JSON.parse(JSON.stringify(caused.map((unit, index) => {
       if (index % 2 === 0) return unit;
       const { deferral_cause: _cause, ...rest } = unit as Extract<CoverageUnit, { status: "deferred" }>;
       return rest;
     })))));
-    expect(runStatusOf(uncaused)).toEqual(failure({ kind: "unattributed-deferrals", coverageIds: [ids[1], ids[3]] }));
+    expect(stateOf(uncaused)).toMatchObject({ kind: "unattributed-deferrals", coverageIds: [ids[1], ids[3]] });
     // `status` still reports such a run: incomplete, with no reason yet.
-    expect(reportedRunStatus(uncaused)).toEqual({ runStatus: "incomplete", incompleteReason: null });
-    expect(reportedRunStatus(caused)).toEqual(ok(runStatusOf(caused)));
+    expect(statusOf(uncaused)).toEqual({ runStatus: "incomplete", incompleteReason: null });
   });
 
   it("refuses a deferral cause outside the closed tokens on a stored ledger", () => {
@@ -940,7 +938,7 @@ describe("a not_applicable unit is a gap until a critic confirms it", () => {
   const excluded = seed({ status: "not_applicable", unresolved: [WHY] });
   const other = seed({ refs: aRefs({ surface: "http:POST /login" }) });
   const id = excluded.coverage_id;
-  const merge = (ledger: CoverageLedger, overrides: Partial<CoverageCriticResult>, wave = 2) =>
+  const merge = (ledger: CoverageLedger, overrides: Parameters<typeof aCriticResult>[0], wave = 2) =>
     mergeCritic(ledger, aCriticResult(overrides), { wave, reassignmentReasons: {} });
   const confirm = (ledger: CoverageLedger, wave = 2) => ok(merge(ledger, { confirmedExclusions: [id] }, wave));
   const OPEN = "coverage ledger still has planned, in-progress or blocked units";
@@ -948,11 +946,11 @@ describe("a not_applicable unit is a gap until a critic confirms it", () => {
     "each in confirmedExclusions (agreed) or reassignIds (hunt it), or record it as a gap with `defer --unit`";
 
   it("keeps the run open while unconfirmed, and settles it with the critic's wave on record", () => {
-    expect(runStatusOf([excluded])).toEqual(success({ runStatus: "in_progress", incompleteReason: null }));
+    expect(statusOf([excluded])).toEqual(IN_PROGRESS);
     const merged = confirm([excluded]);
     expect(merged.confirmed).toEqual([id]);
     expect(merged.ledger).toEqual([{ ...excluded, exclusion_confirmed_wave: 2 }]);
-    expect(coverageComplete(merged.ledger)).toBe(true);
+    expect(statusOf(merged.ledger)).toEqual(COMPLETE);
     expect(ledgerViolations(JSON.parse(JSON.stringify(merged.ledger)))).toEqual([]);
     expect(upstreamValid(merged.ledger)).toBe(true);
   });
@@ -1035,7 +1033,7 @@ describe("a not_applicable unit is a gap until a critic confirms it", () => {
   it("may be recorded as a gap instead, its seeder's reason kept, but not once a critic confirmed it", () => {
     const deferred = ok(deferUnit([excluded], id, GAP));
     expect(deferred).toEqual([{ ...excluded, status: "deferred", unresolved: [GAP.reason], deferral_cause: GAP.cause, former_exclusion: { seeder_reasons: [WHY] } }]);
-    expect(runStatusOf(deferred)).toEqual(success({ runStatus: "incomplete", incompleteReason: GAP.cause }));
+    expect(statusOf(deferred)).toEqual({ runStatus: "incomplete", incompleteReason: GAP.cause });
     expect(ledgerViolations(JSON.parse(JSON.stringify(deferred)))).toEqual([]);
     expect(deferUnit(confirm([excluded]).ledger, id, GAP)).toEqual(failure({ kind: "unit-not-planned", coverageId: id, status: "not_applicable" }));
   });
@@ -1115,12 +1113,12 @@ describe("a new unit names its class and blocks as the lens index spells them", 
   it.each(BLOCKS)("refuses a %s that names no such block, in a seed and in a proposal (%s)", (seedKey, proposalKey, value, at) => {
     expect(refusedPaths(parseCoverageSeeds([{ ...aSeed(), [seedKey]: value }]))).toEqual([`units[0].${seedKey}${at}`]);
     const proposal = { refs: aRefs(), startingPaths: ["src/a.ts"], ordinaryAttackClassBlock: null, selectedCompanionBlocks: [], excludedBlocks: [], [proposalKey]: value };
-    expect(refusedPaths(parseCriticResult({ schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult(), missingUnits: [proposal] })))
+    expect(refusedPaths(parseCriticResult(aCriticDocument({ missingUnits: [proposal] }))))
       .toEqual([`critic.missingUnits[0].${proposalKey}${at}`]);
   });
 
   const critic = (missingUnits: readonly unknown[]) =>
-    parseCriticResult({ schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult(), missingUnits });
+    parseCriticResult(aCriticDocument({ missingUnits }));
 
   it("refuses a unit that excludes the ordinary block it is hunted under, and only that one", () => {
     const [ordinary, other] = ["ATTACK-CLASSES.md#injection", "ATTACK-CLASSES.md#access-control"].map((block) => ({ block, reason: "none" }));
@@ -1353,7 +1351,7 @@ describe("transitions refuse what the next read would refuse", () => {
           const leads = ledger.flatMap((unit) =>
             unit.unresolved.filter((fact) => fact.startsWith("prior/")).map((fact) => ({ fact, owner: unit.coverage_id })));
           const resolved = resolve.flatMap((pick) => pickOf(leads, pick) ?? []);
-          const result = mergeCritic(ledger, {
+          const result = mergeCritic(ledger, aCriticResult({
             missingUnits: cells.map((cell) => ({
               refs: aRefs({ subsystem: `subsystem-${cell}` }),
               startingPaths: [`src/subsystem-${cell}/entry.ts`],
@@ -1364,8 +1362,7 @@ describe("transitions refuse what the next read would refuse", () => {
             reassignIds,
             confirmedExclusions: confirm.flatMap((pick) => pickOf(excludedIds, pick) ?? []),
             resolvedPriorLeads: resolved.map(({ fact }) => fact),
-            stop: false,
-          }, {
+          }), {
             wave,
             reassignmentReasons: Object.fromEntries(reassignIds.map((id) => [id, "critic: walk it again"])),
             priorLeadOwners: Object.fromEntries(resolved.map(({ fact, owner }) => [fact, owner])),
@@ -1402,13 +1399,14 @@ describe("transitions refuse what the next read would refuse", () => {
       fc.assert(
         fc.property(seeded, fc.array(step, { maxLength: 12 }), (start, steps) => {
           const ledger = steps.reduce((current, next) => applied(current, next) ?? current, start);
-          const status = ok(runStatusOf(ledger));
+          const status = statusOf(ledger);
           expect(status.runStatus === "in_progress").toBe(!coverageSettled(ledger));
           // Open work, or an exclusion only its seeder vouches for (ADR-0203), keeps the run unsettled; nothing else does.
           expect(coverageSettled(ledger)).toBe(!ledger.some((unit) =>
             ["planned", "in_progress", "blocked"].includes(unit.status)
               || (unit.status === "not_applicable" && unit.exclusion_confirmed_wave === undefined)));
-          expect(status.runStatus === "complete").toBe(coverageComplete(ledger));
+          // A settled run is complete exactly when it discloses no gap.
+          expect(status.runStatus === "complete").toBe(coverageSettled(ledger) && !ledger.some((unit) => unit.status === "deferred"));
           // Every deferral these steps make names its cause, so an incomplete run has it.
           if (status.runStatus === "incomplete") expect(status.incompleteReason).toBe("critic_budget_exhausted");
         }),

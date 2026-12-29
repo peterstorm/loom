@@ -10,6 +10,7 @@ import { parseStandaloneSuccessorRegistration, parseStandaloneSuccessorStartInpu
 import type { FrozenStandaloneReviewAuthority, PreparedStandaloneSuccessor } from '../../../core/standalone-review-model';
 import { parseRegisteredStandaloneDispositionProgram, type RegisteredStandaloneDispositionProgram } from '../../../core/standalone-disposition-machine';
 import { canonicalStructuralEquals, boundedThrownCause, nonEmptyOf, type DomainResult, type NonEmpty } from '../../../core/orchestration-contract';
+import { parseArtifactDigest, type ArtifactDigest } from '../../../core/orchestration-contract/identity';
 import { serializeStandaloneReviewAuthority } from '../../../core/standalone-review-records';
 import { parseStandaloneReviewAuthority } from '../../../core/standalone-review-preparation';
 import type { RegisteredStandaloneAuthority } from '../../../core/standalone-run-authority';
@@ -53,6 +54,8 @@ export type RegisteredStandaloneProgram = RegisteredStandaloneSuccessorProgram |
   kind: "standalone-review";
   input: FreshReviewStartInput;
   authority: unknown;
+  /** The digest of the plan whose lifecycles a contract review's lens put to its reviewers (ADR-0222). Only a contract review's registration carries it, and only when the lens did. */
+  lifecyclePlan?: ArtifactDigest;
 }>);
 
 /** The kinds whose start input has a shape, and a parser, of its own. */
@@ -209,6 +212,8 @@ export function parseRegistration(raw: unknown): ProgramParse<RegisteredStandalo
       if (protocol.value.schemaVersion !== 2) return { ok: false, message: "only a schema-2 standalone-review registration may carry read coverage" };
       keys.push("readCoverage");
     }
+    const lifecyclesClaimed = typeof raw === "object" && raw !== null && Object.hasOwn(raw, "lifecyclePlan");
+    if (lifecyclesClaimed) keys.push("lifecyclePlan");
     if (!exactObject(raw, keys) || raw.kind !== "standalone-review") {
       return { ok: false, message: "standalone-review registration fields or kind are invalid" };
     }
@@ -217,6 +222,11 @@ export function parseRegistration(raw: unknown): ProgramParse<RegisteredStandalo
     const input = parseStandaloneStartInput(raw.input);
     if (!input.ok) return input;
     if ("schemaVersion" in input.value) return { ok: false, message: "successor input requires version 3 registration" };
+    const lifecyclePlan = lifecyclesClaimed ? parseArtifactDigest(raw.lifecyclePlan) : null;
+    if (lifecyclePlan !== null && (!lifecyclePlan.ok || input.value.kind !== CONTRACT_REVIEW_KIND)) {
+      return { ok: false, message: "a standalone-review registration's lifecyclePlan is the digest of the plan a contract review showed" };
+    }
+    const shown = lifecyclePlan === null ? {} : { lifecyclePlan: lifecyclePlan.value };
     const authority = parseStandaloneReviewAuthority(raw.authority);
     if (!authority.ok) return { ok: false, message: authority.errors.join("; ") };
     if (authority.value.schemaVersion !== protocol.value.schemaVersion ||
@@ -229,11 +239,11 @@ export function parseRegistration(raw: unknown): ProgramParse<RegisteredStandalo
     const frozenAuthority = freezeRegistrationAuthority(JSON.parse(serializeStandaloneReviewAuthority(authority.value)));
     if (protocol.value.schemaVersion === 2 && readCoverage !== null) {
       return { ok: true, value: Object.freeze({
-        ...protocol.value, readCoverage: readCoverage.value, kind: "standalone-review" as const, input: input.value, authority: frozenAuthority,
+        ...protocol.value, readCoverage: readCoverage.value, kind: "standalone-review" as const, input: input.value, authority: frozenAuthority, ...shown,
       }) };
     }
     return { ok: true, value: Object.freeze({
-      ...protocol.value, kind: "standalone-review", input: input.value, authority: frozenAuthority,
+      ...protocol.value, kind: "standalone-review", input: input.value, authority: frozenAuthority, ...shown,
     }) };
   } catch (thrown) {
     const cause = boundedThrownCause(thrown, "successor standalone-registration");

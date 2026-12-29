@@ -38,7 +38,7 @@ import type { TaskGraph } from "../../src/types";
 import { parseCanonicalRepositoryRoot, type CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
-import { ACCEPTANCE_RUNNER, AFFECTED_REPORT, AFFECTED_RUNNER, argvOf, recordingStopCheckPorts } from "../fixtures/stop-check-runners";
+import { ACCEPTANCE_RUNNER, AFFECTED_REPORT, AFFECTED_RUNNER, argvOf, HOLDS_THE_AGENT, recordingStopCheckPorts } from "../fixtures/stop-check-runners";
 import { TASK_RECORD_CHECK_OFF } from "../../src/core/task-record";
 import { NO_ATTEMPT_TREE, type AttemptTree } from "../../src/core/attempt-tree";
 import { observeJavaTestSupportReach } from "../../src/handlers/subagent-stop/java-test-tree";
@@ -191,6 +191,7 @@ describe("INV-1: the live stop shells and the plan view act on the one plan", ()
       taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
       lint: () => ({ ok: true, value: { kind: "clean" } }),
       hookStartedAtMs: 0,
+      undelivered: HOLDS_THE_AGENT,
     }, claude.ports);
 
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -273,6 +274,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
       taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
       lint: () => ({ ok: true, value: { kind: "clean" } }),
       hookStartedAtMs: 0,
+      undelivered: HOLDS_THE_AGENT,
     }, claude.ports);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const pi = recordingPorts(root, true, observeJavaTestSupportReach);
@@ -289,6 +291,7 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
       expect(claudeOutcome).toEqual({
         kind: "note",
         message: `affected stop check for T3: ${AFFECTED_NOTE_TEXT["only-unreached-test-support"]} (${AFFECTED_UNREACHED_SUPPORT_PREFIX}: ${ORPHAN}); the stop proceeds`,
+        unanswered: [],
       });
       expect(claude.recorded()).toEqual([]);
     } else {
@@ -320,11 +323,10 @@ describe("INV-1 over Test Support Files (loom#264, ADR-0111): every entry point 
       taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
       lint: () => ({ ok: true, value: { kind: "clean" } }),
       hookStartedAtMs: 0,
+      undelivered: HOLDS_THE_AGENT,
     }, claude.ports);
-    expect(outcome).toEqual({
-      kind: "note",
-      message: `affected stop check for T3: ${AFFECTED_NOTE_TEXT["test-support-tests-outside-cwd"]} (${AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX}: ${NOC_STUB}); the stop proceeds`,
-    });
+    const reason = `${AFFECTED_NOTE_TEXT["test-support-tests-outside-cwd"]} (${AFFECTED_OUTSIDE_CWD_SUPPORT_PREFIX}: ${NOC_STUB})`;
+    expect(outcome).toEqual({ kind: "note", message: `affected stop check for T3: ${reason}; the stop proceeds`, unanswered: [reason] });
     expect(claude.launched()).toEqual([]);
     expect(claude.recorded()).toEqual([]);
   });

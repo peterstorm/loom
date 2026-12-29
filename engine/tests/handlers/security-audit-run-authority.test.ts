@@ -101,7 +101,9 @@ const ARGS: Readonly<Record<SecurityAuditOperation, readonly string[]>> = {
   nonce: ["--artifact", "agents/x/artifacts/y"],
   submit: [],
   defer: ["--reason", "out of scope"],
+  "critic-brief": [],
   "merge-critic": [],
+  "waive-critic": ["--reason", "no budget"],
   verify: ["--from", "run.verify-w1-missing"],
   findings: [],
   publish: [],
@@ -114,7 +116,7 @@ describe("every writing operation refreshes the run registry (ADR-0067 D6)", () 
     // Every writer is handshake-gated by construction (`securityAuditOperationWrites`
     // IS the skew trait); this pins WHICH operations write, so a new writer is a
     // visible, reviewed change here and nowhere else.
-    expect(WRITERS).toEqual(["start", "assign", "submit", "defer", "merge-critic", "verify", "publish", "disposition"]);
+    expect(WRITERS).toEqual(["start", "assign", "submit", "defer", "merge-critic", "waive-critic", "verify", "publish", "disposition"]);
     expect(WRITERS_AFTER_START).toEqual(WRITERS.slice(1));
   });
 

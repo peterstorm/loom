@@ -31,16 +31,19 @@ import { VERIFICATION_SLOT_PREFIX } from "../../src/core/security-verification";
 import { slotRequestIds } from "../../src/core/two-attempt-slots";
 import {
   assignUnits,
+  criticWorkOf,
   deferUnit,
   mergeCritic,
   parseLedger,
   recordUnitResult,
   seedCoverageUnit,
   type CoverageCriticResult,
+  type CoverageProposal,
   type CoverageSeed,
   type CoverageUnit,
   type UnitResult,
 } from "../../src/core/security-coverage";
+import type { CriticStanding } from "../../src/core/security-critic-standing";
 import type { ConfirmedFinding, NeedsValidationFinding, RejectedFinding } from "../../src/core/security-findings";
 import { STACK_SIGNAL_NAMES, STACK_SIGNAL_SHAPES, type StackSignals } from "../../src/core/security-lens-select";
 
@@ -147,9 +150,39 @@ export function aRefs<const Class extends string = "injection">(
   })) as CoverageRefs & Readonly<{ attack_class: Class }>;
 }
 
-/** A parsed critic result that changes nothing: a test names what it does. */
-export function aCriticResult(overrides: Partial<CoverageCriticResult> = {}): CoverageCriticResult {
-  return { missingUnits: [], reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [], stop: false, ...clone(overrides) };
+/** The standing of a critic that found no work left: for a test about anything else. */
+export const STOPPED: CriticStanding = { kind: "no-work-remains" };
+
+/** What a critic's answer states: the lists, and the brief it answers. */
+type CriticFields = Readonly<{
+  brief: string;
+  missingUnits: readonly CoverageProposal[];
+  reassignIds: readonly string[];
+  confirmedExclusions: readonly string[];
+  resolvedPriorLeads: readonly string[];
+}>;
+
+/** The brief is of no run: a test that records an answer states the run's own. */
+const criticFields = (overrides: Partial<CriticFields>): CriticFields =>
+  ({ brief: "critic-000000000000", missingUnits: [], reassignIds: [], confirmedExclusions: [], resolvedPriorLeads: [], ...clone(overrides) });
+
+/** A parsed critic result that changes nothing: a test names what it does. The
+ *  answer follows from the lists, as the parser holds it to: work remains exactly
+ *  when a unit is proposed or reassigned. */
+export function aCriticResult(overrides: Partial<CriticFields> = {}): CoverageCriticResult {
+  const { missingUnits, reassignIds, ...statement } = criticFields(overrides);
+  const work = criticWorkOf(missingUnits, reassignIds);
+  return work === null
+    ? { answer: "no-work-remains", missingUnits: [], reassignIds: [], ...statement }
+    : { answer: "work-remains", ...work, ...statement };
+}
+
+/** A critic's document as the critic writes it. `stop` follows from the lists it
+ *  is given, unless a test sends another. */
+export function aCriticDocument(overrides: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> {
+  const fields = { ...criticFields({}), ...overrides };
+  const names = [fields.missingUnits, fields.reassignIds].some((list) => !Array.isArray(list) || list.length > 0);
+  return { schemaVersion: 1, kind: "security-coverage-critic", stop: !names, ...fields };
 }
 
 /** A seed as it arrives on the wire (`start`'s `units` payload). Typed as the

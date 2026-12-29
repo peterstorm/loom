@@ -47,6 +47,9 @@ export const SPELL_WRITES_AS_GIVEN: StopCheckShellPorts["spellWrite"] = (_root, 
 /** A port for suites that do not look at what a stop leaves open. */
 export const KEEPS_OPEN_NOWHERE: StopCheckShellPorts["keepOpen"] = () => null;
 
+/** The stop of an agent that still runs: every block reaches it. */
+export const HOLDS_THE_AGENT: StopChecksInput["undelivered"] = async () => null;
+
 /** `vitest run` over the owed acceptance files, from the repository root. */
 export const ACCEPTANCE_RUNNER = Object.freeze({
   executable: "vitest",

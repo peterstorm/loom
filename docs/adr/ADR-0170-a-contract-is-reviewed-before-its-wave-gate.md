@@ -2,6 +2,8 @@
 
 ## Status
 Accepted (2026-12-24). The review half of loom#250.
+Amended by [ADR-0222](ADR-0222-a-contract-review-compares-the-types-with-the-plans-lifecycles.md): a revised contract may be
+reviewed too, and the lens shows the plan's lifecycles.
 
 ## Context
 A contract Task's types and acceptance tests freeze when its Wave Gate completes. That gate is also the first time anybody

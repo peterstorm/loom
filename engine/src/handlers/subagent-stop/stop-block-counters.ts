@@ -5,13 +5,16 @@
  * files, never in the TaskGraph.
  *
  * The shells take their counters as a port: `StopCheckBlockCounters` for the
- * stop checks, `PhaseEndBlockCounter` for a phase end. This module holds the
- * file adapter of both, and the one that keeps nothing.
+ * stop checks, `PhaseEndBlockCounter` for a phase end. This module holds three
+ * adapters: the file adapter of both; `selfHeldBlockCounters`, the same files
+ * for a process that holds its own agent, which also remembers what it counted
+ * and never clears; and the one that keeps nothing. `clearAgentBlocks` forgets
+ * every count of an agent that has ended.
  */
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { StopCheckBlockCount, StopCheckBlockCounters, StopCheckName } from "../../core/affected-stop-check-types";
+import { STOP_CHECK_NAMES, type StopCheckBlockCount, type StopCheckBlockCounters, type StopCheckName } from "../../core/affected-stop-check-types";
 import { subagentDir } from "../../config";
 import { describeCause } from "../../utils/describe-cause";
 
@@ -75,6 +78,50 @@ export const FILE_PHASE_END_BLOCK_COUNTER: PhaseEndBlockCounter = Object.freeze(
   record: (agentKey: string, blocks: number) => writeBlocks("phase-end", agentKey, blocks),
   clear: (agentKey: string) => clearBlocks("phase-end", agentKey),
 });
+
+/**
+ * The same file counters for a process that holds its own agent open: a Pi
+ * child (ADR-0216). It outlives its stops, so it remembers what it counted. A
+ * count that reads lower was lost, and is unreadable rather than a smaller
+ * number that would hold the agent without end. It never clears one, because
+ * another extension may continue an agent this one let go; `clearAgentBlocks`
+ * does that once the agent has ended.
+ */
+export function selfHeldBlockCounters(): Readonly<{ checks: StopCheckBlockCounters; phaseEnd: PhaseEndBlockCounter }> {
+  const counted = new Map<string, number>();
+  const issued = (counter: BlockCounterName, agentKey: string): StopCheckBlockCount => {
+    const read = readBlocks(counter, agentKey);
+    const here = counted.get(counterPath(counter, agentKey)) ?? 0;
+    return read.kind === "count" && read.blocks < here
+      ? { kind: "unreadable", reason: `the count was lost: it reads ${read.blocks} and this process counted ${here}` }
+      : read;
+  };
+  const record = (counter: BlockCounterName, agentKey: string, blocks: number): void => {
+    writeBlocks(counter, agentKey, blocks);
+    counted.set(counterPath(counter, agentKey), blocks);
+  };
+  return Object.freeze({
+    checks: Object.freeze({ issued, record, clear: () => undefined }),
+    phaseEnd: Object.freeze({
+      issued: (agentKey: string) => issued("phase-end", agentKey),
+      record: (agentKey: string, blocks: number) => record("phase-end", agentKey, blocks),
+      clear: () => undefined,
+    }),
+  });
+}
+
+/** Forget every count of an agent that has ended. Why each one that stays could not be removed. */
+export function clearAgentBlocks(agentKey: string): readonly string[] {
+  const counters: readonly BlockCounterName[] = [...STOP_CHECK_NAMES, "phase-end"];
+  return counters.flatMap((counter) => {
+    try {
+      clearBlocks(counter, agentKey);
+      return [];
+    } catch (error) {
+      return [describeCause(error)];
+    }
+  });
+}
 
 /** Counters that are never kept: every check reads no block issued. */
 export const UNKEPT_BLOCK_COUNTERS: StopCheckBlockCounters = Object.freeze({

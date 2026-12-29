@@ -15,6 +15,7 @@
  * - `subagent-stop` — settlement of a completed batch (`tool_result`)
  * - `subagent-result-route` — the pure per-result routing decisions
  * - `child-write-grant` — a child's write capability and its rejection
+ * - `child-hold` — a child's own stop checks, which hold it open before it ends
  * - `session-shutdown` — release of every capability a session still holds
  * - `emission-readiness` — the in-child launcher readiness barrier
  * - `emission-readiness-gate` — the launcher's pure readiness/route gate
@@ -117,6 +118,7 @@ import {
   grantCallerWriteMode,
   rejectedChildWriteGrantBlock,
 } from "./child-write-grant";
+import { createPiChildHold } from "./child-hold";
 import { shutdownPiSession } from "./session-shutdown";
 import { createPiEvidenceRecorder } from "./evidence-recorder";
 import { createPiOrderFeedback, withOrderNotice } from "./write-order-feedback";
@@ -291,6 +293,7 @@ export default function (
     childWriteGrants,
     productionOrderFeedbackPorts(loomCommands(PACKAGE_ROOT)),
   );
+  const childHold = createPiChildHold(childWriteGrants);
 
   // ─── Evidence Recorder (tool_result, AD-8) ────────────────────────────
   // A granted child records its own tool calls into the PARENT session's
@@ -651,8 +654,16 @@ export default function (
   // session before the first model turn.
   pi.on("before_agent_start", async (event, ctx) => {
     evidenceRecorder.observeAgentStart(event, ctx);
-    return activatePiChildWriteGrant(event, ctx, childWriteGrants);
+    // A run an extension's own message starts (Pi 1.2) has no prompt, so it carries no grant.
+    if (event.messageType === "custom") return undefined;
+    const rejection = await activatePiChildWriteGrant(event, ctx, childWriteGrants);
+    childHold.observeAgentStart(ctx);
+    return rejection;
   });
+
+  // The SubagentStop of a child that still runs (ADR-0216): judged here, it can
+  // still repair what fails. A Pi before 0.87.0 has no such event and never asks.
+  pi.on("agent_before_settle", (event, ctx) => childHold.beforeSettle(event, ctx));
 
   // ─── Emission Readiness (launcher barrier, AD-4/FR-008) ───────────────
   registerLoomEmissionReadiness(pi);

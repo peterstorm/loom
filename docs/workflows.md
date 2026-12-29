@@ -47,7 +47,7 @@ Skip only with `--skip-brainstorm` when the problem and approach are already und
 
 ### When a phase ends
 
-A phase ends when its document is on disk and the parser of the later phase accepts it. A spec that is no canonical specification, a plan with a broken executable model, an invariant's rule file the linter cannot load, or a second plan is refused with that parser's own message. On Claude Code the same agent is held open, up to three times, to fix it. After that, and on Pi at once, the phase stays where it is and the orchestrator is told what to fix. See [ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md).
+A phase ends when its document is on disk and the parser of the later phase accepts it. A spec that is no canonical specification, a plan with a broken executable model, an invariant's rule file the linter cannot load, or a second plan is refused with that parser's own message. The same agent is held open, up to three times, to fix it. After that, and at once on a Pi before 0.87.0 or for a child on `claude` or `agy`, the phase stays where it is and the orchestrator is told what to fix. See [ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md).
 
 ### Phase 1: specify
 
@@ -278,7 +278,7 @@ Review aspects are `code`, `errors`, `tests`, `types`, `comments`, `architecture
 - `simplify` runs `code-simplifier` (the `distill` skill in review mode). Under `all` it joins whenever the scope changes source or test files.
 - `architecture` runs `architecture-tech-lead` (the `deepen` skill in review mode). Under `all` it always joins. For any other aspect it joins automatically when the scope has more than 500 additions, more than 10 files, or new structure.
 
-A review of kind `contract` is started by `/loom`, not as an aspect: `type-design-analyzer` and `pr-test-analyzer` read one Acceptance Contract's files after its contract Task wrote them and before a Wave Gate freezes them. Status names the contract and the exact start input under `contract-review-owed` ([ADR-0170](adr/ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md)).
+A review of kind `contract` is started by `/loom`, not as an aspect: `type-design-analyzer` and `pr-test-analyzer` read one Acceptance Contract's files after its contract Task wrote them and before a Wave Gate freezes them. Status names the contract and the exact start input under `contract-review-owed` ([ADR-0170](adr/ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md)). When the contract has a types file and the plan declares lifecycles, the lens shows the `LC-N` blocks (or names them when too long) and asks `type-design-analyzer` to follow their transitions through the types. In such a plan a Contract Revision that changed the types file owes another review ([ADR-0222](adr/ADR-0222-a-contract-review-compares-the-types-with-the-plans-lifecycles.md)).
 
 A later review of the same work can be started as an explicit successor of an earlier one, which keeps the earlier Findings and their history ([standalone review](standalone-review.md#standalone-lineage)).
 

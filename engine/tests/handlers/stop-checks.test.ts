@@ -46,6 +46,7 @@ import {
 import {
   epochChangedFiles,
   runStopChecks,
+  reportOnlyBlockNote,
   stopChecksReportLine,
   type ChangedFilesObservation,
   type StopChecksInput,
@@ -72,6 +73,7 @@ import {
   checkNameOf,
   CLEAN_EXIT,
   endingFor,
+  HOLDS_THE_AGENT,
   KEEPS_OPEN_NOWHERE,
   observedRun,
   parsedRun,
@@ -290,6 +292,7 @@ function input(
     taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
     lint: () => ({ ok: true, value: { kind: "clean" } }),
     hookStartedAtMs: startedAtMs,
+    undelivered: HOLDS_THE_AGENT,
   };
 }
 
@@ -316,6 +319,51 @@ describe("runStopChecks: the affected check blocks on failing affected tests", (
     expect(fake.launches.map(({ check, argv }) => [check, argv])).toEqual([["affected", affectedArgv("src/ledger.ts", "src/ledger.test.ts")]]);
     expect(fake.counters.affected.get("session.agent")).toBe(1);
     expect(fake.counters.acceptance.has("session.agent")).toBe(false);
+  });
+
+  it("marks the failing files outside the Task's list, by who lists them, and blocks all the same (ADR-0178)", async () => {
+    const root = repositoryRoot();
+    const cases = [failing("src/ledger.test.ts", LEDGER_TEST), failing("src/audit.test.ts", "audit > logs"), failing("src/payload.test.ts", "payload > parses")];
+    const fake = fakePorts(root, { affected: { kind: "report", cases } });
+
+    const outcome = await runStopChecks(input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), fake.ports);
+
+    expect(outcome.kind).toBe("block");
+    const lineOf = (name: string) => textOf(outcome).split("\n").find((line) => line.startsWith(`- '${name}'`));
+    expect(lineOf(LEDGER_TEST)).not.toContain("outside your file list");
+    expect(lineOf("audit > logs")).toContain("[outside your file list]");
+    expect(lineOf("payload > parses")).toContain("[outside your file list; unfinished T2 may change it]");
+  });
+
+  it("reads a report's names from the runner's directory: a listed file above it is the Task's own, another is shown by its repository path (ADR-0178)", async () => {
+    const root = repositoryRoot();
+    const present = ["src/ledger.ts", "src/ledger.test.ts", "src/cards.test.ts", "checks/audit.test.ts"];
+    const cases = [
+      failing("../src/ledger.test.ts", LEDGER_TEST), failing("../checks/audit.test.ts", "audit > logs"),
+      failing("cards.test.ts", "cards > deal"), failing("gone.test.ts", "gone > runs"),
+    ];
+    const { ports } = fakePorts(root, { affected: { kind: "report", cases } });
+    const fromSrc = manifest({ affected: { ...AFFECTED_RUNNER, cwd: "src" } });
+
+    const outcome = await runStopChecks(input(fromSrc, "T3", observed(changed(root, "src/ledger.ts"))), { ...ports, pathExists: (_root, path) => present.includes(path) });
+
+    expect(outcome.kind).toBe("block");
+    const lineOf = (name: string) => textOf(outcome).split("\n").find((line) => line.startsWith(`- '${name}'`));
+    expect(lineOf(LEDGER_TEST)).not.toContain("outside your file list");
+    expect(lineOf("audit > logs")).toMatch(/^- 'audit > logs' \(checks\/audit\.test\.ts\) — failed: .* \[outside your file list\]$/u);
+    expect(lineOf("cards > deal")).toMatch(/^- 'cards > deal' \(src\/cards\.test\.ts\) — failed: .* \[outside your file list\]$/u);
+    expect(lineOf("gone > runs")).toMatch(/^- 'gone > runs' \(gone\.test\.ts\) — failed: .* \[outside your file list; could not be placed in the repository\]$/u);
+  });
+
+  it("leaves an acceptance testcase that did not fail its test unmarked: its own guidance says what to do (ADR-0178)", async () => {
+    const root = repositoryRoot();
+    const fake = fakePorts(root, { affected: { kind: "report", cases: [failing(SURFACE.acceptance, "names no anchor"), failing("src/audit.test.ts", "audit > logs")] } });
+
+    const text = textOf(await runStopChecks(input(manifest({ affected: true }), "T4", observed(changed(root, "src/ledger.ts")), 1_000_000, wave1Graph), fake.ports));
+
+    expect(text).toContain(`'names no anchor' (${SURFACE.acceptance}) — names none of its file's declared anchors`);
+    expect(text.split("[outside your file list")).toHaveLength(2);
+    expect(text).toContain("'audit > logs' (src/audit.test.ts) — failed");
   });
 
   it("AS-021: an affected run whose tests all pass is `passed` and clears both counters", async () => {
@@ -368,7 +416,8 @@ describe("runStopChecks: the lint arm (ADR-0164)", () => {
       expect(fake.counters.lint.get("session.agent")).toBe(blocks);
     }
     const last = await runStopChecks(stopWith(root, failingLint, "src/ledger.ts"), fake.ports);
-    expect(last).toMatchObject({ kind: "note", message: expect.stringContaining("the lint stop check reached its 3-block cap") });
+    const capped = expect.stringContaining("the lint stop check reached its 3-block cap");
+    expect(last).toEqual({ kind: "note", message: capped, unanswered: [capped] });
     expect(fake.launches).toEqual([]);
     expect(fake.locks.acquired).toBe(0);
   });
@@ -392,7 +441,10 @@ describe("runStopChecks: the lint arm (ADR-0164)", () => {
     const crashing: StopChecksInput["lint"] = () => { throw new Error("rules directory unreadable"); };
     for (const lint of [unjudged, crashing]) {
       expect(await runStopChecks(stopWith(root, lint, "src/ledger.ts"), fakePorts(root).ports))
-        .toEqual({ kind: "note", message: "lint stop check for T3 did not decide (rules directory unreadable); the stop proceeds and the settlement judges" });
+        .toEqual({
+          kind: "note", message: "lint stop check for T3 did not decide (rules directory unreadable); the stop proceeds and the settlement judges",
+          unanswered: ["rules directory unreadable"],
+        });
     }
   });
 
@@ -411,7 +463,7 @@ describe("runStopChecks: the lint arm (ADR-0164)", () => {
     const root = repositoryRoot();
     const never: StopChecksInput["lint"] = () => { throw new Error("must not run"); };
     expect(await runStopChecks({ ...stopWith(root, never), changedFiles: () => ({ kind: "unavailable", reason: "no ledger" }) }, fakePorts(root).ports))
-      .toEqual({ kind: "note", message: "lint stop check for T3 did not decide (no ledger); the stop proceeds and the settlement judges" });
+      .toEqual({ kind: "note", message: "lint stop check for T3 did not decide (no ledger); the stop proceeds and the settlement judges", unanswered: ["no ledger"] });
   });
 });
 
@@ -694,7 +746,7 @@ describe("runStopChecks: failing open", () => {
     const outcome = await runStopChecks({ ...stop, attempt: attemptDigest("a") }, fake.ports);
 
     const reason = `${AFFECTED_NOTE_TEXT["failed-exit"]} (exit code ${exitCode}; stdout ends: affected runner stdout)`;
-    expect(outcome).toEqual({ kind: "note", message: `affected stop check for T3: ${reason}; the stop proceeds` });
+    expect(outcome).toEqual({ kind: "note", message: `affected stop check for T3: ${reason}; the stop proceeds`, unanswered: [reason] });
     expect(kept).toEqual([[{ check: "affected", standing: undecided(reason) }]]);
   });
 
@@ -772,7 +824,7 @@ describe("runStopChecks: failing open", () => {
     const root = repositoryRoot();
     const passingFake = fakePorts(root, { lock: "release-fails", affected: { kind: "report", cases: [passing("src/ledger.test.ts", LEDGER_TEST)] } });
     const passed = await runStopChecks(input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), passingFake.ports);
-    expect(passed).toEqual({ kind: "note", message: "stop checks for T3: the runner lock x.lock could not be released: EACCES" });
+    expect(passed).toEqual({ kind: "note", message: "stop checks for T3: the runner lock x.lock could not be released: EACCES", unanswered: [] });
 
     const failingFake = fakePorts(root, { lock: "release-fails", affected: { kind: "report", cases: [failing("src/ledger.test.ts", LEDGER_TEST)] } });
     const blocked = await runStopChecks(input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), failingFake.ports);
@@ -790,6 +842,7 @@ describe("runStopChecks: failing open", () => {
     expect(outcome).toEqual({
       kind: "note",
       message: "stop checks for T3 crashed and did not decide: runner port defect\nstop checks for T3: the runner lock x.lock could not be released: EACCES",
+      unanswered: ["the check crashed: runner port defect"],
     });
     expect(fake.locks).toMatchObject({ acquired: 1, released: 1, held: 0 });
     expect(fake.counters.affected.has("session.agent")).toBe(false);
@@ -800,7 +853,9 @@ describe("runStopChecks: failing open", () => {
     const fake = fakePorts(root);
     const unloadable = { ...input(manifest({ affected: true }), "T3", observed(NO_CHANGED_FILES)), loadGraph: () => { throw new Error("state file is corrupt"); } };
 
-    expect(await runStopChecks(unloadable, fake.ports)).toEqual({ kind: "note", message: "stop checks for T3 crashed and did not decide: state file is corrupt" });
+    expect(await runStopChecks(unloadable, fake.ports)).toEqual({
+      kind: "note", message: "stop checks for T3 crashed and did not decide: state file is corrupt", unanswered: ["the checks crashed: state file is corrupt"],
+    });
   });
 
   it("notes a counter that could not be cleared when the stop proceeds", async () => {
@@ -809,7 +864,7 @@ describe("runStopChecks: failing open", () => {
 
     const outcome = await runStopChecks(input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), fake.ports);
 
-    expect(outcome).toEqual({ kind: "note", message: "stop checks for T3: a block counter could not be cleared: EROFS: counter directory is read-only" });
+    expect(outcome).toEqual({ kind: "note", message: "stop checks for T3: a block counter could not be cleared: EROFS: counter directory is read-only", unanswered: [] });
   });
 });
 
@@ -840,10 +895,46 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
     expect(await kept(PASSES)).toEqual({ outcome: { kind: "passed" }, calls: [[]] });
   });
 
-  it("keeps a failing check as failed on a blocked stop too: a handed-back agent settles all the same", async () => {
-    const { outcome, calls } = await kept({ ...PASSES, affected: { kind: "report", cases: [failing("src/payload.test.ts", "payload > parses")] } });
-    expect(outcome.kind).toBe("block");
-    expect(calls).toEqual([[{ check: "affected", standing: STILL_FAILED }]]);
+  const FAILING: FakeOptions = { ...PASSES, affected: { kind: "report", cases: [failing("src/payload.test.ts", "payload > parses")] } };
+
+  it("keeps a failing check as failed, whether its block holds the agent or cannot reach it", async () => {
+    for (const [undelivered, kind] of [[HOLDS_THE_AGENT, "block"], [async () => "it handed back", "note"]] as const) {
+      const { outcome, calls } = await kept(FAILING, { undelivered });
+      expect(outcome.kind).toBe(kind);
+      expect(calls).toEqual([[{ check: "affected", standing: STILL_FAILED }]]);
+    }
+  });
+
+  it("counts a stop as held only once its block reaches the agent: one that does not is the harness's note, and its counters are cleared (ADR-0216)", async () => {
+    const ends: string[] = [];
+    const asked: string[] = [];
+    let blocks: StopCheckShellPorts["blocks"] | null = null;
+    const watched = (ports: StopCheckShellPorts): StopCheckShellPorts => {
+      blocks = ports.blocks;
+      return { ...ports, keepOpen: (_attempt, _open, end) => { ends.push(end); return null; } };
+    };
+    const issued = () => blocks?.issued("affected", "session.agent");
+    // Asked before this stop is kept: only the one before it is there.
+    const undelivered = async (message: string) => { asked.push(message); expect(ends).toEqual(["held"]); return "it handed back"; };
+
+    await kept(FAILING, {}, watched);
+    expect(issued()).toEqual({ kind: "count", blocks: 1 });
+    expect((await kept(FAILING, { undelivered }, watched)).outcome)
+      .toEqual({ kind: "note", message: "it handed back", unanswered: ["a check failed, and the agent could not be held"] });
+    expect(asked).toEqual([expect.stringContaining("payload > parses")]);
+    expect(issued()).toEqual({ kind: "count", blocks: 0 });
+    // Nothing to deliver: the harness is not asked.
+    await kept({ ...PASSES, affected: { kind: "killed" } }, { undelivered }, watched);
+    expect(asked).toHaveLength(1);
+    expect(ends).toEqual(["held", "went-ahead", "went-ahead"]);
+  });
+
+  it("lets the stop proceed, uncounted, when the harness cannot say whether its block arrives", async () => {
+    const ends: string[] = [];
+    const { outcome } = await kept(FAILING, { undelivered: async () => { throw new Error("no transcript"); } }, (ports) =>
+      ({ ...ports, keepOpen: (_attempt, _open, end) => { ends.push(end); return null; } }));
+    expect(outcome).toMatchObject({ kind: "note", unanswered: ["the checks crashed: no transcript"] });
+    expect(ends).toEqual(["went-ahead"]);
   });
 
   it("keeps each check that did not decide, with its reason and none of its note's framing", async () => {
@@ -889,7 +980,7 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
     const reason = `${AFFECTED_NOTE_TEXT["other-toolchain"]} (${AFFECTED_OTHER_TOOLCHAIN_PREFIX}: scripts/f.ts)`;
     const mixed = await kept(green, over(JAVA, "scripts/f.ts"));
     expect(mixed.calls).toEqual([[{ check: "affected", standing: undecided(reason) }]]);
-    expect(mixed.outcome).toEqual({ kind: "note", message: `affected stop check for T2: ${reason}; the stop proceeds` });
+    expect(mixed.outcome).toEqual({ kind: "note", message: `affected stop check for T2: ${reason}; the stop proceeds`, unanswered: [reason] });
     const empty = await kept({ affected: { kind: "report", cases: [] } }, over(JAVA, "scripts/f.ts"));
     expect(empty.calls).toEqual(mixed.calls);
     expect(textOf(empty.outcome)).toContain(AFFECTED_NOTE_TEXT["zero-tests"]);
@@ -917,11 +1008,12 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
   });
 
   const CRASHED = "stop checks for T2 crashed and did not decide: runner port defect";
-  const CRASH = undecided("the check crashed: runner port defect");
+  const CRASH_REASON = "the check crashed: runner port defect";
+  const CRASH = undecided(CRASH_REASON);
 
   it("keeps the acceptance answer when the affected runner crashes after it, and says the crash once", async () => {
     const { outcome, calls } = await kept({ ...PASSES, affected: { kind: "throws" } });
-    expect(outcome).toEqual({ kind: "note", message: CRASHED });
+    expect(outcome).toEqual({ kind: "note", message: CRASHED, unanswered: [CRASH_REASON] });
     expect(calls).toEqual([[{ check: "affected", standing: CRASH }]]);
   });
 
@@ -935,7 +1027,7 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
 
   it("keeps both runner checks as undecided when the acceptance runner crashes: the affected one then never runs", async () => {
     const { outcome, calls } = await kept({ ...PASSES, acceptance: { kind: "throws" } });
-    expect(outcome).toEqual({ kind: "note", message: CRASHED });
+    expect(outcome).toEqual({ kind: "note", message: CRASHED, unanswered: [CRASH_REASON] });
     expect(calls).toEqual([[{ check: "acceptance", standing: CRASH }, { check: "affected", standing: CRASH }]]);
   });
 
@@ -944,15 +1036,14 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
     ["because the TaskGraph does not load", { loadGraph: () => { throw new Error("state file is corrupt"); } }, "state file is corrupt"],
   ])("keeps the whole stop as undecided when it crashes %s", async (_label, overrides, cause) => {
     expect(await kept(PASSES, overrides)).toEqual({
-      outcome: { kind: "note", message: `stop checks for T2 crashed and did not decide: ${cause}` },
+      outcome: { kind: "note", message: `stop checks for T2 crashed and did not decide: ${cause}`, unanswered: [`the checks crashed: ${cause}`] },
       calls: [[{ check: "all", standing: undecided(`they crashed: ${cause}`) }]],
     });
   });
 
   it("keeps the whole stop as undecided when a block cannot be counted, and lets the stop proceed", async () => {
-    const failed: FakeOptions = { ...PASSES, affected: { kind: "report", cases: [failing("src/payload.test.ts", "payload > parses")] } };
-    const { outcome, calls } = await kept(failed, {}, (ports) => ({ ...ports, blocks: { ...ports.blocks, record: () => { throw new Error("EROFS"); } } }));
-    expect(outcome).toEqual({ kind: "note", message: "stop checks for T2 crashed and did not decide: EROFS" });
+    const { outcome, calls } = await kept(FAILING, {}, (ports) => ({ ...ports, blocks: { ...ports.blocks, record: () => { throw new Error("EROFS"); } } }));
+    expect(outcome).toEqual({ kind: "note", message: "stop checks for T2 crashed and did not decide: EROFS", unanswered: ["the checks crashed: EROFS"] });
     expect(calls).toEqual([[{ check: "all", standing: undecided("they crashed: EROFS") }]]);
   });
 
@@ -983,7 +1074,7 @@ describe("runStopChecks: what a stop leaves open (ADR-0171)", () => {
       outcomes.push(await runStopChecks({ ...stop, attempt: ATTEMPT }, fake.ports));
     }
     expect(outcomes.map(({ kind }) => kind)).toEqual(["note", "note", "block"]);
-    expect(outcomes[0]).toEqual({ kind: "note", message: `stop checks for T2: ${said}` });
+    expect(outcomes[0]).toEqual({ kind: "note", message: `stop checks for T2: ${said}`, unanswered: [] });
     expect(textOf(outcomes[1]!)).toContain(`\n${said}`);
     expect(textOf(outcomes[2]!)).toMatch(new RegExp(`\n\n${said}$`));
   });
@@ -1110,7 +1201,7 @@ describe("runStopChecks: one lock, one sequence, one message, one budget", () =>
     expect(fake.launches).toEqual([]);
   });
 
-  it("AS-027: every outcome carries only its kind and text, never a report, digest or testcase record", async () => {
+  it("AS-027: every outcome carries only its kind, text and reasons, never a report, digest or testcase record", async () => {
     const root = repositoryRoot();
     const runs: readonly Run[] = [
       { kind: "report", cases: [passing("src/ledger.test.ts", LEDGER_TEST)] },
@@ -1121,7 +1212,7 @@ describe("runStopChecks: one lock, one sequence, one message, one budget", () =>
     ];
     for (const run of runs) {
       const outcome = await runStopChecks(input(manifest({ affected: true }), "T3", observed(changed(root, "src/ledger.ts"))), fakePorts(root, { affected: run }).ports);
-      expect(Object.keys(outcome).every((key) => key === "kind" || key === "message")).toBe(true);
+      expect(Object.keys(outcome).every((key) => ["kind", "message", "unanswered"].includes(key))).toBe(true);
     }
   });
 });
@@ -1130,9 +1221,9 @@ describe("stopChecksReportLine (Pi report-only)", () => {
   it("prints nothing for a skip and one operator line naming both checks otherwise", () => {
     expect(stopChecksReportLine("T2", { kind: "skip" })).toBeNull();
     expect(stopChecksReportLine("T2", { kind: "passed" })).toBe("stop checks: every acceptance, affected-test, Task mutation, Task owner and lint check that ran for T2 passes");
-    expect(stopChecksReportLine("T2", { kind: "note", message: "did not decide" })).toBe("did not decide");
-    expect(stopChecksReportLine("T2", { kind: "block", message: "still failing" }))
-      .toBe("stop checks (report-only on Pi; the agent has already ended): T2\nstill failing");
+    expect(stopChecksReportLine("T2", { kind: "note", message: "did not decide", unanswered: [] })).toBe("did not decide");
+    expect(stopChecksReportLine("T2", { kind: "block", message: "still failing" })).toBe("still failing");
+    expect(reportOnlyBlockNote("T2", "still failing")).toBe("stop checks (report-only on Pi; the agent has already ended): T2\nstill failing");
   });
 });
 

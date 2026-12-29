@@ -51,19 +51,22 @@ export const task = (id: string, wave: number, files: readonly string[], anchors
     new_tests_required: false,
   });
 
-export type ContractOptions = Readonly<{
+type Freeze = AcceptanceContract["freeze"];
+
+export type ContractOptions<F extends Freeze = Freeze> = Readonly<{
   id: string;
   title?: string;
   contractTask?: string;
   surface: ContractSurface;
   anchors: readonly [string, ...string[]];
-  freeze: AcceptanceContract["freeze"];
+  freeze: F;
   revisions?: AcceptanceContract["revisions"];
   /** Several acceptance files; defaults to the surface's one file deciding `anchors`. */
   acceptance?: AcceptanceContract["acceptance"];
 }>;
 
-export const contract = ({
+/** A contract whose type keeps the freeze state it was given. */
+export const contract = <F extends Freeze>({
   id,
   title = `${id} title`,
   contractTask = "T1",
@@ -72,7 +75,7 @@ export const contract = ({
   freeze,
   revisions = [],
   acceptance = [{ path: files.acceptance, anchors }],
-}: ContractOptions): AcceptanceContract => ({
+}: ContractOptions<F>): AcceptanceContract & Readonly<{ freeze: F }> => ({
   schemaVersion: 1,
   id,
   title,

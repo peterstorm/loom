@@ -14,9 +14,9 @@ This guide covers status, the Run Directory protocol, protected state, the rules
 
 - Linux or macOS 13+. The runtime needs no-follow filesystem authority: `/proc/self/fd` descriptor-relative access on Linux, `O_NOFOLLOW_ANY` on macOS. An older Darwin kernel is refused at startup. Everything in these guides works on both, including the strict report reset before a critical-repair check ([how the two platforms do it](verification.md#enrolling-a-critical-repair-check)).
 - Bun (engine runtime and tests)
-- Git
+- Git. `/loom` pushes nothing and opens no pull request; `/review-and-fix` commits its fixes and pushes them, unless you pass `--no-push`
 - Claude Code or Pi
-- GitHub CLI for `/loom`’s issue tracking and optional push/PR operations
+- GitHub CLI (`gh`) for the tracking issue `/loom` creates and the issues `/retro` searches, opens and extends
 
 Run commands from the repository being orchestrated unless a command explicitly changes into Loom’s `engine/` directory.
 

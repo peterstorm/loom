@@ -8,6 +8,7 @@
 import { DefaultResourceLoader, ExtensionRunner, getAgentDir, SessionManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { PiChildResult } from "../engine/src/core/cli-child-dialect";
 import { describeCause } from "../engine/src/utils/describe-cause";
+import { startAgentRun, type AgentStart } from "./agent-start-call";
 import type { ChildJudge } from "./cli-child-bridge";
 import { WRITE_GRANT_ERROR } from "./child-write-grant";
 import loomExtension from "./extension";
@@ -20,7 +21,6 @@ export type CliChildSession = Readonly<{
 }>;
 
 type Runner = ExtensionRunner;
-type StartedWith = Readonly<{ cwd: string; prompt: string; systemPrompt: string }>;
 
 const textOfContent = (content: unknown): string => typeof content === "string" ? content : JSON.stringify(content);
 
@@ -57,12 +57,12 @@ const judgeOf = (runner: Runner): ChildJudge => Object.freeze({
 /** The extension as it judges a CLI program: a write outside everything it was granted is refused, also one no orchestration is concerned with. */
 const judgingExtension: ExtensionFactory = (pi) => loomExtension(pi, undefined, undefined, undefined, "granted");
 
-export async function openCliChildSession({ cwd, prompt, systemPrompt }: StartedWith, extension: ExtensionFactory = judgingExtension): Promise<CliChildSession> {
+export async function openCliChildSession({ cwd, prompt, systemPrompt }: AgentStart, extension: ExtensionFactory = judgingExtension): Promise<CliChildSession> {
   const runner = await loadRunner(cwd, extension);
   runner.onError(({ event, error }) => process.stderr.write(`loom(cli child): the ${event} handler failed: ${error}\n`));
   await runner.emit({ type: "session_start", reason: "startup" });
-  const started = await runner.emitBeforeAgentStart(prompt, undefined, systemPrompt, { cwd });
-  const rejected = started?.messages?.find(({ customType }) => customType === WRITE_GRANT_ERROR);
+  const messages = await startAgentRun(runner, (listener) => loadRunner(cwd, listener), { cwd, prompt, systemPrompt });
+  const rejected = messages.find(({ customType }) => customType === WRITE_GRANT_ERROR);
   if (rejected !== undefined) {
     // It could edit nothing, and would cost the plan a whole run to find out.
     await runner.emit({ type: "session_shutdown", reason: "quit" });
@@ -70,7 +70,7 @@ export async function openCliChildSession({ cwd, prompt, systemPrompt }: Started
   }
   return Object.freeze({
     judge: judgeOf(runner),
-    notes: Object.freeze((started?.messages ?? []).map(({ content }) => textOfContent(content))),
+    notes: Object.freeze(messages.map(({ content }) => textOfContent(content))),
     close: async () => { await runner.emit({ type: "session_shutdown", reason: "quit" }); },
   });
 }

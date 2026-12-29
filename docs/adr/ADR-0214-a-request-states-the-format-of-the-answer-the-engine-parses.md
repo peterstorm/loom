@@ -6,6 +6,8 @@ Accepted (2026-12-28). Closes loom#377. Leaves the decision of 2 December in
 [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) and
 [ADR-0213](ADR-0213-the-architecture-panels-judges-are-an-issued-program.md), which let a verifier and a judge answer
 through a tool.
+Amended by [ADR-0220](ADR-0220-a-hook-script-only-rules-a-taskgraph-out.md): where the hook script cannot rule a
+TaskGraph out, the engine chooses the gate.
 
 ## Context
 A pinned run executes the engine of one revision. The definitions of its agents come from the installed plugin, which
@@ -61,7 +63,7 @@ is wrong ([ADR-0202](ADR-0202-a-phase-ends-only-when-the-later-phases-parser-acc
   own, `state-answer-format`, which only adds text: no model, phase, template or duplicate check runs on a spawn that had
   none before. The route reads the spawned agent's name, so a prompt that mentions one of these roles is left alone, and
   so is another plugin's or project's agent of the same name. A payload that mentions a spawn marker still gets the
-  whole gate.
+  whole gate. Where the script cannot rule a TaskGraph out, the engine makes the same choice (ADR-0220).
 - **Decompose is told its key names, not its value forms.** Its parser reads each value by hand and runs no schema that
   a text could be built from; a second, written list of forms could drift from it. A refused decomposition names every
   wrong value, and the engine puts that list in the retry.

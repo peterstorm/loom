@@ -76,15 +76,29 @@ export function describeStoppedRun(run: StoppedRun): string {
   return `exceeded its time limit after ${run.elapsedMs} ms${why}`;
 }
 
+/** How a runner that ended by itself exited. */
+export type RunnerExit = Readonly<{ exitCode: number | null; signal: string | null }>;
+
+/**
+ * How a runner that exited as failed did so, or null when it exited clean. It
+ * matters only beside a report that names no failure: one it names explains the exit.
+ */
+export const failedExit = ({ exitCode, signal }: RunnerExit): string | null =>
+  exitCode === 0 && signal === null ? null : `the runner exited with code ${String(exitCode)} and signal ${String(signal)}`;
+
+/** An exit as a detail of a note that already says it failed: its code, and the signal when one ended the runner. */
+export const describeExit = ({ exitCode, signal }: RunnerExit): string =>
+  `exit code ${String(exitCode)}${signal === null ? "" : `, signal ${signal}`}`;
+
 /** The one reading both classifiers share: the report first, the exit only for a passing report. */
 function readRun(run: MatrixTestRun, matrixTest: string): RunReading {
   return match(run)
     .when(isStoppedRun, (stopped): RunReading => ({ kind: "stopped", why: describeStoppedRun(stopped) }))
     .with({ kind: "spawn-failed" }, ({ message }) => infrastructure("spawn-failed", `the runner could not start: ${message}`))
-    .with({ kind: "exited" }, ({ exitCode, signal, report }) => match(report)
-      .with({ kind: "missing" }, () => infrastructure("report-missing", `the runner exited (code ${String(exitCode)}, signal ${String(signal)}) without writing its report`))
+    .with({ kind: "exited" }, (exited) => match(exited.report)
+      .with({ kind: "missing" }, () => infrastructure("report-missing", `the runner exited (code ${String(exited.exitCode)}, signal ${String(exited.signal)}) without writing its report`))
       .with({ kind: "unreadable" }, ({ reason }) => infrastructure("report-unreadable", `the report could not be read: ${reason}`))
-      .with({ kind: "produced" }, ({ bytes, runRoot }) => readReport(bytes, runRoot, exitCode, signal, matrixTest))
+      .with({ kind: "produced" }, ({ bytes, runRoot }) => readReport(bytes, runRoot, exited, matrixTest))
       .exhaustive())
     .exhaustive();
 }
@@ -101,7 +115,7 @@ const ranInReport = (testcase: ReportTestcase): boolean =>
     .with({ kind: P.union("collection-error", "class-level-error") }, () => true)
     .exhaustive();
 
-function readReport(bytes: Uint8Array, runRoot: RunRoot, exitCode: number | null, signal: string | null, matrixTest: string): RunReading {
+function readReport(bytes: Uint8Array, runRoot: RunRoot, exited: RunnerExit, matrixTest: string): RunReading {
   const parsed = parseJunitTestcasesUnder(bytes, runRoot);
   if (!parsed.ok) return infrastructure("report-unreadable", `the report does not parse: ${parsed.error.message}`);
   const executed = parsed.value.filter((testcase) =>
@@ -119,9 +133,8 @@ function readReport(bytes: Uint8Array, runRoot: RunRoot, exitCode: number | null
   if (isNonEmpty(failures)) {
     return { kind: "failing", failures, nonCollection: failed.filter((testcase) => !isCollectionErrorTestcase(testcase)).map(reportTestcaseLabel) };
   }
-  return exitCode === 0 && signal === null
-    ? { kind: "passing" }
-    : infrastructure("exit-unexplained-by-report", `every testcase of ${matrixTest} passed, but the runner exited with code ${String(exitCode)} and signal ${String(signal)}`);
+  const exit = failedExit(exited);
+  return exit === null ? { kind: "passing" } : infrastructure("exit-unexplained-by-report", `every testcase of ${matrixTest} passed, but ${exit}`);
 }
 
 export const classifyMutantRun: ClassifyMutantRunFn = (run, matrixTest) =>

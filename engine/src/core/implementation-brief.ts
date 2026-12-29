@@ -74,7 +74,7 @@ import type { EngineRunTestEvidence } from "./test-evidence-authority";
 import { samePlanPath } from "./plan-path-match";
 import { TASK_MUTATION_STOP_CHECK_MAX_BLOCKS, TASK_OWNER_STOP_CHECK_MAX_BLOCKS } from "./affected-stop-check-types";
 import { MUTANT_CAP_PER_INVARIANT, MUTANT_CAP_PER_TASK } from "./owner-verification/mutation-plan";
-import { taskMutationDuty } from "./task-mutation-check";
+import { NO_EVIDENCE_TEXT, taskMutationDuty } from "./task-mutation-check";
 import { ANSWER_OWNER_FINDINGS, taskOwnerCheckDuty, type StopObligation } from "./task-owner-check";
 import { TASK_RECORD_CHECK_BASH_TIMEOUT_MS } from "./task-record";
 import { notObservedOutcome, notPathEntries } from "./file-list-entry";
@@ -1278,7 +1278,7 @@ function taskMutationSection(
     "Any later edit to a file in your file list makes the result stale, so run it after your last edit. The engine reads the result " +
       "when you stop: where the harness can keep you working, a missing, stale or surviving result does, at most " +
       `${TASK_MUTATION_STOP_CHECK_MAX_BLOCKS} times. A result of \`unavailable\` never holds you, nor does \`inconclusive\` ` +
-      "(every mutant only broke test collection or ran no test: check that your tests import the changed file). The check's own runs are not " +
+      `(every mutant only ${NO_EVIDENCE_TEXT}; the result says what to look at). The check's own runs are not ` +
       "test evidence, so your final verification run still follows it.",
     "",
     "Files it mutates:",

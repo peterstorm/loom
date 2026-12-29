@@ -48,7 +48,7 @@ import { isJsonArray } from "../fixtures/json-wire";
 import { documentedJson, keysOf, readGovernedDocs, resolvePlaceholders as resolveWith } from "../support/doc-wire-examples";
 import type { WireShapeId } from "../support/doc-wire-shape-ids";
 import { SECURITY_PLACEHOLDERS } from "../support/doc-wire-shapes";
-import { aCriticResult, ok } from "./fixtures";
+import { aCriticDocument, ok } from "./fixtures";
 
 const docs = readGovernedDocs();
 
@@ -173,8 +173,7 @@ describe("the critic doc documents the wire `merge-critic` parses", () => {
   it("carries the identity the parser requires, and the parser enforces it", () => {
     expect(block.kind).toBe("security-coverage-critic");
     expect(block.schemaVersion).toBe(1);
-    const accepted = ok(parseCriticResult({ ...block, ...aCriticResult({ stop: true }) }));
-    expect(accepted.stop).toBe(true);
+    expect(ok(parseCriticResult({ ...block, ...aCriticDocument() })).answer).toBe("no-work-remains");
     expect(parseCriticResult({ ...block, kind: "coverage-critic" }).ok).toBe(false);
     expect(parseCriticResult({ ...block, schemaVersion: 2 }).ok).toBe(false);
   });

@@ -48,7 +48,7 @@ function childRuns(attempt: ArmedClaudeImplementation, command: string): void {
   if (agentId === null) throw new Error("fixture token names a grant");
   const grants = createPiChildWriteGrants();
   grants.active.set(child, {
-    kind: "active", agentId, evidenceLedger: { sessionId: attempt.sessionId, agentType: IMPLEMENTER_TYPE },
+    kind: "active", agentId, work: { kind: "none" }, evidenceLedger: { sessionId: attempt.sessionId, agentType: IMPLEMENTER_TYPE },
     pointerBinding: { directory: "/state", pointerName: "p", registryName: "r", target: attempt.statePath } as unknown as SessionTaskGraphPointerBinding,
   });
   createPiEvidenceRecorder(grants, {

@@ -255,7 +255,7 @@ The engine's implementation checks over any diff, with no **TaskGraph**: lint, t
 _Avoid_: pre-commit check, PR gate, diff check, quality gate; it is not the **Wave Gate**, which completes a Wave
 
 **Open Stop Checks**:
-The stop checks an attempt's last stop let through without an answer: each one undecided, with its reason, or failed. Kept beside the attempt, not in the TaskGraph, and shown by status until they are answered or the **Wave Gate** completes the Task. They block nothing and are never completion evidence (ADR-0171).
+The stop checks an attempt's last stop let through without an answer: each one undecided, with its reason, or failed. Kept beside the attempt with the number of its held stops, not in the TaskGraph, and shown by status until they are answered or the **Wave Gate** completes the Task. They block nothing and are never completion evidence (ADR-0171).
 _Avoid_: skipped checks, pending checks, failed-open list; not **Proof Obligations**, which settlement judges
 
 **Distill Task**:

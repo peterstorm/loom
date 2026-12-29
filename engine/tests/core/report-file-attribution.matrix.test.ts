@@ -120,7 +120,7 @@ function renderedFile(reported: string, repositoryRoot: string | null): string {
   const block = renderAffectedBlock(
     [{ kind: "failing", file: reported, name: "AS-001: decides", exception: "Error: no", outcome: "failed" }],
     [],
-    { declared: DECLARED, repositoryRoot },
+    { declared: DECLARED, repositoryRoot, outside: [] },
     "",
     1,
   );

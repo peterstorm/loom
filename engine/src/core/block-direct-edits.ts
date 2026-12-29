@@ -409,10 +409,10 @@ export function callerWriteModeVerdict(caller: CallerWriteMode | undefined): Hoo
  * REQUIRED arming port: the task-graph existence probe, named at every call
  * site — no import-frozen default stands in for it. The lazy-arming doctrine
  * (commit 6f4a1452): a default frozen at module load made the gate's arming
- * depend on the checkout and silently disarmed on a fresh one; production
- * callers inject `pathExistsFailClosed(taskGraphPath())`, tests inject their
- * own. Fail-closed semantics stay the caller's (`pathExistsFailClosed` — ENOENT
- * is the only absent answer).
+ * depend on the checkout and silently disarmed on a fresh one; Claude Code's
+ * handler answers from the graph it observed (`governingTaskGraph`), Pi from its
+ * session's, and tests inject their own. Fail-closed semantics stay the caller's
+ * (ENOENT is the only absent answer).
  */
 export function shouldBlockDirectEdit(
   toolName: string,

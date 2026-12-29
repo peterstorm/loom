@@ -49,7 +49,13 @@ describe("the Pi extension's tool_call", () => {
       const parent = session("019fca39-f989-7510-8e62-50dadbcae011", root);
       expect(await pi.emit("tool_call", { toolName: "subagent", toolCallId: "call-1", input: { tasks: [spawn], agentScope: "user" } }, parent)).toEqual([undefined]);
       const child = session("019fca39-f989-7510-8e62-50dadbcae012", root);
-      await pi.emit("before_agent_start", { prompt: `Task: ${spawn.task}`, systemPrompt: "<!-- LOOM_PI_AGENT_ID:code-implementer-agent -->" }, child);
+      const systemPrompt = "<!-- LOOM_PI_AGENT_ID:code-implementer-agent -->";
+      // A run that an extension's own message starts has no prompt: it takes no grant and refuses none, so the prompt after it still can.
+      const [answered] = await pi.emit("before_agent_start", {
+        messageType: "custom", message: { role: "custom", customType: "other", content: `Task: ${spawn.task}`, display: true }, systemPrompt,
+      }, child);
+      expect(answered).toBeUndefined();
+      await pi.emit("before_agent_start", { messageType: "user", prompt: `Task: ${spawn.task}`, systemPrompt }, child);
       const writes = (path: string) => pi.emit("tool_call", { toolName: "write", toolCallId: "w", input: { path, content: "x" } }, child);
 
       expect(await writes("src/one.test.ts")).toEqual([undefined]);

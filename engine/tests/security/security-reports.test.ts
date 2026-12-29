@@ -14,18 +14,18 @@ import { parseSecurityFindings, type SecurityFinding } from "../../src/core/secu
 import {
   assignUnits,
   coverageSettled,
-  reportedRunStatus,
   deferPlannedUnits,
   mergeCritic,
   recordUnitResult,
-  runStatusOf,
   seedCoverageUnit,
   unitsOfFingerprint,
   type CoverageLedger,
   type CoverageUnit,
 } from "../../src/core/security-coverage";
+import type { CriticStanding } from "../../src/core/security-critic-standing";
 import { securityDisposition } from "../../src/core/security-disposition";
-import { HUNTER_AGENT as HUNTER, aCommitId, aCriticResult, aRefs, aRunMetadata, aSeed, ok } from "./fixtures";
+import { reportedStatusOf, runStateOf } from "../../src/core/security-run-report";
+import { HUNTER_AGENT as HUNTER, STOPPED, aCommitId, aCriticResult, aRefs, aRunMetadata, aSeed, ok } from "./fixtures";
 import {
   derivePublication,
   renderFindingsDetail,
@@ -130,9 +130,12 @@ const ledger = (): CoverageLedger => {
   }));
 };
 
-/** The run's documents, derived through the one publication derivation. */
-type Published = Omit<PublicationInput, "locator" | "commands">;
-const documentsOf = (input: Published) => ok(derivePublication({ ...input, locator: "/out", commands: COMMANDS })).documents;
+/** The run's publication, through the one derivation. Its critic found no work
+ *  left unless a test says otherwise. */
+type Published = Omit<PublicationInput, "locator" | "commands" | "critic"> & Partial<Pick<PublicationInput, "critic">>;
+const statusOf = (ledger: CoverageLedger, critic: CriticStanding) => reportedStatusOf(runStateOf(ledger, critic));
+const publicationOf = (input: Published) => derivePublication({ critic: STOPPED, ...input, locator: "/out", commands: COMMANDS });
+const documentsOf = (input: Published) => ok(publicationOf(input)).documents;
 const reportOf = (input: Published): string => documentsOf(input)["REPORT.md"];
 
 describe("report derivation", () => {
@@ -169,8 +172,8 @@ describe("report derivation", () => {
 
   it("is byte-identical for identical records (INV-S6b)", () => {
     const findings = parse([CONFIRMED, NEEDS_VALIDATION, REJECTED]);
-    const first = derivePublication({ metadata, ledger: ledger(), findings, locator: "/out", commands: COMMANDS });
-    const second = derivePublication({ metadata, ledger: ledger(), findings, locator: "/out", commands: COMMANDS });
+    const first = publicationOf({ metadata, ledger: ledger(), findings });
+    const second = publicationOf({ metadata, ledger: ledger(), findings });
     expect(first).toEqual(second);
   });
 
@@ -190,7 +193,7 @@ describe("report derivation", () => {
 
   it("names the recorded cause, and lists each deferral's cause beside its reason (ADR-0131)", () => {
     const render = (deferred: CoverageLedger) =>
-      reportOf({ metadata: { ...metadata, ...ok(runStatusOf(deferred)) }, ledger: deferred, findings: [] });
+      reportOf({ metadata: { ...metadata, ...statusOf(deferred, STOPPED) }, ledger: deferred, findings: [] });
     const recorded = render(ok(deferPlannedUnits(planned(), { cause: deferReason, reason: "the export endpoint was unreachable" })));
     expect(recorded).toContain(`\`${deferReason}\`.**`);
     expect(recorded).toContain(`(deferred, \`${deferReason}\`): the export endpoint was unreachable`);
@@ -199,11 +202,33 @@ describe("report derivation", () => {
 
   it("still says a run is a partial pass while a deferred unit names no cause (ADR-0131)", () => {
     const uncaused = [ok(seedCoverageUnit(aSeed({ status: "deferred", unresolved: ["the export endpoint was unreachable"] })))];
-    expect(reportOf({ metadata: { ...metadata, ...reportedRunStatus(uncaused) }, ledger: uncaused, findings: [] }))
+    expect(reportOf({ metadata: { ...metadata, ...statusOf(uncaused, STOPPED) }, ledger: uncaused, findings: [] }))
       .toContain("**Run status: incomplete — a deferred unit names no cause.** This is a partial pass:");
     // A complete run has no such notice: its posture follows the header.
     expect(reportOf({ metadata: aRunMetadata({ runStatus: "complete" }), ledger: ledger(), findings: [] }))
       .toMatch(/\n- Selected lenses: [^\n]*\n\n## Security posture\n/);
+  });
+
+  it("says where the run stands with its critic, and names a waiver with its reason beside the run status (ADR-0218)", () => {
+    const settled = ledger();
+    const lineOf = (critic: CriticStanding): string | undefined =>
+      reportOf({ metadata, ledger: settled, findings: [], critic }).split("\n").find((line) => line.startsWith("Final coverage critic: "));
+    expect(lineOf(STOPPED)).toBe("Final coverage critic: reported no remaining work.");
+    expect(lineOf({ kind: "never-merged" })).toBe("Final coverage critic: no answer was merged.");
+
+    const waived = { kind: "waived", cause: "critic_budget_exhausted", reason: "the budget ended with the last hunt", namedUnits: [] } as const;
+    const notice = "The coverage critic was waived, so no critic vouches for this coverage: the budget ended with the last hunt";
+    const report = reportOf({ metadata: { ...metadata, ...statusOf(settled, waived) }, ledger: settled, findings: [], critic: waived });
+    expect(report).toContain("**Run status: incomplete — `critic_budget_exhausted`.**");
+    expect(report).toContain(notice);
+    expect(lineOf(waived)).toBe("Final coverage critic: waived (`critic_budget_exhausted`) — the budget ended with the last hunt.");
+    // A waiver never hides that a critic had asked for work.
+    const replacing = { ...waived, namedUnits: ["a", "b"] };
+    expect(reportOf({ metadata: { ...metadata, ...statusOf(settled, replacing) }, ledger: settled, findings: [], critic: replacing }))
+      .toContain("The coverage critic was waived, replacing an answer that named remaining work (a, b), so no critic vouches for this coverage: the budget");
+    // Only a waiver is announced as one: a deferral's partial pass does not mention it.
+    const deferred = ok(deferPlannedUnits(planned(), { cause: deferReason, reason: "out of budget" }));
+    expect(reportOf({ metadata: { ...metadata, ...statusOf(deferred, STOPPED) }, ledger: deferred, findings: [] })).not.toContain("was waived");
   });
 
   it("says a deferred unit was hunted when a critic had sent it back, and how often", () => {
@@ -270,7 +295,7 @@ describe("report derivation", () => {
 describe("one derivation of the disposition (INV-S6)", () => {
   it("hands the report the very disposition disposition.json is derived from", () => {
     const findings = parse([CONFIRMED, NEEDS_VALIDATION, REJECTED]);
-    const publication = ok(derivePublication({ metadata, ledger: ledger(), findings, locator: "/out", commands: COMMANDS }));
+    const publication = ok(publicationOf({ metadata, ledger: ledger(), findings }));
     expect(publication.disposition).toEqual(ok(securityDisposition({ metadata, locator: "/out", findings })));
     expect(publication.documents["REPORT.md"]).toContain(`Decision set: disposition.json (${publication.disposition.source.resultDigest}).`);
   });
@@ -279,7 +304,7 @@ describe("one derivation of the disposition (INV-S6)", () => {
     // Two records under one fingerprint (two parsed documents concatenated)
     // give one origin two decisions: no report is produced at all.
     const twice = [...parse([CONFIRMED]), ...parse([CONFIRMED])];
-    const refused = derivePublication({ metadata, ledger: ledger(), findings: twice, locator: "/out", commands: COMMANDS });
+    const refused = publicationOf({ metadata, ledger: ledger(), findings: twice });
     expect(refused.ok).toBe(false);
     if (refused.ok) throw new Error("expected a refusal");
     expect(refused.error.message).toContain("duplicate fingerprint authz:1");

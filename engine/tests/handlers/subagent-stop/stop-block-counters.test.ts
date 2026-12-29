@@ -3,10 +3,13 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { STOP_CHECK_NAMES } from "../../../src/core/affected-stop-check-types";
 import {
+  clearAgentBlocks,
   FILE_BLOCK_COUNTERS,
   FILE_PHASE_END_BLOCK_COUNTER,
   NO_BLOCKS_ISSUED,
+  selfHeldBlockCounters,
 } from "../../../src/handlers/subagent-stop/stop-block-counters";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 
@@ -65,6 +68,58 @@ describe("the count a phase-end counter file holds", () => {
     expect(FILE_PHASE_END_BLOCK_COUNTER.issued(AGENT)).toEqual({
       kind: "unreadable", reason: expect.stringMatching(/phase-end-stop-check\.json: EISDIR/u),
     });
+  });
+});
+
+describe("the counters of a process that holds its own agent (ADR-0216)", () => {
+  const counters = () => selfHeldBlockCounters();
+
+  it("count in the files of the stop, for each check and the phase end apart", () => {
+    const { checks, phaseEnd } = counters();
+    expect(checks.issued("affected", AGENT)).toEqual(NO_BLOCKS_ISSUED);
+    checks.record("affected", AGENT, 1);
+    phaseEnd.record(AGENT, 2);
+    expect(checks.issued("affected", AGENT)).toEqual({ kind: "count", blocks: 1 });
+    expect(checks.issued("lint", AGENT)).toEqual(NO_BLOCKS_ISSUED);
+    expect(phaseEnd.issued(AGENT)).toEqual({ kind: "count", blocks: 2 });
+    expect(FILE_BLOCK_COUNTERS.issued("affected", AGENT)).toEqual({ kind: "count", blocks: 1 });
+    expect(FILE_PHASE_END_BLOCK_COUNTER.issued(AGENT)).toEqual({ kind: "count", blocks: 2 });
+  });
+
+  it.each<[string, (path: string) => void]>([
+    ["gone", (path) => rmSync(path)],
+    ["set back", (path) => writeFileSync(path, JSON.stringify({ blocks: 1 }))],
+  ])("read a count that is %s as unreadable, never as fewer blocks", (_label, lose) => {
+    const { checks, phaseEnd } = counters();
+    checks.record("affected", AGENT, 2);
+    phaseEnd.record(AGENT, 2);
+    lose(counterFile(`${AGENT}.affected-stop-check.json`));
+    lose(counterFile());
+    const lost = { kind: "unreadable", reason: expect.stringMatching(/^the count was lost: it reads [01] and this process counted 2$/) };
+    expect(checks.issued("affected", AGENT)).toEqual(lost);
+    expect(phaseEnd.issued(AGENT)).toEqual(lost);
+  });
+
+  it("never forget: a stop that proceeds clears nothing", () => {
+    const { checks, phaseEnd } = counters();
+    checks.record("affected", AGENT, 1);
+    phaseEnd.record(AGENT, 1);
+    checks.clear("affected", AGENT);
+    phaseEnd.clear(AGENT);
+    expect(checks.issued("affected", AGENT)).toEqual({ kind: "count", blocks: 1 });
+    expect(phaseEnd.issued(AGENT)).toEqual({ kind: "count", blocks: 1 });
+  });
+
+  it("are cleared for the ended agent by whoever settles it, each fault named", () => {
+    for (const check of STOP_CHECK_NAMES) FILE_BLOCK_COUNTERS.record(check, AGENT, 1);
+    FILE_PHASE_END_BLOCK_COUNTER.record(AGENT, 1);
+    FILE_PHASE_END_BLOCK_COUNTER.record("other", 1);
+    expect(clearAgentBlocks(AGENT)).toEqual([]);
+    expect(STOP_CHECK_NAMES.map((check) => FILE_BLOCK_COUNTERS.issued(check, AGENT))).toEqual(STOP_CHECK_NAMES.map(() => NO_BLOCKS_ISSUED));
+    expect(FILE_PHASE_END_BLOCK_COUNTER.issued(AGENT)).toEqual(NO_BLOCKS_ISSUED);
+    expect(FILE_PHASE_END_BLOCK_COUNTER.issued("other")).toEqual({ kind: "count", blocks: 1 });
+    mkdirSync(counterFile(), { recursive: true });
+    expect(clearAgentBlocks(AGENT)).toEqual([expect.stringContaining("phase-end-stop-check.json")]);
   });
 });
 

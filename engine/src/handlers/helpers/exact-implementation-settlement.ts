@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { Task, TaskGraph } from "../../types";
 import { observeChangedFileLint, type ObserveChangedFileLint } from "./changed-file-lint-observation";
 import type { ResolvedTestEvidence } from "../../core/implementation-evidence";
@@ -28,7 +29,8 @@ import {
   type ImplementationAttemptAuthority,
   type IsoInstant,
 } from "../../core/implementation-completion";
-import type { DomainResult, NonEmpty } from "../../core/orchestration-contract";
+import { nonEmpty, type DomainResult, type NonEmpty } from "../../core/orchestration-contract";
+import { outsideTests, runnerDirectories } from "../../core/outside-tests";
 import { environmentFault, type EnvironmentFault, type EnvironmentFaultKind } from "../../core/attempt-fault";
 import { owedTestFilesPass, refactorScopeOfProof, type ProofEvaluationPolicy } from "../../core/proof-obligations";
 import { judgeDistillBaseline } from "../../core/distill-baseline";
@@ -49,6 +51,7 @@ import { observeContractTask } from "../../orchestration/contract-task-observati
 import type { AttemptCodeRoot } from "../../attempt-workspace";
 import type { ParsedTaskGraph } from "../../state-manager";
 import { describeCause } from "../../utils/describe-cause";
+import { pathMayExist } from "../../utils/path-presence";
 import { canonicalRepositoryPaths } from "../../utils/repository-path";
 import type { ResolvedBaseDirectory } from "../../utils/no-follow-fs";
 import {
@@ -537,6 +540,22 @@ function installed({ state, facts, ports }: SettlementContext, settlement: Decid
   return outcome.ok ? settlement : unavailable(state, facts, environmentFault("attempt-installation-failed", outcome.error));
 }
 
+/**
+ * `application` with the failing test files its Task may not change, as the
+ * attempt's tree places them (ADR-0178). Only an applied settlement is
+ * reported on, so only one is looked into.
+ */
+function withOutsideTests(application: ReportedSettlementApplication, { state, task, facts, ports }: SettlementContext): ReportedSettlementApplication {
+  if (application.kind !== "applied") return application;
+  const { root } = ports.repository;
+  const outside = nonEmpty(outsideTests(state, task, facts.test?.failingFiles ?? [], {
+    repositoryRoot: root,
+    directories: runnerDirectories(state.verification_manifest),
+    mayExist: (path) => pathMayExist(join(root, path)),
+  }));
+  return outside === null ? application : Object.freeze({ ...application, outsideTests: outside });
+}
+
 /** Shared exact Claude/Pi shell. Transport adapters parse identity/transcripts
  * and render outcomes; this operation alone observes bytes/new tests and calls
  * the Oracle, without relabeling either transport's test provenance.
@@ -547,7 +566,8 @@ function installed({ state, facts, ports }: SettlementContext, settlement: Decid
  * this may write the attempt's snapshot back first (`settleDistillAttempt`),
  * and for an implemented attempt it installs the files (`installed`);
  * `distillSnapshots` is the store, Git's in production. The attempt's Problem
- * Reports are collected last (ADR-0178), over a settlement already decided. */
+ * Reports and the failing tests it may not change are added last (ADR-0178),
+ * over a settlement already decided. */
 export function settleExactImplementation(
   state: TaskGraph,
   facts: ExactImplementationTransportFacts,
@@ -565,7 +585,7 @@ export function settleExactImplementation(
   const duty = redThenGreenDuty(task, state.verification_manifest);
   const context: SettlementContext = { state, task, duty, facts, ports };
   const settled = installed(context, isDistillTask(task) ? settleDistillAttempt(context, distillSnapshots) : observeAndSettle(context).settlement);
-  return Object.freeze({ application: withProblemReports(settled.application, facts.authority, facts.ledger) });
+  return Object.freeze({ application: withOutsideTests(withProblemReports(settled.application, facts.authority, facts.ledger), context) });
 }
 
 /**

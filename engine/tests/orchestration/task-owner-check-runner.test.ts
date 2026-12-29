@@ -305,7 +305,7 @@ describe("helper owner-check — the record a stop reads", () => {
     const left = [affected, { check: "owner", standing: undecided("it never ran") }] as const;
     const path = openStopChecksPath(attempt);
     try {
-      expect(keepOpenStopChecks(attempt, left)).toBeNull();
+      expect(keepOpenStopChecks(attempt, left, "went-ahead")).toBeNull();
       const unavailable = await helped(repo, recordDirectory(), { run: async () => taskOwnerCheckUnavailable("the runner is gone") });
       expect(unavailable.printed).not.toContain("Status may still show");
       expect(readOpenStopChecks(attempt)).toEqual(success([affected, { check: "owner", standing: undecided("its last run was unavailable: the runner is gone") }]));

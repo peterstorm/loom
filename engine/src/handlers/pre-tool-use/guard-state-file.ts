@@ -16,7 +16,7 @@
 
 import type { HookHandler, HookResult, PreToolUseInput } from "../../types";
 import { guardStateFileDecision } from "../../core/guard-state-file";
-import { defaultTaskGraphExists, guardedLocations } from "../../config";
+import { guardedLocations, runtimeTaskGraphExists } from "../../config";
 import { fsSessionRegistry, parseSessionId, type SessionRegistry } from "../../machine";
 import { failClosedGuard } from "./pre-tool-use-input";
 
@@ -28,7 +28,7 @@ import { failClosedGuard } from "./pre-tool-use-input";
  */
 export function guardStateFile(
   command: string,
-  taskGraphExists: () => boolean = defaultTaskGraphExists,
+  taskGraphExists: () => boolean = runtimeTaskGraphExists,
 ): HookResult {
   if (!taskGraphExists()) return { kind: "allow" };
   return guardStateFileDecision(command, guardedLocations());

@@ -22,7 +22,8 @@ passed the engine's cut by.
 2. **Grow each part from one file by its closest ties.** Measured: over the 30 merges below it left more source imports
    on changed names crossing than path order did. Filling one part well strands the rest.
 3. **Print the imports that cross into another part in each part's packet.** Worth having for what the cut cannot join.
-   It changes the packet and the start path, so it is a second pull request.
+   It changes the packet and the start path, so it is a second pull request: done by
+   [ADR-0219](ADR-0219-a-reviewer-of-a-part-is-shown-the-imports-that-leave-it.md).
 4. **Oblige a reviewer to acknowledge each crossing import.** Rejected. The engine can prove that a page was read, not
    that a hand-off was considered, so this is a box to tick. Obliging them to read the other side can be proved, but in
    the largest change measured that is nearly another part.
@@ -37,7 +38,8 @@ the imports crossing between them.**
 - **Never worse.** Each step takes the one move or trade that lowers the weight most and keeps both parts within the
   budget; the first in path order among equals. So the cut crosses no more weight than path order, makes no more parts,
   and is the same for the same change. It ends when no step helps, or after `CUT_STEP_LIMIT` steps, 200: each compares
-  every pair of files. The longest cut measured, of 664 files, took 135. A cut that stops at the limit says so. The
+  every pair of files. The longest cut measured, of 664 files, took 135. A cut that stops at the limit says so. One that ends before it is not the best there is: two files that
+  would fit in one part can stay apart when only several moves together would join them. The
   owed files the branch does not change come after the changed ones in that order.
 - **Weight.** An import between two sources weighs ten times one that a test is an end of. With equal weights, the cut
   joined tests to their sources and parted more sources than path order did in some changes. A test is a file named
@@ -47,9 +49,10 @@ the imports crossing between them.**
   JavaScript, resolved with the `paths` and `baseUrl` of the nearest tsconfig.json or jsconfig.json, and Java's rule for
   which classes a file names. A type-only import counts. Only an import straight from one owed file to another does.
 - **Unknown is said.** A file of a kind the engine reads no imports of, one that does not parse and one whose import
-  aliases cannot be resolved may import more than the engine knows. So may one with a non-relative import that names no
-  file of the repository and is not shown to come from outside it, by the runtime's own names or by a `package.json`
-  above the file. The answer counts them all, and names each that a reader should have read. It never says that all
+  aliases cannot be resolved may import more than the engine knows. So may one with an import that names no file of the
+  repository, when it is relative or is not shown to come from outside, by the runtime's own names, a scheme such as
+  `node:`, or a `package.json` above the file. An import that names a file the change leaves alone is known, and ties
+  nothing. The answer counts them all, and names each that a reader should have read. It never says that all
   imports are known, only that Loom could place every one it found.
 - **The operator's instructions** for a refused start, and the refusal itself, point to `helper branch-review`. Only a
   scope that is not the branch's change is still cut by hand.

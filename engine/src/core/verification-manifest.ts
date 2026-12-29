@@ -261,6 +261,16 @@ export type FrozenVerificationManifest =
       attemptWorktrees?: AttemptWorktreesSetting;
     }>;
 
+/** Where one command a manifest launches starts, and what it reports. */
+type LaunchedCommand = Readonly<{ cwd: RepositoryRelativePath; report: ReportPolicy }>;
+
+/** Every command a frozen manifest launches: each project check, then the acceptance runner, the affected runner and each toolchain's. */
+export const launchedCommands = (manifest: FrozenVerificationManifest): readonly LaunchedCommand[] => [
+  ...manifest.projectChecks.map(({ cwd, reportPolicy }) => ({ cwd, report: reportPolicy })),
+  ...[manifest.acceptanceRunner, manifest.affectedRunner, ...(manifest.toolchainRunners ?? []).map(({ runner }) => runner)]
+    .flatMap((runner) => (runner === undefined ? [] : [{ cwd: runner.cwd, report: runner.report }])),
+];
+
 /**
  * Whether population adds the Distill Tasks under this frozen manifest: the
  * operator's declared setting, or `on` when none was declared (and for a

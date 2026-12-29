@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseStandaloneDispositionStartBytes } from "../../src/core/standalone-disposition-machine";
-import { HUNTER_ENVELOPE, aConfirmedFinding, aCriticResult, aHunterBallot, aNeedsValidationFinding, aRejectedFinding, aUnitResult, aVerdict } from "../security/fixtures";
+import { HUNTER_ENVELOPE, aConfirmedFinding, aCriticDocument, aHunterBallot, aNeedsValidationFinding, aRejectedFinding, aUnitResult, aVerdict } from "../security/fixtures";
 import {
   SQLI,
   aRun,
@@ -18,6 +18,7 @@ import {
   handWriteBallots,
   huntedRun,
   isolateSubagentDir,
+  mergeStop,
   publishedRun,
   readJson,
   readPublished,
@@ -33,6 +34,7 @@ afterEach(removeRuns);
 describe("adjudication", () => {
   it("demotes a claim to a lead when the ballot names a missing fact", async () => {
     const run = await huntedRun();
+    await mergeStop(run);
     await verifyWith(run, () => ({ vote: "advisory", missingFact: "The deployment may bind the value upstream." }));
     expect((await run.invoke(["publish"])).error).toBeNull();
     const published = readPublished(run.out);
@@ -42,6 +44,7 @@ describe("adjudication", () => {
 
   it("rejects a claim when the ballot refutes it outright", async () => {
     const run = await huntedRun();
+    await mergeStop(run);
     await verifyWith(run, () => ({ vote: "advisory", missingFact: null }));
     expect((await run.invoke(["publish"])).error).toBeNull();
     expect(readPublished(run.out).map((finding) => finding.verdict)).toEqual(["rejected"]);
@@ -95,6 +98,7 @@ describe("adjudication", () => {
       findings: [aNeedsValidationFinding(), aConfirmedFinding(), aRejectedFinding()],
     }));
     expect(submitted.error).toBeNull();
+    await mergeStop(run);
     await verifyWith(run);
     expect((await run.invoke(["publish"])).error).toBeNull();
     const published = readPublished(run.out);
@@ -163,19 +167,21 @@ describe("a published run is closed", () => {
     ["assign", ["assign", "--unit", "any", "--agent", "security-hunter-agent"], ""],
     ["submit", ["submit"], JSON.stringify({ ...HUNTER_ENVELOPE, units: [], findings: [aNeedsValidationFinding()] })],
     ["defer", ["defer", "--cause", "critic_budget_exhausted", "--reason", "late cut"], ""],
-    ["merge-critic", ["merge-critic"], JSON.stringify({
-      schemaVersion: 1, kind: "security-coverage-critic", ...aCriticResult({ stop: true }),
-    })],
+    // Read-only, but no critic's answer can be merged into a published run.
+    ["critic-brief", ["critic-brief"], ""],
+    ["merge-critic", ["merge-critic"], JSON.stringify(aCriticDocument())],
+    ["waive-critic", ["waive-critic", "--cause", "critic_budget_exhausted", "--reason", "late cut"], ""],
     ["verify", ["verify", "--from", "run.verify-w1-000000000000"], ""],
   ] as const)("refuses %s, naming the published run and the way forward", async (_operation, args, stdin) => {
     const run = await publishedRun();
-    const before = ["ledger.json", "findings.json", "verdicts.json"].map((file) => readFileSync(join(run.out, file), "utf8"));
+    const documents = ["ledger.json", "critic.json", "findings.json", "verdicts.json"];
+    const before = documents.map((file) => readFileSync(join(run.out, file), "utf8"));
     const refused = await run.invoke([...args], stdin);
     expect(refused.ok).toBe(false);
     expect(refused.error).toContain("is published");
     expect(refused.error).toContain("start --force");
     // Nothing moved: the committed records still describe the run beside them.
-    expect(["ledger.json", "findings.json", "verdicts.json"].map((file) => readFileSync(join(run.out, file), "utf8"))).toEqual(before);
+    expect(documents.map((file) => readFileSync(join(run.out, file), "utf8"))).toEqual(before);
   });
 
   it("still re-derives its own projections and disposition", async () => {

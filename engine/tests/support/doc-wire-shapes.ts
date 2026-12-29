@@ -145,6 +145,7 @@ function parseRegexRule(raw: unknown): WireParse {
 /** The one placeholder table the three security shapes (hunter, critic,
  *  verifier) share; `security-agent-docs.test.ts` resolves their blocks by it. */
 export const SECURITY_PLACEHOLDERS: PlaceholderTable = {
+  brief: "critic-0123456789ab",
   coverageId: canonicalCoverageId(aRefs()),
   reviewedPaths: "src/api/login.ts",
   reviewed_paths: "src/api/login.ts",
