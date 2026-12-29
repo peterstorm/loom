@@ -240,6 +240,20 @@ describe("shared exact implementation settlement shell", () => {
     }
   });
 
+  it.each(TRANSPORTS)("hands back a %s settlement the Oracle refused as it is, whatever files its tests failed in", (transport) => {
+    const attempt = authority(`outside-refused-${transport}`);
+    const initial = regressionGraph(attempt);
+    // Failed, with a Proof that is not: the type refuses this Task, and so does the Oracle.
+    const failedWithoutFailedProof = (task: Task): Task => ({ ...task, status: "failed", file_list: ["src/ledger.ts"] }) as unknown as Task;
+    const state: TaskGraph = { ...initial, tasks: initial.tasks.map(failedWithoutFailedProof) };
+    const settled = settleExactImplementation(state, {
+      ...facts(transport, attempt),
+      test: { result: { verdict: "trusted-fail" }, evidence: "red", failingFiles: ["tests/scan.test.ts"] },
+    }, ports()).application;
+    expect(settled).toEqual({ kind: "error", state, error: { kind: "invalid-task", errors: ["failed Task must carry failed Proof"] } });
+    expect(settled).not.toHaveProperty("outsideTests");
+  });
+
   it.each(TRANSPORTS)("hands %s's attempt-epoch ledger to new-test observation, and no runs when it is unreadable (ADR-0112)", (transport) => {
     const attempt = authority(`new-test-runs-${transport}`);
     const observed: ExactNewTestCollectionArgs[] = [];

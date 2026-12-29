@@ -151,7 +151,7 @@ describe("planStopChecks", () => {
 
     for (const files of [NONE, changed("src/payload.ts")]) {
       const plan = planStopChecks(graph, "T2", files, NO_ATTEMPT_TREE);
-      expect(plan).toMatchObject({ kind: "known", wave: 2 });
+      expect(plan).toMatchObject({ kind: "known", task: { id: "T2", wave: 2 } });
       if (plan.kind !== "known") continue;
       expect(plan.acceptance).toEqual({ kind: "on", check, command: command.value, reportPath: ACCEPTANCE_REPORT });
       const t3 = planStopChecks(graph, "T3", files, NO_ATTEMPT_TREE);
