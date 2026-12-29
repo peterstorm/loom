@@ -442,6 +442,21 @@ const SIBLING_GUIDANCE =
 const UNPLACED_GUIDANCE =
   "A file that 'could not be placed' is shown as the test report names it. Find its path in the repository before you name it in a `scope-need` report.";
 
+/**
+ * The findings whose file may be marked as outside the Task's list: the tests
+ * that failed. The others are about acceptance files, and their own guidance
+ * says what to do when the Task does not write them, so none of their lines is
+ * marked, not even beside a failing test of the same file.
+ */
+export const markableFindings = (testcases: readonly BlockingAffectedFinding[]): readonly BlockingAffectedFinding[] =>
+  testcases.filter(({ kind }) => kind === "failing");
+
+/** The file of a finding as its line shows it. A mark is chosen first: a placed file has its repository path, and one no path is known for keeps the report's name. */
+const shownFile = ({ file }: BlockingAffectedFinding, mark: OutsideTest | undefined, { declared, repositoryRoot }: AffectedFileAttribution): string => {
+  if (mark === undefined) return attributeReportedFile(declared, file, repositoryRoot) ?? file;
+  return mark.kind === "placed" ? mark.path : file;
+};
+
 const outsideMark = ({ kind, unfinishedOwners }: OutsideTest): string => {
   const owners = unfinishedOwners.length === 0 ? "" : `; unfinished ${unfinishedOwners.join(", ")} may change it`;
   return ` [outside your file list${kind === "unplaced" ? "; could not be placed in the repository" : ""}${owners}]`;
@@ -456,11 +471,11 @@ export function renderAffectedBlock(
   runnerOutput: string,
   blocksRemaining: number,
 ): string {
-  const { declared, repositoryRoot, outside } = attribution;
+  const { outside } = attribution;
+  const markable = new Set(markableFindings(testcases));
   const lines = testcases.map((testcase) => {
-    const marked = outside.find(({ names }) => names.includes(testcase.file));
-    const shown = marked?.kind === "placed" ? marked.path : attributeReportedFile(declared, testcase.file, repositoryRoot) ?? testcase.file;
-    return `- ${renderBlockingAffectedFinding(testcase, shown)}${marked === undefined ? "" : outsideMark(marked)}`;
+    const mark = markable.has(testcase) ? outside.find(({ names }) => names.includes(testcase.file)) : undefined;
+    return `- ${renderBlockingAffectedFinding(testcase, shownFile(testcase, mark, attribution))}${mark === undefined ? "" : outsideMark(mark)}`;
   });
   return [
     "LOOM AFFECTED-TEST STOP CHECK: tests affected by the files your attempt changed, or declared by your Task, are not as this Wave needs them.",

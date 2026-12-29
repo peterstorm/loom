@@ -302,7 +302,7 @@ describe("every refusal kind blocks through the Claude PreToolUse path", () => {
     const request = verifier();
     await boundRun("mismatch", request);
     expect(await gate(stdinOf(renderReviewRequestMarker(request.requestId), "code-reviewer"), [])).toEqual(blocked({
-      kind: "agent-mismatch", requestId: request.requestId, role: VERIFIER, agent: "code-reviewer",
+      kind: "agent-mismatch", requestId: request.requestId, role: VERIFIER, agent: "code-reviewer", harness: "claude-code",
     }));
   });
 
@@ -449,7 +449,7 @@ describe("expandSpawnMarkers: one composition for both markers", () => {
     const request = verifier();
     await boundRun("no-agent", request);
     const { subagent_type: _omitted, ...toolInput } = spawnInput(renderReviewRequestMarker(request.requestId)).tool_input;
-    const refusal: ReviewRequestRefusal = { kind: "agent-mismatch", requestId: request.requestId, role: VERIFIER, agent: null };
+    const refusal: ReviewRequestRefusal = { kind: "agent-mismatch", requestId: request.requestId, role: VERIFIER, agent: null, harness: "claude-code" };
     expect(await expandSpawnMarkers({ session_id: SESSION, tool_name: "Agent", tool_input: toolInput })).toEqual({
       kind: "refused", message: `BLOCKED: ${describeReviewRequestRefusal(refusal)}`,
     });

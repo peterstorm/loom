@@ -102,8 +102,9 @@ and keep files that use each other together.
 Execute only the one typed action `start` or `resume` returns:
 
 - `spawn-batch` — spawn every request as given: its Agent
-  (`loom:<authority.role>`), its model and its cwd, with its printed `task` as
-  the whole prompt, exactly as printed. This is the one statement of how an
+  (`loom:<authority.role>` under Claude Code, the bare `<authority.role>` under
+  Pi), its model and its cwd, with its printed `task` as the whole prompt,
+  exactly as printed. This is the one statement of how an
   issued request is spawned; every other protocol document links here.
 
   Under a Claude Code or Pi parent a request's `task` is one line naming it:

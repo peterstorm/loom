@@ -104,7 +104,7 @@ describe("expandReviewRequestMarkers", () => {
     { kind: "unresolvable", requestId, reason: "the session binding registry is unreadable" },
     { kind: "unsettled", requestId, reason: "its text cannot be recomposed: the registration is unreadable" },
     { kind: "duplicate", requestId, duplicate: { kind: "captured", spawn: null }, reason: "duplicate spawn refused: issued request request:refused:1 attempt 1 is already captured" },
-    { kind: "agent-mismatch", requestId, role: "code-reviewer", agent: "silent-failure-hunter" },
+    { kind: "agent-mismatch", requestId, role: "code-reviewer", agent: "silent-failure-hunter", harness: "pi" },
     { kind: "unlicensed", requestId, reason: "request request:refused:1 (attempt 2) carries a spec-check-retry appendix" },
     { kind: "incoherent", requestId, reason: "the recomposed text binds request:other:1@x, not request:refused:1@y" },
   ];
@@ -121,7 +121,7 @@ describe("expandReviewRequestMarkers", () => {
   });
 
   it("hands the expansion no agent, never a blank one, for an item that names none, and says so when it refuses", async () => {
-    const refusal: ReviewRequestRefusal = { kind: "agent-mismatch", requestId, role: "code-reviewer", agent: null };
+    const refusal: ReviewRequestRefusal = { kind: "agent-mismatch", requestId, role: "code-reviewer", agent: null, harness: "pi" };
     const input = { tasks: [{ task: marker("request:refused:1") }] };
     const { expand, calls } = fakeExpansion({ [requestId]: refusal });
 

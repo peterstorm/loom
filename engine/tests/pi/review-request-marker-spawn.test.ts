@@ -185,8 +185,11 @@ describe("a review request travels to a Pi parent as its marker and reaches the 
       try {
         expect(blockedReason(await parent.spawn("refusal-agent", [{ agent: otherRole, task: request.task, cwd: repository }]))).toBe(
           `BLOCKED: spawn item 1 (${otherRole}): review request ${request.authority.requestId} refused: ` +
-            `it was issued to ${request.authority.role}, not ${otherRole}; spawn it as loom:${request.authority.role}`,
+            `it was issued to ${request.authority.role}, not ${otherRole}; spawn it as ${request.authority.role}`,
         );
+        // Claude Code's spelling of the right agent, which Pi's launcher does not know.
+        expect(blockedReason(await parent.spawn("refusal-namespace", [{ agent: `loom:${request.authority.role}`, task: request.task, cwd: repository }])))
+          .toContain(`spawn agent "${request.authority.role}", not "loom:${request.authority.role}"`);
         expect(blockedReason(await parent.spawn("refusal-unknown", [{ agent: request.authority.role, task: "LOOM_REVIEW_REQUEST: request:never-issued:1", cwd: repository }])))
           .toBe(`BLOCKED: spawn item 1 (${request.authority.role}): review request request:never-issued:1 refused: unknown request ` +
             "(no Pi session run binding issued request request:never-issued:1); spawn only an id the façade emitted in this session");
