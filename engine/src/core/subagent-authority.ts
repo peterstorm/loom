@@ -708,7 +708,14 @@ type LineShell = Readonly<{
   separatorsUnreliable: boolean;
   /** A command name may run another program (`commandNamesRebound`): no head or script is trusted by its name. */
   commandsRebound: boolean;
+  /** A variable that moves the repository Git works on may be set (`GIT_LOCATION_VARIABLES`): a directory no longer names it. */
+  gitRelocated: boolean;
 }>;
+
+/** The variables that choose the repository, the worktree or the index Git works on, directly or as configuration. */
+const GIT_LOCATION_VARIABLES: readonly string[] = [
+  "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+];
 
 const NO_SHELL: LineShell = Object.freeze({
   variables: new Map(),
@@ -719,6 +726,7 @@ const NO_SHELL: LineShell = Object.freeze({
   splittingRebound: false,
   separatorsUnreliable: false,
   commandsRebound: false,
+  gitRelocated: false,
 });
 
 /** Literal path characters and plain `$NAME`/`${NAME}` references: literal
@@ -1013,6 +1021,7 @@ function withLineShell(line: ParsedText, scope: PathScope): PathScope {
       splittingRebound: shell.splittingRebound || splittingRebound(command, sites),
       separatorsUnreliable: shell.separatorsUnreliable || SEPARATORS_UNRELIABLE.test(command),
       commandsRebound: shell.commandsRebound || commandNamesRebound(command),
+      gitRelocated: shell.gitRelocated || GIT_LOCATION_VARIABLES.some((name) => mayRebind(command, name)),
     },
   };
 }
@@ -2064,6 +2073,7 @@ function pathScope(command: LiteralText, context: LiteralContext): PathScope {
       ...NO_SHELL,
       variables: new Map([...context.environment].map(([name, value]) => [name, [value]])),
       pinned: new Set(context.environment.keys()),
+      gitRelocated: GIT_LOCATION_VARIABLES.some((name) => context.environment.has(name)),
     },
     policy: leadingDotPolicyOf(command),
     canonicalize: context.filesystem.canonicalize,
@@ -2074,10 +2084,11 @@ function pathScope(command: LiteralText, context: LiteralContext): PathScope {
 /**
  * One command line as this guard reads it: parsed once (`lineParser`), in the
  * scope the command is judged in (`pathScope`), its own segments placed and
- * scoped (`scopedLine`). Both decisions start here — `decision` is the refusal
- * walk's answer (`decideSubagentAuthority`), `verifyInvocations` the verify
- * collector's (`securityAuditVerifyInvocations`) — and both fold this one
- * tree, so a fed program either reads is parsed once.
+ * scoped (`scopedLine`). Every reading starts here — `decision` is the refusal
+ * walk's answer (`decideSubagentAuthority`), `verifyInvocations` and
+ * `gitInvocations` the two collectors' (`securityAuditVerifyInvocations`,
+ * `gitInvocations`) — and each folds this one tree, so a fed program they read
+ * is parsed once.
  *
  * `moves` is the line's own segments (not its nested bodies), in their
  * pipe-chains, each with the move it makes there: exactly the moves the walk
@@ -2090,6 +2101,7 @@ export type AuthorityLine = Readonly<{
   moves: readonly (readonly SegmentMove[])[];
   decision: () => SubagentAuthorityDecision;
   verifyInvocations: () => readonly SecurityAuditVerifyInvocation[];
+  gitInvocations: () => readonly GitInvocation[];
 }>;
 
 /** A judgment as the decision it answers: no refusal is the guard's no-opinion
@@ -2113,14 +2125,16 @@ export function readAuthorityLine(raw: string, observed: SubagentAuthorityContex
     return {
       moves: [],
       decision: () => decided(judgeLine(line, context, scope)),
-      verifyInvocations: () => displayFields(collectVerifyInvocations(line, context, scope)),
+      verifyInvocations: () => displayFields(collectFromLine(line, context, scope, verifyReader(context))),
+      gitInvocations: () => displayFields(collectFromLine(line, context, scope, GIT_READER)),
     };
   }
   const scoped = scopedLine(line, scope);
   return {
     moves: scoped.chains.map((chain) => chain.map(({ site, move }) => ({ segment: site.segment, move }))),
     decision: () => decided(judgeReadings(scoped, context, scope)),
-    verifyInvocations: () => displayFields(collectReadings(scoped, context, scope)),
+    verifyInvocations: () => displayFields(collectReadings(scoped, context, scope, verifyReader(context))),
+    gitInvocations: () => displayFields(collectReadings(scoped, context, scope, GIT_READER)),
   };
 }
 
@@ -2170,10 +2184,85 @@ function verifyInvocationOf(segment: string, invocation: HelperInvocation | null
     : { kind: "unresolved", segment, reason: "the helper or operation name is completed by the shell at runtime" };
 }
 
-/** Every invocation found inside FED text is unresolved: the shell reads that
- *  text at runtime, after the gate. */
-const asFed = (found: readonly FoundVerifyInvocation[], source: string): readonly FoundVerifyInvocation[] =>
-  found.map((invocation) => ({ kind: "unresolved", segment: invocation.segment, reason: `the invocation is fed to the shell from ${source} at runtime` }));
+// ── The collecting fold: what each simple command of a line may run ─────────
+
+/** Text a line may run that the walk cannot follow: nested past the depth it
+ *  reads, a line it cannot cut into commands (`spellings`: every text to
+ *  search for a name in its place), or a script file it could not read. */
+type UnreadText =
+  | Readonly<{ kind: "too-deep"; text: string }>
+  | Readonly<{ kind: "unparseable"; text: string; spellings: readonly string[] }>
+  | Readonly<{ kind: "script"; line: string; segment: string; path: string }>;
+
+/** What a collector reads at each place of a line: what it finds in one simple
+ *  command, in interpreter code, and in text the walk cannot follow, and how
+ *  it marks what it found in a program the shell is FED. */
+type LineReader<Found> = Readonly<{
+  segment: (site: SegmentSite, scope: PathScope) => readonly Found[];
+  code: (code: InterpreterCode, segment: string) => readonly Found[];
+  unread: (unread: UnreadText, scope: PathScope) => readonly Found[];
+  fed: (found: readonly Found[], source: string) => readonly Found[];
+}>;
+
+/** Everything `reader` finds in one parsed line (parseLine — the same
+ *  structure `judgeLine` folds): executed heredoc and substitution bodies,
+ *  every pipe-chain segment, the programs a segment executes (`bash -c`,
+ *  `eval`, `xargs`, `find -exec`) and the programs it is FED (scripts, pipes,
+ *  here-strings, interpreter code). */
+function collectFromLine<Found extends Readonly<{ segment: string }>>(
+  line: ParsedLine,
+  context: LiteralContext,
+  scope: PathScope,
+  reader: LineReader<Found>,
+): readonly Found[] {
+  if (line.kind === "blank") return [];
+  if (line.kind === "too-deep") return reader.unread({ kind: "too-deep", text: line.text }, scope);
+  // The line's segments run where its `cd`s lead, exactly as `judgeLine` reads them.
+  return collectReadings(scopedLine(line, scope), context, scope, reader);
+}
+
+/** What a line as written and its plain spelling hold, together: a find both show is one, however each spells its segment. */
+function collectReadings<Found extends Readonly<{ segment: string }>>(
+  written: ScopedLine,
+  context: LiteralContext,
+  scope: PathScope,
+  reader: LineReader<Found>,
+): readonly Found[] {
+  const found = collectScoped(written, context, reader);
+  const { plain } = written.line;
+  if (plain === null) return found;
+  const identity = (one: Found): string => JSON.stringify({ ...one, segment: null });
+  const known = new Set(found.map(identity));
+  return [...found, ...collectFromLine(plain, context, scope, reader).filter((one) => !known.has(identity(one)))];
+}
+
+function collectScoped<Found extends Readonly<{ segment: string }>>(
+  { line, everywhere, chains }: ScopedLine,
+  context: LiteralContext,
+  reader: LineReader<Found>,
+): readonly Found[] {
+  const found: Found[] = [
+    ...line.nested.flatMap((body) => collectFromLine(body, context, everywhere, reader)),
+    ...line.code.flatMap((body) => reader.code(heredocProgram(body), body.reader)),
+  ];
+  const spellings = line.unparseable ? [line.text, ...line.unreadable] : line.unreadable;
+  if (spellings.length > 0) found.push(...reader.unread({ kind: "unparseable", text: line.text, spellings }, everywhere));
+  for (const { site, scope } of chains.flat()) {
+    for (const program of fedPrograms(site, scope, context.filesystem)) {
+      found.push(...match(program)
+        .returnType<readonly Found[]>()
+        .with({ kind: "shell" }, ({ text, source, from }) =>
+          reader.fed(collectFromLine(line.fed(text), context, from === "file" ? { ...scope, mode: "script" } : scope, reader), source))
+        .with({ kind: "code" }, (code) => reader.code(code, site.segment))
+        .with({ kind: "unreadable" }, ({ path }) =>
+          reader.unread({ kind: "script", line: line.text, segment: site.segment, path }, scope))
+        .exhaustive());
+    }
+    for (const program of site.executed.programs) found.push(...collectFromLine(program, context, scope, reader));
+    found.push(...reader.segment(site, scope));
+  }
+  return found;
+}
 
 /** Interpreter code that may run `security-audit verify`: unresolved, since
  *  the gate cannot read the arguments code builds. */
@@ -2182,68 +2271,116 @@ const codeVerifyInvocations = ({ text, source }: InterpreterCode, segment: strin
     ? [{ kind: "unresolved", segment, reason: `${source} may import a verification run` }]
     : [];
 
-/** Fold one parsed line (parseLine — the same structure `judgeLine` folds):
- *  executed heredoc and substitution bodies, every pipe-chain segment, the
- *  programs a segment executes (`bash -c`, `eval`, `xargs`, `find -exec`) and
- *  the programs it is FED (scripts, pipes, here-strings, interpreter code) —
- *  collecting verify invocations. */
-function collectVerifyInvocations(
-  line: ParsedLine,
-  context: LiteralContext,
-  scope: PathScope,
-): readonly FoundVerifyInvocation[] {
-  if (line.kind === "blank") return [];
-  if (line.kind === "too-deep") return [{ kind: "unresolved", segment: line.text, reason: "nested too deeply to read" }];
-  // The line's segments run where its `cd`s lead, exactly as `judgeLine` reads them.
-  return collectReadings(scopedLine(line, scope), context, scope);
-}
+/** Text the walk cannot follow that may run `security-audit verify`. */
+const unreadVerifyInvocations = (unread: UnreadText): readonly FoundVerifyInvocation[] =>
+  match(unread)
+    .returnType<readonly FoundVerifyInvocation[]>()
+    .with({ kind: "too-deep" }, ({ text }) => [{ kind: "unresolved", segment: text, reason: "nested too deeply to read" }])
+    .with({ kind: "unparseable" }, ({ text, spellings }) => spellings.some((spelling) => /security-audit/.test(spelling))
+      ? [{ kind: "unresolved", segment: text, reason: "the command cannot be parsed" }]
+      : [])
+    .with({ kind: "script" }, ({ line, segment, path }) => /security-audit/.test(line)
+      ? [{ kind: "unresolved", segment, reason: `the script ${path} cannot be read to check what it imports` }]
+      : [])
+    .exhaustive();
 
-/** What a line as written and its plain spelling invoke, together: an invocation both show is one, however each spells its segment. */
-function collectReadings(written: ScopedLine, context: LiteralContext, scope: PathScope): readonly FoundVerifyInvocation[] {
-  const found = collectScopedVerifyInvocations(written, context);
-  const { plain } = written.line;
-  if (plain === null) return found;
-  const invoked = (invocation: FoundVerifyInvocation): string => JSON.stringify({ ...invocation, segment: null });
-  const known = new Set(found.map(invoked));
-  return [...found, ...collectVerifyInvocations(plain, context, scope).filter((invocation) => !known.has(invoked(invocation)))];
-}
-
-function collectScopedVerifyInvocations({ line, everywhere, chains }: ScopedLine, context: LiteralContext): readonly FoundVerifyInvocation[] {
-  const { text: command } = line;
-  const found: FoundVerifyInvocation[] = [
-    ...line.nested.flatMap((body) => collectVerifyInvocations(body, context, everywhere)),
-    ...line.code.flatMap((body) => codeVerifyInvocations(heredocProgram(body), body.reader)),
-  ];
-  if ((line.unparseable && /security-audit/.test(command)) || line.unreadable.some((spelling) => /security-audit/.test(spelling))) {
-    found.push({ kind: "unresolved", segment: command, reason: "the command cannot be parsed" });
-  }
-  for (const chain of chains) {
-    for (const { site, scope } of chain) {
-      const { segment, command: { head, args }, executed } = site;
-      for (const program of fedPrograms(site, scope, context.filesystem)) {
-        found.push(...match(program)
-          .returnType<readonly FoundVerifyInvocation[]>()
-          .with({ kind: "shell" }, ({ text, source }) =>
-            asFed(collectVerifyInvocations(line.fed(text), context, scope), source))
-          .with({ kind: "code" }, (code) => codeVerifyInvocations(code, segment))
-          .with({ kind: "unreadable" }, ({ path }) => /security-audit/.test(command)
-            ? [{ kind: "unresolved", segment, reason: `the script ${path} cannot be read to check what it imports` }]
-            : [])
-          .exhaustive());
-      }
-      for (const program of executed.programs) found.push(...collectVerifyInvocations(program, context, scope));
-      const invocation = verifyInvocationOf(segment, helperInvocation(context.helperOperations, head, args, "typed"));
-      if (invocation !== null) found.push(invocation);
-    }
-  }
-  return found;
-}
+/** The collector of verify invocations. Every one found inside FED text is
+ *  unresolved: the shell reads that text at runtime, after the gate. */
+const verifyReader = (context: LiteralContext): LineReader<FoundVerifyInvocation> => ({
+  segment: ({ segment, command: { head, args } }) => {
+    const invocation = verifyInvocationOf(segment, helperInvocation(context.helperOperations, head, args, "typed"));
+    return invocation === null ? [] : [invocation];
+  },
+  code: codeVerifyInvocations,
+  unread: unreadVerifyInvocations,
+  fed: (found, source) => found.map(({ segment }) =>
+    ({ kind: "unresolved", segment, reason: `the invocation is fed to the shell from ${source} at runtime` })),
+});
 
 /** Every `helper security-audit verify` invocation `command` may make. */
 export const securityAuditVerifyInvocations = (
   command: string,
   context: SubagentAuthorityContext,
 ): readonly SecurityAuditVerifyInvocation[] => readAuthorityLine(command, context).verifyInvocations();
+
+// ── `git` invocations (an implementation attempt's shared tree) ──────────────
+
+/**
+ * One `git` invocation a command line may make (ADR-0221), as
+ * `core/shared-tree-git` judges it: the words after `git`, each with its one
+ * spelling (`~` at home) or null when the shell completes it, and every
+ * directory it may start in. `directoryUnknown` says a move on the line leads
+ * somewhere the walk cannot place, `relocated` that a variable may move the
+ * repository Git finds. `origin` is `script` for one a script FILE holds,
+ * which is judged on what it says literally (`ScopeMode`).
+ *
+ * `unparseable` is a typed line the walk cannot cut into commands, whole,
+ * with every text to search for a command in its place.
+ */
+export type GitInvocation = DisplayFields<FoundGitInvocation>;
+
+type FoundGitInvocation =
+  | Readonly<{
+      kind: "read";
+      segment: string;
+      words: readonly (string | null)[];
+      directories: readonly string[];
+      directoryUnknown: boolean;
+      relocated: boolean;
+      origin: ScopeMode;
+    }>
+  | Readonly<{ kind: "unparseable"; segment: string; spellings: readonly string[] }>;
+
+/** May this command name run Git: `git`, by any path and in any spelling, or a variable the line binds to it? */
+const namesGit = (head: string, scope: PathScope): boolean =>
+  (boundSpellings(head, scope) ?? []).some((spelled) => (wordViews(spelled) ?? []).some((view) => headBase(view) === "git"));
+
+/** A word's one spelling with an unquoted leading `~/` at home, or null when the shell completes it. */
+function spelledAtHome(word: string, scope: PathScope): string | null {
+  const spelled = pinnedStaticSpelling(word, segmentBindings(scope).pinnedValue);
+  if (spelled === null || !word.startsWith("~")) return spelled;
+  const isHome = spelled === "~" || spelled.startsWith("~/");
+  return isHome && scope.home !== null ? `${scope.home}${spelled.slice(1)}` : null;
+}
+
+/** The Git invocations one simple command makes, its words as bash splits them:
+ *  its own, or for `xargs` its command's, which ends in words it reads at runtime. */
+const gitInvocationsOf = ({ segment, command: { head } }: SegmentSite, scope: PathScope): readonly FoundGitInvocation[] =>
+  head === "xargs"
+    ? quotedCommands(segment).flatMap((command) => gitInvocationOf(command, scope, [null]))
+    : gitInvocationOf(segment, scope, []);
+
+function gitInvocationOf(segment: string, scope: PathScope, appended: readonly null[]): readonly FoundGitInvocation[] {
+  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
+  const command = analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
+  if (command === null || !namesGit(command.head, scope)) return [];
+  return [{
+    kind: "read",
+    segment,
+    words: [...command.args.map((word) => spelledAtHome(word, scope)), ...appended],
+    directories: scope.cwds,
+    directoryUnknown: scope.cwdUnresolved,
+    relocated: scope.shell.gitRelocated,
+    origin: scope.mode,
+  }];
+}
+
+/** The collector of `git` invocations. Interpreter code and a script the guard
+ *  cannot read are not shell text, so what they run is not found here. */
+const GIT_READER: LineReader<FoundGitInvocation> = {
+  segment: gitInvocationsOf,
+  code: () => [],
+  unread: (unread, { mode }) => {
+    if (unread.kind === "script" || mode === "script") return [];
+    return [{ kind: "unparseable", segment: unread.text, spellings: unread.kind === "too-deep" ? [unread.text] : unread.spellings }];
+  },
+  fed: (found) => found,
+};
+
+/** Every `git` invocation `command` may make, read by the walk every judgment of this guard folds. */
+export function gitInvocations(command: string, context: ProtectedPathContext): readonly GitInvocation[] {
+  return readAuthorityLine(command, { ...context, protectedDirectories: [], runs: NO_AUDIT_RUNS }).gitInvocations();
+}
 
 /** The refusal of a composed Problem Report: this one is to be retried, in the
  *  form that is recorded, so it does not end as every other refusal does. */

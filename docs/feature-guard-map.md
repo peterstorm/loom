@@ -458,6 +458,20 @@ An unobservable mode or an unresolvable project root fails closed. *Why:* a guar
 gives fast feedback but cannot see an interpreter or a script. The authority is the
 Run Scope (§4.6).
 
+**The shared-tree Git pass** (ADR-0221, loom#590; `decideSharedTreeGit` in
+`core/shared-tree-git.ts`, same shell). Attempts in one tree share its index, stash and
+`HEAD`, so one attempt's `git add`, `commit` or `stash` takes in or moves another's
+half-written files. For a caller whose write mode is implementing, every Git command on
+the line, found by the authority module's own walk (`gitInvocations`), is refused when it
+writes the index, `HEAD`, a branch, the stash or the files of the project's repository, or
+when the guard cannot tell. Another repository is free, judged by the resolved directory
+(`isInRepositoryOf`); a linked worktree and a submodule are the project's. A name that is
+not Git's own may be an alias and is refused. A script file is refused only for what it
+certainly does. The one exception is the restore call the attempt's brief prints
+(`issuedRestoreRoot`), exactly as printed and from the attempt's own root. *Why:* no
+attempt needs a commit, since the engine reads its files from disk. The wall is the
+attempt's own worktree (ADR-0167): Git inside a program is not on the command line.
+
 ### 4.5 Guarded Skill Machines and the evidence ledger
 
 A **machine** is a phase diagram for one agent type; the agent's own attributed tool
@@ -1349,6 +1363,7 @@ per-mechanism *why it works* and *what remains*.
 | 46 | A behaviour-preserving fix cannot show I6's red, so it fakes one or is attested (loom#380) | Reopen scope `refactor`: a green baseline before the first implementation write, held in flight; `rescope-reopening --needs refactor` recovers a stuck full reopening (ADR-0151) | I6's own epoch reading, green rule and byte binding, inverted; a red suite turned green fails as no baseline | A Task with no test file of its own cannot be scoped; a retry's green runs over the previous attempt's bytes |
 | 47 | A bug or a scope need is reported only in a final message, and lost (loom#331) | Problem Reports: a typed receipt, a ledger fact, a protected record, one operator answer (ADR-0178) | The Wave Gate cannot start while an open report holds its Wave, and status names each with its command | An agent that says it only in prose is not heard |
 | 48 | A reviewer's cited place does not exist, or its dissent is dropped unread (loom#331) | Reviewer Protocol v6: typed citations checked at admission (ADR-0182) | A citation the frozen bytes refute refuses the payload and reaches the retry; retirement reads the type, not the prose | A place outside the scope, an `unanchored` source and a requirement ID without an issued list are checked by form only; successor reviews (v3) keep free text |
+| 49 | An implementer commits, stages or stashes in the tree its siblings share (loom#590) | The shared-tree Git pass on every Bash call of an implementing attempt (ADR-0221) | A Git write in the project's repository, or one the guard cannot tell from it, is refused; only the brief's own restore call passes | Git started by a program is not seen; the attempt's own worktree (ADR-0167) is the wall |
 
 ---
 
@@ -1367,7 +1382,7 @@ per-mechanism *why it works* and *what remains*.
 | `guard-red-then-green` | edit+bash | fails open (stop judges I6) | red-then-green order: the first implementation write waits for a red (ADR-0124) |
 | `ready-attempt-worktree` | read (isolated agents) | crash ⇒ block | an attempt reads its own worktree only once it holds the main tree's uncommitted work (ADR-0167) |
 | `guard-state-file` | bash | crash ⇒ block | State File, evidence/bindings, machine defs |
-| `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority |
+| `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority; an attesting attempt's scope; the project's Git state while attempts run |
 | `record-evidence` | post | never blocks | ledger facts; the in-flight I6 notice (ADR-0124) |
 | `lint-file` | post | blocks on a violation or an engine error (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
 | `type-diagnostics` | post | advisory | type-check feedback in-loop |
@@ -1912,6 +1927,7 @@ retro-facts/-record/-status/-triggers.ts — friction facts, audit, report, trig
 roster-liveness.ts — Agent Liveness: live, gone or unknown from each harness's evidence (#211, ADR-0123) ·
 reservation-liveness.ts / reclaim-reason.ts — a reservation follows its agent; typed Reclaim Reasons (ADR-0123) ·
 runner-presets.ts — known runners as affectedRunner presets (#202) ·
+shared-tree-git.ts — which Git commands an implementation attempt may not run (ADR-0221) ·
 settlement-remedy.ts — what follows each settlement, rendered on both harnesses (ADR-0130) ·
 spec-amendment.ts / spec-rejudgement.ts — audited spec amendment and claim re-judgement (ADR-0087) ·
 attestation-mode.ts — the one entry to and exit from attestation mode, which gives a Task back the policy attest replaced (ADR-0188) ·

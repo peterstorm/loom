@@ -36,6 +36,19 @@ export function siblingTreeOfGraph(tree: ResolvedBaseDirectory, stateFilePath: s
   return holding.root;
 }
 
+/**
+ * Whether `directory` is in the repository of `tree`: they share one Git
+ * directory, as a main tree and its linked worktrees do, or the first one's is
+ * inside the second one's, as a submodule's is. False when either is outside
+ * Git. Both are canonical paths; neither need exist. Throws when what Git keeps
+ * for one of them cannot be read.
+ */
+export function isInRepositoryOf(tree: string, directory: string): boolean {
+  const own = sharedGitDirectory(tree);
+  const shared = sharedGitDirectory(directory);
+  return own !== null && shared !== null && `${shared}/`.startsWith(`${own}/`);
+}
+
 /** The graph at `stateFilePath`, as its attempts are named after it. Throws when no file is there. */
 export const attemptGraphOf = (stateFilePath: string): AttemptGraph =>
   attemptGraphAt(CanonicalTaskGraphPath(realpathSync.native(stateFilePath)));

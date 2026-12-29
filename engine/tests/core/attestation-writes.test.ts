@@ -27,8 +27,9 @@ import type { StateManager } from "../../src/state-manager";
 
 const SESSION = "attestation-guard-session";
 const PROJECT = "/project";
-const IMPLEMENTING: TaskWriteMode = { kind: "implementing" };
 const GRAPH_PATH = `${PROJECT}/graph/active_task_graph.json`;
+/** A Task that declares no file and records no start commit. */
+const IMPLEMENTING: TaskWriteMode = { kind: "implementing", restorable: { startSha: null, files: [] }, taskGraphPath: GRAPH_PATH };
 /** An attesting Task that declares no file: its scope is empty. */
 const ATTESTING: TaskWriteMode = { kind: "attesting", scope: { kind: "empty" }, taskGraphPath: GRAPH_PATH };
 const entry = (agentId: string, agentType: string | null): ActiveRosterEntry => ({ agentId, agentType } as ActiveRosterEntry);
@@ -55,6 +56,15 @@ describe("taskWriteMode", () => {
     expect(taskWriteMode(observed, "T2")).toEqual(IMPLEMENTING);
     expect(taskWriteMode(observed, "T9")).toEqual({ kind: "unobservable", reason: "the TaskGraph holds no Task T9" });
     expect(taskWriteMode({ ok: false, reason: "corrupt" }, "T1")).toEqual({ kind: "unobservable", reason: "corrupt" });
+  });
+
+  it("carries, for an implementing attempt, the files its brief's restore may name (ADR-0221)", () => {
+    const tasks: readonly AttestationTask[] = [
+      { id: "T1", start_sha: "a".repeat(40), file_list: ["own.ts", "shared.ts"] },
+      { id: "T2", file_list: ["shared.ts"] },
+    ];
+    expect(taskWriteMode({ ok: true, tasks, graphPath: GRAPH_PATH }, "T1"))
+      .toEqual({ kind: "implementing", restorable: { startSha: "a".repeat(40), files: ["own.ts"] }, taskGraphPath: GRAPH_PATH });
   });
 });
 

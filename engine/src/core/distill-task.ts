@@ -59,6 +59,15 @@ type TaskRoleSource = Readonly<{ agent?: unknown }>;
 export const taskRoleOf = (task: TaskRoleSource): TaskRole => (task.agent === DISTILL_AGENT ? "distill" : "authored");
 
 /**
+ * The Tasks whose work the I6 repair could discard. A Distill Task's scope
+ * lists the Wave's implementation files, but it runs only after every other
+ * Task of the Wave settled, and a reopen returns it to pending: its pass is
+ * never such work.
+ */
+export const authoredTasks = <T extends TaskRoleSource>(roster: readonly T[]): readonly T[] =>
+  roster.filter((candidate) => taskRoleOf(candidate) === "authored");
+
+/**
  * Whether a Task is a Distill Task, narrowing its agent. Nothing else is
  * narrowed: a raw record is asked before its other fields are proven.
  */

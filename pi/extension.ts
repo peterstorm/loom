@@ -480,8 +480,9 @@ export default function (
         const authority = await piBashAuthorityDecision(event, ctx);
         if (authority !== undefined) return authority;
         // An attesting attempt changes nothing through bash either (ADR-0127,
-        // loom#323): the twin of the Claude Code hook's attestation pass, over
-        // the write mode this child's grant answers for its edits.
+        // loom#323), and an implementing one no Git state of its project
+        // (ADR-0221): the twin of the Claude Code hook's pass, over the write
+        // mode this child's grant answers for its edits.
         currentGuard = "attested-bash";
         const attested = piAttestedBashDecision(event, ctx, () => grantCallerWriteMode(childWriteGrants.active.get(sessionId)));
         if (attested !== undefined) return attested;

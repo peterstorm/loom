@@ -24,11 +24,14 @@
 
 import type { Task } from "../types";
 import { attemptScope } from "./attempt-bytes";
+import { restorableFilesOf, type RestorableFiles } from "./i6-restore-scope";
 import { failure, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
 import { decideProtectedPathWrite, type ProtectedPathContext } from "./subagent-authority";
 
-/** What the rule reads of a Task: its mode, and the paths its attempt is judged on. */
-export type AttestationTask = Pick<Task, "id" | "implementation_attestation" | "file_list" | "files_modified" | "attempt_artifact_baseline">;
+/** What the rule reads of a Task: its mode, the paths its attempt is judged on, and what its brief's restore may name. */
+export type AttestationTask =
+  & Pick<Task, "id" | "implementation_attestation" | "file_list" | "files_modified" | "attempt_artifact_baseline" | "start_sha">
+  & Partial<Pick<Task, "agent">>;
 
 /** The TaskGraph's Tasks as the shell observed them, with where it read them, or why it could not. */
 export type ObservedTasks =
@@ -58,7 +61,9 @@ const EMPTY_SCOPE = Object.freeze({ kind: "empty" as const });
 
 /**
  * Whether the implementation attempt of one Task may write:
- * - `implementing`: an ordinary attempt;
+ * - `implementing`: an ordinary attempt. It writes files, but no Git state of
+ *   its project (ADR-0221), so it carries the TaskGraph it was read from, whose
+ *   project that is, and what the one restore call of its brief may name;
  * - `attesting`: armed for attestation, so it may not. It carries the
  *   attempt's scope (`attestedScopeOf`) and the TaskGraph it was read from,
  *   whose project root places that scope for the Bash guard;
@@ -66,11 +71,9 @@ const EMPTY_SCOPE = Object.freeze({ kind: "empty" as const });
  *   with the cause. The guard fails closed on this.
  */
 export type TaskWriteMode =
-  | Readonly<{ kind: "implementing" }>
+  | Readonly<{ kind: "implementing"; restorable: RestorableFiles; taskGraphPath: string }>
   | Readonly<{ kind: "attesting"; scope: AttestedScope; taskGraphPath: string }>
   | Readonly<{ kind: "unobservable"; reason: string }>;
-
-const IMPLEMENTING: TaskWriteMode = Object.freeze({ kind: "implementing" });
 
 /** The paths an attesting attempt holds still: its `attemptScope`, the one set the Run Scope capture observes too. */
 export function attestedScopeOf(task: AttestationTask): AttestedScope {
@@ -121,7 +124,7 @@ export function taskWriteMode(observed: ObservedTasks, taskId: string): TaskWrit
   if (task === undefined) return Object.freeze({ kind: "unobservable", reason: `the TaskGraph holds no Task ${taskId}` });
   return task.implementation_attestation === true
     ? Object.freeze({ kind: "attesting", scope: attestedScopeOf(task), taskGraphPath: observed.graphPath })
-    : IMPLEMENTING;
+    : Object.freeze({ kind: "implementing", restorable: restorableFilesOf(task, observed.tasks), taskGraphPath: observed.graphPath });
 }
 
 /** What every attestation refusal tells the Agent to do instead. */

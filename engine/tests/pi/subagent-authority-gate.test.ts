@@ -397,6 +397,10 @@ describe("piAttestedBashDecision: an attesting child changes nothing through bas
     taskId: "T3",
     mode: { kind: "attesting", scope: { kind: "held", paths: ["src/ledger.ts"] }, taskGraphPath: GRAPH },
   });
+  const implementing = (): CallerWriteMode => ({
+    taskId: "T3",
+    mode: { kind: "implementing", restorable: { startSha: null, files: ["src/ledger.ts"] }, taskGraphPath: GRAPH },
+  });
   const ports = (): AttestedBashPorts => ({
     ...attestedBashPorts(() => []),
     attemptRoot: () => ({ ok: true, root: attemptRootAt("/repo") }),
@@ -413,11 +417,25 @@ describe("piAttestedBashDecision: an attesting child changes nothing through bas
     }
   });
 
+  it("refuses an implementing child's Git write in its project, exactly as the Claude Code hook does (ADR-0221)", async () => {
+    const shared = (): AttestedBashPorts => ({ ...ports(), isInRepositoryOf: (tree, directory) => directory.startsWith(tree) });
+    for (const command of ["git add -A", "git commit -m x", "cd /repo/src && git stash", "git ci", "git -C /elsewhere commit -m x", "git status", "npm test"]) {
+      const pi = piAttestedBashDecision(bash(command), SUBAGENT(), implementing, shared());
+      const claude = await runGuardSubagentAuthority(JSON.stringify({
+        session_id: "s", tool_name: "Bash", tool_input: { command }, cwd: "/repo", agent_id: "a",
+      }), () => [], () => ({ kind: "bound", caller: implementing() }), shared());
+      const isAllowed = /elsewhere|status|npm/.test(command);
+      if (isAllowed) expect(pi, command).toBeUndefined();
+      else expect(pi?.reason, command).toContain("is not for an implementation attempt to run (T3, ADR-0221)");
+      expect(claude, command).toEqual(pi === undefined ? { kind: "passthrough" } : { kind: "block", message: pi.reason });
+    }
+  });
+
   it("admits a read, an implementing child and a child with no implementation grant, asking the mode only for bash", () => {
     let asked = 0;
     const count = (mode: CallerWriteMode | undefined) => () => { asked += 1; return mode; };
     expect(piAttestedBashDecision(bash("cat src/ledger.ts"), SUBAGENT(), attesting, ports())).toBeUndefined();
-    expect(piAttestedBashDecision(bash("rm src/ledger.ts"), SUBAGENT(), count({ taskId: "T3", mode: { kind: "implementing" } }), ports()))
+    expect(piAttestedBashDecision(bash("rm src/ledger.ts"), SUBAGENT(), count(implementing()), ports()))
       .toBeUndefined();
     expect(piAttestedBashDecision(bash("rm src/ledger.ts"), SUBAGENT(), count(undefined), ports())).toBeUndefined();
     expect(piAttestedBashDecision({ toolName: "edit", input: {} } as never, SUBAGENT(), count(attesting()), ports())).toBeUndefined();

@@ -158,9 +158,10 @@ export async function piBashAuthorityDecision(
 }
 
 /**
- * The attestation pass over one Pi bash call (ADR-0127, loom#323), the twin
- * of the Claude Code hook's: an attesting attempt's command may not write,
- * move, delete or restore a file of its scope. `caller` answers the calling
+ * The attempt's pass over one Pi bash call, the twin of the Claude Code
+ * hook's: an attesting attempt's command may not write, move, delete or
+ * restore a file of its scope (ADR-0127, loom#323), and an implementing one's
+ * may not change its project's Git state (ADR-0221). `caller` answers the calling
  * child's write mode, as its edit guard reads it (`grantCallerWriteMode`
  * over its write grant), asked only for a bash call. Pi binds a child's
  * implementation authority at spawn, so a granted child's attempt is always
