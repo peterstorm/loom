@@ -14,4 +14,5 @@ kept. `engine/tests/docs/adr-index.test.ts` checks it. It was not run between th
 
 ## Siblings
 
-The other branches levelled that night with the same script have no doubled row. The script now keeps one row per ADR.
+The branch of loom#332 had the same fault from the same script (ADR-0202 and ADR-0203) and repairs it in its own
+change. The script now keeps one row per ADR.
