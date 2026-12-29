@@ -223,6 +223,12 @@ describe("piBashAuthorityDecision — a SUBAGENT is refused any authority change
     expect(out?.reason).toContain("guard-subagent-authority (ADR-0067 D6)");
   });
 
+  it("blocks a subagent's Contract Revision, and lets the parent's through (ADR-0215)", async () => {
+    const revise = bash("loom helper revise-contract --contract CT-1 --reason x --apply /tmp/fix.patch");
+    expect((await piBashAuthorityDecision(revise, SUBAGENT(), AS_SUBAGENT))?.reason).toContain("Rule: parent-only-helper");
+    expect(await piBashAuthorityDecision(revise, ctx("tui", "/s.jsonl"), AS_PARENT)).toBeUndefined();
+  });
+
   it("blocks a subagent's write onto a registered run's authority file", async () => {
     const out = await piBashAuthorityDecision(bash(`echo x > ${run}/verdicts.json`), SUBAGENT(), AS_SUBAGENT);
     expect(out?.reason).toContain(`${run}/verdicts.json`);

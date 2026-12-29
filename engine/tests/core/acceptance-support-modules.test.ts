@@ -14,6 +14,7 @@ import {
   runtimeSeamGaps,
   type FrozenPathObservation,
 } from "../../src/core/acceptance-contract";
+import { sha256Hex } from "../../src/core/digest";
 import { observeAcceptanceContracts } from "../../src/orchestration/frozen-path-observation";
 import type { CanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -227,6 +228,13 @@ describe("observeAcceptanceContracts", () => {
       const observed = observeAcceptanceContracts(root as CanonicalRepositoryRoot, contracts);
       expect([...observed.keys()]).toEqual([ACCEPTANCE, OTHER_ACCEPTANCE, WORLD, FAKES]);
       expect(observed.get(WORLD)).toMatchObject({ kind: "digest", text: 'import { f } from "./fakes.js";\nproxyToWorker();' });
+
+      // What a patch is about to write is seen in place of the file, and so are the modules it reaches (ADR-0215).
+      const planned = 'import { f } from "./support/fakes.js"; // één\n';
+      const overlaid = observeAcceptanceContracts(root as CanonicalRepositoryRoot, contracts, new Map([[ACCEPTANCE, planned]]));
+      expect([...overlaid.keys()]).toEqual([ACCEPTANCE, OTHER_ACCEPTANCE, FAKES]);
+      expect(overlaid.get(ACCEPTANCE)).toEqual({ kind: "digest", sha256: sha256Hex(planned), text: planned });
+      expect(overlaid.get(OTHER_ACCEPTANCE)).toEqual(observed.get(OTHER_ACCEPTANCE));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

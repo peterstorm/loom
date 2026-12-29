@@ -143,6 +143,6 @@ describe("the recovery of a Problem Report is a command its operation accepts an
     // A frozen file changes only through a revision, so a handover does not change its recovery.
     expect(recoveryWords({ ...graph, problem_report_handovers: [handoverOf(recordOf(CONTRACT_WRONG), "T5")] }, CONTRACT_WRONG)).toEqual([helper, ...args]);
     expect(KNOWN_HANDLERS.helper).toContain(helper);
-    expect(value(parseContractRevisionArgs(args))).toMatchObject({ contract: "CT-1" });
+    expect(value(parseContractRevisionArgs(args))).toEqual({ contract: "CT-1", reason: "<why>", apply: "<patch file>" });
   });
 });

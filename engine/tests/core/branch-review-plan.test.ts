@@ -2,7 +2,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { describePlan, fullReviewOf, planFixReview, planFullReview, type BranchFiles, type FileSize, type FixReviewOwed } from "../../src/core/branch-review-plan";
-import type { ChangeImports } from "../../src/core/change-imports";
 import { sha256Hex } from "../../src/core/digest";
 import { CUT_STEP_LIMIT } from "../../src/core/review-parts";
 import { READ_COVERAGE_SCOPE_BUDGET_UNITS as BUDGET } from "../../src/core/standalone-read-coverage";
@@ -14,7 +13,7 @@ const readable = (path: string, units: number): FileSize => ({ kind: "readable",
 const sizes = (of: Readonly<Record<string, number>>): readonly FileSize[] => Object.entries(of).map(([path, units]) => readable(path, units));
 const LINK = { kind: "unreadable", path: "link", why: "it is a symlink" } as const;
 const pathsOf = (files: readonly FileSize[]): readonly string[] => files.map(({ path }) => path);
-const NO_IMPORTS: ChangeImports = { between: [], unknown: [] };
+const NO_IMPORTS: ReturnType<BranchFiles["importsAmong"]> ={ between: [], unknown: [] };
 /** A branch whose files have these sizes, and these imports among them. */
 const holding = (files: readonly FileSize[], imports = NO_IMPORTS): BranchFiles => ({ measure: () => files, importsAmong: () => imports });
 /** A full review of changed files these sizes name, every one owed but for `owed`. */
@@ -84,7 +83,7 @@ describe("planFullReview", () => {
     const unknown = [{ kind: "no-reader", path: "a" }] as const;
     const plan = planFullReview(fullReviewOf(pathsOf(files), ["a", "b", "c", "link"]), {
       measure: () => files,
-      importsAmong: (paths) => { asked.push(paths); return { between: [{ from: "c", to: "b", names: [] }], unknown }; },
+      importsAmong: (paths) => { asked.push(paths); return { between: [{ from: "c", to: "b" }], unknown }; },
     });
     expect(plan).toEqual({ kind: "split", parts: [["a"], ["b", "c"]], ended: "settled", unknownImports: unknown, unreadable: [LINK], noFixReview: null });
     expect(asked).toEqual([["a", "b", "c"]]);

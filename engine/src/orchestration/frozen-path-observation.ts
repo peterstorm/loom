@@ -5,7 +5,7 @@
  */
 
 import { join } from "node:path";
-import { sha256Bytes } from "../core/digest";
+import { artifactDigestOfBytes, sha256Bytes } from "../core/digest";
 import { parseArtifactDigest } from "../core/orchestration-contract";
 import {
   acceptanceSupportModules,
@@ -45,13 +45,18 @@ export function observeFrozenDigests(
  * the Contract Revision to check runtime seams against. The walk is the core's
  * `acceptanceSupportModules` over a no-follow reader, so the core finds the
  * same modules in what this returns. A candidate it could not read is left
- * out, as the walk did not take it.
+ * out, as the walk did not take it. A path in `planned` is seen as holding that
+ * text, whatever is on disk: what a patch is about to write (ADR-0215).
  */
 export function observeAcceptanceContracts(
   root: CanonicalRepositoryRoot,
   contracts: readonly Pick<AcceptanceContract, "types" | "acceptance">[],
+  planned: ReadonlyMap<string, string> = new Map(),
 ): FrozenPathObservations {
-  const frozen = observeFrozenDigests(root, frozenPathsToObserve(contracts));
+  const frozen: FrozenPathObservations = new Map(frozenPathsToObserve(contracts).map((path): readonly [string, FrozenPathObservation] => {
+    const text = planned.get(path);
+    return [path, text === undefined ? observePath(root, path) : { kind: "digest", sha256: artifactDigestOfBytes(Buffer.from(text, "utf8")), text }];
+  }));
   const read = new Map(frozen);
   const textOf = (path: string): string | null => {
     const observation = read.get(path) ?? observePath(root, path);

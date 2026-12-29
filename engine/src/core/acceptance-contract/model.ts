@@ -140,6 +140,9 @@ export type ContractRevision = Readonly<{
   previous: NonEmpty<FrozenPathDigest>;
   paths: NonEmpty<FrozenPathDigest>;
   revalidatedTaskIds: readonly string[];
+  /** The digest of the patch file the revision applied (ADR-0215). Absent when the operator edited the files
+   *  first, and on every revision recorded before a patch could be given. */
+  patchSha256?: ArtifactDigest;
 }>;
 
 export type AcceptanceContract = Readonly<{

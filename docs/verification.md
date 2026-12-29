@@ -815,16 +815,43 @@ Nothing else moves: slot and request ids of the base five are unchanged, finding
 
 ### A frozen acceptance test or contract types file is wrong
 
-An Acceptance Contract's frozen paths (its types file and acceptance tests) change only through an operator Contract Revision. The decision is the operator's: an orchestrator hands over the exact patch and the command below, and applies neither itself. That is an instruction, not a guard: nothing in the engine checks who edited a frozen file or who runs the helper, so do not take a recorded revision as proof that an operator decided it. `helper contract-status` counts each contract's revisions, and the State File keeps the reason and both digests of each. A Wave Gate that finds them changed blocks with `frozen acceptance drifted: CT-n '<path>' changed`; a claimant that finds a frozen test wrong sends a `contract-wrong` [Problem Report](#problem-reports) and stops. Either restore the frozen bytes, or edit the frozen files yourself and record the revision:
+An Acceptance Contract's frozen paths (its types file and acceptance tests) change only through an operator Contract Revision. The decision is the operator's: an orchestrator hands over the exact patch and the command below, and runs neither itself. A subagent is refused: the [subagent authority guard](security-audit.md#the-subagent-authority-guard) blocks its `helper revise-contract` on Claude Code and on Pi. For the parent session it is an instruction, not a guard: the engine cannot tell the parent session from the operator, so do not take a recorded revision as proof that an operator decided it. `helper contract-status` counts each contract's revisions, and the State File keeps the reason and both digests of each. A Wave Gate that finds them changed blocks with `frozen acceptance drifted: CT-n '<path>' changed`; a claimant that finds a frozen test wrong sends a `contract-wrong` [Problem Report](#problem-reports) and stops.
+
+Leave the frozen files as they are and give the helper a patch ([ADR-0215](adr/ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md)). During a run the edit guard refuses the parent session every edit in the repository, so do not script around it. Copy the frozen file to a directory outside the repository, change the copy there, and make the patch:
+
+```bash
+diff -u --label a/tests/ledger.test.ts --label b/tests/ledger.test.ts \
+  tests/ledger.test.ts /tmp/fix/ledger.test.ts > /tmp/fix/ct-1.patch
+```
+
+A patch of several files is their diffs one after the other. `git diff` output works too. Read the patch, then apply and record it:
 
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper revise-contract \
-  --contract CT-1 --reason "AS-003 asserted the wrong error variant"
+  --contract CT-1 --reason "AS-003 asserted the wrong error variant" --apply /tmp/fix/ct-1.patch
 ```
 
-The helper hashes the frozen paths as they are now, then commits under the TaskGraph lock. It refuses, without writing, when:
+The helper checks the patched bytes before it writes any of them. Under the TaskGraph lock it then judges the revision once more, writes the files, refreshes the skeletons and commits. The revision records the sha256 of the patch file. It refuses a patch, without writing, when:
 
-- the arguments are not exactly `--contract CT-<n>` and a non-blank `--reason` of at most 512 characters;
+- it changes a path the contract does not freeze, or creates, deletes, renames or copies a file, changes a mode, or is binary;
+- it is not a unified diff whose headers name paths from the repository root, with Git's prefixes as in the example, or it changes one file twice;
+- a hunk does not fit at the line it names. The helper does not search for another place: make the patch from the files as they are. Use plain `diff -u` or `git diff`: a hunk without context lines (`-U0`), or with fewer on one side (`git diff -W`), is taken to lie at that end of the file;
+- a frozen file already reads as the patch leaves it. Either the patch was applied before, or the lines around the change repeat; in that case make it again with more context, for example `diff -U 10`;
+- a frozen file of the contract holds neither its frozen bytes nor what this patch makes of them. Restore the frozen bytes first.
+
+**Running the same command again** after it recorded the revision writes nothing. It answers `already recorded as revision N` and succeeds. That holds for the contract's latest revision while its files hold what it froze. The patch of an earlier revision is a new revision: a patch, its reverse and the patch again are three.
+
+**When a step fails**, the helper puts back every file it wrote, skeletons included, and says so. A file someone changed in the meantime is left alone and named. So is a file that an earlier run had already patched, and a prepared file that could not be removed. When the revision turns out to be recorded all the same, nothing is put back.
+
+**When the process dies** between the first write and the commit, the frozen files hold patched bytes and no revision is recorded. The next Wave Gate reports that as drift. Run the same command with the same patch again: it recognises the files that are already patched, writes the rest and records the revision. To give the revision up instead, restore the frozen bytes of each file that was already patched (from Git, or with `patch -R -p1` when every file of the patch was), and delete an untouched skeleton the run had already refreshed: the next spawn writes it again. A file named `.<name>.loom-skeleton-…` beside a frozen file is a leftover of that run: delete it.
+
+**The plan needs no such edit.** Once the types file is frozen it replaces the plan's sketch of it, in every brief and every review ([ADR-0169](adr/ADR-0169-a-settled-types-file-replaces-the-plans-sketch-of-it.md)). An edit of the plan file makes the next Wave Gate review every Task again, so leave the plan as it is.
+
+You can still edit the frozen files yourself, outside the harness, and run the command without `--apply`. The helper then stamps the files as they are. The checks below run after your edit in that case, so a refused revision leaves your changed files as drift.
+
+With or without a patch, the helper refuses, without writing, when:
+
+- the arguments are not `--contract CT-<n>`, a non-blank `--reason` of at most 512 characters and at most one `--apply <patch file>`;
 - the contract is not in the TaskGraph, or the graph is not in the execute Phase;
 - any Task is executing or a subagent is active;
 - a Wave Gate is live — abandon it with `helper orchestration abandon` first; an abandoned tombstone is accepted and retired;
@@ -840,7 +867,7 @@ The helper hashes the frozen paths as they are now, then commits under the TaskG
 
 On success, one locked write:
 
-- sets the freeze to `revised` with the new digests and appends a numbered revision (reason, previous and new digests, revalidated Task ids) — the old bytes stay auditable;
+- sets the freeze to `revised` with the new digests and appends a numbered revision (reason, previous and new digests, revalidated Task ids, and `patchSha256` when a patch was applied) — the old bytes stay auditable;
 - returns the current Wave's `implemented` claimants to `pending` with `revalidation_required`, keeping their proof and incrementing their review generation, exactly as a reopened Wave does — re-spawn them before starting the Wave Gate;
 - retires the current Wave's review and suite authority (`active_wave_completion_suite`, review runs, the Wave's spec-check) and resets its `tests_passed` and `reviews_complete` — and its `impl_complete` too when any claimant was returned to revalidation.
 
@@ -853,14 +880,14 @@ The next Wave Gate judges the contract green against the new bytes and re-record
 
 Repair each named file in the current Wave with the printed command, usually `helper orchestration add-task --sealed-file '<path>' …`. The refusal ends when the file conforms; there is nothing to mark as done. Add that Task before you dispatch the Wave's other Tasks: until the code is repaired, the project's tests may fail for all of them.
 
-Before that locked write, the helper also settles the contract's engine-written **Skeletons** (below). It re-resolves the contract's **Export Bindings** against the revised types file, then, for each recorded skeleton of the contract:
+Under the same lock, before that write, the helper also settles the contract's engine-written **Skeletons** (below). It re-resolves the contract's **Export Bindings** against the revised types file, then, for each recorded skeleton of the contract:
 
 - an untouched one (its bytes still equal the digest the engine wrote, or the canonical bytes) is refreshed in place to the revised signatures, through the writer's digest-guarded replace, and re-recorded with origin `revision` — printed as `skeleton refreshed <path> from the revised types`;
 - a modified one is left exactly as it is and flagged stale — printed as `skeleton <path>: stale against revised contract (modified, left as it is)`. Status and the brief show the flag; completion still enforces the revised aliases on it, so the implementer adapts it;
 - a binding the revised types no longer resolve is printed as `skeleton binding problem: …; the next spawn's stage two blocks on it`.
 - a write that could not remove its prepared file is printed as `skeleton note: <path>: the prepared name <.name> beside it could not be removed (…); delete it` — the settlement stands, delete the dot-file.
 
-The refresh writes precede the locked update; if the update is then refused, the refreshed bytes stay and the next spawn adopts them by content.
+If the commit then fails, a revision with a patch puts the skeletons back with the frozen files. Without a patch the refreshed bytes stay, and the next spawn adopts them by content.
 
 ### Skeletons and contract stubs
 

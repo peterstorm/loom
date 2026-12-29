@@ -65,6 +65,34 @@ describe("probeRevision", { timeout: 60_000 }, () => {
     expect(git(repo.root, "worktree", "list").trim().split("\n")).toHaveLength(1);
   });
 
+  it("tries what a patch is about to write, and leaves the repository without it (ADR-0215)", async () => {
+    const asked = (repo: ReturnType<typeof revised>, planned: Readonly<Record<string, string>>) => {
+      const graph: TaskGraph = { ...protectedGraphFixture(repo.rawState()), verification_manifest: RUNNER };
+      return probeRevision(value(parseCanonicalRepositoryRoot(repo.root)), graph, TS_CONTRACT.id, new Map(Object.entries(planned)));
+    };
+    const works = imports("priceOrder", "../src/order/pricing");
+    const broken = imports("refundOrder", "../src/order/pricing");
+
+    const repo = revised(broken);
+    expect((await asked(repo, { [TS_CONTRACT.acceptance]: works })).collection).toEqual({ kind: "loads" });
+    expect(repo.read(TS_CONTRACT.acceptance)).toBe(broken);
+    expect((await asked(revised(works), { [TS_CONTRACT.acceptance]: broken })).collection).toMatchObject({ kind: "broken" });
+
+    // The stubs come from the planned types too: these bind an alias the patch takes away.
+    const untyped = await asked(revised(broken), { [TS_CONTRACT.types]: TS_TYPES_TEXT.replaceAll("ParseOrderFn", "ReadOrderFn") });
+    expect(untyped.collection).toMatchObject({ kind: "untold", reason: expect.stringContaining("ParseOrderFn") });
+  });
+
+  it("cannot tell when a planned file would be written through a link", async () => {
+    const repo = revised(imports("priceOrder", "../src/order/pricing"));
+    const directory = dirname(TS_CONTRACT.acceptance);
+    renameSync(join(repo.root, directory), join(repo.root, "real-tests"));
+    symlinkSync(join(repo.root, "real-tests"), join(repo.root, directory));
+    const graph: TaskGraph = { ...protectedGraphFixture(repo.rawState()), verification_manifest: RUNNER };
+    const { collection } = await probeRevision(value(parseCanonicalRepositoryRoot(repo.root)), graph, TS_CONTRACT.id, new Map([[TS_CONTRACT.acceptance, ""]]));
+    expect(collection).toEqual({ kind: "untold", reason: expect.stringContaining("is a symbolic link") });
+  });
+
   it("refuses tests that use what their own contract does not describe", async () => {
     expect(await probe(revised(imports("refundOrder", "../src/order/pricing")))).toEqual({ kind: "broken",
       faults: [`'${TS_CONTRACT.acceptance}' does not load: Error: refundOrder is not exported by ${PATHS.tsPricing}`] });
