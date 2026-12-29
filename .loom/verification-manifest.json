@@ -538,6 +538,24 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/one-patch-one-revision-repair.xml"
       }
+    },
+    {
+      "id": "project:each-pi-start-call-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/pi/agent-start-call.test.ts",
+        "--outputFile=../.loom/completion-reports/each-pi-start-call-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/each-pi-start-call-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

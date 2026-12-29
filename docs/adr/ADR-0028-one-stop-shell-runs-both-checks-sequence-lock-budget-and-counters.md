@@ -9,6 +9,9 @@ Amended by [ADR-0171](ADR-0171-what-a-stop-lets-through-unanswered-stays-visible
 carries text only, and the stop also keeps what it did not answer as the attempt's Open Stop Checks. A runner that
 crashes no longer discards the other runner's finished result.
 
+Amended by [ADR-0216](ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md) (2026-12-28): a Pi child runs this shell
+itself before it settles, and is held by it. The report-only run stays in the Pi parent.
+
 ## Context
 G4 slice 1 gave the SubagentStop hook one check: the acceptance stop check. It runs the claimant's owed
 acceptance testcases under a per-repository runner lock and blocks the stop at most

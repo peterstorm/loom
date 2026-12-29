@@ -7,6 +7,8 @@
  * The stop leaves them in a runtime record named by the attempt's authority
  * digest, and `helper orchestration status` reads them back. A new attempt, or
  * a new TaskGraph, has another digest, so it can never show an older one's.
+ * The record also counts the attempt's stops that held the agent (ADR-0216),
+ * and stays while that count is above zero, even when no check is open.
  * Nothing here is completion evidence (INV-3): no settlement, Proof, receipt
  * or Wave Gate reads it.
  *
@@ -101,9 +103,29 @@ export const restated = (open: readonly OpenStopCheck[], check: OpenStopCheckNam
 const RECORD_KIND = "loom-open-stop-checks";
 const RECORD_VERSION = 1;
 
-/** The record's bytes. Equal records serialize to equal bytes. */
-export const openStopChecksJson = (attempt: ImplementationAuthorityDigest, open: readonly OpenStopCheck[]): string =>
-  JSON.stringify({ schemaVersion: RECORD_VERSION, kind: RECORD_KIND, attempt, open });
+/** How a stop ended for its agent: held open to work on, or let through. */
+export type StopEnd = "held" | "went-ahead";
+
+/** How many stops held an agent: a non-negative safe integer. Made only by `parseHoldCount` and `oneMoreHold`. */
+export type HoldCount = number & { readonly __brand: "HoldCount" };
+
+/** `raw` as a hold count, or null when it is none. */
+export const parseHoldCount = (raw: unknown): HoldCount | null =>
+  typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? raw as HoldCount : null;
+
+export const NO_HOLDS = 0 as HoldCount;
+
+/** The count with one more hold. It stops at the largest safe integer, so every count can be read back. */
+export const oneMoreHold = (holds: HoldCount): HoldCount => Math.min(holds + 1, Number.MAX_SAFE_INTEGER) as HoldCount;
+
+/** What is kept of an attempt's stops: what the last one left open, and how many of them held the agent (ADR-0216). */
+export type KeptStopChecks = Readonly<{ open: readonly OpenStopCheck[]; holds: HoldCount }>;
+
+export const NOTHING_KEPT: KeptStopChecks = Object.freeze({ open: Object.freeze([]), holds: NO_HOLDS });
+
+/** The record's bytes. Equal records serialize to equal bytes; a count of no holds is left out. */
+export const openStopChecksJson = (attempt: ImplementationAuthorityDigest, { open, holds }: KeptStopChecks): string =>
+  JSON.stringify({ schemaVersion: RECORD_VERSION, kind: RECORD_KIND, attempt, open, ...(holds === 0 ? {} : { holds }) });
 
 function parseStanding(raw: unknown, path: string): DomainResult<OpenStanding, string> {
   if (!isRecord(raw)) return failure(`${path} must be an object`);
@@ -128,15 +150,23 @@ function parseEntry(raw: unknown, path: string): DomainResult<OpenStopCheck, str
 }
 
 /** The record of `attempt`, or the first reason `raw` is not it. */
-export function parseOpenStopChecks(raw: unknown, attempt: ImplementationAuthorityDigest): DomainResult<readonly OpenStopCheck[], string> {
+export function parseOpenStopChecks(raw: unknown, attempt: ImplementationAuthorityDigest): DomainResult<KeptStopChecks, string> {
   if (!isRecord(raw)) return failure("the record must be an object");
-  const shape = exactKeys(raw, ["schemaVersion", "kind", "attempt", "open"], "the record");
+  const counted = Object.hasOwn(raw, "holds");
+  const shape = exactKeys(raw, ["schemaVersion", "kind", "attempt", "open", ...(counted ? ["holds"] : [])], "the record");
   if (shape !== null) return failure(shape);
   if (raw.schemaVersion !== RECORD_VERSION || raw.kind !== RECORD_KIND) return failure(`the record must be a version ${RECORD_VERSION} ${RECORD_KIND}`);
   if (raw.attempt !== attempt) return failure("the record is another attempt's");
-  if (!Array.isArray(raw.open)) return failure("the record's open must be an array");
+  const holds = counted ? parseHoldCount(raw.holds) : NO_HOLDS;
+  if (holds === null || (counted && holds === NO_HOLDS)) return failure("the record's holds must be a positive integer");
+  const open = parseOpenEntries(raw.open);
+  return open.ok ? success(Object.freeze({ open: open.value, holds })) : open;
+}
+
+function parseOpenEntries(raw: unknown): DomainResult<readonly OpenStopCheck[], string> {
+  if (!Array.isArray(raw)) return failure("the record's open must be an array");
   const open: OpenStopCheck[] = [];
-  for (const [index, entry] of (raw.open as readonly unknown[]).entries()) {
+  for (const [index, entry] of (raw as readonly unknown[]).entries()) {
     const parsed = parseEntry(entry, `open[${index}]`);
     if (!parsed.ok) return parsed;
     const { check } = parsed.value;
@@ -162,7 +192,7 @@ export function tasksWithOpenChecks(graph: TaskGraph): readonly AttemptedTask[] 
 }
 
 /** What was read for one Task, and whether a check run now would read its latest attempt's code. */
-export type ObservedOpenChecks = Readonly<{ taskId: string; reachable: boolean; open: DomainResult<readonly OpenStopCheck[], string> }>;
+export type ObservedOpenChecks = Readonly<{ taskId: string; reachable: boolean; kept: DomainResult<KeptStopChecks, string> }>;
 
 /** One open check as status reports it, with who answers it or what does. */
 export type ReportedOpenCheck = OpenStopCheck & Readonly<{ answer: string }>;
@@ -172,6 +202,8 @@ export type OpenStopChecksReport =
   | Readonly<{
       kind: "observed";
       tasks: readonly Readonly<{ taskId: string; open: NonEmpty<ReportedOpenCheck> }>[];
+      /** Every Task whose agent a stop held, how often, and whether its last stop left a check open. */
+      held: readonly Readonly<{ taskId: string; holds: number; leftOpen: boolean }>[];
       /** Every Task whose record could not be read, and why. */
       unreadable: readonly Readonly<{ taskId: string; reason: string }>[];
     }>;
@@ -195,11 +227,14 @@ export function openStopChecksReport(
   return Object.freeze({
     kind: "observed",
     tasks: Object.freeze(observed.flatMap((task) => {
-      const { taskId, open } = task;
-      const reported = open.ok ? open.value.map((entry) => Object.freeze({ ...entry, answer: answerOf(task, entry.check, commands) })) : [];
+      const { taskId, kept } = task;
+      const reported = kept.ok ? kept.value.open.map((entry) => Object.freeze({ ...entry, answer: answerOf(task, entry.check, commands) })) : [];
       return isNonEmpty(reported) ? [Object.freeze({ taskId, open: reported })] : [];
     })),
-    unreadable: Object.freeze(observed.flatMap(({ taskId, open }) => open.ok ? [] : [Object.freeze({ taskId, reason: open.error })])),
+    held: Object.freeze(observed.flatMap(({ taskId, kept }) => kept.ok && kept.value.holds > 0
+      ? [Object.freeze({ taskId, holds: kept.value.holds, leftOpen: kept.value.open.length > 0 })]
+      : [])),
+    unreadable: Object.freeze(observed.flatMap(({ taskId, kept }) => kept.ok ? [] : [Object.freeze({ taskId, reason: kept.error })])),
   });
 }
 
@@ -219,6 +254,8 @@ export function renderOpenStopChecks(report: OpenStopChecksReport): readonly str
   const lines = [
     ...report.tasks.flatMap(({ taskId, open }) =>
       open.map(({ check, standing, answer }) => `  - ${taskId} ${CHECK_TEXT[check]}: ${renderStanding(standing)} — ${answer}`)),
+    ...report.held.map(({ taskId, holds, leftOpen }) =>
+      `  - ${taskId}: its stops were held ${holds} time(s), and ${leftOpen ? "what is listed above is still open" : "none of these checks is open now"}`),
     ...report.unreadable.map(({ taskId, reason }) => `  - ${taskId}: its record cannot be read (${reason})`),
   ];
   return lines.length === 0 ? ["- openStopChecks: none"] : ["- openStopChecks (never blocking):", ...lines];

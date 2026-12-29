@@ -551,8 +551,10 @@ class EmissionHoldFakePi {
   readonly tools = new Map<string, Readonly<{ name: string }>>();
   readonly entries: Readonly<{ customType: string; data: unknown }>[] = [];
 
-  on(event: string, handler: RegisteredHandler): void {
+  /** Registers `handler`; the answer unregisters it, as Pi's does. */
+  on(event: string, handler: RegisteredHandler): () => void {
     this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
+    return () => { this.handlers.set(event, (this.handlers.get(event) ?? []).filter((registered) => registered !== handler)); };
   }
 
   registerCommand(name: string, command: Readonly<{ handler: RegisteredHandler }>): void {

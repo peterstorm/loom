@@ -1,5 +1,5 @@
 /**
- * What a Claude Code stop does with a phase agent whose artifact the later
+ * What the stop of a phase agent does with one whose artifact the later
  * phase would refuse (ADR-0202): hold the same agent open with the parser's
  * own message, or, when it cannot be held any longer, settle refused and
  * leave a note for the orchestrating model. The phase advances in neither case.
