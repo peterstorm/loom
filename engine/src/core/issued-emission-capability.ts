@@ -728,8 +728,8 @@ export function admittedSpawnEmissionRoute(
 /**
  * The tool-primary wire instruction for an emission-enabled request (FR-020/
  * AS-012): it names the EXACT issued tool as the primary final action, forbids
- * re-emitting within the same spawn (the duplicate-call ambiguity rule is
- * protocol, not just engine policy), and describes final-message extraction as
+ * re-emitting within the same spawn (a second call after a successful one is an
+ * ambiguity; ADR-0019 accepts one that corrects a failed call, untaught), and describes final-message extraction as
  * the fallback. It deliberately does not carry the extraction-only admission
  * prose — extraction-only and archived contracts keep their own wording.
  */

@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { observeEmissionCalls } from "../../src/core/emission-observation";
 import {
   claudeAnswerModels,
   claudeEmissionFrames,
@@ -112,6 +113,7 @@ describe("the one forward walk", () => {
     expect(scan.walkIncompleteness).toBeNull();
     expect(scan.frames).toEqual([{
       kind: "complete",
+      calledAt: 5,
       call: { requestId: attributed.requestId, toolCallId: "e1", kind: { kind: "reviewer-payload" }, version: "v2", arguments: { findings: [] } },
     }]);
   });
@@ -131,6 +133,22 @@ describe("the one forward walk", () => {
       claudeEmissionScan(parseClaudeTranscript([prompt, toolUse("u1", reviewer, ["no", "object"]), toolResult("u1", "refused", isError)]), attributed).frames;
     expect(framesFor(true)).toMatchObject([{ kind: "failed", call: { toolCallId: "u1", arguments: ["no", "object"] }, reason: expect.stringMatching(/u1 failed .*: refused$/) }]);
     expect(framesFor(false)).toMatchObject([{ kind: "incomplete", toolCallId: "u1", reason: expect.stringContaining("not an object") }]);
+  });
+
+  it("says where each call was made and where its failure was told", () => {
+    const reviewer = EMISSION_TOOL_SPECS["reviewer-payload"].toolName;
+    const transcript = parseClaudeTranscript([prompt, toolUse("u1", reviewer, {}), toolResult("u1", "refused", true), toolUse("u2", reviewer, {}), toolResult("u2", "ok")]);
+    expect(claudeEmissionScan(transcript, attributed).frames).toMatchObject([
+      { kind: "failed", calledAt: 1, toldAt: 2 }, { kind: "complete", calledAt: 3 },
+    ]);
+  });
+
+  it("places every call of one message where the message began, also when a result was written between its lines", () => {
+    const reviewer = EMISSION_TOOL_SPECS["reviewer-payload"].toolName;
+    const part = (id: string) => line({ type: "assistant", message: { id: "m-1", role: "assistant", content: [{ type: "tool_use", id, name: reviewer, input: {} }] } });
+    const { frames } = claudeEmissionScan(parseClaudeTranscript([prompt, part("u1"), toolResult("u1", "refused", true), part("u2"), toolResult("u2", "ok")]), attributed);
+    expect(frames).toMatchObject([{ kind: "failed", calledAt: 1, toldAt: 2 }, { kind: "complete", calledAt: 1 }]);
+    expect(observeEmissionCalls(frames)).toMatchObject({ kind: "multiple-calls" });
   });
 
   it("reads a result whose error flag is not a boolean as incomplete, never as a success", () => {
@@ -168,6 +186,7 @@ describe("the one forward walk", () => {
     const transcript = parseClaudeTranscript([prompt, emitted, answered, replay(emitted), replay(answered)]);
     expect(claudeEmissionScan(transcript, attributed).frames).toEqual([{
       kind: "complete",
+      calledAt: 1,
       call: { requestId: attributed.requestId, toolCallId: "e1", kind: { kind: "reviewer-payload" }, version: "v2", arguments: { findings: [] } },
     }]);
     expect(claudeToolOutputs(transcript)).toEqual(["accepted"]);

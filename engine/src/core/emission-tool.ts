@@ -88,10 +88,9 @@ export type EmissionParseFailureCode =
 /**
  * The failure the emission edge refuses. `code` is the parse's own code
  * vocabulary, never-ingestable per FR-006; `message` is the deterministic
- * diagnostic the tool result carries. There is no same-spawn correction
- * (ADR-0019): the model is instructed to finish with the final-message
- * fallback after a refusal, and a second distinct call in the same spawn is a
- * `duplicate-emission-call` rejection that consumes the attempt.
+ * diagnostic the tool result carries. The model is instructed to finish with
+ * the final-message fallback after a refusal; a corrected call made after it is
+ * accepted too (ADR-0019).
  */
 export type EmissionParseFailure = Readonly<{ code: EmissionParseFailureCode; message: string }>;
 
@@ -139,9 +138,9 @@ const verdictArgsParser = (schema: z.ZodType): EmissionPayloadParser => (raw: Ui
   const parsed = schema.safeParse(value);
   if (parsed.success) return success(parsed.data);
   // The refusal is what the model sees before it finishes with the
-  // final-message fallback (it must not re-emit in the same spawn, ADR-0019):
-  // one message names every fixable violation in the call (bounded, in parse
-  // order) so the fallback payload can avoid all of them at once.
+  // final-message fallback or a corrected call (ADR-0019): one message names
+  // every fixable violation in the call (bounded, in parse order) so the next
+  // payload can avoid all of them at once.
   const issues = parsed.error.issues;
   const named = issues.slice(0, 5).map((issue) => issue.message).join("; ");
   const overflow = issues.length > 5 ? `; (+${issues.length - 5} more)` : "";
@@ -732,8 +731,7 @@ export function issuedEmissionParameters(binding: IssuedEmissionBinding): unknow
  *
  * A refused admission is never-ingestable (FR-006), and the tool result is an
  * error the model sees. The model then finishes with the final-message
- * fallback; re-emitting in the same spawn is a `duplicate-emission-call`
- * rejection that consumes the attempt (ADR-0019).
+ * fallback, or corrects its call (ADR-0019).
  */
 export function admitIssuedEmissionArguments(
   binding: IssuedEmissionBinding,

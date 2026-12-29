@@ -321,7 +321,7 @@ describe("transcript classification through the engine's own selection", () => {
     expect(result.observation).toMatchObject({ emissionCalls: 0, outcome: { kind: "accepted", source: "extraction", fallbackOverRefusal: false } });
   });
 
-  it("records Pi's validation re-prompt and rejects the corrected second call (no silent recovery)", () => {
+  it("records Pi's validation re-prompt and accepts the corrected second call", () => {
     const result = classify("judge-verdict/v1", [
       toolCall("c1", "loom_emit_judge_verdict", { ...judgePayload, rankings: [{ ...judgePayload.rankings[0], score: 12 }] }),
       toolResult("c1", "loom_emit_judge_verdict", true, "Validation failed for tool \"loom_emit_judge_verdict\":\n  - score: must be <= 10"),
@@ -330,7 +330,8 @@ describe("transcript classification through the engine's own selection", () => {
     ]);
     expect(result.observation.toolErrors).toEqual([{ class: "harness-schema-validation" }]);
     expect(result.observation.emissionCalls).toBe(2);
-    expect(result.observation.outcome).toEqual({ kind: "rejected", cause: { kind: "duplicate-call", calls: 2 } });
+    expect(result.observation.outcome).toMatchObject({ kind: "accepted", source: "emission-tool" });
+    expect(result.acceptedPayload).toEqual(judgePayload);
   });
 
   it("accepts the final message after one failed call, as a fallback over that refusal", () => {

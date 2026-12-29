@@ -28,6 +28,7 @@ const select = (args: unknown | null) => selectCanonicalPayload(
   REFUTATION_V1,
   observeEmissionCalls(args === null ? [] : [{
     kind: "complete" as const,
+    calledAt: 0,
     call: { requestId: REFUTATION_V1.requestId, toolCallId: "call-1", kind: REFUTATION_V1.kind, version: REFUTATION_V1.version, arguments: args },
   }]),
   MESSAGE,
@@ -38,6 +39,18 @@ describe("acceptedSourceOf", () => {
     const selection = select(validRefutationArguments("reproduction"));
     if (selection.kind !== "emission-tool-arguments") throw new Error(selection.kind);
     expect(acceptedSourceOf(REFUTATION_V1, selection)).toEqual(emissionSource("call-1"));
+  });
+
+  it("keeps why the calls before the accepted one failed", () => {
+    const call = { requestId: REFUTATION_V1.requestId, toolCallId: "call-1", kind: REFUTATION_V1.kind, version: REFUTATION_V1.version, arguments: {} };
+    const selection = selectCanonicalPayload(REFUTATION_V1, observeEmissionCalls([
+      { kind: "failed", call, calledAt: 0, toldAt: 1, reason: "no reasoning" },
+      { kind: "complete", call: { ...call, toolCallId: "call-2", arguments: validRefutationArguments("reproduction") }, calledAt: 2 },
+    ]), MESSAGE);
+    if (selection.kind !== "emission-tool-arguments") throw new Error(selection.kind);
+    expect(acceptedSourceOf(REFUTATION_V1, selection)).toEqual({
+      ...emissionSource("call-2"), emissionRefusal: { code: "failed-call", message: "no reasoning" },
+    });
   });
 
   it("is plain extraction without a call, and keeps a refused call's refusal", () => {
@@ -61,6 +74,8 @@ describe("parseAcceptedSource", () => {
     for (const malformed of [
       null, "extraction", 7, [], {}, { source: "unknown" },
       { source: "emission-tool" }, { ...tool, extra: 1 }, { ...tool, toolCallId: "" }, { ...tool, producerKind: 3 },
+      { ...tool, emissionRefusal: null }, { ...tool, emissionRefusal: { code: "x" } }, { ...tool, emissionRefusal: { code: "x", message: "m" }, extra: 1 },
+      { source: "emission-tool", emissionRefusal: { code: "x", message: "m" } },
       { ...tool, emissionSchemaVersion: "v99" }, { ...tool, schemaDigest: "not-a-digest" },
       { source: "extraction", toolCallId: "call-1" }, { source: "extraction", emissionRefusal: null },
       { source: "extraction", emissionRefusal: { code: "x" } }, { source: "extraction", emissionRefusal: { code: "", message: "m" } },
@@ -71,10 +86,12 @@ describe("parseAcceptedSource", () => {
 });
 
 const text = fc.string({ minLength: 1, maxLength: 40 });
+const refusal = fc.record({ code: text, message: text });
 const anySource: fc.Arbitrary<AcceptedSource> = fc.oneof(
   fc.constant(EXTRACTION_SOURCE),
   text.map(emissionSource),
-  fc.record({ source: fc.constant("extraction" as const), emissionRefusal: fc.record({ code: text, message: text }) }),
+  fc.tuple(text, refusal).map(([id, emissionRefusal]) => ({ ...emissionSource(id), emissionRefusal })),
+  refusal.map((emissionRefusal) => ({ source: "extraction" as const, emissionRefusal })),
 );
 
 describe("the capture-source record", () => {

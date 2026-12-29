@@ -10,6 +10,21 @@ had answered in its final message, as its instruction tells it to. A failed call
 is unchanged; two rows below say what it covers. Only an attempt that was issued the tool gains by it: a call seen under
 extraction-only authority, which is every attempt under Claude Code, is refused as unexpected, failed or not.
 
+Amended 2026-12-28, by the user's decision. **A corrected call counts.** When every call before the last one failed, and
+the child was told so before it made the last one, the last call is the child's: its arguments are the answer when it
+succeeded, and the final message is when it failed too. Until now any second call lost the attempt. Pi hands a failed
+call back to the model with its error, which asks for exactly that second call. The two objections to option 2 are met:
+
+- *Nothing is superseded silently.* A call that succeeded is never replaced: a call after it, whatever comes of that
+  one, is still an ambiguity, because the child may have been changing its answer. A corrected call's own refusal is
+  kept in the source record beside the accepted payload.
+- *Order is evidence only where it is certain.* The rule compares two places in one transcript, that of the result that
+  told the child of the failure and that of the next call. Calls of one message do not correct each other, since the
+  child had been told nothing when it made them.
+
+The instruction stays as it is: it names one call, and the final message after a refusal. Both ways out of a refusal are
+accepted, and one is taught. The attempt budget and every other row are unchanged.
+
 ## Context
 Grammar-constrained decoding gives a producer Agent (reviewer v2/v3, judge verdict, refutation verdict) a second way to hand its payload to the engine. It can call a per-kind emission tool, or it can write the existing final message that the unchanged extraction parser reads. Either path can fail. Engine argument admission can refuse a tool call: the live route is classified as *unconstrained emission*, and frozen JSON Schema does not enforce Zod refinements, byte bounds, canonical paths or issuance joins. Extraction can also fail on a malformed final message. The engine already bounds semantic failure with request-slot attempts: attempt 1, then one fresh engine-issued attempt-2 spawn, and attempt 2 is terminal.
 
@@ -38,7 +53,7 @@ The engine needed one rule for how emission-path and extraction-path failures ma
 ## Decision
 **Emission and extraction rejection share the existing semantic request-slot attempts 1 and 2, with separate diagnostic causes and no separate retry counter. This supersedes the original separate-emission-budget wording in the Spec and Plan (now FR-006/FR-007).**
 
-The pure selection kernel in `engine/src/core/emission-ingestion.ts` applies this once per issued attempt. It works over the closed `EmissionObservation` from `harness-capture.ts` (`absent` | `single-call` | `failed-call{reason}` | `multiple-calls` | `unusable{reason}`, as ADR-0018 defines it). It checks every observed call against the issued binding (request, kind, version and schema digest) and counts distinct tool-call identities. The shared decision maps `multiple-calls` to the `duplicate-emission-call` selection outcome, and maps an `unusable` observation or a misbound call to the `observation-refused` selection outcome. Those two names are selection outcomes, not observation arms. `selectCanonicalPayload` returns one tagged outcome from it, for every kind since ADR-0212 (before, verdicts had a selection of their own over the same decision). Callers never re-derive the policy.
+The pure selection kernel in `engine/src/core/emission-ingestion.ts` applies this once per issued attempt. It works over the closed `EmissionObservation` from `harness-capture.ts` (`absent` | `single-call` | `failed-call{reason}` | `multiple-calls` | `unusable{reason}`, as ADR-0018 defines it). It checks every observed call, corrected ones included, against the issued binding (request, kind, version and schema digest). The fold tells distinct tool-call identities apart and says which call, if any, is the child's. The shared decision maps `multiple-calls` to the `duplicate-emission-call` selection outcome, and maps an `unusable` observation or a misbound call to the `observation-refused` selection outcome. Those two names are selection outcomes, not observation arms. `selectCanonicalPayload` returns one tagged outcome from it, for every kind since ADR-0212 (before, verdicts had a selection of their own over the same decision). Callers never re-derive the policy.
 
 | Observation in one issued attempt | Selection outcome | Attempt effect |
 |---|---|---|
@@ -46,7 +61,8 @@ The pure selection kernel in `engine/src/core/emission-ingestion.ts` applies thi
 | One complete, correctly bound call; engine admits arguments | `emission-tool-arguments`, regardless of final text | Existing issuance joins still decide admission |
 | One correctly bound call that failed, or whose arguments the engine refuses; extraction usable | `extraction-over-refused-call`, retaining the refusal: the engine's own, or `failed-call` with what the failed result said | Accept; no retry consumed |
 | One refused call; extraction unusable | `refused-call-no-fallback`, carrying both causes | One rejection, not two |
-| Two distinct calls (failed then corrected, or identical arguments under different call IDs) | `duplicate-emission-call` ambiguity, even with valid final text | One rejection |
+| Failed calls, and a last call made after the child was told of each failure | The last call decides as the only call would, by the three rows above. The earlier refusals are kept | As in those rows |
+| Any other two distinct calls (one of them succeeded before the last, both in one message, or identical arguments under different call IDs) | `duplicate-emission-call` ambiguity, even with valid final text | One rejection |
 | Exact replay of one transport call observation | Collapses to the same single observation | No additional consumption or publication |
 | Wrong request/kind/version, contradictory or incomplete observation | `observation-refused`: typed refusal, never reclassified as absence | Existing evidence/infrastructure classification at the boundary; no invented fallback |
 | Startup/transport infrastructure unavailable | No semantic payload decision | Existing infrastructure recovery at the same attempt |
@@ -55,8 +71,8 @@ Invariants:
 
 - **Bounded attempts.** A semantic rejection at attempt 1 permits one fresh engine-issued attempt-2 spawn. A rejection at attempt 2 is terminal. No emission path mints an attempt.
 - **No post-admission fallback.** A source selected as emission and then rejected by a downstream issuance join (reviewer protocol admission, verdict criterion/lens/roster bindings) does not fall back to final text.
-- **Instruction is advisory, the engine is authoritative.** Emission-enabled instructions tell the Agent not to re-emit within a spawn. After one argument refusal, the Agent may finish with the documented final-message fallback. The engine still counts calls and judges validity if the model ignores this.
-- **Containment law.** With zero emission calls, or with exactly one correctly bound call that failed or that the engine refuses and extraction selected, the extraction result equals the existing parser's result on the same final candidates. No no-op-equivalence claim is made for duplicate or misbound calls. Property tests in `engine/tests/core/emission-ingestion.test.ts` assert those rejection outcomes explicitly. They are not skipped under a universal containment test name.
+- **Instruction is advisory, the engine is authoritative.** Emission-enabled instructions tell the Agent not to re-emit within a spawn. After an argument refusal, the Agent may finish with the documented final-message fallback. The engine still tells calls apart and judges validity if the model ignores this.
+- **Containment law.** With zero emission calls, or with correctly bound calls of which the child's last failed or is refused by the engine and extraction selected, the extraction result equals the existing parser's result on the same final candidates. No no-op-equivalence claim is made for duplicate or misbound calls. Property tests in `engine/tests/core/emission-ingestion.test.ts` assert those rejection outcomes explicitly. They are not skipped under a universal containment test name.
 - **Separate causes, one counter.** Diagnostics keep the emission refusal and the extraction failure as distinct typed causes for observability and calibration, while consumption is counted once.
 
 ## Consequences
@@ -65,11 +81,11 @@ Invariants:
 - There is no new lifecycle, persistence format or terminal state. The worst-case number of semantic attempts per request is still two.
 - A single bad tool call on an unconstrained route is recoverable at zero retry cost when the final message is usable, so emission is never worse than extraction-only for that case.
 - Selection is a total, pure function over a closed observation type. Every row above is a distinct tagged outcome that the reviewer and verdict paths consume, which keeps it testable with property tests and no mocks.
-- The duplicate policy stays strict, so no silent "last call wins" supersession and no dependence on transport ordering.
+- The duplicate policy stays strict where two calls could each be the answer. There is no silent "last call wins": only calls that failed are corrected, and their refusals are kept.
 - Calibration can attribute failures to emission versus extraction without double-counting attempts.
 
 **Negative:**
-- A model that re-emits within a spawn loses the attempt even when its corrected call or final text is valid. Pi's in-child validation-retry loop can cause this without any model intent. This is accepted: the instruction, the final-message fallback and the attempt-2 spawn are the mitigations.
+- A model that calls again after a call that succeeded, or twice in one message, loses the attempt even when its final text is valid. This is accepted: the instruction and the attempt-2 spawn are the mitigations. *(Until 2026-12-28 this held for a corrected call too, which Pi's in-child validation-retry loop causes without any model intent.)*
 - Emission and extraction failures compete for the same two attempts, so a flaky emission route reduces headroom for extraction-only recovery.
-- The containment law covers only the zero-call and single-refused-call cases. Duplicate and misbound observations deliberately behave differently from extraction-only operation, and documentation must say so rather than claim universal equivalence.
+- The containment law covers only the zero-call case and the cases where the child's last call was refused. Duplicate and misbound observations deliberately behave differently from extraction-only operation, and documentation must say so rather than claim universal equivalence.
 - The Spec and Plan history carries superseded separate-budget wording. Readers have to follow the 2026-09-19 revision log and this ADR to find the current rule.
