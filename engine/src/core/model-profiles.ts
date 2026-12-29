@@ -610,6 +610,13 @@ export function isLoomNamespacedAgent(raw: unknown): raw is string {
  */
 export const claudeAgentType = (agent: string): string => `${LOOM_AGENT_PREFIX}${agent}`;
 
+/** The Loom Agent `raw` names under any namespace or none; null when it names none. */
+function agentUnderAnyNamespace(raw: unknown): LoomAgentName | null {
+  if (typeof raw !== "string") return null;
+  const agent = parseAgentName(raw.slice(raw.indexOf(":") + 1));
+  return agent.ok ? agent.value : null;
+}
+
 /**
  * Why a Claude Code spawn naming a Loom Agent would be rejected by the harness
  * after the spawn gates admitted it, or null when it would not (#117): the
@@ -619,14 +626,30 @@ export const claudeAgentType = (agent: string): string => `${LOOM_AGENT_PREFIX}$
  * agent. A name that is no Loom Agent under any namespace is not this rule's.
  */
 export function claudeAgentTypeRefusal(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const agent = parseAgentName(raw.slice(raw.indexOf(":") + 1));
-  if (!agent.ok) return null;
-  const expected = claudeAgentType(agent.value);
+  const agent = agentUnderAnyNamespace(raw);
+  if (agent === null) return null;
+  const expected = claudeAgentType(agent);
   return raw === expected
     ? null
     : `Claude Code registers Loom's agents under the plugin namespace: spawn subagent_type ${JSON.stringify(expected)}, not ${JSON.stringify(raw)}`;
 }
+
+/**
+ * Why Pi's launcher would know no Agent by this name, or null when it is not
+ * this rule's: the mirror of `claudeAgentTypeRefusal`. Pi registers the bare
+ * catalog name only, so a Loom Agent under any namespace names nothing there,
+ * and a guard that admitted `loom:<agent>` spent the request's attempt on no
+ * child.
+ */
+export function piAgentNameRefusal(raw: unknown): string | null {
+  const agent = agentUnderAnyNamespace(raw);
+  if (agent === null || raw === agent) return null;
+  return `Pi registers Loom's agents by their bare names: spawn agent ${JSON.stringify(agent)}, not ${JSON.stringify(raw)}`;
+}
+
+/** The name `harness` launches a Loom Agent by. */
+export const spawnableAgentName = (agent: string, harness: Harness): string =>
+  harness === "pi" ? agent : claudeAgentType(agent);
 
 /** Parse a Loom agent name. The harness namespace is accepted, arbitrary namespaces are not. */
 export function parseAgentName(raw: unknown): PolicyResult<LoomAgentName> {

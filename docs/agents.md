@@ -109,7 +109,7 @@ tools:
 
 ## Names
 
-Source policy uses bare Agent names. Claude Code registers plugin agents only as `loom:<name>`, so every Claude Code spawn of a Loom Agent uses that form: `helper orchestration brief` emits it, and `validate-task-execution` refuses a bare or foreign-namespaced Loom name before it reserves anything (`claudeAgentTypeRefusal`). Pi spawns the bare name from the generated user-level definitions. `parseAgentName` accepts the bare name or the `loom:` form and refuses any other namespace.
+Source policy uses bare Agent names. Claude Code registers plugin agents only as `loom:<name>`, so every Claude Code spawn of a Loom Agent uses that form: `helper orchestration brief` emits it, and `validate-task-execution` refuses a bare or foreign-namespaced Loom name before it reserves anything (`claudeAgentTypeRefusal`). Pi spawns the bare name from the generated user-level definitions, and its spawn guard refuses a Loom name under any namespace before it reserves anything, naming the bare name (`piAgentNameRefusal`). `parseAgentName` accepts the bare name or the `loom:` form and refuses any other namespace.
 
 ## Adding an Agent
 

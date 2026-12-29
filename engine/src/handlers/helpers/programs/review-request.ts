@@ -42,6 +42,7 @@ import {
   reviewRequestMarkerLicense,
   type ReviewRequestExpandingHarness,
 } from "../../../core/review-request-marker";
+import { spawnableAgentName } from "../../../core/model-profiles";
 import { parseIssuedTaskIdentity } from "../../../core/spawn-task-text";
 import type { RetryAppendix } from "../../../core/issued-request-task";
 import { judgeSpawn, openRegisteredRunDirectory, type RunDirHandle } from "../../../orchestration/run-directory-handle";
@@ -63,7 +64,7 @@ export type ReviewRequestRefusal =
   | Readonly<{ kind: "unresolvable"; requestId: RequestId; reason: string }>
   | Readonly<{ kind: "unsettled"; requestId: RequestId; reason: string }>
   | Readonly<{ kind: "duplicate"; requestId: RequestId; duplicate: DuplicateSpawn; reason: string }>
-  | Readonly<{ kind: "agent-mismatch"; requestId: RequestId; role: string; agent: string | null }>
+  | Readonly<{ kind: "agent-mismatch"; requestId: RequestId; role: string; agent: string | null; harness: ReviewRequestExpandingHarness }>
   | Readonly<{ kind: "unlicensed"; requestId: RequestId; reason: string }>
   | Readonly<{ kind: "incoherent"; requestId: RequestId; reason: string }>;
 
@@ -105,7 +106,7 @@ export async function expandReviewRequest(input: ReviewRequestExpansionInput): P
   if (parsed.kind === "malformed") return refused({ kind: "malformed", reason: parsed.reason });
   const { requestId } = parsed;
   return match(resolveRequestIssuingRun(input.explicit, input.bindings, requestId, input.harness))
-    .with({ kind: "resolved" }, ({ run }) => expandInRun(run, requestId, input.agent))
+    .with({ kind: "resolved" }, ({ run }) => expandInRun(run, requestId, input.agent, input.harness))
     .with({ kind: "unknown" }, ({ message }) => refused({ kind: "unknown", requestId, reason: message }))
     .with({ kind: "ambiguous" }, ({ runs, message }) => refused({ kind: "ambiguous", requestId, runs, reason: message }))
     .with({ kind: "unreadable" }, ({ message }) => refused({ kind: "unresolvable", requestId, reason: message }))
@@ -114,7 +115,9 @@ export async function expandReviewRequest(input: ReviewRequestExpansionInput): P
 
 /** The expansion of `requestId` in the run that issued it: the request's
  *  authority, its attempt, its spawning agent and license, then its text. */
-async function expandInRun(run: RunLocation, requestId: RequestId, rawAgent: string | null): Promise<ReviewRequestExpansion> {
+async function expandInRun(
+  run: RunLocation, requestId: RequestId, rawAgent: string | null, harness: ReviewRequestExpandingHarness,
+): Promise<ReviewRequestExpansion> {
   const unsettled = (reason: string): ReviewRequestExpansion => refused({ kind: "unsettled", requestId, reason });
   const opened = openRegisteredRunDirectory(run.runsRoot, run.runDirectory);
   if (!opened.ok) return unsettled(opened.error.message);
@@ -133,7 +136,7 @@ async function expandInRun(run: RunLocation, requestId: RequestId, rawAgent: str
   }
 
   const agent = rawAgent === null ? null : stripNamespace(rawAgent);
-  if (agent !== authority.role) return refused({ kind: "agent-mismatch", requestId, role: authority.role, agent });
+  if (agent !== authority.role) return refused({ kind: "agent-mismatch", requestId, role: authority.role, agent, harness });
 
   // The licence names the appendix to observe, and never a frame-only one, so
   // every licensed request's whole text is recomposable here.
@@ -190,9 +193,9 @@ export function describeReviewRequestRefusal(refusal: ReviewRequestRefusal): str
     .with({ kind: "unsettled" }, ({ requestId, reason }) =>
       `review request ${requestId} refused: its text cannot be recomposed from the run (${reason})`)
     .with({ kind: "duplicate" }, ({ reason }) => reason)
-    .with({ kind: "agent-mismatch" }, ({ requestId, role, agent }) =>
+    .with({ kind: "agent-mismatch" }, ({ requestId, role, agent, harness }) =>
       `review request ${requestId} refused: it was issued to ${role}, ` +
-        `${agent === null ? "but the spawn names no agent" : `not ${agent}`}; spawn it as loom:${role}`)
+        `${agent === null ? "but the spawn names no agent" : `not ${agent}`}; spawn it as ${spawnableAgentName(role, harness)}`)
     .with({ kind: "unlicensed" }, ({ requestId, reason }) =>
       `review request ${requestId} refused: it may not travel as a marker (${reason}); spawn it with the task text the façade printed`)
     .with({ kind: "incoherent" }, ({ requestId, reason }) =>
