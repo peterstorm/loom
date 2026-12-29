@@ -88,8 +88,14 @@ before any reviewer runs:
   refuses and retries a result with unread pages
   ([ADR-0022](../docs/adr/ADR-0022-engine-observed-standalone-read-coverage.md)).
 
-When `start` refuses for size, split the scope into explicit `files` slices of
-at most about 230 KB of `git diff` each and start one run per slice.
+When `start` refuses the branch's change for size, let the engine cut it with
+`bun "$LOOM_DIR/engine/src/cli.ts" helper branch-review`. It prints the start
+input of each part, cut so that files that import each other are read together
+where they fit ([ADR-0217](../docs/adr/ADR-0217-parts-of-a-split-review-are-cut-along-imports.md)).
+Start each in a fresh run of its own, with its `files` unchanged; when the user
+asked for one kind of review, put that in `kind`. Choose `files` by hand only for a scope
+that is not the branch's change, at most about 230 KB of `git diff` for each run,
+and keep files that use each other together.
 
 ## 4. Execute returned actions
 

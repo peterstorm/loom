@@ -52,7 +52,7 @@ import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { task } from "../fixtures/contract-status-fixtures";
 import { inMemoryBlockCounters } from "../fixtures/stop-check-block-counters";
-import { outcomeText, recordingStopCheckPorts, stopsOf } from "../fixtures/stop-check-runners";
+import { HOLDS_THE_AGENT, outcomeText, recordingStopCheckPorts, stopsOf } from "../fixtures/stop-check-runners";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { junitReport, mutationManifest, START_SHA, talliedResult, type JunitCase, type MutationManifestOverrides } from "../fixtures/task-mutation";
 import { TASK_RECORD_CHECK_OFF } from "../../src/core/task-record";
@@ -141,6 +141,7 @@ function stopper(space: ReturnType<typeof workspace>, options: StopOptions = {})
     taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
     lint: () => ({ ok: true, value: { kind: "clean" } }),
     hookStartedAtMs: 0,
+    undelivered: HOLDS_THE_AGENT,
   };
   return { stop: stopsOf(input, ports, options.root), counts, launches };
 }

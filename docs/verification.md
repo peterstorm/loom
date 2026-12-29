@@ -419,7 +419,7 @@ When an implementation agent that claims a frozen Acceptance Contract's Requirem
 - **One run per working tree at a time.** Every claimant in a tree shares the runner's one report path, and the runner resets that file before each launch. Checks are therefore serialized by a lock per tree, under the subagent directory. Attempts with a worktree of their own do not share a lock, but only two of them run a suite at a time on one machine (see [below](#affected-test-stop-check)). If a claimant stops while a sibling's check is running, its own check does not run, and the Wave Gate judges that claimant. A lock whose holder process has exited, or that is older than the longest permitted run plus 60 s, is reclaimed. Reclaiming renames the lock aside and deletes it only if it still holds the stale bytes. If another stop reclaimed it first and took a fresh lock, the renamed lock is linked back and this stop does not run.
 - **Cap.** An agent is blocked at most 3 times; its next stop proceeds with a `systemMessage` naming the cap. The count is kept per spawned agent under the subagent directory, never in the TaskGraph, and is cleared once that agent's stop proceeds.
 - **Not completion evidence.** Nothing is recorded as a test result or proof; the Wave Gate's completion suite stays the only authority.
-- **Pi is report-only.** Pi settles after the subagent has ended, so the outcome is an operator note and part of the subagent result the parent model reads. It never blocks.
+- **On Pi the child is held too**, by its own process ([below](#stop-checks-of-a-pi-child)). The parent runs the check once more after the child has ended. That run is report-only: an operator note, and part of the subagent result the parent model reads.
 
 ### Affected-Test Stop Check
 
@@ -453,7 +453,7 @@ Whenever any implementation agent stops, claimant or not, the engine runs the te
 - **One lock, one message.** The acceptance check and the affected check run in sequence under one acquisition of the per-tree runner lock described above. An attempt's own worktree also needs one of the two places the machine has for them, so isolated Tasks do not run every suite at once. Each report is read back digest-checked while the lock is held. When both checks fail, the agent gets one block message with an `## Acceptance stop check` section and an `## Affected-test stop check` section. Under the affected heading, each failure reads `- '<name>' (<file>) — failed: <error>`, `- '<name>' (<file>) — failed to collect: <error>`, for an unanchored acceptance testcase `- '<name>' (<file>) — names none of its file's declared anchors (…)` or, for one that is not RED in the contract Wave, `- '<name>' (<file>) — passed, but must fail in this Wave` (or `was skipped, but …`), and a Class-Level Error, which has no name, reads `- <class> failed outside any one test (a class-level error): <exception type>: <first message line>`.
 - **Separate caps.** Each check has its own per-agent counter (`*.acceptance-stop-check.json` and `*.affected-stop-check.json`), each capped at 3 blocks. A check's counter increases only when that check contributes failures to a block. Both counters clear when the stop proceeds.
 - **Not completion evidence.** No affected-run fact reaches settlement, proof, receipts or Wave Gate evidence. A test proves this by settling the same Task under every affected outcome and finding byte-identical proof and receipts.
-- **Pi is report-only.** The Pi parent runs both checks over the child's epoch in the parent ledger after the child has ended, and reports the outcome as below. It never blocks.
+- **On Pi the child is held too**, by its own process ([below](#stop-checks-of-a-pi-child)). The parent then runs both checks again over the child's epoch in the parent ledger, and only reports the outcome.
 - **A handed-back agent is never blocked.** A Claude Code subagent that ends its turn with a delivered `SubagentHandback` has finished: the harness does not keep it working, so a block would only drop the stop's settlement and leave the Task stranded with live authority. When a check would block such a stop, the dispatcher reads the agent's transcript (`claudeFinalTurnHandedBack`), turns the block into a note (`… cannot be held open: it settles now, and the Wave Gate judges the Task.`) and settles. A handback is delivered once its tool result is in the transcript. Claude Code 2.1.353 and later run the stop before that, while the handback is pending and can still be blocked, so there the block stands. A failed handback, a legacy final text, or a transcript it cannot read keeps the block.
 
 ### Task mutation check
@@ -471,7 +471,7 @@ The brief asks for one Bash call with a 600000 ms timeout, after the Task's test
 - **What it prints.** One line per survivor: `- <file>:<line>:<column> <operator>: \`<original>\` → \`<mutant>\``, then `killed by:` and the test that kills a mutant of that operator. A file for which no test ran has every mutant reported as a survivor, marked `(no test ran for this file)`. A mutant whose run only broke test collection, or ran no test, is no evidence either way: it is counted on its own line, never as a kill or a survivor. A run with no survivor prints `clean` only when the tests killed at least one mutant (`clean — your tests killed all <n> mutant(s) they could judge`), or `clean — no mutants` when no mutation site is on a changed line. The implementer adds the test and runs the check again, or names an equivalent mutant and says why in its final report. There is no waiver syntax.
 - **`inconclusive` and `unavailable` never block.** A run whose every mutant only broke collection or ran no test is `inconclusive`: the tests judged none of them (a mutated file that no longer imports is the usual cause), so it is never reported as clean; check that the tests import the changed file and run. The run is `unavailable` when the unmutated tests fail (a sibling Task's half-written code is the usual cause), a run leaves no readable report, the runner cannot start, the worktree cannot be made, the Task records no `start_sha`, a file does not parse, the Task's files change while it runs, or its 480 s deadline cannot hold another run. A mutant whose run times out, or [takes the machine's memory](#memory), counts as killed.
 - **The record.** The result is written to the runtime directory (beside the stop-check block counters) as `task-mutation.<repository hash>.<task id>.json`, the Task id encoded so that no two Tasks share a file (letters, digits and `-` kept; every other byte, `_` included, written as `_` and two hex digits, so `T1` stays `T1` and `T 1` is `T_201`), with a digest of the Task's `start_sha` and the bytes of every file it declares, tests included. Any later edit to one of those files makes the record stale. It is not in the TaskGraph, and nothing reads it but the stop. Like other unsessioned runtime files it is removed by the session-start sweep once it is an hour old, after which the check reads as not run.
-- **At the stop.** The third stop check reads the record; it runs no runner. On Claude Code it blocks the stop, at most 2 times per agent, when the record is missing, stale, or names survivors. The block appears under `## Task mutation check`, joined with the other two checks' sections when they also fail, and repeats the command. After 2 blocks the stop proceeds with a note. An agent that ended with a delivered hand-back is never blocked. A `clean` or `no mutants` record passes; an `inconclusive` or `unavailable` record is a note, and so is every fault (unreadable record, unreadable file, unreadable counter, no repository root). On Pi it is report-only, like the other two.
+- **At the stop.** The third stop check reads the record; it runs no runner. It blocks the stop, at most 2 times per agent, when the record is missing, stale, or names survivors. The block appears under `## Task mutation check`, joined with the other two checks' sections when they also fail, and repeats the command. After 2 blocks the stop proceeds with a note. An agent that ended with a delivered hand-back is never blocked. A `clean` or `no mutants` record passes; an `inconclusive` or `unavailable` record is a note, and so is every fault (unreadable record, unreadable file, unreadable counter, no repository root). On Pi it holds the child in the same way ([below](#stop-checks-of-a-pi-child)).
 - **Not completion evidence.** Nothing the check observes reaches Proof, receipts or the Wave Gate. Its runner executions happen inside the helper, in a worktree, so the ledger records the one `helper mutation-check` call as an ordinary command: no test run, no file write. The implementer's own final verification run is still what its Proof reads.
 - **Who owes it.** Every implementation Task of a TaskGraph that froze an `affectedRunner` and a test-file classification, except a Contract Task, an ADR Task and a Distill Task, and except a Task with no mutable file. `helper mutation-check` on a Task that owes nothing prints `not owed — <reason>` and exits 0.
 - **Turn it off** for a project with `"taskMutationCheck": "off"` in the [verification manifest](#the-verification-manifest).
@@ -498,7 +498,7 @@ The brief asks for one Bash call with a 600000 ms timeout, after the Task's test
 - **What it prints.** One summary line per invariant (coverage, then the gate's mutation counts), then each finding in the gate's own words (`INV-N: matrix test … does not import …`, `INV-N: mutant survived at <owner>:<line>:<column> …`) and how to answer it.
 - **Who answers a finding.** Only the matrix test answers a missing path or a survivor (the gate's remedy is to strengthen it). A Task that lists the matrix test is held for them. A Task that does not list it only reports them; a Task cannot write a file it does not declare.
 - **The record.** `task-owner-check.<repository hash>.<task id>.json` in the runtime directory, beside the Task mutation record and named by the same rule, with a digest of the Task's `start_sha`, its owed obligations and the bytes of the owner, the settled siblings, the matrix test and every file the Task declares. Any later edit to one of them makes it stale. The helper digests before and after its run; a change in between records `unavailable`.
-- **At the stop.** The fourth stop check reads the record; it runs no runner and takes no lock. On Claude Code it blocks, at most 2 times per agent, when the record is missing or stale, or names a missing path or a survivor the Task answers. The block appears under `## Task owner check`, joined with the other checks' sections, and repeats the command. A clean record passes. A red baseline (usually another Task's unfinished work), an infrastructure verdict, an `unavailable` run, a finding the Task does not answer, the cap and every fault are notes that reach the orchestrator, and the stop proceeds. On Pi it is report-only.
+- **At the stop.** The fourth stop check reads the record; it runs no runner and takes no lock. It blocks, at most 2 times per agent, when the record is missing or stale, or names a missing path or a survivor the Task answers. The block appears under `## Task owner check`, joined with the other checks' sections, and repeats the command. A clean record passes. A red baseline (usually another Task's unfinished work), an infrastructure verdict, an `unavailable` run, a finding the Task does not answer, the cap and every fault are notes that reach the orchestrator, and the stop proceeds. On Pi it holds the child in the same way ([below](#stop-checks-of-a-pi-child)).
 - **Not completion evidence**, as for the Task mutation check. The Wave Gate's owner verification is unchanged and stays the control.
 - **Limits.** A Task whose owner and matrix test are written by two concurrent Tasks owes nothing at either stop. A barrel or tsconfig the coverage walk reads, and another Task's `start_sha` the Wave base reads, are not digested.
 
@@ -506,7 +506,7 @@ The brief asks for one Bash call with a 600000 ms timeout, after the Task's test
 
 A Task cannot settle on a file that fails lint ([ADR-0164](adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)). The engine runs the Wave Gate's full-tier lint over the files the Task changed, in every attempt and also when a rescope has since removed one from its declaration, less each one its baselines prove restored. A write below a declared directory lints the whole directory, as it does at the gate. It needs no manifest setting.
 
-- **At the stop.** On Claude Code a finding blocks, at most 3 times per agent. The block appears under `## Lint of the changed files` and lists each finding as `<path>:<line> [<rule>] <text> — <fix>`. The stop knows only the writes the attempt's ledger recorded; the settlement reads the bytes. On Pi it is report-only.
+- **At the stop.** A finding blocks, at most 3 times per agent. The block appears under `## Lint of the changed files` and lists each finding as `<path>:<line> [<rule>] <text> — <fix>`. The stop knows only the writes the attempt's ledger recorded; the settlement reads the bytes. On Pi it holds the child in the same way ([below](#stop-checks-of-a-pi-child)).
 - **At settlement.** The Task's `task-completed` obligation fails with `changed-files-fail-lint`, and the attempt is spent. Attempt 2 receives the findings in its retry context. This holds after the 3 blocks, and on Pi.
 - **When it cannot judge.** A rules directory that cannot be read, a file no rule could judge, or changed files that cannot be observed are a note at the stop. The settlement records the environment fault `lint-observation-unavailable`, which spends no attempt.
 - **Old debt.** A finding in a changed file holds the Task even when the line is older than it, as at the gate. Some rules have a baseline for accepted debt ([adoption](../lint-rules/README.md)); a finding of any other rule must be fixed, or the rule or path configured off.
@@ -525,19 +525,35 @@ A stop check that fails open, or reports only, leaves a note naming the cause. T
 
 ### Open Stop Checks
 
-A stop can proceed although a check did not decide, or although one failed: at its block cap, after a hand-back, and always on Pi. Those are the attempt's Open Stop Checks, and `helper orchestration status` lists them for the current Wave until they are answered or the Wave Gate completes the Task ([ADR-0171](adr/ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md)):
+A stop can proceed although a check did not decide, or although one failed: at its block cap, after a hand-back, or because a Pi child could not be held. Those are the attempt's Open Stop Checks, and `helper orchestration status` lists them for the current Wave until they are answered or the Wave Gate completes the Task ([ADR-0171](adr/ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md)):
 
 ```text
 - openStopChecks (never blocking):
   - T5 Task mutation check: undecided, it never ran — nothing later decides it; run bun …/engine/src/cli.ts helper mutation-check --task 'T5'
   - T6 affected tests: undecided, the affected runner timed out — only the Wave's own checks can still run these tests
+  - T6: its stops were held 2 time(s), and what is listed above is still open
 ```
 
+- **Holds.** How often the attempt's stops were held, on both harnesses. A Task that was held and left nothing open is still named. A block that could not reach its agent is not counted.
 - **Standing.** `undecided` with its reason, or `failed`. A check that had nothing to answer is not listed, nor an owner check whose findings another Task answers, nor lint: the settlement lints the same files. `stop checks` stands for all of them when the stop crashed as a whole.
 - **Kept per attempt.** Each stop replaces what the attempt's last one left, on Claude Code and on Pi. A new attempt starts with none, and a superseded agent that stops late changes only its own. The record is `<LOOM_SUBAGENT_DIR>/open-stop-checks/<attempt digest>.json`.
 - **Answering one.** `helper mutation-check` or `helper owner-check` run after the stop updates its own line, unless attempts are isolated and that attempt was never installed: the helper reads the main tree, which does not hold its files, and the Task's next attempt is checked anew. No later run updates the other lines.
 - **Never blocking, and not completion evidence.** Status names them and its next action does not change. Settlement, Proof, receipts and the Wave Gate never read them.
 - **`not observed`** means status could not load the TaskGraph. A record that cannot be read is named with its reason.
+
+### Stop checks of a Pi child
+
+A Pi child judges its own stop before it ends, from Pi 0.87.0 ([ADR-0216](adr/ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md)). A failure becomes a message in its session and one more turn, with the text and the caps of Claude Code. The message also asks for a complete final report, because a launcher returns only the last message.
+
+- **Who is held.** An implementation agent by the five stop checks, and a phase agent whose document the later phase refuses. Reviewers, panel agents, the decompose agent and a child without a valid write grant are never held. A child on `claude` or `agy` is not held either: only its parent reports.
+- **When it is let go.** At a cap; when a count was lost or cannot be read or written; when another stop holds the runner lock; when the child was told to end; and at any fault of the check. The child's stderr names the cause. A run that was aborted or failed, or that another extension continues, is not judged and leaves no line.
+- **What the parent does.** It judges everything again and only reports, because what a child says of itself is no evidence. That costs one more run of the acceptance and affected runners per child. Its note adds how the child's last check ended, for a phase agent only beside a refusal:
+  - how often the child was held, when it was;
+  - why its last check did not decide, or how it failed;
+  - that it ended after a hold before it was checked again;
+  - that it left no word, with the possible causes: an older Pi, another program, a run that was aborted, failed or ended first, or a record that could not be written.
+
+  A child that was judged and never held adds nothing.
 
 ### Pi evidence ledger recorder
 
@@ -815,16 +831,43 @@ Nothing else moves: slot and request ids of the base five are unchanged, finding
 
 ### A frozen acceptance test or contract types file is wrong
 
-An Acceptance Contract's frozen paths (its types file and acceptance tests) change only through an operator Contract Revision. The decision is the operator's: an orchestrator hands over the exact patch and the command below, and applies neither itself. That is an instruction, not a guard: nothing in the engine checks who edited a frozen file or who runs the helper, so do not take a recorded revision as proof that an operator decided it. `helper contract-status` counts each contract's revisions, and the State File keeps the reason and both digests of each. A Wave Gate that finds them changed blocks with `frozen acceptance drifted: CT-n '<path>' changed`; a claimant that finds a frozen test wrong sends a `contract-wrong` [Problem Report](#problem-reports) and stops. Either restore the frozen bytes, or edit the frozen files yourself and record the revision:
+An Acceptance Contract's frozen paths (its types file and acceptance tests) change only through an operator Contract Revision. The decision is the operator's: an orchestrator hands over the exact patch and the command below, and runs neither itself. A subagent is refused: the [subagent authority guard](security-audit.md#the-subagent-authority-guard) blocks its `helper revise-contract` on Claude Code and on Pi. For the parent session it is an instruction, not a guard: the engine cannot tell the parent session from the operator, so do not take a recorded revision as proof that an operator decided it. `helper contract-status` counts each contract's revisions, and the State File keeps the reason and both digests of each. A Wave Gate that finds them changed blocks with `frozen acceptance drifted: CT-n '<path>' changed`; a claimant that finds a frozen test wrong sends a `contract-wrong` [Problem Report](#problem-reports) and stops.
+
+Leave the frozen files as they are and give the helper a patch ([ADR-0215](adr/ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md)). During a run the edit guard refuses the parent session every edit in the repository, so do not script around it. Copy the frozen file to a directory outside the repository, change the copy there, and make the patch:
+
+```bash
+diff -u --label a/tests/ledger.test.ts --label b/tests/ledger.test.ts \
+  tests/ledger.test.ts /tmp/fix/ledger.test.ts > /tmp/fix/ct-1.patch
+```
+
+A patch of several files is their diffs one after the other. `git diff` output works too. Read the patch, then apply and record it:
 
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper revise-contract \
-  --contract CT-1 --reason "AS-003 asserted the wrong error variant"
+  --contract CT-1 --reason "AS-003 asserted the wrong error variant" --apply /tmp/fix/ct-1.patch
 ```
 
-The helper hashes the frozen paths as they are now, then commits under the TaskGraph lock. It refuses, without writing, when:
+The helper checks the patched bytes before it writes any of them. Under the TaskGraph lock it then judges the revision once more, writes the files, refreshes the skeletons and commits. The revision records the sha256 of the patch file. It refuses a patch, without writing, when:
 
-- the arguments are not exactly `--contract CT-<n>` and a non-blank `--reason` of at most 512 characters;
+- it changes a path the contract does not freeze, or creates, deletes, renames or copies a file, changes a mode, or is binary;
+- it is not a unified diff whose headers name paths from the repository root, with Git's prefixes as in the example, or it changes one file twice;
+- a hunk does not fit at the line it names. The helper does not search for another place: make the patch from the files as they are. Use plain `diff -u` or `git diff`: a hunk without context lines (`-U0`), or with fewer on one side (`git diff -W`), is taken to lie at that end of the file;
+- a frozen file already reads as the patch leaves it. Either the patch was applied before, or the lines around the change repeat; in that case make it again with more context, for example `diff -U 10`;
+- a frozen file of the contract holds neither its frozen bytes nor what this patch makes of them. Restore the frozen bytes first.
+
+**Running the same command again** after it recorded the revision writes nothing. It answers `already recorded as revision N` and succeeds. That holds for the contract's latest revision while its files hold what it froze. The patch of an earlier revision is a new revision: a patch, its reverse and the patch again are three.
+
+**When a step fails**, the helper puts back every file it wrote, skeletons included, and says so. A file someone changed in the meantime is left alone and named. So is a file that an earlier run had already patched, and a prepared file that could not be removed. When the revision turns out to be recorded all the same, nothing is put back.
+
+**When the process dies** between the first write and the commit, the frozen files hold patched bytes and no revision is recorded. The next Wave Gate reports that as drift. Run the same command with the same patch again: it recognises the files that are already patched, writes the rest and records the revision. To give the revision up instead, restore the frozen bytes of each file that was already patched (from Git, or with `patch -R -p1` when every file of the patch was), and delete an untouched skeleton the run had already refreshed: the next spawn writes it again. A file named `.<name>.loom-skeleton-…` beside a frozen file is a leftover of that run: delete it.
+
+**The plan needs no such edit.** Once the types file is frozen it replaces the plan's sketch of it, in every brief and every review ([ADR-0169](adr/ADR-0169-a-settled-types-file-replaces-the-plans-sketch-of-it.md)). An edit of the plan file makes the next Wave Gate review every Task again, so leave the plan as it is.
+
+You can still edit the frozen files yourself, outside the harness, and run the command without `--apply`. The helper then stamps the files as they are. The checks below run after your edit in that case, so a refused revision leaves your changed files as drift.
+
+With or without a patch, the helper refuses, without writing, when:
+
+- the arguments are not `--contract CT-<n>`, a non-blank `--reason` of at most 512 characters and at most one `--apply <patch file>`;
 - the contract is not in the TaskGraph, or the graph is not in the execute Phase;
 - any Task is executing or a subagent is active;
 - a Wave Gate is live — abandon it with `helper orchestration abandon` first; an abandoned tombstone is accepted and retired;
@@ -840,7 +883,7 @@ The helper hashes the frozen paths as they are now, then commits under the TaskG
 
 On success, one locked write:
 
-- sets the freeze to `revised` with the new digests and appends a numbered revision (reason, previous and new digests, revalidated Task ids) — the old bytes stay auditable;
+- sets the freeze to `revised` with the new digests and appends a numbered revision (reason, previous and new digests, revalidated Task ids, and `patchSha256` when a patch was applied) — the old bytes stay auditable;
 - returns the current Wave's `implemented` claimants to `pending` with `revalidation_required`, keeping their proof and incrementing their review generation, exactly as a reopened Wave does — re-spawn them before starting the Wave Gate;
 - retires the current Wave's review and suite authority (`active_wave_completion_suite`, review runs, the Wave's spec-check) and resets its `tests_passed` and `reviews_complete` — and its `impl_complete` too when any claimant was returned to revalidation.
 
@@ -853,14 +896,14 @@ The next Wave Gate judges the contract green against the new bytes and re-record
 
 Repair each named file in the current Wave with the printed command, usually `helper orchestration add-task --sealed-file '<path>' …`. The refusal ends when the file conforms; there is nothing to mark as done. Add that Task before you dispatch the Wave's other Tasks: until the code is repaired, the project's tests may fail for all of them.
 
-Before that locked write, the helper also settles the contract's engine-written **Skeletons** (below). It re-resolves the contract's **Export Bindings** against the revised types file, then, for each recorded skeleton of the contract:
+Under the same lock, before that write, the helper also settles the contract's engine-written **Skeletons** (below). It re-resolves the contract's **Export Bindings** against the revised types file, then, for each recorded skeleton of the contract:
 
 - an untouched one (its bytes still equal the digest the engine wrote, or the canonical bytes) is refreshed in place to the revised signatures, through the writer's digest-guarded replace, and re-recorded with origin `revision` — printed as `skeleton refreshed <path> from the revised types`;
 - a modified one is left exactly as it is and flagged stale — printed as `skeleton <path>: stale against revised contract (modified, left as it is)`. Status and the brief show the flag; completion still enforces the revised aliases on it, so the implementer adapts it;
 - a binding the revised types no longer resolve is printed as `skeleton binding problem: …; the next spawn's stage two blocks on it`.
 - a write that could not remove its prepared file is printed as `skeleton note: <path>: the prepared name <.name> beside it could not be removed (…); delete it` — the settlement stands, delete the dot-file.
 
-The refresh writes precede the locked update; if the update is then refused, the refreshed bytes stay and the next spawn adopts them by content.
+If the commit then fails, a revision with a patch puts the skeletons back with the frozen files. Without a patch the refreshed bytes stay, and the next spawn adopts them by content.
 
 ### Skeletons and contract stubs
 

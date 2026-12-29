@@ -74,6 +74,7 @@ A root containing characters that cannot be interpolated safely into the shared 
 | Settle finished subagent results | `subagent-result-batch.ts` (parse the harness batch), `reserved-slot.ts` (parse a slot's role claims at the spawn), `subagent-settlement.ts` (pure reducers), `subagent-result.ts` (shell, under the TaskGraph lock), `subagent-result-route.ts`, `subagent-stop.ts`, `reserved-results.ts` |
 | Mint, activate and revoke write grants | `write-grant.ts`, `child-write-grant.ts` |
 | Record a child's tool calls in the parent's evidence ledger | `evidence-recorder.ts` |
+| Hold a child open over its own stop checks or phase end, and tell the parent (ADR-0216) | `child-hold.ts`, `child-stop-record.ts` |
 | Bind Pi batch items to engine request identities; authenticate issued review requests | `review-run-authority.ts`, `trusted-review-witness.ts` |
 | Capture exact result bytes into reserved Run Directory slots | `review-capture.ts` |
 | Emission launch and readiness | `emission-launch-bridge.ts`, `emission-readiness-sequence.ts`, `emission-readiness-gate.ts` (pure), `emission-readiness-protocol.ts`, `emission-readiness.ts`, `emission-tool.ts` |

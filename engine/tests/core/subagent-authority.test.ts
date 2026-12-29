@@ -1703,6 +1703,59 @@ describe("a composed Problem Report is refused before it runs (ADR-0178)", () =>
   });
 });
 
+/** ADR-0215: a Contract Revision changes what every Task is measured against, so it is the operator's to run. */
+describe("no subagent runs a Contract Revision", () => {
+  const CLI = `${LOOM}/engine/src/cli.ts`;
+  const REVISE = `bun ${CLI} helper revise-contract --contract CT-1 --reason x --apply /tmp/fix.patch`;
+  const WITH_SCRIPT = (text: string): SubagentAuthorityContext => context({
+    filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => path === "/repo/revise.sh" ? { kind: "text", text } : FAKE_FILESYSTEM.readScript(path) },
+  });
+
+  it.each([
+    ["alone", REVISE],
+    ["without a patch", `bun ${CLI} helper revise-contract --contract CT-1 --reason x`],
+    ["after a cd", `cd engine && ${REVISE}`],
+    ["with a quoted name", `bun ${CLI} helper 'revise-'contract --contract CT-1`],
+    ["with a name only the shell knows, before a read-only word", `bun ${CLI} helper $(cat name) status`],
+    ["behind env", `env FOO=1 ${REVISE}`],
+    ["in a substitution", `echo "$(${REVISE})"`],
+    ["through bash -c", `bash -c "${REVISE}"`],
+    ["fed to a shell", `bash <<'EOF'\n${REVISE}\nEOF`],
+    ["through the loom command", "loom helper revise-contract --contract CT-1"],
+  ])("refuses it %s", (_label, command) => {
+    expect(verdict(command)).toBe("parent-only-helper");
+  });
+
+  it("refuses it in a script, in interpreter code, and as a loaded module", () => {
+    expect(verdict("bash /repo/revise.sh", WITH_SCRIPT(`cd /repo\n${REVISE}\n`))).toBe("parent-only-helper");
+    expect(refusalOf(`python3 -c "import subprocess; subprocess.run(['bun', '${CLI}', 'helper', 'revise-contract'])"`))
+      .toMatchObject({ rule: "interpreter-authority-code", reason: expect.stringContaining("the code invokes `helper revise-contract`") });
+    expect(verdict(`bun -e "await import('${LOOM}/engine/src/handlers/helpers/revise-contract')"`)).toBe("interpreter-authority-code");
+  });
+
+  it.each([
+    ["echoing its name", "echo 'then run helper revise-contract'"],
+    ["searching for it", `grep -rn "helper revise-contract" docs`],
+    ["committing a message about it", "git commit -m 'docs: helper revise-contract'"],
+    ["another helper of the CLI", `bun ${CLI} helper run-tests --files a.test.ts`],
+    ["a read-only operation with arguments only the shell knows", 'loom helper security-audit status --out "$A" "$B"'],
+  ])("allows %s", (_label, command) => {
+    expect(verdict(command)).toBe("allow");
+  });
+
+  it("says whose it is, and to return the result to the parent", () => {
+    const text = renderSubagentAuthorityRefusal(refusalOf(REVISE), context());
+    expect(text).toContain("Rule: parent-only-helper");
+    expect(text).toContain("`helper revise-contract` is the operator's; only the parent session runs it.");
+    expect(text).toContain("Return your result to the parent session");
+  });
+
+  it("names no protected path when a protected-path judgment meets it", () => {
+    const { protectedDirectories: _protected, runs: _runs, ...bare } = context();
+    expect(decideProtectedPathWrite(REVISE, bare, nonEmptyOf("/repo/src/ledger.ts"))).toEqual({ segment: REVISE, path: null });
+  });
+});
+
 describe("decideProtectedPathWrite: the protected-path judgment as its own entry point (ADR-0127, architecture-tech-lead-3)", () => {
   const FILE = "/repo/src/ledger.ts";
   const PATHS = nonEmptyOf(FILE);

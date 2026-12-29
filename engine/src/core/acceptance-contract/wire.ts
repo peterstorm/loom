@@ -159,7 +159,9 @@ function parseFreeze(raw: unknown, path: string, contract: Pick<AcceptanceContra
 }
 
 function parseRevision(raw: unknown, path: string, index: number, expected: readonly string[]): Parsed<ContractRevision> {
-  const record = exactRecord(raw, ["revision", "reason", "previous", "paths", "revalidatedTaskIds"], path);
+  // `patchSha256` is present only when the revision applied a patch (ADR-0215).
+  const hasPatch = isPlainRecord(raw) && Object.hasOwn(raw, "patchSha256");
+  const record = exactRecord(raw, ["revision", "reason", "previous", "paths", "revalidatedTaskIds", ...(hasPatch ? ["patchSha256"] : [])], path);
   if (!record.ok) return record;
   if (record.value.revision !== index + 1) return err(`${path}.revision must be ${index + 1}`);
   const reason = text(record.value.reason, `${path}.reason`);
@@ -170,12 +172,15 @@ function parseRevision(raw: unknown, path: string, index: number, expected: read
   if (!previous.ok) return previous;
   if (!paths.ok) return paths;
   if (!taskIds.ok) return taskIds;
+  const patch = hasPatch ? parseArtifactDigest(record.value.patchSha256) : null;
+  if (patch !== null && !patch.ok) return err(`${path}.patchSha256 must be a sha256 digest`);
   return ok(freeze({
     revision: index + 1,
     reason: reason.value,
     previous: previous.value,
     paths: paths.value,
     revalidatedTaskIds: taskIds.value,
+    ...(patch === null ? {} : { patchSha256: patch.value }),
   }));
 }
 

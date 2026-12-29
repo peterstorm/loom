@@ -252,6 +252,7 @@ async function deliverToPi(): Promise<void> {
     kind: "active",
     agentId: piGrantAgent,
     pointerBinding: pointer,
+    work: { kind: "none" },
     evidenceLedger: { sessionId: parentSession, agentType: IMPLEMENTER_TYPE },
   });
   const recorder = createPiEvidenceRecorder(grants, {

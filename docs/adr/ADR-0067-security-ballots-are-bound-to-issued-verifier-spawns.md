@@ -8,6 +8,8 @@ review campaign 3 (`run.rf3-cores-policy`). Amends ADR-0066 D2/D3, the verificat
 Amended by [ADR-0178](ADR-0178-an-agents-problem-report-is-typed-and-answered.md): D6 admits the sole bare
 `helper report-problem` invocation before it reads the words of its statement as paths, and refuses every other command
 that runs it, since nothing would record the report.
+Amended by [ADR-0215](ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md): D6 also refuses a subagent every
+`helper revise-contract`.
 
 ## Current contract
 

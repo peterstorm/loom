@@ -569,8 +569,10 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   Acceptance Stop Check enforces what a claimant owes when its agent tries to stop
   with contract obligations open (skeleton conformance included).
 - **Open Stop Checks (ADR-0171)**: what a stop let through without an answer (undecided,
-  or failed at its cap) stays listed in `helper orchestration status` for the Wave, on
-  Claude Code and Pi. It blocks nothing and is not completion evidence.
+  or failed at its cap) stays listed in `helper orchestration status` for the Wave, with how
+  often the stops were held, on Claude Code and Pi. It blocks nothing and is not completion evidence.
+- **A Pi child is held too (ADR-0216)**: from Pi 0.87.0 a child runs its stop checks, or judges
+  the end of its phase, before it ends, and works on when they fail. The parent judges again.
 - **Lint settles a Task (ADR-0164)**: the Wave Gate's full-tier lint also runs over a
   Task's changed files at its stop (blocks) and at its settlement (refuses), so the
   agent that wrote a violation fixes it, not a remediation after the Wave.
@@ -1003,8 +1005,11 @@ A plan's `CT-N` declaration becomes **executable before implementation**:
 - the writer is **no-clobber** (`skeleton-writer.ts`); "contract stubs" are the
   skeletons written at the contract Task's stop;
 - **Contract Revision** is the one operator path that changes a frozen contract,
-  resetting exactly what a reset must reset. Code that completed Waves settled is
-  judged by the new types before a gate freezes them (ADR-0197).
+  resetting exactly what a reset must reset. It takes the change as a patch limited
+  to the contract's frozen paths, checks it before it writes, and puts the files back
+  when a step fails (`contract-patch.ts`, `revision-writes.ts`, ADR-0215); no subagent
+  may run it. Code that completed Waves settled is judged by the new types before a
+  gate freezes them (ADR-0197).
 
 *Why it works:* "the tests were green" stops being a claim — the tests existed, were
 observed red, were frozen, and a specific Task was named to make them green, with the
@@ -1727,6 +1732,7 @@ context-packet-projection.ts — read-model projection of a packet's sections (e
 context-read-refusal.ts — whose fault a refused packet read is, and what the agent is told (ADR-0187) ·
 context-reader-arguments.ts — the command lines of the two packet readers (ADR-0187) ·
 context-packets.ts — immutable, byte-aware context packets ·
+contract-patch.ts — the patch a Contract Revision applies, limited to the contract's frozen paths (loom#259, ADR-0215) ·
 contract-revision.ts — the one operator path that changes a frozen contract ·
 settled-claimants.ts — what completed Waves settled that a revised contract judges again, and its repair (ADR-0197) ·
 file-repair.ts — which Task of the current Wave changes a file, or the command that adds one (ADR-0178, ADR-0197) ·
@@ -1953,7 +1959,7 @@ nothing), parse-phase-artifacts, parse-subagent-lifecycle-input.
 **orchestration/** — run-directory-handle (anchored handle), program-journal,
 effect-runner, foreign-paths (what a search of the project leaves out, ADR-0196), harness-capture-runtime, capture-source-store (where each captured answer came from, ADR-0212), attempt-backend-store and run-reviews (who answered, and what became of it, ADR-0195), capture-attestation-store,
 protected-entry-store, security-audit-run-registry, owner-verification-runner,
-mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affected runner over unloadable test files in an isolated copy, ADR-0175), revision-collection-probe (the acceptance runner over a revised contract's tests, ADR-0185), isolated-copy-files (writes that never leave such a copy), task-mutation-{record,runner},
+mutation-run-steps, owner-mutation-workspace, test-collection-probe (the affected runner over unloadable test files in an isolated copy, ADR-0175), revision-collection-probe (the acceptance runner over a revised contract's tests, ADR-0185), revision-writes (what a revision writes, and how it is put back, ADR-0215), isolated-copy-files (writes that never leave such a copy), task-mutation-{record,runner},
 skeleton-{materialization,observation,refresh,revision,writer},
 frozen-{path,surface}-observation, artifact-probe, spec-index-observation,
 context/stored-context-packets, context-reader-command, standalone-{panel-context,read-coverage-evidence},
@@ -2009,7 +2015,8 @@ readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); questions to the
 their rules and dialogs, ask-user-question — the Pi tool; ADR-0198: cli-interview, question-desk, question-server.mjs —
 the same for a CLI program); capability machinery
 (write-grant, child-write-grant, cleanup-actions, session-shutdown); evidence
-(evidence-recorder — child → parent ledger under its grant's epoch; write-order-feedback —
+(evidence-recorder — child → parent ledger under its grant's epoch; child-hold — a child's own stop checks and
+phase end, which hold it open, ADR-0216; child-stop-record — what it tells its parent of them; write-order-feedback —
 the in-flight refusal and notice of the order the grant's attempt owes, ADR-0124, ADR-0151); review machinery
 (review-capture, review-run-authority, trusted-review-witness); adapters
 (review-request-expansion and implementation-brief-expansion — spawn preparation expands

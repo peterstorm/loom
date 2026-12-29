@@ -106,7 +106,8 @@ export function readCoverageBudgetProblem(diff: FrozenDiff): string | null {
   const units = obligatedUnits(diff);
   return units <= READ_COVERAGE_SCOPE_BUDGET_UNITS ? null :
     `the frozen diff of this scope is ${units} UTF-16 units, over the ${READ_COVERAGE_SCOPE_BUDGET_UNITS}-unit ` +
-    "read-coverage budget every reviewer must read in full; partition the scope into smaller explicit --files runs";
+    "read-coverage budget every reviewer must read in full; `helper branch-review` cuts a branch's change into parts " +
+    "that fit; cut any other scope into smaller explicit --files runs";
 }
 
 const nonNegativeInteger = (value: unknown): value is number =>

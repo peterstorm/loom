@@ -436,9 +436,13 @@ type PhaseAgentPiResultArgs = Readonly<{
 }>;
 
 /** What an eligible phase agent left, judged as the later phase will; null for a stale or future result.
+ *  The parent asks it at settlement, and the child of itself before it ends (ADR-0216).
  *  Throws on a corrupt `spec_dir` and on an artifact that cannot be read. */
-function observePiPhaseEnd(state: TaskGraph, args: PhaseAgentPiResultArgs, writtenPaths: readonly string[]): JudgedPhaseEnd | null {
-  const { completedPhase, phaseArtifactBaseDir } = args;
+export function observePiPhaseEnd(
+  state: TaskGraph,
+  { completedPhase, phaseArtifactBaseDir }: Pick<PhaseAgentPiResultArgs, "completedPhase" | "phaseArtifactBaseDir">,
+  writtenPaths: readonly string[],
+): JudgedPhaseEnd | null {
   if (!isPhaseResultEligible(state.current_phase, completedPhase)) return null;
   const specDir = parseSpecArtifactDirectory(state.spec_dir);
   if (!specDir.ok) throw new Error(specDir.message);

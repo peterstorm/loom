@@ -3,6 +3,9 @@
 ## Status
 Accepted (2026-11-07). Shipped on branch `feat/g2-skeletons` (plan
 `.claude/plans/2026-11-02-g2-skeletons.md`, AD-10; spec FR-033, AS-049, AS-050, AS-051, OOS-008; interview Q16d).
+Amended by [ADR-0215](ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md): the refresh runs under the TaskGraph
+lock, after `reviseAcceptanceContract` admitted the revision there, and `withSkeletonRevision` adds its result to that
+revision. `reviseAcceptanceContract` takes no `SkeletonRevision` any more.
 
 ## Context
 G2 has the engine write signature skeletons at the bound paths of implementation Tasks, and contract stubs

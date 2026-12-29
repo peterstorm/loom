@@ -106,7 +106,7 @@ describe("standalone read obligation", () => {
     const handle = createRunDirectory(join(root, "runs"), "run.budget");
     if (!handle.ok) throw new Error(handle.error.message);
     const started = await inDirectory(root, () => startStandaloneFacade(handle.value, { kind: "code", files: ["src/huge.ts"], dryRun: false }));
-    expect(started).toMatchObject({ ok: false, message: expect.stringContaining("partition the scope") });
+    expect(started).toMatchObject({ ok: false, message: expect.stringContaining("`helper branch-review` cuts a branch's change into parts that fit") });
     expect(existsSync(join(handle.value.runDirectory, "program.json"))).toBe(false);
   });
 

@@ -130,6 +130,7 @@ describe("directTestFinder", () => {
     const paths = JSON.stringify({ compilerOptions: { paths: { "@/*": ["../src/*"] } } });
     expect(leadingTo({ ...test, "app/tsconfig.json": paths })).toEqual(["app/tests/a.test.ts"]);
     expect(leadingTo({ ...test, "app/tsconfig.json": "{" })).toEqual([]);
+    expect(leadingTo({ "app/tests/a.test.ts": 'import { debit } from "src/ledger";', "app/jsconfig.json": '{ "compilerOptions": { "baseUrl": ".." } }' })).toEqual(["app/tests/a.test.ts"]);
     expect(leadingTo({ "app/tests/a.test.ts": 'import { debit } from "../../src/ledger";', "app/tsconfig.json": "{" })).toEqual(["app/tests/a.test.ts"]);
   });
 

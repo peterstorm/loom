@@ -11,7 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { engineRevisionOf } from "../../src/core/engine-revision-pin";
 import { checkoutMoveBetween, type BatchDispatchRefusal, type RefusedSlots } from "../../src/core/checkout-move";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { CANONICAL_SPEC } from "../fixtures/spec-index-fixture";
+import { FILE_PHASE_END_BLOCK_COUNTER } from "../../src/handlers/subagent-stop/stop-block-counters";
+import { childStopKey, childStopPath, keepChildStop, readChildStop, type KeptChildStop } from "../../../pi/child-stop-record";
+import { NO_HOLDS, oneMoreHold } from "../../src/core/open-stop-checks";
+import { piGrantedAgentId } from "../../../pi/write-grant";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -281,6 +286,76 @@ describe("dispatchPiSubagentStop — a batch its dispatch guard refused (loom#22
     // The refused slot is neither reconciled as missing nor rejected.
     expect(text).not.toContain("absent or unusable");
     expect(text).not.toContain("missing or mismatched");
+  });
+});
+
+describe("dispatchPiSubagentStop — what a phase child said of its own end (ADR-0216)", () => {
+  const SPEC = ".claude/specs/2026-12-28-run/spec.md";
+  const TOKEN = "d".repeat(64);
+  const agentId = piGrantedAgentId(TOKEN);
+  if (agentId === null) throw new Error("the fixture token is a grant's");
+  const KEY = childStopKey(owner, agentId);
+  /** What the last settlement printed. */
+  let stderr = "";
+
+  const heldOnce = oneMoreHold(NO_HOLDS);
+
+  /** Settle a specify child that wrote `spec`, after it left `stop` (or no word) and one block count. */
+  const settleSpecify = async (spec: string, stop: KeptChildStop | null) => {
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    // The process runs in `engine/`: only the session's directory names this graph (loom#573).
+    delete process.env.LOOM_STATE_PATH;
+    for (const [path, text] of [[SPEC, spec], [".claude/state/active_task_graph.json", JSON.stringify({
+      current_phase: "specify", phase_artifacts: {}, skipped_phases: [], spec_file: null, plan_file: null,
+      spec_dir: dirname(SPEC), tasks: [], wave_gates: {},
+    })]] as const) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    if (stop !== null) expect(keepChildStop(KEY, stop)).toBeNull();
+    FILE_PHASE_END_BLOCK_COUNTER.record(KEY, 1);
+    const parentSessions = createPiParentSessions();
+    parentSessions.runtimeFor(owner).issuedWriteGrants.set(toolCallId, Object.freeze([Object.freeze({ slot: 0, token: TOKEN })]));
+    stderr = "";
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => { stderr += String(chunk); return true; });
+    try {
+      return JSON.stringify(await dispatchPiSubagentStop({
+        toolName: "subagent", toolCallId, input: {}, content: [], isError: false,
+        details: { mode: "single", results: [{ agent: "specify-agent", task: "Specify.", exitCode: 0, messages: [
+          { role: "assistant", content: [{ type: "toolCall", id: "w1", name: "write", arguments: { path: join(root, SPEC) } }] },
+        ] }] },
+      } as unknown as ToolResultEvent, { cwd: root, sessionManager: { getSessionId: () => owner } }, {
+        parentSessions, emissionLaunchBridge: inertEmissionLaunchBridge,
+        reviewWitnesses: createTrustedReviewWitnesses(), durableClaimReleases: piDurableClaimReleasePorts,
+      }) ?? null);
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  it.each<[string, KeptChildStop | null, string]>([
+    ["how often it was held", { kind: "judged", holds: heldOnce }, "specify-agent: this child checked itself and was held open 1 time(s) before it ended"],
+    ["why its last check did not decide", { kind: "undecided", holds: heldOnce, reason: "the cap" },
+      "specify-agent: this child was held open 1 time(s), and its last check of itself did not decide: the cap"],
+    ["that it left no word", null, "specify-agent: this child left no word that it checked itself"],
+  ])("says beside a refusal %s, and forgets the child's counts", async (_label, stop, told) => {
+    const text = await settleSpecify("# spec\n", stop);
+    expect(text).toContain("is not a canonical specification");
+    expect(text).toContain(told);
+    expect(readChildStop(KEY)).toEqual({ kind: "unchecked" });
+    expect(FILE_PHASE_END_BLOCK_COUNTER.issued(KEY)).toEqual({ kind: "count", blocks: 0 });
+  });
+
+  it("says nothing of a child whose phase ended", async () => {
+    expect(await settleSpecify(CANONICAL_SPEC, { kind: "judged", holds: heldOnce })).not.toContain("this child");
+    expect(readChildStop(KEY)).toEqual({ kind: "unchecked" });
+    expect(stderr).not.toContain("could not be removed");
+  });
+
+  it("names a stop record that cannot be removed on stderr, and settles all the same", async () => {
+    mkdirSync(childStopPath(KEY), { recursive: true });
+    expect(await settleSpecify(CANONICAL_SPEC, null)).toBe("null");
+    expect(stderr).toMatch(/loom\(pi\): a child's stop record could not be removed: .*\.pi-child-stop\.json/);
   });
 });
 
