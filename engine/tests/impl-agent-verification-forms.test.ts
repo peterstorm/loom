@@ -6,6 +6,10 @@
  * SOLE test segment (its exit is attributable), name an absolute report path
  * the report-discovery parsers read, pass the state-file guard, and — fed a
  * fresh runner-written report — judge as trusted-pass.
+ *
+ * It also pins the prompts' git rules (loom#358): which commands an Agent that
+ * may share its worktree never runs, in the template, the code-implementer and
+ * the distill prompt, and that the ADR writer does not commit its file.
  */
 
 import { afterAll, describe, expect, it } from "vitest";
@@ -71,13 +75,31 @@ describe("documented final-verification forms stay accepted by the evidence reco
     }
   }
 
-  it("the template forbids chained, piped and redirected final runs and shared-worktree git resets", () => {
-    for (const rule of ["One bare command per Bash call", "ABSOLUTE", "git stash", "git checkout", "git reset", "scope violation"]) {
+  it("the prompts ask for one bare final run with an absolute report path, and name a scope violation", () => {
+    for (const rule of ["One bare command per Bash call", "ABSOLUTE", "scope violation"]) {
       expect(SOURCES.template).toContain(rule);
     }
-    for (const rule of ["ONE bare command", "ABSOLUTE", "git stash", "git checkout", "git reset", "scope violation"]) {
+    for (const rule of ["ONE bare command", "ABSOLUTE", "scope violation"]) {
       expect(SOURCES.agent).toContain(rule);
     }
+  });
+});
+
+describe("agents that share one worktree are told to leave its branch, HEAD and index alone (loom#358)", () => {
+  const SHARED_TREE = { ...SOURCES, distill: read("agents", "distill-agent.md") } as const;
+
+  it.each(Object.entries(SHARED_TREE))("%s forbids the listed commands, in its shared-worktree rule", (_name, source) => {
+    const rule = source.split("\n").find((line) => /^- .*share (?:this|your) worktree/.test(line)) ?? "";
+    const forbidden = [...rule.matchAll(/Never run ([^:]*):/g)].map(([, commands]) => commands).join(" ");
+    for (const command of ["stash", "checkout", "switch", "reset", "restore", "clean", "add", "commit"]) {
+      expect(forbidden, command).toContain(`\`git ${command}\``);
+    }
+  });
+
+  it("the ADR writer is not told that something in the run commits its file", () => {
+    const writer = read("agents", "adr-writer-agent.md");
+    expect(writer).toContain("Do not stage or commit the file.");
+    expect(writer).not.toMatch(/handles commits/);
   });
 });
 
