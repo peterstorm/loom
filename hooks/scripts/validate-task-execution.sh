@@ -1,5 +1,6 @@
 #!/bin/bash
-# Skip if no active loom task graph — drain stdin to avoid pipe hang.
+# Skip if no TaskGraph can govern the session (session-graph.sh) — drain stdin to
+# avoid pipe hang.
 # There are two exceptions: a spawn marker, and a role whose answer format the
 # spawn states (the second paragraph). An implementation brief marker cannot
 # expand without a TaskGraph; a review request marker (loom#258) expands from
@@ -16,8 +17,9 @@
 # are the `spawned` ones of engine/src/core/answer-formats.ts; a test holds this
 # list to them. The match only saves a process: the route reads the spawned
 # agent itself, and leaves a call that merely mentions a role as it was.
-GRAPH="${CLAUDE_PROJECT_DIR:-.}/.claude/state/active_task_graph.json"
-if [ ! -f "$GRAPH" ]; then
+# Where a graph may govern, the engine asks, and takes the same two routes when none does.
+. "${BASH_SOURCE[0]%/*}/session-graph.sh"
+if no_session_graph; then
   input=$(cat)
   case "$input" in
     *LOOM_IMPLEMENTATION_BRIEF*|*LOOM_REVIEW_REQUEST*)

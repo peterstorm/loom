@@ -41,7 +41,8 @@ import type { ImplementationBinding } from "../../core/implementation-binding";
 import { observeAttemptWriteTree } from "../../orchestration/attempt-code-root";
 import { StateManager } from "../../state-manager";
 import { callerWriteModeOf, type TaskGraphSource } from "../attestation-mode";
-import { observeTaskGraphProjectBoundary, protectedDirs, subagentDir, taskGraphPath, pathExistsFailClosed } from "../../config";
+import { observeTaskGraphProjectBoundary, protectedDirs, runtimeTaskGraphExists, subagentDir, taskGraphPath, pathExistsFailClosed } from "../../config";
+import { observeGraphProject } from "../../orchestration/graph-project";
 import { readActiveAgentRoles, type ActiveAgent } from "../../machine/ledger";
 import { parseCanonicalTaskGraphPointer } from "../../machine/task-graph-pointer";
 import {
@@ -89,18 +90,6 @@ export const activeRosterProbe: ActiveRosterProbe = (sessionId) => {
   process.stderr.write(`block-direct-edits: ${observed.reason} — falling through to block\n`);
   return null;
 };
-
-/**
- * Graph activity, observed LAZILY at decision time through the shared
- * `taskGraphPath()` resolver rather than the import-frozen `TASK_GRAPH_PATH`
- * default. For a real hook process the two are identical (the environment is
- * fixed before this module loads), but the lazy resolver is what lets a test
- * arm the guard by re-pointing `LOOM_STATE_PATH` at decision time without
- * reloading the module graph — the re-pointing doctrine every other config
- * path here follows. The probe itself stays fail-closed (`pathExistsFailClosed`): only a proven
- * ENOENT disarms the gate.
- */
-const graphActiveProbe = (): boolean => pathExistsFailClosed(taskGraphPath());
 
 /**
  * Symlink-safe canonical form of an absolute path that may not exist yet: the
@@ -282,7 +271,7 @@ export function sessionOrchestratedRepository(
 export const liveSessionRepository = (sessionId: SessionId | null, taskGraph: string, harness: SessionGraphHarness): OrchestratedRepository =>
   sessionOrchestratedRepository(sessionId, { ...harness, taskGraph, protectedDirectories: protectedDirs() });
 
-/** Claude Code arms only on the cwd-resolved graph, the path `graphActiveProbe` checks. */
+/** Claude Code arms only on the cwd-resolved graph, the path `runtimeTaskGraphExists` checks. */
 const CLAUDE_SESSION_GRAPHS: SessionGraphHarness = Object.freeze({
   graphExists: pathExistsFailClosed,
   sessionPointer: noSessionGraphPointer,
@@ -310,7 +299,7 @@ const claudeFilePath = (input: PreToolUseInput): string | null => {
 /**
  * Lazy site of one Claude Code write: the target, and the repository owning
  * the graph this hook armed on (`taskGraphPath()`, the same path
- * `graphActiveProbe` probed) with Loom's protected directories.
+ * `runtimeTaskGraphExists` probed) with Loom's protected directories.
  */
 const claudeEditSite = (input: PreToolUseInput, sessionId: SessionId | null) => (): EditSite => {
   const filePath = claudeFilePath(input);
@@ -323,20 +312,32 @@ const claudeEditSite = (input: PreToolUseInput, sessionId: SessionId | null) => 
 };
 
 /**
+ * The root of the project whose graph armed this hook: a phase agent's artifacts
+ * lie under it, wherever the session was launched. `null` with no graph, and,
+ * announced, when the project cannot be known.
+ */
+function armedProjectRoot(): string | null {
+  if (!runtimeTaskGraphExists()) return null;
+  const project = observeGraphProject(taskGraphPath());
+  if (project.ok) return project.value.root;
+  process.stderr.write(`block-direct-edits: ${project.error} — no artifact-writer admission for this call\n`);
+  return null;
+}
+
+/**
  * Who is writing what, for core. The caller is named on every call. A project
  * root that cannot be canonicalized is `null`, which admits no artifact write,
  * and is announced with its path, which the refusal does not carry.
  */
 export function artifactWriteRequest(
   input: PreToolUseInput,
-  projectDir: string | undefined = process.env["CLAUDE_PROJECT_DIR"],
+  projectDir: string | null = armedProjectRoot(),
 ): ArtifactWriteRequest {
   const cwd = input.cwd ?? process.cwd();
-  const rawRoot = resolve(projectDir ?? cwd);
-  const projectRoot = canonicalWritePath(rawRoot);
-  if (projectRoot === null) {
+  const projectRoot = projectDir === null ? null : canonicalWritePath(resolve(projectDir));
+  if (projectDir !== null && projectRoot === null) {
     process.stderr.write(
-      `block-direct-edits: cannot canonicalize project root ${rawRoot} — no artifact-writer admission for this call\n`,
+      `block-direct-edits: cannot canonicalize project root ${resolve(projectDir)} — no artifact-writer admission for this call\n`,
     );
   }
   const filePath = claudeFilePath(input);
@@ -430,7 +431,7 @@ const handler: HookHandler = failClosedGuard("block-direct-edits", (parsed) => {
   return shouldBlockDirectEdit(
     parsed.tool_name,
     parsed.session_id,
-    graphActiveProbe,
+    runtimeTaskGraphExists,
     () => roster,
     {
       caller: { kind: "named", request: artifactWriteRequest(parsed), binding: caller?.binding ?? null },

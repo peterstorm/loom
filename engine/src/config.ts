@@ -760,6 +760,13 @@ export const sessionTaskGraphPath = (directory: string): string => locatedOrThro
  */
 export const taskGraphPath = (): string => findTaskGraphPath();
 
+/**
+ * Whether a TaskGraph governs a session working in this process's directory,
+ * asked at call time, so a test arms a gate by pointing `LOOM_STATE_PATH` at a
+ * graph. Only a proven absence is "no" (`pathExistsFailClosed`).
+ */
+export const runtimeTaskGraphExists = (): boolean => pathExistsFailClosed(taskGraphPath());
+
 /** Task graph path — resolved once at import (consumers that never re-point) */
 export const TASK_GRAPH_PATH = findTaskGraphPath();
 

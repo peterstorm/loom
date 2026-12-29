@@ -1,8 +1,8 @@
 #!/bin/bash
 # Stdout from this hook injects context into the conversation post-/clear.
 set -euo pipefail
-GRAPH="${CLAUDE_PROJECT_DIR:-.}/.claude/state/active_task_graph.json"
-if [ ! -f "$GRAPH" ]; then
+. "${BASH_SOURCE[0]%/*}/session-graph.sh"
+if no_session_graph; then
   cat > /dev/null
   exit 0
 fi

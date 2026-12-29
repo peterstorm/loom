@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
 import { dirname, join, relative } from "node:path";
-import validateAgentModel from "../../../src/handlers/pre-tool-use/validate-agent-model";
+import { AGENT_MODEL_VETO } from "../../../src/handlers/pre-tool-use/validate-agent-model";
 import validateAgentSkill from "../../../src/handlers/pre-tool-use/validate-agent-skill";
 import { anchoredRunDirectoryFromContextPath } from "../../../src/core/grandfathered-spawn-model";
 import type { SameSpellingPath } from "../../../src/core/repository-path";
@@ -27,6 +27,8 @@ import type { ResolvedBaseDirectory } from "../../../src/utils/no-follow-fs";
  * wrote it. Without anchoring, a hand-written authority under any writable
  * directory proved an arbitrary model for a Loom-owned agent.
  */
+
+const validateAgentModel = AGENT_MODEL_VETO.handler;
 
 const cleanup: string[] = [];
 let repositoryRoot: ResolvedBaseDirectory;
