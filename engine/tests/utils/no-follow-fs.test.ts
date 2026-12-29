@@ -627,9 +627,12 @@ describe("a failure names the path, never the descriptor it went through", () =>
     }
   };
 
+  // Linux opens one directory at a time and names the missing one. macOS opens the whole path in one call and names that.
+  const absentOnTheWalk = process.platform === "darwin" ? "blocked/absent/deeper" : "blocked/absent";
+
   // Every row fails on `run/blocked`, a directory with a file in it, or on `run/absent`.
   it.each<readonly [name: string, act: (run: string) => void, named: string]>([
-    ["walking to an absent directory", (run) => { openDirectoryNoFollow(join(run, "blocked", "absent", "deeper")); }, "blocked/absent"],
+    ["walking to an absent directory", (run) => { openDirectoryNoFollow(join(run, "blocked", "absent", "deeper")); }, absentOnTheWalk],
     ["opening an absent child", inRun((run) => { openChildDirectoryNoFollow(run, "absent"); }), "absent"],
     ["reading an absent file", (run) => { readRunFileNoFollow(join(run, "absent")); }, "absent"],
     ["describing an absent entry", inRun((run) => { statDirectoryEntryNoFollow(run, "absent"); }), "absent"],

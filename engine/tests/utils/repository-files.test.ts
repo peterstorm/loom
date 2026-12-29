@@ -7,7 +7,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { NOTHING_NEEDED, NOTHING_SEEN, type RepositoryQuestion, type RepositoryView } from "../../src/core/repository-view";
 import {
@@ -157,13 +156,12 @@ describe("observeRepository", () => {
   });
 
   // A socket cannot be opened, so it is told from a file before the read.
-  it("says what a socket is instead of failing to open it", async () => {
+  it("says what a socket is instead of failing to open it", () => {
     const root = tree(FILES, false);
-    const server = createServer();
-    await new Promise<void>((listening) => { server.listen(join(root, "src/s.ts"), listening); });
-    const seen = observeRepository(root, SOURCES);
-    await new Promise((closed) => { server.close(closed); });
-    expect(seen).toEqual({
+    // Made from inside its directory: Node cuts a socket path of more than about 100 bytes, which a temporary directory
+    // on macOS exceeds, and says nothing.
+    execFileSync(process.execPath, ["-e", `require("node:net").createServer().listen("s.ts", () => process.exit())`], { cwd: join(root, "src") });
+    expect(observeRepository(root, SOURCES)).toEqual({
       ok: false,
       error: "file src/s.ts is not a regular file (a socket); it cannot be scanned, so what it references is unknown",
     });
