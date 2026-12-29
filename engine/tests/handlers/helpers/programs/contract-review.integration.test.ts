@@ -4,28 +4,21 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { taskGraphPath } from "../../../../src/config";
 import { CONTRACT_REVIEW_LENS_SECTION, CONTRACT_REVIEWERS, renderContractReviewLens } from "../../../../src/core/contract-review";
-import type { AgentRequestAuthority } from "../../../../src/core/orchestration-contract";
 import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
 import { currentOrchestrationStatus, orchestrationHandler, type Emission } from "../../../../src/handlers/helpers/orchestration";
-import { observeOwedContractReviews, prepareContractReviewStart, startPreparedContractReview } from "../../../../src/handlers/helpers/programs";
-import { keepCompletion } from "../../../../src/handlers/helpers/programs/branch-review-record";
-import { parseRegistration, parseStandaloneStartInput } from "../../../../src/handlers/helpers/programs/registration";
-import { resumeStandaloneFacade } from "../../../../src/handlers/helpers/programs/standalone";
+import { observeOwedContractReviews } from "../../../../src/handlers/helpers/programs";
+import { parseStandaloneStartInput } from "../../../../src/handlers/helpers/programs/registration";
 import { standalonePackets } from "../../../../src/handlers/helpers/programs/standalone-requests";
 import { classifyScope } from "../../../../src/core/scope-classification";
-import { createRunDirectory } from "../../../../src/orchestration/run-directory-handle";
 import { StateManager } from "../../../../src/state-manager";
 import type { LoomStatus } from "../../../../src/types";
-import { resolveEmissionEnvironment } from "../../../../src/utils/emission-environment";
 import { spawnGit, type GitSpawn } from "../../../../src/utils/git-execution-policy";
+import { reviewContractTo, rolesStartedBy } from "../../../fixtures/contract-review-run";
 import { contract, stateFileJson, surface } from "../../../fixtures/contract-status-fixtures";
 import { canonicalTempDir } from "../../../fixtures/canonical-temp-dir";
-import { standalonePayload } from "../../../fixtures/cited-review";
-import { EMPTY_TREE } from "../../../fixtures/facade-parent";
 import { committedRepository, git, gitResult, write } from "../../../fixtures/git-repository";
 import { value } from "../../../fixtures/parse-result";
 import { disposeFixturePiSessions, withFixturePiSession as inDirectory } from "../../../fixtures/pi-session";
-import { captureReviewedTranscript } from "../../../fixtures/read-coverage";
 import { taskFixture } from "../../../fixtures/task-lifecycle";
 
 const INGRESS = surface("ingress");
@@ -94,24 +87,7 @@ const statusReasons = (root: string) =>
 const gitWhere = (subcommand: string, ending: ReturnType<GitSpawn>): GitSpawn =>
   (args, run) => (args[0] === subcommand ? ending : spawnGit(args, run));
 
-type Requests = readonly Readonly<{ authority: AgentRequestAuthority }>[];
-
-/** Drive a contract review with no findings to its record. */
-async function reviewContract(root: string, run: string) {
-  const handle = value(createRunDirectory(join(root, "runs"), run));
-  const started = await inDirectory(root, async () => startPreparedContractReview(handle, value(prepareContractReviewStart(START))));
-  if (!started.ok) throw new Error(started.message);
-  const requests = (started.action as { requests: Requests }).requests;
-  for (const { authority } of requests) {
-    value(await captureReviewedTranscript(handle, authority, [...Buffer.from(standalonePayload())]));
-  }
-  const done = await inDirectory(root, async () =>
-    resumeStandaloneFacade(handle, value(parseRegistration(value(await handle.readProgramRegistration())))));
-  if (!done.ok) throw new Error(done.message);
-  expect(done.action.kind).toBe("done");
-  expect(await inDirectory(root, () => keepCompletion(handle, done.action, root))).toBeNull();
-  return { handle, requests };
-}
+const reviewContract = (root: string, run: string) => reviewContractTo(root, run, START);
 
 describe("a contract review", () => {
   it("is owed when the contract Task settles, reads exactly the contract, and is not owed again after a fix", async () => {
@@ -122,7 +98,7 @@ describe("a contract review", () => {
     expect(requests.map(({ authority }) => authority.role)).toEqual([...CONTRACT_REVIEWERS]);
     for (const { authority } of requests) {
       const lens = value(handle.readContext(authority.contextDigest)).fixedContext.find(({ label }) => label === CONTRACT_REVIEW_LENS_SECTION);
-      expect(Buffer.from(lens?.bytes ?? []).toString("utf8")).toBe(renderContractReviewLens(CT1));
+      expect(Buffer.from(lens?.bytes ?? []).toString("utf8")).toBe(renderContractReviewLens(CT1, { kind: "none" }));
     }
     expect(await owed(root)).toEqual([]);
 
@@ -214,20 +190,8 @@ describe("a contract review", () => {
 
   it("is started by the command status prints, and leaves every other kind its own start", async () => {
     const root = await project();
-    const unused = (): never => { throw new Error("an unannounced parent probes no route"); };
-    const rolesOf = async (run: string, input: unknown) => {
-      const printed: string[] = [];
-      const emission: Emission = {
-        environment: resolveEmissionEnvironment({ env: {}, bindingDir: join(root, "runs") }),
-        routeGateFacts: unused, probe: unused, reviewRequestExpanders: new Set(), observeTree: EMPTY_TREE,
-        output: { stdout: (text) => { printed.push(text); }, stderr: () => {} },
-      };
-      await inDirectory(root, () =>
-        orchestrationHandler(() => emission)(JSON.stringify(input), ["start", "standalone-review", "--runs-root", join(root, "runs"), "--run", run]));
-      return (JSON.parse(printed.join("")) as { requests: Requests }).requests.map(({ authority }) => authority.role);
-    };
-    expect(await rolesOf("contract-1", START)).toEqual([...CONTRACT_REVIEWERS]);
-    expect(await rolesOf("code-1", { ...START, kind: "code", files: ["README.md"] })).toContain("code-reviewer");
+    expect(await rolesStartedBy(root, "contract-1", JSON.stringify(START))).toEqual([...CONTRACT_REVIEWERS]);
+    expect(await rolesStartedBy(root, "code-1", JSON.stringify({ ...START, kind: "code", files: ["README.md"] }))).toContain("code-reviewer");
   });
 
   it("never goes out without the contract its reviewers judge", async () => {

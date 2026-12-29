@@ -1007,7 +1007,9 @@ A plan's `CT-N` declaration becomes **executable before implementation**:
   to the contract's frozen paths, checks it before it writes, and puts the files back
   when a step fails (`contract-patch.ts`, `revision-writes.ts`, ADR-0215); no subagent
   may run it. Code that completed Waves settled is judged by the new types before a
-  gate freezes them (ADR-0197).
+  gate freezes them (ADR-0197). When the types changed and the plan declares a
+  lifecycle, the revision and status name the contract review that compares the two
+  (`revised-contract-review.ts`, ADR-0222); it blocks nothing.
 
 *Why it works:* "the tests were green" stops being a claim — the tests existed, were
 observed red, were frozen, and a specific Task was named to make them green, with the
@@ -1802,6 +1804,8 @@ pinning-tests.ts — a declared file travels with the test that pins it, or a ty
 plain-record.ts — the shared exact-parse kernel for untrusted JSON ·
 plan-design-review.ts — ADR-0070 record + gate decision ·
 contract-review.ts — which contracts are owed a review before the freeze, and what its reviewers are asked (loom#250, ADR-0170) ·
+contract-lifecycles.ts — the plan's lifecycles as a contract review shows them, and what is said when they cannot be (loom#250, ADR-0222) ·
+revised-contract-review.ts — which Contract Revisions owe a review of a lifecycle's types, settled by digest (loom#250, ADR-0222) ·
 plan-edit-removals.ts — a plan edit keeps every Removal's references in scope, refusing only what it introduces; a dependency that ran answers nothing (loom#365, loom#373, ADR-0143, ADR-0145) ·
 plan-obligations.ts — every plan AD-N and pipeline node has its Task (ADR-0129) ·
 plan-path-match.ts/plan-paths.ts — plan-declared path roles and matching ·

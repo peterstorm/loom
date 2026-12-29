@@ -880,6 +880,12 @@ The next Wave Gate judges the contract green against the new bytes and re-record
 
 Repair each named file in the current Wave with the printed command, usually `helper orchestration add-task --sealed-file '<path>' …`. The refusal ends when the file conforms; there is nothing to mark as done. Add that Task before you dispatch the Wave's other Tasks: until the code is repaired, the project's tests may fail for all of them.
 
+**Types that hold a lifecycle's states.** Types can each be sound and still lose what a later transition needs. When a revision changed the types file and the plan declares an `LC-N`, the revision's output ends with the input of a contract review, and `helper orchestration status` repeats it under `contract-review-owed` ([ADR-0222](adr/ADR-0222-a-contract-review-compares-the-types-with-the-plans-lifecycles.md)). Pipe that input to `helper orchestration start standalone-review` before the next Wave Gate:
+
+- the reviewers get the revised files and the plan's lifecycle blocks, as the plan's file stands when the review starts. The packet names the plan's digest, and says so when that is not the plan its design review accepted. Blocks longer than 40,000 characters together are named instead of shown, and read from the plan;
+- a finding is repaired by a further revision, which owes a review of its own. A revision of the tests alone owes none;
+- it blocks nothing. When the plan or the review records cannot be read, the line says that Loom cannot tell, with the reason. The revision is recorded, and the input still starts a review.
+
 Under the same lock, before that write, the helper also settles the contract's engine-written **Skeletons** (below). It re-resolves the contract's **Export Bindings** against the revised types file, then, for each recorded skeleton of the contract:
 
 - an untouched one (its bytes still equal the digest the engine wrote, or the canonical bytes) is refreshed in place to the revised signatures, through the writer's digest-guarded replace, and re-recorded with origin `revision` — printed as `skeleton refreshed <path> from the revised types`;

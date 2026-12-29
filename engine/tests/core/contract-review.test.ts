@@ -6,12 +6,15 @@ import {
   contractReviewHeads, contractUnderReview, owedContractReview, renderContractReviewLens, renderContractReviewRefusal, renderOwedContractReview, writtenContracts,
   type ReviewPlacement, type WrittenContract,
 } from "../../src/core/contract-review";
+import { renderLifecycleLens, type LifecycleReading } from "../../src/core/contract-lifecycles";
 import { CONTRACT_SURFACE_RULE } from "../../src/core/contract-surface-section";
 import { sha256Hex } from "../../src/core/digest";
 import { parseGitSha } from "../../src/core/git-sha";
 import { deriveLoomStatusFromParsedGraph } from "../../src/core/loom-status";
 import type { Task } from "../../src/types";
-import { contract, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
+import { digest } from "../fixtures/acceptance-fixtures";
+import { contract, contractRevision, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
+import { DELIVERY_BLOCK } from "../fixtures/delivery-lifecycle";
 import { graphObservedAt } from "../fixtures/graph-agents";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 
@@ -20,6 +23,8 @@ const FILES = [INGRESS.types, INGRESS.acceptance] as const;
 const CT1 = contract({ id: "CT-1", surface: INGRESS, anchors: ["AS-001", "AS-002"], freeze: { state: "awaiting-red" } });
 const FROZEN = contract({ id: "CT-1", surface: INGRESS, anchors: ["AS-001"],
   freeze: { state: "frozen", wave: 1, paths: frozenPaths(INGRESS, "a"), roster: [{ file: INGRESS.acceptance, name: "AS-001: wins", anchors: ["AS-001"] }] } });
+const REVISED = contract({ id: "CT-1", surface: INGRESS, anchors: ["AS-001"],
+  freeze: { state: "revised", paths: frozenPaths(INGRESS, "a") }, revisions: [contractRevision(INGRESS, 1), contractRevision(INGRESS, 2)] });
 const commit = (fill: string) => {
   const parsed = parseGitSha(fill.repeat(40));
   if (parsed === null) throw new Error("fixture commit");
@@ -141,9 +146,13 @@ describe("contractUnderReview", () => {
       .toBe(`a contract review's files are exactly one Acceptance Contract's (CT-1: ["${INGRESS.types}","${INGRESS.acceptance}"])`);
   });
 
+  it("takes a revised contract, whichever Wave its Task wrote it in", () => {
+    expect(contractUnderReview({ ...graph(written, [REVISED]), current_wave: 2 }, FILES)).toEqual({ ok: true, value: REVISED });
+  });
+
   it("refuses a frozen contract, and says when the TaskGraph has none", () => {
-    expect(refusal(graph(written, [FROZEN])))
-      .toBe("CT-1 is already frozen, and a contract review comes before the freeze; only a Contract Revision changes it now");
+    expect(refusal(graph(written, [FROZEN]))).toBe(
+      "CT-1 is already frozen, and a contract review comes before the freeze, or after a Contract Revision until the next Wave Gate freezes it again");
     expect(refusal({ ...graph(written), acceptance_contracts: undefined })).toContain("(the TaskGraph has none)");
   });
 
@@ -156,8 +165,30 @@ describe("contractUnderReview", () => {
 });
 
 describe("renderContractReviewLens", () => {
+  const NONE = { kind: "none" } as const;
+  const DECLARED: LifecycleReading = {
+    kind: "declared", plan: { path: "plan.md", sha256: digest("a"), accepted: null }, lifecycles: [{ id: "LC-1", title: "Delivery lifecycle", text: DELIVERY_BLOCK }],
+  };
+
+  it("puts the plan's lifecycles between the types and the tests, and changes no other word", () => {
+    const [plain, shown] = [renderContractReviewLens(CT1, NONE), renderContractReviewLens(CT1, DECLARED)];
+    const added = `${renderLifecycleLens(DECLARED).join("\n\n")}\n\n`;
+    expect(shown.replace(added, "")).toBe(plain);
+    expect(shown.indexOf(CONTRACT_SURFACE_RULE)).toBeLessThan(shown.indexOf(added));
+    expect(shown.indexOf(added)).toBeLessThan(shown.indexOf("### The acceptance tests"));
+  });
+
+  it("tells the reviewers of a revised contract what was revised, and not that no code exists", () => {
+    const lens = renderContractReviewLens(REVISED, NONE);
+    expect(lens).toContain("as Contract Revision 2 left it");
+    expect(lens).toContain("**Reason for the revision:** the sketch missed a case");
+    expect(lens).toContain("Code may already be built against it");
+    expect(lens).not.toContain("does not exist yet");
+    expect(renderContractReviewLens(CT1, NONE)).not.toContain("revision:");
+  });
+
   it("gives the reviewers the contract, the surface questions and the test questions", () => {
-    const lens = renderContractReviewLens(CT1);
+    const lens = renderContractReviewLens(CT1, NONE);
     for (const part of ["### CT-1: CT-1 title", CT1.statement, `**Types file:** \`${INGRESS.types}\``,
       `- \`${INGRESS.acceptance}\` decides AS-001, AS-002`, CONTRACT_SURFACE_RULE, "Name a wrong implementation every test would accept", "fails on purpose"]) {
       expect(lens).toContain(part);
@@ -165,8 +196,10 @@ describe("renderContractReviewLens", () => {
   });
 
   it("asks nothing about types a contract does not declare", () => {
-    const lens = renderContractReviewLens({ ...CT1, types: { kind: "none", reason: "strings only" } });
+    const untyped = { ...CT1, types: { kind: "none", reason: "strings only" } } as const;
+    const lens = renderContractReviewLens(untyped, NONE);
     expect(lens).toContain("**Types file:** none");
     expect(lens).not.toContain("The declared types");
+    expect(renderContractReviewLens(untyped, DECLARED)).toBe(lens);
   });
 });

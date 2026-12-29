@@ -201,6 +201,7 @@ describe("quality-program helper boundaries", () => {
       "keepCompletion",
       "observeIssuedRetryAppendix",
       "observeOwedContractReviews",
+      "observeOwedRevisionReviews",
       "observeRefutationRetry",
       "observeSpecCheckRetry",
       "observeStandaloneRetry",

@@ -278,7 +278,7 @@ Review aspects are `code`, `errors`, `tests`, `types`, `comments`, `architecture
 - `simplify` runs `code-simplifier` (the `distill` skill in review mode). Under `all` it joins whenever the scope changes source or test files.
 - `architecture` runs `architecture-tech-lead` (the `deepen` skill in review mode). Under `all` it always joins. For any other aspect it joins automatically when the scope has more than 500 additions, more than 10 files, or new structure.
 
-A review of kind `contract` is started by `/loom`, not as an aspect: `type-design-analyzer` and `pr-test-analyzer` read one Acceptance Contract's files after its contract Task wrote them and before a Wave Gate freezes them. Status names the contract and the exact start input under `contract-review-owed` ([ADR-0170](adr/ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md)).
+A review of kind `contract` is started by `/loom`, not as an aspect: `type-design-analyzer` and `pr-test-analyzer` read one Acceptance Contract's files after its contract Task wrote them and before a Wave Gate freezes them. Status names the contract and the exact start input under `contract-review-owed` ([ADR-0170](adr/ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md)). In a plan with lifecycles the reviewers also see every `LC-N` block and follow its transitions through the types, and a Contract Revision that changed the types file owes another such review ([ADR-0222](adr/ADR-0222-a-contract-review-compares-the-types-with-the-plans-lifecycles.md)).
 
 A later review of the same work can be started as an explicit successor of an earlier one, which keeps the earlier Findings and their history ([standalone review](standalone-review.md#standalone-lineage)).
 

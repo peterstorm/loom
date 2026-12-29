@@ -35,6 +35,9 @@
  * Once recorded, the files completed Waves settled are judged against the new
  * types (ADR-0197). One that no longer conforms is named with its repair; it
  * does not undo the revision, and the Wave Gate holds until it is repaired.
+ *
+ * Changed types may hold a lifecycle's states. The command that starts their
+ * review is printed last (ADR-0222); it holds nothing back.
  */
 
 import { readFileSync } from "node:fs";
@@ -57,12 +60,14 @@ import {
 } from "../../core/contract-revision";
 import { frozenPathsToObserve, type FrozenPathObservations } from "../../core/acceptance-contract";
 import { artifactDigestOfBytes } from "../../core/digest";
+import { renderOwedRevisionReview } from "../../core/revised-contract-review";
 import { settledConformanceProblem } from "../../core/settled-claimants";
 import { canonicalStructuralEquals, type ArtifactDigest, type DomainResult } from "../../core/orchestration-contract";
 import { observeAcceptanceContracts, observeFrozenDigests } from "../../orchestration/frozen-path-observation";
 import { probeRevision, type ProbeRevision, type RevisionProbe } from "../../orchestration/revision-collection-probe";
 import { openRevisionWrites, type RevisionWrites } from "../../orchestration/revision-writes";
 import { observeSettledConformance } from "../../orchestration/settled-conformance-observation";
+import { observeOwedRevisionReviews } from "./programs";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 import { describeCause } from "../../utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
@@ -220,6 +225,10 @@ function settledNotice(root: CanonicalRepositoryRoot, graph: TaskGraph): string 
   return problem === null ? "" : `The next Wave Gate cannot start yet: ${problem}\n`;
 }
 
+/** The review the recorded revision owes, with the input that starts it, or nothing (ADR-0222). */
+const reviewNotice = (graph: TaskGraph, statePath: string, contract: string): string =>
+  observeOwedRevisionReviews(graph, statePath).filter((owed) => owed.contract.id === contract).map((owed) => `${renderOwedRevisionReview(owed)}\n`).join("");
+
 /** Try the judged revision's tests, then write and record it; what it prints, or the error that says what became of the files. */
 async function tryAndRecord(graph: TaskGraph, order: RevisionOrder, tried: JudgedRevision, probe: ProbeRevision, ports: CommitPorts): Promise<string> {
   const { contract } = order;
@@ -228,7 +237,8 @@ async function tryAndRecord(graph: TaskGraph, order: RevisionOrder, tried: Judge
     if (seen.leftover !== null) process.stderr.write(`${seen.leftover}. Remove it yourself.\n`);
     if (seen.collection.kind === "broken") throw new Error(brokenTests(contract, seen.collection.faults));
     const { outcome, notes } = await commitRevision(order, tried, ports);
-    return revisionOutcomeMessage(outcome) + notes + collectionNotice(contract, seen) + settledNotice(ports.root, outcome.graph);
+    return revisionOutcomeMessage(outcome) + notes + collectionNotice(contract, seen) + settledNotice(ports.root, outcome.graph) +
+      reviewNotice(outcome.graph, ports.manager.getPath(), contract);
   } catch (error) {
     throw new Error([describeCause(error), ...stillPatched(tried.files)].join("; "), { cause: error });
   }
@@ -259,7 +269,7 @@ export function createReviseContractHandler(
       // A repeat writes nothing, so it is answered whatever the TaskGraph is doing now.
       const repeat = repeatNotice(root, graph, order.value);
       if (repeat !== null) {
-        process.stderr.write(repeat);
+        process.stderr.write(repeat + reviewNotice(graph, statePath, order.value.contract));
         return { kind: "passthrough" };
       }
       const refusal = subagentActiveRefusal(subagentActive, statePath, OPERATION);
