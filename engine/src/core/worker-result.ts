@@ -14,7 +14,7 @@
  */
 
 import { match } from "ts-pattern";
-import type { CliBackend, CliOutage } from "./cli-backend";
+import type { CliBackend, CliOutage, OutageScope } from "./cli-backend";
 
 export const WORKER_BACKENDS = Object.freeze(["pi", "agy", "claude"] as const);
 export type WorkerBackend = (typeof WORKER_BACKENDS)[number];
@@ -94,8 +94,8 @@ export type CliWorkerResult = Readonly<{
   stderr: string;
   /** Why the backend should get no more work for now, however this run ended. */
   outage: CliOutage | null;
-  /** Whether the backend ended this run, and not the task or the parent: the task may then go to the next backend. */
-  backendFailed: boolean;
+  /** What of the backend ended this run, and not the task or the parent: the task may then go to its next model, or only past all of them. */
+  backendFailed: OutageScope | false;
 }>;
 
 export type CliWorkerRun = Readonly<{
@@ -105,8 +105,8 @@ export type CliWorkerRun = Readonly<{
   usage?: WorkerUsage;
   stderr?: string;
   outage?: CliOutage | null;
-  /** Whether the backend was why there is no answer; nothing for a run that has one, or that the parent aborted. */
-  backendFailed?: boolean;
+  /** What of the backend was why there is no answer; nothing for a run that has one, or that the parent aborted. */
+  backendFailed?: OutageScope | false;
 }>;
 
 const FAILED_EXIT: Readonly<Record<Exclude<WorkerOutcome, "success">, number>> = Object.freeze({
@@ -119,7 +119,7 @@ const FAILED_EXIT: Readonly<Record<Exclude<WorkerOutcome, "success">, number>> =
 export function cliWorkerResult({ backend, end, model = null, usage = EMPTY_WORKER_USAGE, stderr = "", outage = null, backendFailed = false }: CliWorkerRun): CliWorkerResult {
   const common = {
     backend, evidence: WORKER_EVIDENCE_CAPABILITIES[backend], model, usage, stderr, outage,
-    backendFailed: backendFailed && end.kind === "failed" && end.outcome !== "aborted",
+    backendFailed: end.kind === "failed" && end.outcome !== "aborted" ? backendFailed : false,
   };
   const succeeded = { ...common, outcome: "success", exitCode: 0, stopReason: "stop", errorMessage: null } as const;
   return match(end)

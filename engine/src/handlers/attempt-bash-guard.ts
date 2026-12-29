@@ -76,18 +76,13 @@ export function attemptBashBlock(
   if (attempt === undefined) return null;
   if (attempt.kind === "unbound") return unboundBindingRefusal(attempt.binding, "Commands");
   const { taskId, mode } = attempt.caller;
-  switch (mode.kind) {
-    case "implementing":
-      return sharedTreeGitBlock(command, cwd, { taskId, mode }, ports);
-    case "attesting":
-      return attestedScopeBlock(command, cwd, { taskId, mode }, ports) ?? sharedTreeGitBlock(command, cwd, { taskId, mode }, ports);
-    case "unobservable":
-      return unobservableWriteModeRefusal(taskId, mode.reason, "the command");
-    default: {
-      const unreachable: never = mode;
-      return unreachable;
-    }
-  }
+  return match(mode)
+    .returnType<string | null>()
+    .with({ kind: "implementing" }, (implementing) => sharedTreeGitBlock(command, cwd, { taskId, mode: implementing }, ports))
+    .with({ kind: "attesting" }, (attesting) =>
+      attestedScopeBlock(command, cwd, { taskId, mode: attesting }, ports) ?? sharedTreeGitBlock(command, cwd, { taskId, mode: attesting }, ports))
+    .with({ kind: "unobservable" }, ({ reason }) => unobservableWriteModeRefusal(taskId, reason, "the command"))
+    .exhaustive();
 }
 
 /** The attesting attempt's own rule: its scope stays as it is. */

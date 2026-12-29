@@ -90,8 +90,8 @@ describe("model routing context shell", () => {
   });
 
   describe("loadModelRoutingConfig", () => {
-    it("is absent (ok, null) when no config exists anywhere", () => {
-      expect(loadModelRoutingConfig()).toEqual({ ok: true, config: null });
+    it("is a config without rules when none exists anywhere", () => {
+      expect(loadModelRoutingConfig()).toMatchObject({ ok: true, config: { targets: {}, rules: [] } });
     });
 
     it("loads and parses the active-dir config", () => {
@@ -126,6 +126,12 @@ describe("model routing context shell", () => {
       writeFileSync(join(active, "model-routing.json"), "{not json");
       const loaded = loadModelRoutingConfig();
       expect(loaded).toMatchObject({ ok: false, error: expect.stringContaining("cannot parse routing config") });
+    });
+
+    it("fails closed on a link to nothing, which is a config that was moved and not one that never was", () => {
+      symlinkSync(join(active, "moved.json"), join(active, "model-routing.json"));
+      writeFileSync(join(home, ".pi", "agent", "model-routing.json"), JSON.stringify(VALID_CONFIG));
+      expect(loadModelRoutingConfig()).toMatchObject({ ok: false, error: expect.stringContaining("ENOENT") });
     });
 
     it("fails closed on an unreadable active config and does not fall back to home", () => {

@@ -13,12 +13,12 @@
  * defers to the launcher: `model-profiles.ts` owns the *declared* (pinned)
  * binding for every agent; this module decides, from an explicit config and
  * the observed parent model, whether a child inherits the parent's model
- * instead. Inheritance is never implicit: an absent config, an absent parent
- * ref, or a parent that classifies as anything other than the rule's class
- * all resolve to the declared binding. A rule that selects a served target
- * whose model the shell could not determine is a typed failure, never a
- * fallback to another binding. Falling back is only ever the operator's written
- * choice: a `firstAvailable` target lists the backends to try, in order, and
+ * instead. Inheritance is never implicit: a config without rules, or none that
+ * can be used, an absent parent ref, or a parent that classifies as anything
+ * other than the rule's class all resolve to the declared binding. A rule that
+ * selects a served target whose model the shell could not determine is a typed
+ * failure, never a fallback to another binding. Falling back is only ever the
+ * operator's written choice: a `firstAvailable` target lists the backends to try, in order, and
  * the first one the shell observed as available is the launch route
  * (ADR-0180), and what they choose for a session with `/backends` layers on
  * that list (ADR-0191).
@@ -36,7 +36,8 @@ import {
 } from "./model-profiles";
 import { cutModelName, exactModelRef, isRoutedPiThinkingLevel, modelName, type ModelRef, type RoutedPiThinkingLevel } from "./model-reference";
 import { NO_BACKEND_OBSERVATION, outageOf, type BackendObservation } from "./backend-availability";
-import { byCliBackend, isCliBackend, issuedCliRefusal, type ByCliBackend } from "./cli-backend";
+import { byCliBackend, isCliBackend, type ByCliBackend } from "./cli-backend";
+import { issuedCliObstacle } from "./cli-machine";
 import { describeServedModelUnknown, type ServedModelUnknownCause } from "./served-model-cause";
 import {
   chosenBackends,
@@ -130,6 +131,11 @@ export type ModelRoutingConfig = Readonly<{
   rules: readonly RoutingRule[];
 }>;
 
+/** What holds where nobody wrote a config: no rule sends a child anywhere, and what the operator chooses with `/backends` still does. */
+export const NO_RULES: ModelRoutingConfig = Object.freeze({
+  schemaVersion: 1, defaultClass: "any", modelClasses: Object.freeze({}), targets: Object.freeze({}), rules: Object.freeze([]),
+});
+
 /**
  * What one provider serves now: its one model, or the typed cause that is
  * unknown (`core/served-model-cause.ts`). Decided by `core/served-model.ts`.
@@ -143,9 +149,9 @@ export type ServedModels = Readonly<Record<string, ServedModel>>;
 
 /**
  * Everything a launch is routed under, as the shell observed it once: the
- * parsed config (null when absent or unusable), the parent session's model
- * ref (null when unknown), and what each provider a reachable served target
- * names is serving. Every reader that resolves a launch — the validator, the
+ * parsed config (null when unusable), the parent session's model ref (null
+ * when unknown), and what each provider a reachable served target names is
+ * serving. Every reader that resolves a launch — the validator, the
  * render, the route gate, the interactive launcher — resolves it from one of
  * these, so they agree on the model a served target stands for.
  */
@@ -153,7 +159,7 @@ export type PiRoutingContext = Readonly<{
   config: ModelRoutingConfig | null;
   parentRef: ModelRef | null;
   served: ServedModels;
-  /** What the shell observed about the backends of `firstAvailable` lists. Absent is nothing observed: no login is proven. */
+  /** What the shell observed about the backends of `firstAvailable` lists. Absent is nothing observed: no login is proven, and no `node` or `bun` found. */
   backends?: BackendObservation;
 }>;
 
@@ -646,7 +652,7 @@ export type ProvidersToObserve = Readonly<{ served: readonly string[]; logins: r
  * can match this parent, and, once the operator has chosen anything, those of
  * every chosen backend and of the rules' single routes. The shell observes
  * exactly these, once per routing context, so a config whose targets this
- * parent can never reach costs no probe, and no parent (or no config) needs none.
+ * parent can never reach costs no probe, and no parent (or no usable config) needs none.
  */
 export function providersToObserve(
   config: ModelRoutingConfig | null,
@@ -830,7 +836,7 @@ function firstAvailableBinding(
  * Resolve the binding a child spawns with. Pure, never throws; it fails only
  * when the deciding rule selects a served target whose model is unknown.
  *
- * - No parent ref or no config → the declared binding (inheritance is not
+ * - No parent ref or no usable config → the declared binding (inheritance is not
  *   implicit). The parent's thinking level is the declared one: a ref-only
  *   caller has no other.
  * - Otherwise as {@link resolveEffectivePiBindingFromParent}.
@@ -854,7 +860,7 @@ export function resolveEffectivePiBinding(
 /**
  * Resolve the exact launch binding, including the active parent's thinking level.
  *
- * - No parent or no config → the declared binding.
+ * - No parent or no usable config → the declared binding.
  * - Otherwise classify the parent and choose the uniquely most-specific
  *   matching selector across parent model, workload, profile, and Agent.
  * - `parent` inherits the complete active binding, `declared` keeps the
@@ -942,15 +948,14 @@ const SUBAGENT_WORKLOAD = "subagent";
 
 /**
  * The workload the launcher matches rules against for a Loom Agent: its bare
- * catalog name and its profile. Loom routes a launch only for work it issues, so
- * `cliRefusals` are the answer for an issued request.
+ * catalog name and its profile. `cliRefusals` are why each CLI backend cannot do what it is given.
  */
-export const agentRoutingWorkload = (policy: AgentPolicy): RoutingWorkload => Object.freeze({
+export const agentRoutingWorkload = (policy: AgentPolicy, cliRefusals: RoutingWorkload["cliRefusals"]): RoutingWorkload => Object.freeze({
   workload: SUBAGENT_WORKLOAD,
   profile: policy.profile,
   agent: policy.agent,
   work: workKindOf(policy),
-  cliRefusals: byCliBackend(() => issuedCliRefusal(policy.agent)),
+  cliRefusals,
 });
 
 /** One Agent's launch under a routing context: its catalog binding and the binding Pi actually launches. */
@@ -975,7 +980,10 @@ export function resolveAgentLaunchBinding(agent: unknown, routing: PiRoutingCont
   const profile = resolveModelProfile(policy.value.profile);
   if (!profile.ok) return profile;
   const declared = lowerModelProfile(profile.value, "pi");
-  const effective = resolveEffectivePiBinding(declared, routing, agentRoutingWorkload(policy.value));
+  // Loom routes a launch only for work it issues.
+  const { machine } = routing.backends ?? NO_BACKEND_OBSERVATION;
+  const cliRefusals = byCliBackend((backend) => issuedCliObstacle(policy.value.agent, backend, machine));
+  const effective = resolveEffectivePiBinding(declared, routing, agentRoutingWorkload(policy.value, cliRefusals));
   if (!effective.ok) return effective;
   return Object.freeze({ ok: true, value: Object.freeze({ declared, effective: effective.value }) });
 }

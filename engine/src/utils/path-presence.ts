@@ -8,7 +8,7 @@
  * `unknown`, and each caller decides how to refuse.
  */
 
-import { accessSync, constants as fsConstants } from "node:fs";
+import { accessSync, constants as fsConstants, lstatSync, type Stats } from "node:fs";
 
 export type PathPresence =
   | Readonly<{ kind: "absent" }>
@@ -23,6 +23,16 @@ const PRESENT: PathPresence = Object.freeze({ kind: "present" });
  *  yes/no; callers that refuse with a cause use `observePathPresence`. */
 export function pathMayExist(path: string): boolean {
   return observePathPresence(path).kind !== "absent";
+}
+
+/** The entry at `path` itself, or null when there is none; a link to nothing is an entry. Any other error is thrown. */
+export function lstatOrNull(path: string): Stats | null {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
 }
 
 export function observePathPresence(path: string): PathPresence {

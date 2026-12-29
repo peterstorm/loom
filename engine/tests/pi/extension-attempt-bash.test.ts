@@ -51,6 +51,7 @@ async function startedChild(id: string | undefined, prompt: string) {
     (await pi.emit("tool_call", { toolName, toolCallId: "call-1", input }, session))[0];
   return {
     told,
+    call,
     bash: (command: string) => call("bash", { command }),
     write: (path: string) => call("write", { path, content: "x" }),
     end: () => pi.emit("session_shutdown", {}, session),
@@ -63,6 +64,21 @@ describe("the Pi extension's tool_call, for a child's bash", () => {
     expect(child.told).not.toContainEqual(GRANT_REJECTED);
     expect(await child.bash("git commit -am x")).toEqual({ block: true, reason: expect.stringContaining("ADR-0221") });
     expect(await child.bash("git status")).toBeUndefined();
+    await child.end();
+  }));
+
+  it("blocks a call this guard crashes on, under the guard's own name", () => inProject(async () => {
+    const child = await startedChild("019fca39-f989-7510-8e62-50dadbcae024", grantedPrompt());
+    /** A harmless command that can be read `reads` times, then no more. */
+    const unreadableAfter = (reads: number): Record<string, unknown> => {
+      let left = reads;
+      return { get command(): string { if (left-- <= 0) throw new Error("the input is gone"); return "git status"; } };
+    };
+    // Each guard reads the command, so allowing one read more each time crashes every one of them in turn.
+    const answers: unknown[] = [];
+    for (let reads = 0; reads < 20; reads++) answers.push(await child.call("bash", unreadableAfter(reads)));
+    expect(answers).toContainEqual({ block: true, reason: "loom guard 'attempt-bash' crashed (failing closed): the input is gone" });
+    expect(answers.at(-1)).toBeUndefined();
     await child.end();
   }));
 

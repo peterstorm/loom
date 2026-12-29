@@ -15,11 +15,12 @@ import { fileURLToPath } from "node:url";
 import { AGY_AGENT_PREFIX, AGY_QUESTION_SERVER, AGY_SEARCH_SERVER, agyDialect, agyToolsFor } from "../engine/src/core/agy-child-tools";
 import { WORK_ALLOWS, type JudgedWork } from "../engine/src/core/cli-backend";
 import { CLI_QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
+import { SEARCH_NEEDS_NODE } from "../engine/src/core/cli-machine";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
 import { foreignPaths } from "../engine/src/orchestration/foreign-paths";
 import { cliProgram, programPath } from "../engine/src/utils/cli-login";
 import { describeCause } from "../engine/src/utils/describe-cause";
-import { agyLineShows, agyWorkerResult, globalAgyRefusal, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
+import { agyLineShows, agyUnable, agyWorkerResult, PRINT_TIMEOUT, promptArgument } from "./agy-worker";
 import { HOOK_SECONDS } from "./cli-child-bridge";
 import { childEnvironment, type CliChildProgram, type CliChildSetup, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
@@ -66,12 +67,6 @@ const agentOf = (name: string, work: JudgedWork, instructions: string): string =
   "",
 ].join("\n");
 
-const NEEDS_NODE = "without commands agy searches with a server of Loom's that needs node, and there is none in PATH";
-
-/** Why `agy` cannot do `work` on this machine now, or null when it can. */
-export const agyWorkObstacle = (work: JudgedWork, env: NodeJS.ProcessEnv): string | null =>
-  !WORK_ALLOWS[work].commands && programPath("node", env) === null ? NEEDS_NODE : globalAgyRefusal(env);
-
 /** A server of the plugin. `eager` declares a tool to the model by name. */
 type PluginServer = ServerCommand & Readonly<{ tools: Readonly<Record<string, Readonly<{ eager: true }>>>; timeoutSeconds?: number }>;
 
@@ -82,7 +77,7 @@ type PluginServer = ServerCommand & Readonly<{ tools: Readonly<Record<string, Re
  */
 function installSearch(plugin: string, project: string): PluginServer {
   const node = programPath("node", process.env);
-  if (node === null) throw new Error(NEEDS_NODE);
+  if (node === null) throw new Error(SEARCH_NEEDS_NODE);
   const server = join(plugin, "scripts", "search.mjs");
   mkdirSync(dirname(server));
   copyFileSync(SEARCH_SERVER, server);
@@ -140,10 +135,12 @@ function withPlainShell(env: ReturnType<typeof childEnvironment>, root: string):
 }
 
 function verdictOf(end: CliProcessEnd): CliChildVerdict {
-  const { outcome, error, blame } = agyWorkerResult(end);
+  const result = agyWorkerResult(end);
+  const { outcome, error } = result;
   if (outcome === "success") return { kind: "finished" };
   if (outcome === "soft-denied") return { kind: "fault", reason: "agy asked for a permission itself: a hook of Loom's gave it no answer" };
-  return { kind: blame === "program" ? "unable" : "fault", reason: error };
+  const scope = agyUnable(result);
+  return scope === null ? { kind: "fault", reason: error } : { kind: "unable", scope, reason: error };
 }
 
 export const AGY_CHILD: CliChildProgram = Object.freeze({

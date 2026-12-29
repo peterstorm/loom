@@ -11,7 +11,7 @@
 
 import { match } from "ts-pattern";
 import { CLAUDE_QUESTION_TOOL } from "./claude-child-tools";
-import { heldOutage, outageUntil, type CliOutage, type CliStep } from "./cli-backend";
+import { heldOutage, outageUntil, type CliOutage, type CliStep, type OutageScope } from "./cli-backend";
 import { QUESTION_TOOL } from "./cli-child-dialect";
 import { isRecord, type UnknownRecord } from "./plain-record";
 import type { WorkerUsage } from "./worker-result";
@@ -212,12 +212,16 @@ export function claudeFailure({ end, limits }: ClaudeRun, now: number): CliOutag
 }
 
 /**
- * Whether the program could not do this task at all, though it may do others: it
- * ended before the model began, or has no such model. A run that broke off after
- * the model began is the task's failure.
+ * What the program could not do this task with at all, though it may do others: this
+ * model, which it does not have or which never began, or any, when it ended before it
+ * named one. Null when it could: a run that broke off after the model began is the
+ * task's failure.
  */
-export const claudeCouldNotRun = ({ began, end }: ClaudeRun): boolean =>
-  end === null ? !began : end.failed && end.errorStatus === 404;
+export function claudeUnable({ model, began, end }: ClaudeRun): OutageScope | null {
+  if (end !== null) return end.failed && end.errorStatus === 404 ? "model" : null;
+  if (began) return null;
+  return model === null ? "backend" : "model";
+}
 
 /**
  * Why `claude` should get no more work after this run, however it ended, or null:

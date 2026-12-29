@@ -8,14 +8,13 @@
  * nobody answers, and the launcher passes the backends over.
  */
 
-import { isCliBackend, type CliBackend } from "../engine/src/core/cli-backend";
-import { cliRequestOf, usualCliRefusal, type CliPlace, type CliRequest, type CliTask } from "../engine/src/core/cli-worker-request";
+import { CLI_BACKENDS, isCliBackend, type CliBackend } from "../engine/src/core/cli-backend";
+import { cliMachineObstacle } from "../engine/src/core/cli-machine";
+import { cliRequestOf, usualCliRefusal, type CliPlace, type CliTask } from "../engine/src/core/cli-worker-request";
 import { isRecord } from "../engine/src/core/plain-record";
 import type { CliWorkerResult } from "../engine/src/core/worker-result";
-import { isCliSignedIn, programPath } from "../engine/src/utils/cli-login";
-import { describeCause } from "../engine/src/utils/describe-cause";
-import { agyWorkObstacle } from "./agy-child-program";
-import { agyReaderObstacle } from "./agy-worker";
+import { isCliSignedIn } from "../engine/src/utils/cli-login";
+import { observeCliMachine } from "../engine/src/utils/cli-machine";
 import { runCliWorker, type CliWorkerRequest } from "./cli-worker";
 import type { PiSubagentLaunchEventBus } from "./emission-launch-bridge";
 
@@ -32,24 +31,14 @@ export type CliWorkerPort = Readonly<{
   run: (request: CliWorkerRequest) => Promise<CliWorkerResult>;
 }>;
 
-/** Why this machine cannot run the request now. Said before the route is chosen: a run that writes and finds out has spent its permission. */
-function machineObstacle(request: Exclude<CliRequest, { kind: "refused" }>, backend: CliBackend | undefined): string | null {
-  const isJudged = request.kind === "judged";
-  if (isJudged && programPath("bun", process.env) === null) return `judging what ${backend ?? "a CLI backend"} does needs bun, and there is none in PATH`;
-  if (backend !== "agy") return null;
-  return isJudged ? agyWorkObstacle(request.work, process.env) : agyReaderObstacle(process.env);
-}
-
-/** Why the backend at `place` cannot do `task` on this machine now, or null when it can. */
+/** Why the backend at `place` cannot do `task` on this machine now, or null when it can. Said before the route is chosen: a run that writes and finds out has spent its permission. */
 export function cliTaskRefusal(task: CliTask, place: CliPlace | null): string | null {
   const request = cliRequestOf(task, place);
   if (request.kind === "refused") return request.reason;
-  try {
-    return machineObstacle(request, place?.backend);
-  } catch (cause) {
-    // It says this of one backend; the caller may be about to use another.
-    return `whether ${place?.backend ?? "a CLI backend"} can run here could not be checked: ${describeCause(cause)}`;
-  }
+  const work = request.kind === "judged" ? request.work : "answer";
+  const machine = observeCliMachine(process.env);
+  const obstacles = (place === null ? CLI_BACKENDS : [place.backend]).map((backend) => cliMachineObstacle(work, backend, machine));
+  return obstacles.includes(null) ? null : obstacles.join("; ");
 }
 
 const PORT: CliWorkerPort = Object.freeze({
