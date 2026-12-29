@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { legacyReservedSlot, parseReservedSlot } from "../../../pi/reserved-slot";
 import { endedImplementationOf, piStopResponse, reportImplementationStopChecks, type EndedImplementation } from "../../../pi/subagent-stop";
 import { STILL_FAILED } from "../../src/core/open-stop-checks";
-import { openStopChecksPath, readOpenStopChecks } from "../../src/orchestration/open-stop-checks-store";
+import { openStopChecksPath, readKeptStopChecks } from "../../src/orchestration/open-stop-checks-store";
 import { STOP_CHECK_NOTES_HEADING } from "../../src/core/stop-check-note";
 import {
   REPORT_ONLY_STOP_CHECK_PORTS,
@@ -100,7 +100,8 @@ describe("Pi reportImplementationStopChecks", () => {
     const attempt = attemptDigest("a");
     try {
       await reportImplementationStopChecks(manager(graph), { taskId: "T2", attempt }, NO_WRITES, failingPorts());
-      expect(readOpenStopChecks(attempt)).toEqual({ ok: true, value: [{ check: "acceptance", standing: STILL_FAILED }] });
+      // Reported, never held: no hold is counted.
+      expect(readKeptStopChecks(attempt)).toEqual({ ok: true, value: { open: [{ check: "acceptance", standing: STILL_FAILED }], holds: 0 } });
     } finally {
       rmSync(openStopChecksPath(attempt), { force: true });
     }

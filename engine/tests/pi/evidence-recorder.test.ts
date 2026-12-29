@@ -67,7 +67,7 @@ const child = sessionIdOf("pi-child-session");
 const grantAgent = agentIdOf("pi-grant-0123456789abcdef");
 const address: PiEvidenceLedgerAddress = { sessionId: parent, agentType: IMPLEMENTER_TYPE };
 const pointer = { directory: "/state", pointerName: "p", registryName: "r", target: "/graph.json" } as unknown as SessionTaskGraphPointerBinding;
-const activeGrant: ActiveChildWriteGrant = { kind: "active", agentId: grantAgent, pointerBinding: pointer, evidenceLedger: address };
+const activeGrant: ActiveChildWriteGrant = { kind: "active", agentId: grantAgent, pointerBinding: pointer, work: { kind: "none" }, evidenceLedger: address };
 
 // ─── piEvidenceTarget: one case per grant state ───────────────────────────
 
@@ -94,7 +94,7 @@ describe("piEvidenceTarget — the recorder's one total decision over the child'
   });
 
   it("an active grant the parent issued without a ledger address grants no evidence authority (no-grant)", () => {
-    const unaddressed: ActiveChildWriteGrant = { kind: "active", agentId: grantAgent, pointerBinding: pointer };
+    const unaddressed: ActiveChildWriteGrant = { kind: "active", agentId: grantAgent, pointerBinding: pointer, work: { kind: "none" } };
     expect(piEvidenceTarget(unaddressed, false, child)).toEqual({ kind: "no-record", reason: "no-grant" });
   });
 
@@ -241,13 +241,20 @@ describe("piToolCall — Pi tool_result normalization", () => {
   });
 
   it("FR-033: a killed bash call (Pi's aborted or timed-out status line) is interrupted, so it can never vouch", () => {
-    for (const status of ["Command aborted", "Command timed out after 120 seconds"]) {
+    const shellExited = ". The shell exited with code 0 after 1.2 seconds, but background processes it started kept writing output until the timeout.";
+    for (const status of ["Command aborted", "Command timed out after 120 seconds", "Command timed out after 0.5 seconds", `Command timed out after 120 seconds${shellExited}`]) {
       const call = piToolCall({
         toolName: "bash", toolCallId: "c", input: { command: "npx vitest run" },
         content: [{ type: "text", text: `partial output\n\n${status}` }], isError: true,
       }, "/repo");
       expect(call.tool === "Bash" && call.outcome).toEqual({ kind: "interrupted" });
     }
+    // Only the last line says how the command ended.
+    const earlier = piToolCall({
+      toolName: "bash", toolCallId: "c", input: { command: "npm test" }, isError: true,
+      content: [{ type: "text", text: `Command timed out after 120 seconds${shellExited}\nCommand exited with code 1` }],
+    }, "/repo");
+    expect(earlier.tool === "Bash" && earlier.outcome).toMatchObject({ kind: "exited", exit: 1 });
     // The same words from a successful command are only output.
     const fine = piToolCall({
       toolName: "bash", toolCallId: "c", input: { command: "echo" }, content: [{ type: "text", text: "Command aborted" }], isError: false,
@@ -474,7 +481,7 @@ describe("spawn reservation mints the grant's evidence ledger address", () => {
     expect(consumed?.evidenceLedger).toEqual({ sessionId: parentSession, agentType: specifyAgent });
     // The address the child consumed is the parent ledger under the grant's epoch.
     const granted: ActiveChildWriteGrant = {
-      kind: "active", agentId: consumed!.agentId, pointerBinding: pointer, evidenceLedger: consumed!.evidenceLedger!,
+      kind: "active", agentId: consumed!.agentId, pointerBinding: pointer, work: { kind: "none" }, evidenceLedger: consumed!.evidenceLedger!,
     };
     expect(piEvidenceTarget(granted, false, child)).toEqual({
       kind: "record", ledger: parentSession, epoch: epochOf(consumed!.agentId, specifyAgent), stamps: child,

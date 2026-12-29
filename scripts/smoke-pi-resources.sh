@@ -9,7 +9,24 @@ TMP="$(mktemp -d)"
 # is always canonical — so the fixture must be canonical too.
 TMP="$(cd "$TMP" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$TMP/subagents"
+mkdir -p "$TMP/subagents" "$TMP/agent"
+
+# Pi warns on stderr when a session has no model, and the check at the end
+# allows no such line. A machine without a login (CI) therefore needs a model of
+# its own. Nothing here sends a prompt, so this one is never called; its address
+# is a closed local port, so a call by mistake reaches no provider.
+cat > "$TMP/agent/models.json" <<'JSON'
+{
+  "providers": {
+    "loom-smoke": {
+      "baseUrl": "http://127.0.0.1:9/v1",
+      "api": "openai-completions",
+      "apiKey": "never-sent",
+      "models": [{ "id": "never-called" }]
+    }
+  }
+}
+JSON
 
 command -v pi >/dev/null || { echo "FATAL: pi not found" >&2; exit 1; }
 

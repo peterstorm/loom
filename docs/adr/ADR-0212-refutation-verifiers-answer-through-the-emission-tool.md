@@ -60,7 +60,7 @@ Two parts of the engine stood in the way.
   [ADR-0019](ADR-0019-one-existing-request-slot-budget-no-same-spawn-correction-protocol.md).)* A tool call that failed in
   the child ended the attempt even when a good final message followed it, as it did for reviewers, although the
   instructions send the child to the final message then.
-- A verifier that calls the tool twice loses the attempt, where two JSON objects in a message lost it before.
+- A verifier that calls the tool twice loses the attempt, unless the second call corrects a failed one (ADR-0019), where two JSON objects in a message lost it before.
 - The launcher can no longer hand a verifier that was issued the tool to `agy` or `claude` when the local route fails while
   it works; that launch fails, as a reviewer's does
   ([ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md)). A verifier routed there before it is issued

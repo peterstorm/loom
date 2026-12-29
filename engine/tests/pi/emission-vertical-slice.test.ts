@@ -287,6 +287,24 @@ describe("the real reviewer v2 request-to-ingestion vertical slice", () => {
     expect(record).not.toHaveProperty("emissionRefusal");
   });
 
+  it("captures the corrected call of a real child, and records beside it why the first one was refused", async () => {
+    const staged = await stagedReviewerRequest("pi-vertical-corrected");
+    const canonical = reviewerV2Arguments();
+    const script = scriptTurns([
+      assistantToolCallMessage([{ type: "toolCall", id: "call-refused", name: V2_SPEC.toolName, arguments: whitespaceOnlyArguments("reviewer-payload") }]),
+      assistantToolCallMessage([{ type: "toolCall", id: "call-corrected", name: V2_SPEC.toolName, arguments: canonical }]),
+    ]);
+    const { messages } = await runScriptedLoop([observedEmissionTool(staged.issued, [])], script);
+
+    const outcome = await captureThroughSeam(staged, productionObservation(messages, staged.issued));
+    expect(outcome.kind).toBe("captured");
+    expect(capturedBytes(staged)).toBe(JSON.stringify(canonical, null, 2));
+    expect(sourceRecord(staged)).toMatchObject({
+      source: "emission-tool", toolCallId: "call-corrected",
+      emissionRefusal: { code: "failed-call", message: expect.stringContaining("call-refused failed") },
+    });
+  });
+
   it("refuses a semantic duplicate-emission ambiguity through the production scan and selection", async () => {
     const staged = await stagedReviewerRequest("pi-vertical-duplicate");
     // Two DISTINCT successfully executed calls in one settled transcript (the

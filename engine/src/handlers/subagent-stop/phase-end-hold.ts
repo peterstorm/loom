@@ -1,8 +1,10 @@
 /**
- * Claude Code's half of a refused phase end (ADR-0202): block the stop so the
- * same agent repairs its artifact, or settle it refused and tell the
- * orchestrating model. `decideRefusedPhaseEnd` decides; this shell keeps the
- * agent's block count, through the counter it is given, and publishes the note.
+ * The shell of a refused phase end (ADR-0202). `holdPhaseEnd` serves both
+ * harnesses: `decideRefusedPhaseEnd` decides, and the block is counted, through
+ * the counter it is given, before anyone delivers it. A Pi child holds itself
+ * with it (ADR-0216). The rest is Claude Code's half: block the stop so the
+ * same agent repairs its artifact, or settle it refused and leave the note for
+ * the orchestrating model.
  */
 
 import type { HookResult, Phase } from "../../types";
@@ -53,18 +55,29 @@ function settleRefused(stop: PhaseAgentStop, diagnostic: string, why: string, bl
   };
 }
 
+/** What a harness does with a phase agent it can reach: hold it with `message`, its block counted, or let it end, `why` says so. */
+export type PhaseEndHold =
+  | Readonly<{ kind: "hold"; message: string }>
+  | Readonly<{ kind: "let-go"; why: string }>;
+
+/** Hold the agent `key` over `diagnostic` and count the block. One that cannot be counted is never delivered: it could repeat without end. */
+export function holdPhaseEnd(key: string, diagnostic: string, blocks: PhaseEndBlockCounter): PhaseEndHold {
+  const decision = decideRefusedPhaseEnd(diagnostic, blocks.issued(key));
+  if (decision.kind === "settle") return { kind: "let-go", why: decision.why };
+  try {
+    blocks.record(key, decision.blocks);
+  } catch (error) {
+    return { kind: "let-go", why: `this block cannot be counted: ${describeCause(error)}` };
+  }
+  return { kind: "hold", message: decision.message };
+}
+
 /** Block the stop while the agent can still be held; otherwise settle it refused. Never advances. */
 export function refusePhaseEnd(stop: PhaseAgentStop, diagnostic: string, blocks: PhaseEndBlockCounter): HookResult {
   const { sessionId, agent } = stop;
   if (agent.kind === "unreachable") return settleRefused(stop, diagnostic, agent.why, blocks);
-  const key = blockKey(sessionId, agent.agentId);
-  const decision = decideRefusedPhaseEnd(diagnostic, blocks.issued(key));
-  if (decision.kind === "settle") return settleRefused(stop, diagnostic, decision.why, blocks);
-  try {
-    blocks.record(key, decision.blocks);
-  } catch (error) {
-    // An uncounted block could repeat without end.
-    return settleRefused(stop, diagnostic, `this block cannot be counted: ${describeCause(error)}`, blocks);
-  }
-  return { kind: "block", message: `advance-phase: ${decision.message}` };
+  const held = holdPhaseEnd(blockKey(sessionId, agent.agentId), diagnostic, blocks);
+  return held.kind === "hold"
+    ? { kind: "block", message: `advance-phase: ${held.message}` }
+    : settleRefused(stop, diagnostic, held.why, blocks);
 }

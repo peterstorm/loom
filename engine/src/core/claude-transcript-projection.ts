@@ -38,13 +38,16 @@ type ParsedLine =
 
 interface ToolUseBlock {
   readonly origin: string;
+  /** The line its message began on: Claude Code writes one message as several
+   *  lines, and may put the result of an early call between them. */
+  readonly calledAt: number;
   readonly id: string | null;
   readonly name: unknown;
   readonly input: unknown;
 }
 
-/** A call's results: how many, and the last one's flag and content. */
-type ToolResultCount = Readonly<{ isError: unknown; content: unknown; count: number }>;
+/** A call's results: how many, and the last one's line, flag and content. */
+type ToolResultCount = Readonly<{ lineIndex: number; isError: unknown; content: unknown; count: number }>;
 
 /** The forward walk's findings: tool calls, their results, the successful
  *  result texts, and the walk's own incompleteness evidence. */
@@ -78,7 +81,7 @@ function parseLine(line: string, index: number): ParsedLine {
  *  record is classifiable but never a message: its `api-request-blob` copy of
  *  an earlier turn would otherwise double-count tool results. */
 type TolerantLine =
-  | Readonly<{ kind: "message"; index: number; role: unknown; content: readonly unknown[] }>
+  | Readonly<{ kind: "message"; index: number; id: unknown; role: unknown; content: readonly unknown[] }>
   | Readonly<{ kind: "unclassifiable"; index: number }>
   | null;
 
@@ -93,7 +96,7 @@ function tolerantLineOf(line: ParsedLine): TolerantLine {
   const message = (line.value as Record<string, unknown>)["message"];
   if (!isRecord(message)) return null;
   return Array.isArray(message["content"])
-    ? { kind: "message", index: line.index, role: message["role"], content: message["content"] }
+    ? { kind: "message", index: line.index, id: message["id"], role: message["role"], content: message["content"] }
     : null;
 }
 
@@ -119,6 +122,7 @@ function toolResultText(content: unknown): string | null {
  */
 function walkToolBlocks(lines: readonly ParsedLine[]): ToolWalk {
   const toolUses: ToolUseBlock[] = [];
+  const messageStarts = new Map<string, number>();
   const resultCounts = new Map<string, ToolResultCount>();
   const toolOutputs: string[] = [];
   let unclassifiableLineCount = 0;
@@ -132,16 +136,18 @@ function walkToolBlocks(lines: readonly ParsedLine[]): ToolWalk {
       firstUnclassifiableLineOrigin ??= origin;
       continue;
     }
+    const calledAt = typeof line.id === "string" ? messageStarts.get(line.id) ?? line.index : line.index;
+    if (typeof line.id === "string") messageStarts.set(line.id, calledAt);
     for (const record of line.content) {
       if (!isRecord(record)) continue;
       if (line.role === "assistant" && record["type"] === "tool_use") {
         const id = typeof record["id"] === "string" && record["id"].trim() !== "" ? record["id"] : null;
-        toolUses.push({ origin, id, name: record["name"], input: record["input"] });
+        toolUses.push({ origin, calledAt, id, name: record["name"], input: record["input"] });
       } else if (line.role === "user" && record["type"] === "tool_result") {
         const toolUseId = record["tool_use_id"];
         if (typeof toolUseId === "string" && toolUseId !== "") {
           const seen = resultCounts.get(toolUseId);
-          resultCounts.set(toolUseId, { isError: record["is_error"], content: record["content"], count: (seen?.count ?? 0) + 1 });
+          resultCounts.set(toolUseId, { lineIndex: line.index, isError: record["is_error"], content: record["content"], count: (seen?.count ?? 0) + 1 });
         }
         if (record["is_error"] !== true) {
           const text = toolResultText(record["content"]);
@@ -394,7 +400,7 @@ function emissionCallFrame(
   resultsByCallId: ReadonlyMap<string, ToolResultCount>,
   attributed: ClaudeEmissionAttribution,
 ): EmissionCallFrame {
-  const { id, origin } = toolUse;
+  const { id, origin, calledAt } = toolUse;
   if (id === null) {
     return incomplete(null, `an emission tool call to ${JSON.stringify(toolUse.name)} was observed without a recoverable tool-call identity (${origin})`);
   }
@@ -407,7 +413,7 @@ function emissionCallFrame(
   const result = resultsByCallId.get(id);
   // Before the arguments' shape: that may be the very reason the call failed.
   if (result?.count === 1 && result.isError === true) {
-    return failedCallFrame(called(toolUse.input), origin, toolResultText(result.content) ?? "");
+    return failedCallFrame({ call: called(toolUse.input), calledAt, toldAt: result.lineIndex, origin, said: toolResultText(result.content) ?? "" });
   }
   if (!isRecord(toolUse.input)) {
     return incomplete(id, `emission tool call ${id} was observed with ${JSON.stringify(toolUse.input)} arguments, not an object (${origin})`);
@@ -420,7 +426,7 @@ function emissionCallFrame(
   if (result.isError !== undefined && result.isError !== false) {
     return incomplete(id, `emission tool call ${id} has a malformed is_error ${JSON.stringify(result.isError)} (${origin})`);
   }
-  return Object.freeze({ kind: "complete" as const, call: called(Object.freeze({ ...toolUse.input })) });
+  return Object.freeze({ kind: "complete" as const, call: called(Object.freeze({ ...toolUse.input })), calledAt });
 }
 
 /**

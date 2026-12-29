@@ -223,13 +223,12 @@ describe("real pi validateToolArguments against the exact frozen registry bytes"
 
   it("reproduces the recorded per-branch fragments for the string-typed v2 violation class", () => {
     const message = malformedRefusalMessage(REVIEWER_V2_CELL);
-    // The exact branches the qualification recordings show pi reporting — the
-    // string-typed schemaVersion is NOT coerced to the const number and the
-    // JSON-encoded findings is NOT coerced to the array; the discriminator's
-    // second (wave-review) branch is reported too, so the union shape parses.
-    expect(message).toContain("schemaVersion: must be number");
-    expect(message).toContain("findings: must be array");
-    expect(message).toContain("packetId: must have required properties packetId, generation, prior_findings");
+    // The string-typed schemaVersion is NOT coerced to the const number and the
+    // JSON-encoded findings is NOT coerced to the array. Pi 1.10 reports only
+    // the branch the `kind` discriminator picks, not the wave-review one too.
+    expect(message).toContain("schemaVersion: expected number, got string");
+    expect(message).toContain("findings: expected array, got string");
+    expect(message).not.toContain("packetId");
   });
 
   it("admits no malformed judge score or refutation verdict enum through the real validator", () => {
@@ -377,8 +376,8 @@ describe("real pi agent loop — terminating execute and the in-child validation
     const result = toolResultMessages(messages)[0]!;
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toContain(`Validation failed for tool "${registryCell.spec.toolName}"`);
-    expect(result.content[0]!.text).toContain("schemaVersion: must be number");
-    expect(result.content[0]!.text).toContain("findings: must be array");
+    expect(result.content[0]!.text).toContain("schemaVersion: expected number, got string");
+    expect(result.content[0]!.text).toContain("findings: expected array, got string");
     const errorEnd = events.find(
       (event): event is Extract<AgentEvent, { type: "tool_execution_end" }> => event.type === "tool_execution_end",
     );
@@ -456,7 +455,7 @@ describe("real pi agent loop — terminating execute and the in-child validation
     });
   });
 
-  it("an engine-refused emission followed by a corrected re-emission refuses the attempt — the failed call is never reclassified as absence and the corrected sibling cannot rescue it (AD-9)", async () => {
+  it("an engine-refused emission followed by a corrected one is answered by the corrected one, the failed call's refusal retained (ADR-0019)", async () => {
     const cell = REVIEWER_V2_CELL;
     const issued = mintedBindingFor(REVIEWER_V2_CELL, "req-emission-refused-then-corrected");
     const observed: unknown[] = [];
@@ -469,8 +468,7 @@ describe("real pi agent loop — terminating execute and the in-child validation
     const { events, messages } = await runScriptedLoop([tool], script);
 
     // The engine-refusal loop cost: the original turn and ONE re-prompt, on
-    // which the model re-emitted with corrected arguments — exactly the
-    // same-spawn correction AD-9 declares rejection-by-construction.
+    // which the model called again with corrected arguments.
     expect(script.callCount()).toBe(2);
     expect(observed).toHaveLength(2);
     expect(observed[1]).toEqual(corrected);
@@ -488,12 +486,29 @@ describe("real pi agent loop — terminating execute and the in-child validation
     expect(scanned.value).toHaveLength(2);
     expect(scanned.value[0]).toMatchObject({ kind: "failed", call: { toolCallId: "call-refused" } });
     expect(scanned.value[1]).toMatchObject({ kind: "complete" });
-    expect(observeEmissionCalls(scanned.value).kind).toBe("multiple-calls");
 
-    // The production capture terminalises the attempt: the corrected sibling
-    // cannot rescue it, and the corrected payload is never selected.
+    // The production capture takes the corrected call, and says what the first was refused for.
+    const selection = piCaptureSelection(messages, issued);
+    expect(selection).toMatchObject({
+      kind: "emission-tool-arguments", call: { toolCallId: "call-corrected" },
+      emissionRefusal: { code: "failed-call", message: expect.stringContaining("invalid-payload") },
+    });
+    if (selection.kind === "emission-tool-arguments") expect(JSON.parse(selection.payload.text)).toEqual(corrected);
+  });
+
+  it("a refused call beside a good one in the same message corrects nothing: the model had not been told", async () => {
+    const issued = mintedBindingFor(REVIEWER_V2_CELL, "req-emission-refused-beside-good");
+    const name = REVIEWER_V2_CELL.spec.toolName;
+    const { messages } = await runScriptedLoop([observedEmissionTool(issued, [])], scriptTurns([
+      assistantToolCallMessage([
+        { type: "toolCall", id: "call-refused", name, arguments: whitespaceOnlyArguments(REVIEWER_V2_CELL.kind) },
+        { type: "toolCall", id: "call-good", name, arguments: validReviewerArgumentsV2("real claim") },
+      ]),
+      assistantFinalTextMessage("done"),
+    ]));
+    expect(toolResultMessages(messages).map(({ isError }) => isError)).toEqual([true, false]);
     expect(piCaptureSelection(messages, issued))
-      .toMatchObject({ kind: "duplicate-emission-call", calls: [{ toolCallId: "call-refused" }, { toolCallId: "call-corrected" }] });
+      .toMatchObject({ kind: "duplicate-emission-call", calls: [{ toolCallId: "call-refused" }, { toolCallId: "call-good" }] });
   });
 
   it("a mixed batch does NOT terminate — one non-terminating result forces the follow-up turn (AD-3)", async () => {
@@ -566,14 +581,13 @@ describe("real pi agent loop — terminating execute and the in-child validation
     expect(events[events.length - 1]!.type).toBe("agent_end");
   });
 
-  it("cancellation mid-batch: the cancelled sibling's error result keeps the batch non-terminating and the abort suppresses the follow-up turn (AD-3)", async () => {
+  it("cancellation mid-batch: every call ends as an error result, the batch stays non-terminating and the abort suppresses the follow-up turn (AD-3)", async () => {
     const registryCell = JUDGE_V1_CELL;
     const observed: unknown[] = [];
     const controller = new AbortController();
     // The cancel arrives while the plain sibling is being prepared: pi
-    // finalizes it as its own "Operation aborted" error result (execute never
-    // runs); the emission — already prepared — still executes to its
-    // terminating acknowledgment.
+    // finalizes both calls as "Operation aborted" error results. The emission
+    // was prepared already, and since Pi 1.x that no longer lets it run.
     const script = scriptTurns([
       assistantToolCallMessage([
         { type: "toolCall", id: "call-emit", name: registryCell.spec.toolName, arguments: canonicalArguments(registryCell) },
@@ -586,39 +600,29 @@ describe("real pi agent loop — terminating execute and the in-child validation
       { signal: controller.signal, beforeToolCall: abortPlainToolPreparation(controller) },
     );
 
-    // The emission executed and observed the validated arguments.
-    expect(observed).toHaveLength(1);
-    expect(observed[0]).toEqual(canonicalArguments(registryCell));
-    // Two finalized results: the cancelled sibling's abort error and the
-    // emission's success (emission end after the sibling's, in parallel mode).
+    expect(observed).toHaveLength(0);
+    // Two finalized results, both the abort's.
     const ends = events.filter(
       (event): event is Extract<AgentEvent, { type: "tool_execution_end" }> => event.type === "tool_execution_end",
     );
     expect(ends).toHaveLength(2);
-    expect(ends.map((end) => end.isError).sort()).toEqual([false, true]);
-    // The terminating emission acknowledgment does NOT resurrect the loop
-    // into a settled follow-up: the batch is non-terminating (the cancelled
-    // sibling's error IS a finalized result), so the loop attempted exactly
+    expect(ends.map((end) => end.isError)).toEqual([true, true]);
+    // An error result never terminates a batch, so the loop attempted exactly
     // one follow-up transport call, which the abort turned into an aborted
     // turn — never a settled re-prompt, never a third model request.
     expect(script.callCount()).toBe(2);
-    // The follow-up context carried BOTH tool results — observation
-    // completeness: the emission's terminating ack and the abort error are
-    // both on the transcript the capture seam reads.
+    // The follow-up context carried BOTH tool results: no call is left
+    // without one on the transcript the capture seam reads.
     const followUpContext = script.contexts[1]!;
     const toolResults = followUpContext.filter((message) => message.role === "toolResult");
     expect(toolResults).toHaveLength(2);
-    expect(toolResults.some((message) => message.isError === true)).toBe(true);
     // The agent ended on the aborted follow-up turn.
     expect(events[events.length - 1]!.type).toBe("agent_end");
-    // The emission's tool result itself was a success carrying the
-    // acknowledgment (not an error-labeled refusal).
+    // The emission says so too, and never as an acknowledgment.
     const emissionResult = toolResultMessages(messages).find(
       (result) => result.toolName === registryCell.spec.toolName,
     );
-    expect(emissionResult).toBeDefined();
-    expect(emissionResult!.isError).toBe(false);
-    expect(emissionResult!.content[0]!.text).toContain("payload acknowledged");
+    expect(emissionResult?.content[0]?.text).toContain("Operation aborted");
   });
 });
 
@@ -648,7 +652,7 @@ describe("EMISSION_CONSTRAINED_SAMPLING_REQUEST through the real pi-ai resolver 
   });
 
   it("declines — never fails — the frozen schemas the resolved strictifier cannot strictify (AD-2's unconstrained-emission class)", () => {
-    // The repo-resolved pi-ai (0.84.2) strictifier rejects $defs/$ref/oneOf
+    // The repo-resolved pi-ai strictifier rejects $defs/$ref/oneOf
     // outright, and `reused: "ref"` emitted every frozen schema with $defs —
     // so EVERY cell's preferred request declines to "no strict flag" HERE.
     // The installed 0.83.0 runtime the qualification ran on had no schema
