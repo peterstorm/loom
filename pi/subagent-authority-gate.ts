@@ -30,7 +30,7 @@
 
 import { isAbsolute } from "node:path";
 import type { ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 import {
   attemptBashPorts,
   observeSubagentAuthorityContext,
@@ -44,7 +44,7 @@ import { parseRunDirectoryReference } from "../engine/src/orchestration/run-dire
 import { registeredSecurityAuditRuns } from "../engine/src/orchestration/security-audit-run-registry";
 import { currentPiProcessRole, type PiProcessRole } from "./subagent-process";
 import { attemptBashBlock, type AttemptBashPorts } from "../engine/src/handlers/attempt-bash-guard";
-import { REJECTED_GRANT_COMMAND_REFUSAL, type ChildAttemptAuthority } from "./child-write-grant";
+import { rejectedGrantCommandRefusal, type ChildAttemptAuthority } from "./child-write-grant";
 import { piBashCommand } from "./tool-input";
 
 type PiGateContext = Pick<ExtensionContext, "cwd">;
@@ -179,8 +179,8 @@ export function piAttemptBashDecision(
   if (event.toolName !== "bash") return undefined;
   return match(authority())
     .returnType<PiBlock | undefined>()
-    .with({ kind: P.union("ungranted", "phase") }, () => undefined)
-    .with({ kind: "refused" }, () => block(REJECTED_GRANT_COMMAND_REFUSAL))
+    .with({ kind: "no-attempt" }, () => undefined)
+    .with({ kind: "refused" }, ({ reason }) => block(rejectedGrantCommandRefusal(reason)))
     .with({ kind: "implementation" }, ({ caller }) => {
       const command = piBashCommand(event.input);
       if (command === null) return block("attempt bash guard: malformed Pi bash input — failing closed");

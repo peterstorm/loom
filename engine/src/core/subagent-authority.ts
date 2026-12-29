@@ -201,6 +201,7 @@ import {
   holdsStandInTag,
   isWildcardStandIn,
   leadingDotPolicyOf,
+  literalSpelling,
   segmentGlobMatches,
   staticSpelling,
   wordViews,
@@ -2360,8 +2361,9 @@ export const securityAuditVerifyInvocations = (
  * `script` for one a script FILE holds, which is judged on what it says
  * literally (`ScopeMode`).
  *
- * `unparseable` is a typed line the walk cannot cut into commands, whole,
- * with every text to search for a command in its place.
+ * `unread-line` is typed text the walk does not cut into commands, whole, with
+ * every text to search for a command in its place: it cannot be parsed, or it
+ * is nested past the depth the walk reads.
  */
 export type GitInvocation = DisplayFields<FoundGitInvocation>;
 
@@ -2384,7 +2386,7 @@ type FoundGitInvocation =
       start: GitStart;
       origin: ScopeMode;
     }>
-  | Readonly<{ kind: "unparseable"; segment: string; spellings: NonEmpty<string> }>;
+  | Readonly<{ kind: "unread-line"; cause: "unparseable" | "too-deep"; segment: string; spellings: NonEmpty<string> }>;
 
 /** Is this word one substitution's output and nothing else, quoted or not? */
 function isOneOutput(word: string): boolean {
@@ -2409,9 +2411,16 @@ function gitProgram(head: string, lookedUp: readonly string[], scope: PathScope)
   return spellings === null || views.includes(null) ? "unread" : null;
 }
 
+/**
+ * A word whose globs are all quoted, as the text it spells: Git reads the pattern, and the shell completes nothing.
+ * Only the word as written shows its quotes: a pinned value in its place is globbed. One with an expansion is not
+ * read here even in single quotes, since inside `bash -c "…"` the outer shell completes it first.
+ */
+const quotedGlob = (word: string): string | null => (hasRuntimePart(word) ? null : literalSpelling(word));
+
 /** A word's one spelling with an unquoted leading `~/` at home, or null when the shell completes it. */
 function spelledAtHome(word: string, scope: PathScope): string | null {
-  const spelled = pinnedStaticSpelling(word, segmentBindings(scope).pinnedValue);
+  const spelled = pinnedStaticSpelling(word, segmentBindings(scope).pinnedValue) ?? quotedGlob(word);
   if (spelled === null || !word.startsWith("~")) return spelled;
   const isHome = spelled === "~" || spelled.startsWith("~/");
   return isHome && scope.home !== null ? `${scope.home}${spelled.slice(1)}` : null;
@@ -2452,7 +2461,7 @@ const GIT_READER: LineReader<FoundGitInvocation> = {
   code: () => [],
   unread: (unread, { mode }) => {
     if (unread.kind === "script" || mode === "script") return [];
-    return [{ kind: "unparseable", segment: unread.text, spellings: unread.kind === "too-deep" ? nonEmptyOf(unread.text) : unread.spellings }];
+    return [{ kind: "unread-line", cause: unread.kind, segment: unread.text, spellings: unread.kind === "too-deep" ? nonEmptyOf(unread.text) : unread.spellings }];
   },
   fed: (found) => found,
 };

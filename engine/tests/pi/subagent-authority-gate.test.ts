@@ -442,17 +442,15 @@ describe("piAttemptBashDecision: an attempt's child changes no Git state, and an
     expect(piAttemptBashDecision(bash("cat src/ledger.ts"), SUBAGENT(), working(attesting), ports())).toBeUndefined();
     expect(piAttemptBashDecision(bash("rm src/ledger.ts"), SUBAGENT(), count(working(implementing)()), ports()))
       .toBeUndefined();
-    for (const kind of ["ungranted", "phase"] as const) {
-      expect(piAttemptBashDecision(bash("git commit -am x"), SUBAGENT(), count({ kind }), ports()), kind).toBeUndefined();
-    }
-    expect(piAttemptBashDecision({ toolName: "edit", input: {} } as never, SUBAGENT(), count({ kind: "refused" }), ports())).toBeUndefined();
-    expect(asked).toBe(3);
+    expect(piAttemptBashDecision(bash("git commit -am x"), SUBAGENT(), count({ kind: "no-attempt" }), ports())).toBeUndefined();
+    expect(piAttemptBashDecision({ toolName: "edit", input: {} } as never, SUBAGENT(), count({ kind: "refused", reason: "spent" }), ports())).toBeUndefined();
+    expect(asked).toBe(2);
   });
 
-  it("runs no command of a child whose grant was rejected, and says what to do", () => {
+  it("runs no command of a child whose grant was rejected, and says why it was and what to do", () => {
     for (const command of ["git commit -am x", "git status", "cat src/ledger.ts", 42]) {
-      expect(piAttemptBashDecision(bash(command), SUBAGENT(), () => ({ kind: "refused" }), ports()), String(command))
-        .toEqual({ block: true, reason: expect.stringMatching(/write grant was rejected when it started[^]*Stop here[^]*final answer/u) });
+      expect(piAttemptBashDecision(bash(command), SUBAGENT(), () => ({ kind: "refused", reason: "spent" }), ports()), String(command))
+        .toEqual({ block: true, reason: expect.stringMatching(/write grant was rejected when it started \(spent\)[^]*Stop here[^]*final answer/u) });
     }
   });
 

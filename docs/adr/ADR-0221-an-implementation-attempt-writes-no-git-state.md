@@ -47,8 +47,11 @@ stash or the files of this project's repository, or when Loom cannot tell that i
   options that do (`GIT_COMMAND_OPTIONS`), shared with the classifier of read-only Git.
 - **A command that edits the files it is given, as an Edit does, is allowed**: `apply` without an option that also
   changes the index, and `merge-file`. An attempt may edit its files, and these name the ones they edit.
-- **Each judgment declares its class as data**: every form leaves, every form writes, every form runs a command, or its
-  words say which. What may write on a line that cannot be parsed is read from it, and so is what the next test must run.
+- **Each judgment declares its class as data**: every form leaves, it is judged as writing whatever its words, every form
+  runs a command, or its words say which. What may write on a line that cannot be parsed is read from it, and so is what
+  the next test must run.
+- **A line Loom cannot cut into commands** is refused when it names a subcommand that may write. The refusal says that it
+  cannot be parsed or is nested too deeply, and to split or simplify it.
 - **The forms that are allowed are run.** `shared-tree-git-forms.test.ts` runs them in a scratch repository and compares
   the refs, `HEAD`, the index, the stash, the reflogs, the configuration and the files before and after. It also fails
   for a subcommand whose class lets some form through and that is neither run nor listed with a reason. A form that an
@@ -70,7 +73,7 @@ stash or the files of this project's repository, or when Loom cannot tell that i
   within the Task. It must run from the attempt's own root; from elsewhere it is refused, and the refusal says from where
   to run it. An attesting attempt restores nothing.
 - **An attempt Loom cannot name runs no command.** On Claude Code that is a caller whose binding is pending or refused;
-  on Pi, a child whose write grant was rejected when it started. Its edits are blocked too, and the refusal says so.
+  on Pi, a child whose write grant was rejected when it started. Its edits are blocked too. The refusal gives the reason.
 - **An attempt in a worktree of its own is held the same way.** The stash and the branches are still shared, a commit
   there is not what gets installed, and nothing in Loom relies on one.
 - **`git mv` and `git rm` are refused on the Task's own files too**, and the refusal names plain `mv` or `rm`. Both also
@@ -108,9 +111,10 @@ have passed none, and assuming that every `cd` succeeds as well would have passe
 **Negative:**
 - It is feedback, not containment. Git started by a program, such as a test runner or interpreter code, is not on the
   command line. The worktree of ADR-0167 remains the wall.
-- Some of what is on the command line is not read either. Three kinds are known: a script file Loom cannot read; part of
-  what a function defined on the line does, and an alias or a function from an earlier call; and a command name that a
-  substitution or an unknown variable prints, unless the substitution looks Git up.
+- Some of what is on the command line is not read either. These kinds are known: a script file Loom cannot read; part of
+  what a function defined on the line does, and an alias or a function from an earlier call; a command name that a
+  substitution or an unknown variable prints, unless the substitution looks Git up; wrappers Loom does not know; a trap
+  body; and the dashed git-add programs, which run a subcommand without the word `git`.
 - A tool that reads only files Git knows does not see a new file until it is staged. Three of the ten right refusals
   were `git add` for that reason. A Nix flake can be named as `path:<directory>` instead.
 - A subcommand a later Git adds is refused until it gets a judgment. A new writing option of one Loom knows is not

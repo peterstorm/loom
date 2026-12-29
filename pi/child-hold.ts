@@ -39,7 +39,7 @@ import { StateManager } from "../engine/src/state-manager";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { LOOM_COMMANDS } from "../engine/src/utils/loom-package-root";
 import { CHILD_HOLD_MESSAGE, childStopKey, keepChildStop, type ChildStopKey, type KeptChildStop } from "./child-stop-record";
-import type { ActiveChildWriteGrant, GrantedWork, PiChildWriteGrants } from "./child-write-grant";
+import { childSessionKey, type ActiveChildWriteGrant, type GrantedWork, type PiChildWriteGrants } from "./child-write-grant";
 import { piEpochEvidence } from "./evidence-recorder";
 import { observePiPhaseEnd } from "./subagent-result";
 import { parsePiMessages, piTranscriptToolCalls, piWriteTargets } from "./transcript-adapter";
@@ -234,7 +234,7 @@ export function createPiChildHold(grants: PiChildWriteGrants, ports: PiChildHold
   const counters = selfHeldBlockCounters();
   const attempts = new Map<ChildStopKey, StartingAttempt>();
   const holds = new Map<ChildStopKey, HoldCount>();
-  const childOf = (ctx: SessionIdentity): JudgedChild | null => judgedChildOf(grants.active.get(ctx.sessionManager.getSessionId() ?? ""));
+  const childOf = (ctx: SessionIdentity): JudgedChild | null => judgedChildOf(grants.active.get(childSessionKey(ctx)));
 
   const judge = (child: JudgedChild, ctx: SessionContext): Promise<Verdict> => unlessToldToEnd(ports, async (signal) => {
     const { key, work } = child;

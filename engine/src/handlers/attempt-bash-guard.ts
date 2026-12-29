@@ -23,7 +23,7 @@
  */
 
 import { resolve } from "node:path";
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 import type { AttemptRootObservation } from "../attempt-workspace";
 import {
   attestedBashRefusal,
@@ -115,7 +115,7 @@ function sharedTreeGitBlock(
   const { canonicalize } = context.filesystem;
   const root = (): AttemptRootObservation => ports.attemptRoot(mode.taskGraphPath, taskId);
 
-  const restore: RestoreCall = mode.kind === "implementing" ? restoreCall(command, mode.restorable, context, root) : { kind: "not-a-restore" };
+  const restore: RestoreCall = mode.kind === "implementing" ? restoreCall(command, mode.restorable, context, root) : { kind: "other" };
   if (restore.kind === "issued") return null;
 
   const repositoryAt = (directory: string): Repository => {
@@ -131,8 +131,7 @@ function sharedTreeGitBlock(
   if (write === null) return null;
   const refusal = sharedTreeGitRefusal(taskId, write);
   return match(restore)
-    // Where the attempt's root is not known, the Git rule's own refusal says why.
-    .with({ kind: P.union("not-a-restore", "root-unresolved") }, () => refusal)
+    .with({ kind: "other" }, () => refusal)
     .with({ kind: "misplaced" }, (misplaced) => `${refusal}\n${misplacedRestoreText(misplaced)}`)
     .exhaustive();
 }
@@ -141,16 +140,15 @@ function sharedTreeGitBlock(
 type RestoreCall =
   /** That call, run from the attempt's own root. */
   | Readonly<{ kind: "issued" }>
-  | Readonly<{ kind: "not-a-restore" }>
-  /** A call of its shape, where the attempt's root cannot be resolved. */
-  | Readonly<{ kind: "root-unresolved" }>
   /** A call of its shape that would not run from the attempt's own root. */
-  | Readonly<{ kind: "misplaced"; runsFrom: string; attemptRoot: string }>;
+  | Readonly<{ kind: "misplaced"; runsFrom: string; attemptRoot: string }>
+  /** Any other command, and a call of its shape where that root cannot be resolved: the Git rule's own refusal says why. */
+  | Readonly<{ kind: "other" }>;
 
 /**
- * Whether `command` is the restore call a brief of this attempt prints, run
- * from the attempt's own root: only there are the paths it names the
- * attempt's own.
+ * What `command` is to that call. It is known by its shape and the files it
+ * names (`issuedRestoreRoot`), not by a record of what a brief printed, and by
+ * where it runs: only from the attempt's own root are those files the attempt's.
  */
 function restoreCall(
   command: string,
@@ -159,9 +157,9 @@ function restoreCall(
   root: () => AttemptRootObservation,
 ): RestoreCall {
   const restoreRoot = issuedRestoreRoot(command, restorable);
-  if (restoreRoot === null) return { kind: "not-a-restore" };
+  if (restoreRoot === null) return { kind: "other" };
   const attemptRoot = root();
-  if (!attemptRoot.ok) return { kind: "root-unresolved" };
+  if (!attemptRoot.ok) return { kind: "other" };
   const runsFrom = resolve(cwd ?? "/", restoreRoot);
   return canonicalize(runsFrom) === canonicalize(attemptRoot.root) ? { kind: "issued" } : { kind: "misplaced", runsFrom, attemptRoot: attemptRoot.root };
 }

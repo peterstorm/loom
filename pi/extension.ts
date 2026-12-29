@@ -114,6 +114,7 @@ import { dispatchPiSubagentStop } from "./subagent-stop";
 import {
   activatePiChildWriteGrant,
   childAttemptAuthority,
+  childSessionKey,
   createPiChildWriteGrants,
   grantAttemptTree,
   grantCallerWriteMode,
@@ -399,23 +400,25 @@ export default function (
 
       const sessionId = ctx.sessionManager.getSessionId() ?? "unknown";
       const safeSessionId = parseSessionId(sessionId);
+      const childSession = childSessionKey(ctx);
+      const rejection = childWriteGrants.rejectedSessions.get(childSession);
       // One answer for every gate below: the graph of the session's directory,
       // which need not be this process's (loom#573).
       currentGuard = "session-graph";
       const sessionGraph = sessionTaskGraphPath(ctx.cwd);
       const graphIsActive = pathExistsFailClosed(sessionGraph) ||
-        childWriteGrants.rejectedSessions.has(sessionId) ||
+        rejection !== undefined ||
         (safeSessionId !== null && pathExistsFailClosed(`${subagentDir()}/${safeSessionId}.task_graph`));
 
       // Block direct edits during orchestration
       if (event.toolName === "edit" || event.toolName === "write" || event.toolName === "multi_edit") {
         currentGuard = "block-direct-edits";
-        const rejectedGrant = rejectedChildWriteGrantBlock(childWriteGrants.rejectedSessions.has(sessionId));
+        const rejectedGrant = rejectedChildWriteGrantBlock(rejection);
         if (rejectedGrant !== null) return rejectedGrant;
         // Only writes into the orchestrated repository or a protected Loom
         // directory are guarded, by the same placement rule Claude Code's
         // handler applies; core resolves the site lazily, at most once.
-        const granted = childWriteGrants.active.get(sessionId);
+        const granted = childWriteGrants.active.get(childSession);
         const result = shouldBlockDirectEdit(
           event.toolName,
           sessionId,
@@ -488,7 +491,7 @@ export default function (
         // (ADR-0221): the twin of the Claude Code hook's pass, over what this
         // child's grant says of its attempt. A rejected grant runs no command.
         currentGuard = "attempt-bash";
-        const attempt = piAttemptBashDecision(event, ctx, () => childAttemptAuthority(childWriteGrants, sessionId));
+        const attempt = piAttemptBashDecision(event, ctx, () => childAttemptAuthority(childWriteGrants, childSession));
         if (attempt !== undefined) return attempt;
       }
 
@@ -670,7 +673,7 @@ export default function (
   registerLoomEmissionReadiness(pi);
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    await shutdownPiSession(ctx.sessionManager.getSessionId() ?? "", {
+    await shutdownPiSession(childSessionKey(ctx), {
       parentSessions,
       childWriteGrants,
       emissionLaunchBridge,

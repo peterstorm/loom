@@ -58,8 +58,10 @@ const decide = (command: string, overrides: Partial<ProtectedPathContext> = {}) 
   decideSharedTreeGit(command, context(overrides), repositoryAt);
 
 /** What the decision says in one word. */
-const verdict = (command: string, overrides: Partial<ProtectedPathContext> = {}): "allowed" | "project" | "unknown" | "unobserved" =>
-  decide(command, overrides)?.repository.kind ?? "allowed";
+const verdict = (command: string, overrides: Partial<ProtectedPathContext> = {}): "allowed" | "project" | "unknown" | "unobserved" | "unread-line" => {
+  const write = decide(command, overrides);
+  return write === null ? "allowed" : write.repository?.kind ?? "unread-line";
+};
 
 const scripted = (files: Readonly<Record<string, string>>): Partial<ProtectedPathContext> => ({
   filesystem: {
@@ -175,6 +177,17 @@ describe("gitEffect: what one invocation does to the shared index, HEAD, branche
     expect(gitEffect(["-C", "/x"])).toEqual({ kind: "leaves" });
   });
 
+  it.each([
+    "send-email --sendmail-cmd=x a.patch", "send-email --to-cmd x a.patch", "send-email --cc-cmd=x a.patch", "send-email --header-cmd=x a.patch", "send-email --to-c x a.patch",
+    "daemon --access-hook=x",
+  ])("is unread when it is given a command to run: git %s", (command) => {
+    expect(gitEffect(words(command))).toEqual({ kind: "unread", cause: "runs-command", subcommand: words(command)[0] });
+  });
+
+  it("does not take a whole option of send-email for the start of one that names a command", () => {
+    for (const command of ["send-email --to=a@x.org --cc a@x.org a.patch", "send-email --to a@x.org --cc=a@x.org a.patch"]) expect(effect(command)).toBe("leaves");
+  });
+
   it("is unread when a word the shell completes may be the option that writes", () => {
     for (const subcommand of ["branch", "apply", "stash", "worktree", "symbolic-ref", "tag", "config", "fetch", "push", "refs", "reflog", "remote", "notes", "replace", "hook"]) {
       expect(gitEffect([subcommand, null]), subcommand).toEqual({ kind: "unread", cause: "form", subcommand });
@@ -285,6 +298,29 @@ describe("decideSharedTreeGit: the project's own repository", () => {
   });
 });
 
+describe("decideSharedTreeGit: a quoted glob is the word it spells", () => {
+  it.each([
+    "git tag -l 'v*'", "git tag -l \"v*\"", "git tag -l v\\*", "git branch --list 'feat/*'", "git branch --list 'feat/'\\*", "git branch --list '[ab]?'",
+    "git fetch origin 'refs/heads/*:refs/remotes/origin/*'", "bash -c \"git tag -l 'v*'\"",
+  ])("allows %s", (command) => {
+    expect(verdict(command)).toBe("allowed");
+  });
+
+  it("still judges what it spells", () => {
+    expect(decide("git fetch origin 'refs/heads/*:refs/heads/*'")?.effect).toEqual({ kind: "writes", subcommand: "fetch" });
+    expect(decide("git branch -D 'feat/*'")?.effect).toEqual({ kind: "writes", subcommand: "branch" });
+  });
+
+  it.each([
+    ["git tag -l v*", "tag"], ["git branch --list feat/*", "branch"], ["git branch --list 'feat/'*", "branch"], ["git fetch origin refs/heads/*:refs/remotes/origin/*", "fetch"],
+    ["V='v*'; git tag -l $V", "tag"], ["eval git tag -l 'v*'", "tag"], ["git tag -l \"$V*\"", "tag"],
+    // The outer shell completes this word before the inner one reads its quotes.
+    ["bash -c \"git branch '$X*'\"", "branch"],
+  ])("cannot read a word the shell completes: %s", (command, subcommand) => {
+    expect(decide(command)?.effect).toEqual({ kind: "unread", cause: "form", subcommand });
+  });
+});
+
 describe("decideSharedTreeGit: another repository", () => {
   it.each([
     "cd /work/fixture && git add . && git commit -m x",
@@ -341,7 +377,7 @@ describe("decideSharedTreeGit: a repository or a command that cannot be told", (
 
   it("refuses a write nested deeper than it reads, and allows a line that deep with none", () => {
     const nested = (command: string): string => Array.from({ length: 8 }).reduce<string>((inner) => `echo $(${inner})`, command);
-    expect(verdict(nested("git add ."))).toBe("unknown");
+    expect(decide(nested("git add ."))).toMatchObject({ effect: { kind: "unread-line", cause: "too-deep" }, repository: null });
     expect(verdict(nested("git status"))).toBe("allowed");
   });
 
@@ -450,7 +486,7 @@ describe("decideSharedTreeGit: a repository or a command that cannot be told", (
 
   it("refuses a command it cannot parse when that names a Git write, and no other", () => {
     expect(verdict("git commit -m 'unclosed")).not.toBe("allowed");
-    expect(verdict("echo $(git add .")).not.toBe("allowed");
+    expect(decide("echo $(git add .")).toEqual({ segment: "echo $(git add .", effect: { kind: "unread-line", cause: "unparseable" }, repository: null });
     expect(verdict("echo $(git refs delete refs/heads/x")).not.toBe("allowed");
     expect(verdict("echo $(git status")).toBe("allowed");
     expect(verdict("echo $(git grep x")).toBe("allowed");
@@ -458,7 +494,7 @@ describe("decideSharedTreeGit: a repository or a command that cannot be told", (
   });
 
   it("searches such a line both as written and in its plain spelling, each whole", () => {
-    const unparseable = gitInvocations("echo \\\n$(git status", context()).flatMap((found) => found.kind === "unparseable" ? [found] : []);
+    const unparseable = gitInvocations("echo \\\n$(git status", context()).flatMap((found) => found.kind === "unread-line" ? [found] : []);
     expect(unparseable.map(({ segment, spellings }) => spellings.includes(segment))).toEqual([true, true]);
   });
 });
@@ -520,6 +556,16 @@ describe("sharedTreeGitRefusal: what the Agent is told", () => {
     expect(refusal("(cd /work/fixture && git add .)")).toContain("or, on a line with no loop, `if` or subshell, `cd <absolute path> && git … && git …`");
     expect(refusal("(cd /work/fixture && git add .)")).toContain("cannot tell which repository");
     expect(refusal("git add .")).not.toContain("cannot tell which repository");
+  });
+
+  it("says of a line it cannot read why, and to split or simplify it, not how to name a repository", () => {
+    const deep = Array.from({ length: 8 }).reduce<string>((inner) => `echo $(${inner})`, "git add .");
+    for (const [command, cause] of [["echo $(git add .", "the guard cannot parse this line"], [deep, "this line nests commands more deeply than the guard reads"]] as const) {
+      const text = refusal(command);
+      expect(text).toContain(`${cause}, and it names a Git command that may change the repository. Split the line into simple commands, or simplify it.`);
+      expect(text).not.toContain("which repository");
+      expect(text).not.toContain("git -C <absolute path>");
+    }
   });
 
   it("gives the reason instead when the repository could not be observed: naming it another way would not help", () => {

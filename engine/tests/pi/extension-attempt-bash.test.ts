@@ -41,7 +41,7 @@ const grantedPrompt = (): string =>
   injectPiWriteGrant("Task ID: T1 implement the thing", issuePiWriteGrant({ agent, taskId: "T1", cwd: root, taskGraphPath: graph }));
 
 /** One child process that was started with `prompt`, and what its extension answers a call. */
-async function startedChild(id: string, prompt: string) {
+async function startedChild(id: string | undefined, prompt: string) {
   const pi = piProcess();
   const session = { cwd: root, sessionManager: { getSessionId: () => id }, hasUI: false };
   const told = await pi.emit("before_agent_start", {
@@ -78,5 +78,14 @@ describe("the Pi extension's tool_call, for a child's bash", () => {
     expect(await child.write("src/one.test.ts")).toMatchObject({ block: true });
     await child.end();
     await first.end();
+  }));
+
+  it("holds a rejected child without a session id to the same, saying why its grant was rejected", () => inProject(async () => {
+    const child = await startedChild(undefined, grantedPrompt());
+    expect(child.told).toContainEqual(GRANT_REJECTED);
+    for (const answer of [await child.bash("git status"), await child.write("src/one.test.ts")]) {
+      expect(answer).toEqual({ block: true, reason: expect.stringContaining("(child session or grant agent identity is invalid)") });
+    }
+    await child.end();
   }));
 });
