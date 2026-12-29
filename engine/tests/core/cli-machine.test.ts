@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { NO_CLI_MACHINE, type CliMachine } from "../../src/core/backend-availability";
 import { CLI_BACKENDS, JUDGED_WORK, WORK_ALLOWS } from "../../src/core/cli-backend";
-import { agyCustomizationRefusal, cliMachineObstacle, issuedCliObstacle, NO_CLI_MACHINE, type CliMachine } from "../../src/core/cli-machine";
+import { agyCustomizationRefusal, cliMachineObstacle, issuedCliObstacle } from "../../src/core/cli-machine";
 import { READY_MACHINE as READY } from "../fixtures/agy-test-env";
 
 const OWN: CliMachine = { ...READY, agyCustomizations: { ok: true, value: [".gemini/GEMINI.md", ".agents/skills"] } };

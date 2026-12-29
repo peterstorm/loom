@@ -6,19 +6,8 @@
  * request it is about to issue, so both pass over the same program for the same reason.
  */
 
+import type { CliMachine } from "./backend-availability";
 import { isCliAnswerRole, issuedCliRefusal, WORK_ALLOWS, type CliBackend, type JudgedWork } from "./cli-backend";
-import type { DomainResult } from "./orchestration-contract/identity";
-
-/** What the machine has of it, as the shell observed it. */
-export type CliMachine = Readonly<{
-  node: boolean;
-  bun: boolean;
-  /** The files and folders of the operator's own that `agy` would run with, or why nobody could look. */
-  agyCustomizations: DomainResult<readonly string[], string>;
-}>;
-
-/** What is known of a machine nobody looked at: no program was found there. */
-export const NO_CLI_MACHINE: CliMachine = Object.freeze({ node: false, bun: false, agyCustomizations: Object.freeze({ ok: false, error: "nobody looked" }) });
 
 export const READER_NEEDS_NODE = "agy's read-only boundary runs on node, and there is none in PATH";
 export const SEARCH_NEEDS_NODE = "without commands agy searches with a server of Loom's that needs node, and there is none in PATH";

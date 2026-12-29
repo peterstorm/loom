@@ -3,7 +3,7 @@
 import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import type { CliMachine } from "../core/cli-machine";
+import type { CliMachine } from "../core/backend-availability";
 import { failure, success } from "../core/orchestration-contract/identity";
 import { programPath } from "./cli-login";
 import { describeCause } from "./describe-cause";

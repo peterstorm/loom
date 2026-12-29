@@ -1,7 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CliMachine } from "../../src/core/cli-machine";
+import type { CliMachine } from "../../src/core/backend-availability";
 
 /** A machine on which either program can do all it is for. */
 export const READY_MACHINE: CliMachine = Object.freeze({ node: true, bun: true, agyCustomizations: Object.freeze({ ok: true, value: Object.freeze([]) }) });
