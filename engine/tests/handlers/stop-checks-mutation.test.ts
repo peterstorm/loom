@@ -238,12 +238,18 @@ describe("the Task mutation check fails open", () => {
     await proceeds(stopper(space).stop, "Task mutation check for T2 did not decide (its last run was unavailable: the unmutated tests fail");
   });
 
-  it("for a run whose every mutant only broke collection or ran no test: inconclusive, never clean", async () => {
+  it("for a run whose every mutant was no evidence either way: inconclusive, never clean", async () => {
     const space = workspace();
     record(space, talliedResult({ invalid: 3, candidates: 5 }));
     const outcome = await stopper(space).stop();
     await proceeds(async () => outcome, "Task mutation check for T2 did not decide (its last run was inconclusive: none of its 3 mutant(s) could be judged");
     expect(outcome.kind).not.toBe("passed");
+  });
+
+  it("loom#469: for mutants that crashed the runner, naming from the record how it exited", async () => {
+    const space = workspace();
+    record(space, talliedResult({ invalid: 3, crashes: [{ exit: "the runner exited with code 134 and signal null", mutants: 3 }], candidates: 5 }));
+    await proceeds(stopper(space).stop, "; in 3 of them the runner exited with code 134 and signal null; find why the runner exits as failed");
   });
 
   it("for a record that is not a record", async () => {

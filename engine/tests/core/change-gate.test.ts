@@ -31,7 +31,7 @@ import {
   type StepVerdict,
 } from "../../src/core/change-gate";
 import type { MatrixTestRun } from "../../src/core/owner-verification/types";
-import { taskMutationResultOf, taskMutationUnavailable } from "../../src/core/task-mutation-check";
+import { NO_EVIDENCE_TEXT, taskMutationResultOf, taskMutationUnavailable } from "../../src/core/task-mutation-check";
 import { RUN_ROOT } from "../fixtures/mocha-report";
 import { mixedManifest } from "../fixtures/second-toolchain";
 import { ACCEPTANCE_REPORT, ACCEPTANCE_RUNNER, AFFECTED_REPORT } from "../fixtures/stop-check-runners";
@@ -311,7 +311,12 @@ describe("the verdicts", () => {
     expect(fixProofVerdict(run).kind).toBe(fixProof);
   });
 
-  it("names the failed exit that no reported test explains, in both steps, also when no test ran", () => {
+  it("says of a fix proof that asserted nothing which way it did not", () => {
+    expect(fixProofVerdict(reported(unloaded))).toEqual({ kind: "undecided", reason: "without the fix the changed tests only failed to load, so nothing was asserted" });
+    expect(fixProofVerdict(reported())).toEqual({ kind: "undecided", reason: "without the fix the changed tests ran nothing, so nothing was asserted" });
+  });
+
+  it("names the failed exit that no reported test explains in both steps, and in the affected tests' also when no test ran", () => {
     const named = { kind: "undecided", reason: expect.stringContaining("the runner exited with code 7 and signal null") };
     const crashed = { ...reported(pass), exitCode: 7 };
     expect([affectedTestsVerdict(crashed), fixProofVerdict(crashed), affectedTestsVerdict({ ...reported(), exitCode: 7 })]).toEqual([named, named, named]);
@@ -329,7 +334,12 @@ describe("the verdicts", () => {
       .toMatchObject({ kind: "failed", findings: [expect.stringContaining("src/a.ts:2:3 guard-removal")] });
     expect(mutationVerdict(talliedResult({ killed: 3, candidates: 9 }))).toMatchObject({ kind: "passed" });
     expect(mutationVerdict(talliedResult({ candidates: 0 }))).toMatchObject({ kind: "not-owed" });
-    expect(mutationVerdict(talliedResult({ invalid: 2, candidates: 2 }))).toMatchObject({ kind: "undecided" });
+    expect(mutationVerdict(talliedResult({ invalid: 2, candidates: 2 }))).toEqual({ kind: "undecided",
+      reason: `all 2 mutant(s) only ${NO_EVIDENCE_TEXT}; check that your tests import the changed file and run` });
+    // loom#469: how the runner exited for the mutants that crashed it, and the advice for that alone.
+    expect(mutationVerdict(talliedResult({ invalid: 2, crashes: [{ exit: "the runner exited with code 7 and signal null", mutants: 2 }], candidates: 2 }))).toEqual({ kind: "undecided",
+      reason: `all 2 mutant(s) only ${NO_EVIDENCE_TEXT}; in 2 of them the runner exited with code 7 and signal null; ` +
+        "find why the runner exits as failed though no test fails: it crashed, lost a test, or failed a check of its own" });
     expect(mutationVerdict(taskMutationUnavailable("no worktree"))).toEqual({ kind: "undecided", reason: "no worktree" });
   });
 

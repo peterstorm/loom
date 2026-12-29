@@ -11,19 +11,19 @@
  * Pure and total: no I/O, no clock, no throw.
  */
 
-import { match } from "ts-pattern";
+import { match, P } from "ts-pattern";
 import { emptyAcceptanceExpectation } from "./acceptance-contract";
 import { mutationEvidenceText, NO_MUTATION_EVIDENCE, type MutationEvidence } from "./direct-tests";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
-import { describeStoppedRun, failedExit, isStoppedRun } from "./owner-verification/outcome";
+import { describeStoppedRun, isStoppedRun } from "./owner-verification/outcome";
 import type { MatrixTestRun } from "./owner-verification/types";
 import { frozenRedThenGreenEra } from "./proof-obligations";
 import {
   classifyTaskBaseline,
   classifyTaskMutantRun,
   isMutableSource,
-  NO_EVIDENCE_TEXT,
   renderTaskSurvivor,
+  unjudgedText,
   type TaskMutationResult,
 } from "./task-mutation-check";
 import { taskRecordDigest, type ObservedTaskFile, type TaskRecordDigest } from "./task-record";
@@ -260,18 +260,14 @@ export function affectedTestsPlan({ runner, affecting }: ChangeScope): StepPlan<
 }
 
 /**
- * The verdict of a run that reported no test. A mutation baseline takes that as
- * untested whatever the exit (ADR-0071). Here it would read as nothing owed, so
- * a runner that exited as failed leaves it undecided.
+ * A mutation baseline takes a run that reported no test as untested whatever
+ * the exit (ADR-0071). Here it would read as nothing owed, so a runner that
+ * exited as failed leaves it undecided.
  */
-function noTestVerdict(run: MatrixTestRun): StepVerdict {
-  const exit = run.kind === "exited" ? failedExit(run) : null;
-  return exit === null ? notOwed("the runner found no test affected by the change") : undecided(`the runner reported no test, but ${exit}`);
-}
-
 export const affectedTestsVerdict = (run: MatrixTestRun): StepVerdict => match(classifyTaskBaseline(run, NO_EXPECTED_RED))
   .with({ kind: "green" }, () => passed("every affected test passes"))
-  .with({ kind: "untested" }, () => noTestVerdict(run))
+  .with({ kind: "untested", exit: null }, () => notOwed("the runner found no test affected by the change"))
+  .with({ kind: "untested", exit: P.string }, ({ exit }) => undecided(`the runner reported no test, but ${exit}`))
   .with({ kind: "red" }, ({ failures }) => failed(failures))
   .with({ kind: "unobservable" }, ({ reason }) => undecided(reason))
   .exhaustive();
@@ -301,7 +297,7 @@ export function mutationVerdict(result: TaskMutationResult, evidence: MutationEv
     .with({ kind: "no-mutants" }, () => notOwed("no changed line holds a mutation site"))
     .with({ kind: "clean" }, ({ killed, candidates }) => passed(withEvidence(`${killed} mutant(s) killed, of ${candidates} site(s) on changed lines`)))
     .with({ kind: "survivors" }, ({ survivors: [first, ...rest] }) => failed([renderTaskSurvivor(first), ...rest.map(renderTaskSurvivor)]))
-    .with({ kind: "inconclusive" }, ({ invalid }) => undecided(withEvidence(`all ${invalid} mutant(s) only ${NO_EVIDENCE_TEXT}`)))
+    .with({ kind: "inconclusive" }, (inconclusive) => undecided(withEvidence(`all ${inconclusive.invalid} mutant(s) only ${unjudgedText(inconclusive)}`)))
     .with({ kind: "unavailable" }, ({ reason }) => undecided(withEvidence(reason)))
     .exhaustive();
 }
@@ -331,7 +327,8 @@ export function fixProofVerdict(run: MatrixTestRun): StepVerdict {
     .with({ kind: "killed" }, () => passed("a changed test fails without the fix"))
     .with({ kind: "survived" }, () => failed(["every changed test also passes without the fix, so none of them proves it"]))
     .with({ kind: "invalid", why: "exit-unexplained" }, ({ exit }) => undecided(`without the fix no changed test is reported as failed, but ${exit}`))
-    .with({ kind: "invalid" }, () => undecided("without the fix the changed tests ran nothing or only failed to load, so nothing was asserted"))
+    .with({ kind: "invalid", why: "collection-broke" }, () => undecided("without the fix the changed tests only failed to load, so nothing was asserted"))
+    .with({ kind: "invalid", why: "ran-no-test" }, () => undecided("without the fix the changed tests ran nothing, so nothing was asserted"))
     .with({ kind: "unobservable" }, ({ reason }) => undecided(reason))
     .exhaustive();
 }

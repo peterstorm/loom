@@ -156,9 +156,9 @@ describe("runFileMutantsQuickFirst", () => {
     expect(killer.variants).toHaveLength(FILE.mutants.length);
   });
 
-  it("loom#469: a mutant that makes the runner exit as failed is no evidence, and the next one is still judged", async () => {
+  it("loom#469: a mutant that makes the runner exit as failed is no evidence, keeps how it exited, and the next one is still judged", async () => {
     const wide = scripted((variant) => variant.kind === "baseline" ? GREEN : isFirst(variant) ? CRASHED : KILLED);
-    expect(await quickFirst([], wide)).toMatchObject({ ok: true, value: [{ mutant: first, outcome: "invalid" }, ...others.map((mutant) => ({ mutant, outcome: "killed" }))] });
+    expect(await quickFirst([], wide)).toMatchObject({ ok: true, value: [{ mutant: first, outcome: "invalid", exit: "the runner exited with code 1 and signal null" },...others.map((mutant) => ({ mutant, outcome: "killed" }))] });
   });
 
   it("loom#469: an unmutated run that exits as failed ends the check and says why, and no mutant is run", async () => {
@@ -176,7 +176,7 @@ describe("runFileMutantsQuickFirst", () => {
 
   it("settles a mutant that breaks a quick test's collection as invalid, without the wide run", async () => {
     const wide = killsNone();
-    expect(await quickFirst([scripted(() => BROKEN)], wide)).toEqual({ ok: true, value: FILE.mutants.map((mutant) => ({ mutant, outcome: "invalid" })) });
+    expect(await quickFirst([scripted(() => BROKEN)], wide)).toEqual({ ok: true, value: FILE.mutants.map((mutant) => ({ mutant, outcome: "invalid", exit: null })) });
     expect(wide.variants).toEqual([]);
   });
 

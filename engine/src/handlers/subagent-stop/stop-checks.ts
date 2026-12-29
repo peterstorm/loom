@@ -80,6 +80,7 @@ import {
   type StopCheckBlockCaps,
   type StopChecksBlockParts,
 } from "../../core/affected-stop-check";
+import { describeExit } from "../../core/owner-verification/outcome";
 import {
   renderTaskMutationBlock,
   taskMutationDuty,
@@ -510,7 +511,7 @@ async function runAffected(
     case "unobservable":
       return note("no-readable-report", verdict.reason);
     case "failed-exit":
-      return note("failed-exit", [`exit code ${String(verdict.exitCode)}`, ...streamEnds(run)].join("; "));
+      return note("failed-exit", [describeExit(verdict.exit), ...streamEnds(run)].join("; "));
     case "failing": {
       const output = runnerOutput(run);
       const attribution = Object.freeze({ declared: [...declared, ...affectedRunnerFiles(plan.command.cwd, plan.selections)], repositoryRoot: root });

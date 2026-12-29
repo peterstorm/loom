@@ -173,13 +173,13 @@ keeps an independent block counter per check. Every decision it acts on is a pur
   unreadable report, an exhausted budget, a reached cap, an unreadable counter and a failed clear.
 
   *(Amended 2026-12-24, loom#420.)* A runner that exits as failed while its report names no failing test is a
-  fault too: `judgeFinishedRun` reads the exit code beside the report and answers `failed-exit`, as the Change
+  fault too: `judgeFinishedRun` reads the exit beside the report and answers `failed-exit`, as the Change
   Gate leaves it undecided. The runner crashed, lost a test before reporting it, or failed a check of its own,
   such as a coverage threshold. Before this the check read the report alone and passed. A failure in the report
   explains the exit, an excused one included, so a contract Wave's run that also lost a test still reads as
   excused: no exit code tells the two apart for every runner. The acceptance check is unchanged: it asks only
   about the testcases it names, and another test of the same file may fail the run. Since loom#469 the Task
-  mutation check reads the exit too (ADR-0071).
+  mutation check reads the exit too, by the same rule, `unexplainedExit` (ADR-0071).
 - **Tests.** `engine/tests/core/affected-stop-check.test.ts` covers every counter transition:
   - counts 0 to 1 to 2 to 3, then fail-open at the cap;
   - fail-open on an unreadable count;
