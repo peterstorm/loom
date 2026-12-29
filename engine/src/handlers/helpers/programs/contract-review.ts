@@ -11,7 +11,7 @@ import {
 import { recordedPlanPath } from '../../../core/decompose-capture';
 import { artifactDigestOfBytes } from '../../../core/digest';
 import type { GitSha } from '../../../core/git-sha';
-import { success, type DomainResult } from '../../../core/orchestration-contract/identity';
+import { success, type ArtifactDigest, type DomainResult } from '../../../core/orchestration-contract/identity';
 import { comparedAtDigest, owedRevisionReview, owedWrittenReview, revisedTypes, type OwedContractReview } from '../../../core/owed-contract-review';
 import { repositoryLedger } from '../../../orchestration/branch-review-ledger';
 import { locateInProject, observeGraphProject, type GraphProjectObservation } from '../../../orchestration/graph-project';
@@ -25,8 +25,11 @@ import { failed, type ProgramParse } from './program-result';
 import type { ContractReviewStartInput } from './registration';
 import type { ReviewLens } from './standalone-requests';
 
-/** What a contract review starts from; `lifecycles` is what its lens says of the plan's. */
-export type PreparedContractReview = Readonly<{ input: ContractReviewStartInput; lens: ReviewLens; lifecycles: LifecycleReading }>;
+/** The lens of a contract review, naming by its digest the plan whose lifecycles it puts to the reviewers, if it puts any. */
+export type ContractReviewLens = ReviewLens & Readonly<{ lifecyclePlan?: ArtifactDigest }>;
+
+/** What a contract review starts from; `unread` is why its lens could not read the plan's lifecycles, or null. */
+export type PreparedContractReview = Readonly<{ input: ContractReviewStartInput; lens: ContractReviewLens; unread: string | null }>;
 
 /** Prepare a review of the unfrozen contract the TaskGraph declares over `input.files`, or say why there is none to review. */
 export function prepareContractReviewStart(input: ContractReviewStartInput): ProgramParse<PreparedContractReview> {
@@ -39,8 +42,12 @@ export function prepareContractReviewStart(input: ContractReviewStartInput): Pro
     if (!contract.ok) return failed(renderContractReviewRefusal(contract.error));
     // A contract without a types file holds no lifecycle's states, so its lens shows none.
     const lifecycles = contract.value.types.kind === 'file' ? observeLifecycles(graph, observeGraphProject(statePath)) : NO_LIFECYCLES;
-    const text = renderContractReviewLens(contract.value, lifecycles);
-    return { ok: true, value: Object.freeze({ input, lens: Object.freeze({ label: CONTRACT_REVIEW_LENS_SECTION, text }), lifecycles }) };
+    const lens: ContractReviewLens = Object.freeze({
+      label: CONTRACT_REVIEW_LENS_SECTION,
+      text: renderContractReviewLens(contract.value, lifecycles),
+      ...(lifecycles.kind === 'declared' ? { lifecyclePlan: lifecycles.plan.sha256 } : {}),
+    });
+    return { ok: true, value: Object.freeze({ input, lens, unread: lifecycles.kind === 'unread' ? lifecycles.reason : null }) };
   } catch (cause) {
     return failed(describeCause(cause));
   }

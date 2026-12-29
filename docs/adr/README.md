@@ -71,7 +71,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0054](ADR-0054-java-restricted-lexer-frozen-holder-and-static-final-constant.md) | Java restricted lexer, frozen holder shape and typed static final constant per binding | Accepted (2026-11-07) | — |
 | [ADR-0055](ADR-0055-canonical-skeleton-bytes-deterministic-and-unformatted.md) | Canonical skeleton bytes are deterministic and unformatted | Accepted (2026-11-07) | amended by ADR-0108, ADR-0138, ADR-0153 |
 | [ADR-0056](ADR-0056-contract-stubs-at-the-contract-task-stop.md) | Contract stubs are written at the contract Task's SubagentStop | Accepted (2026-11-07) | — |
-| [ADR-0057](ADR-0057-contract-revision-refreshes-only-untouched-skeletons.md) | Contract Revision refreshes only untouched skeletons | Accepted (2026-11-07) | — |
+| [ADR-0057](ADR-0057-contract-revision-refreshes-only-untouched-skeletons.md) | Contract Revision refreshes only untouched skeletons | Accepted (2026-11-07) | amended by ADR-0197, ADR-0215 |
 | [ADR-0058](ADR-0058-conformance-rules-syntactic-all-violations-listed.md) | Conformance rules are syntactic, list all violations and are scoped by production file and contract | Accepted (2026-11-07) | — |
 | [ADR-0059](ADR-0059-one-no-clobber-writer-behind-fixed-write-rules.md) | One no-clobber writer behind fixed write rules | Accepted (2026-11-07) | — |
 | [ADR-0060](ADR-0060-one-skeleton-outcome-derivation-shown-in-brief-and-status.md) | One skeleton-outcome derivation shown in brief and status | Accepted (2026-11-07) | — |
@@ -183,7 +183,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0167](ADR-0167-each-task-attempt-works-in-its-own-worktree.md) | Each Task attempt works in its own worktree | Accepted (2026-12-22) | design for loom#248; as its steps land amends ADR-0116, ADR-0081, ADR-0080 |
 | [ADR-0168](ADR-0168-a-reshaped-type-travels-with-the-files-that-depend-on-its-shape.md) | A reshaped type travels with the files that depend on its shape | Accepted (2026-12-24) | loom#375; amends ADR-0129 |
 | [ADR-0169](ADR-0169-a-settled-types-file-replaces-the-plans-sketch-of-it.md) | A settled types file replaces the plan's sketch of it | Accepted (2026-12-24) | plan-drift half of loom#250; extends ADR-0044 |
-| [ADR-0170](ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md) | A contract is reviewed before its Wave Gate | Accepted (2026-12-24) | loom#250; extends ADR-0069 |
+| [ADR-0170](ADR-0170-a-contract-is-reviewed-before-its-wave-gate.md) | A contract is reviewed before its Wave Gate | Accepted (2026-12-24) | loom#250; extends ADR-0069; amended by ADR-0222 |
 | [ADR-0171](ADR-0171-what-a-stop-lets-through-unanswered-stays-visible.md) | What a stop lets through unanswered stays visible | Accepted (2026-12-24) | undecided-state part of loom#279; amends ADR-0028; amended by ADR-0216 |
 | [ADR-0172](ADR-0172-a-mutants-time-limit-is-measured-from-its-unmutated-tests.md) | A mutant's time limit is measured from its unmutated tests | Accepted (2026-12-24) | budget part of loom#279; amends ADR-0036, ADR-0071, ADR-0092 |
 | [ADR-0173](ADR-0173-a-later-fix-round-keeps-its-change-small.md) | A later Fix Round keeps its change small | Accepted (2026-12-24) | second part of loom#425; amends ADR-0157, ADR-0160, ADR-0161 |
@@ -210,7 +210,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0194](ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) | A completion check is not repeated for paths that cannot affect it | Accepted (2026-12-26) | second part of loom#256 |
 | [ADR-0195](ADR-0195-a-run-records-which-model-answered.md) | A run records which model answered each attempt | Accepted (2026-12-26) | follows ADR-0191, ADR-0192 |
 | [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md) | `agy` and `claude` write the documents of planning | Accepted (2026-12-26) | amends ADR-0046, ADR-0184, ADR-0186, ADR-0192; amended by ADR-0198 |
-| [ADR-0197](ADR-0197-a-revised-contract-judges-what-completed-waves-settled.md) | A revised contract judges what completed Waves settled | Accepted (2026-12-26) | closes loom#393; amends ADR-0057 |
+| [ADR-0197](ADR-0197-a-revised-contract-judges-what-completed-waves-settled.md) | A revised contract judges what completed Waves settled | Accepted (2026-12-26) | closes loom#393; amends ADR-0057; amended by ADR-0222 |
 | [ADR-0198](ADR-0198-agy-and-claude-interview-the-user.md) | `agy` and `claude` interview the user | Accepted (2026-12-26) | amends ADR-0196 |
 | [ADR-0199](ADR-0199-the-guards-read-brace-expansion-one-word-at-a-time.md) | The guards read brace expansion one word at a time | Accepted (2026-12-26) | — |
 | [ADR-0200](ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md) | A check that ran out of time decided nothing | Accepted (2026-12-27) | part of loom#257; extends ADR-0111 |

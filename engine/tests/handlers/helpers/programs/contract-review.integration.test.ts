@@ -174,12 +174,12 @@ describe("a contract review", () => {
     const root = await project();
     const path = await statePathOf(root);
     const graph: Record<string, unknown> = JSON.parse(readFileSync(path, "utf8"));
-    const lifecyclesOf = async (types: object, files: readonly [string, ...string[]]) => {
+    const unreadOf = async (types: object, files: readonly [string, ...string[]]) => {
       writeFileSync(path, JSON.stringify({ ...graph, plan_file: "docs/gone.md", acceptance_contracts: [{ ...CT1, types }] }));
-      return value(await inDirectory(root, async () => prepareContractReviewStart({ ...START, files }))).lifecycles.kind;
+      return value(await inDirectory(root, async () => prepareContractReviewStart({ ...START, files }))).unread;
     };
-    expect(await lifecyclesOf(CT1.types, FILES)).toBe("unread");
-    expect(await lifecyclesOf({ kind: "none", reason: "strings only" }, [INGRESS.acceptance])).toBe("none");
+    expect(await unreadOf(CT1.types, FILES)).toContain("docs/gone.md");
+    expect(await unreadOf({ kind: "none", reason: "strings only" }, [INGRESS.acceptance])).toBeNull();
   });
 
   it("starts over nothing but a written contract's files, and refuses before it claims a Run Directory", async () => {

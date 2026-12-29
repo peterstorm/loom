@@ -80,8 +80,9 @@ ledger and then forgotten, so the run could not say what the critic had said, or
 - Every published run now needs a critic's answer or a waiver, also when all its units were seeded as deferred. `start`
   records such a run as `in_progress`.
 - After a critic names work and the work is hunted, a critic has to judge the run again.
-- A proposed cell the ledger already holds adds no unit. When that unit is neither `planned` nor `deferred`, only a new
-  answer or a waiver clears it.
+- A proposed cell the ledger already holds adds no unit. When the ledger holds that unit and `defer` cannot take it
+  (it is neither planned, an unconfirmed exclusion, nor deferred without a cause), only hunting it where it is in
+  flight, a new answer or a waiver clears it.
 - A hunt submitted while a critic works costs that critic's answer. The parent submits nothing until it is merged.
 - `start` refuses a directory that holds a `critic.json` and no `run.json` unless `--force` clears it. The old answer
   could otherwise count for the new run, because its units have the same ids.

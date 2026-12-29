@@ -14,7 +14,8 @@ import { CONTRACT_REVIEW_LENS_SECTION, CONTRACT_REVIEWERS } from "../../../../sr
 import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../../../src/core/standalone-frozen-source";
 import { unifiedDiff } from "../../../../src/core/unified-diff";
 import { observeOwedContractReviews, prepareContractReviewStart, startPreparedContractReview } from "../../../../src/handlers/helpers/programs";
-import { parseRegistration, parseStandaloneStartInput, type ContractReviewStartInput } from "../../../../src/handlers/helpers/programs/registration";
+import { parseRegistration, parseStandaloneStartInput, type ContractReviewStartInput, type FixReviewStartInput } from "../../../../src/handlers/helpers/programs/registration";
+import type { FreshReview } from "../../../../src/handlers/helpers/programs/standalone";
 import { currentOrchestrationStatus } from "../../../../src/handlers/helpers/orchestration";
 import { createReviseContractHandler } from "../../../../src/handlers/helpers/revise-contract";
 import { createRunDirectory } from "../../../../src/orchestration/run-directory-handle";
@@ -56,6 +57,8 @@ afterEach(() => {
   disposeFixturePiSessions();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+const REFERENCE: FixReviewStartInput["since"][number] = { locator: "/runs/earlier", runId: "earlier", resultDigest: digest("d") };
 
 const statePathOf = (root: string) => inDirectory(root, async () => resolve(root, taskGraphPath()));
 
@@ -285,8 +288,35 @@ describe("a Contract Revision of a lifecycle's types", () => {
     expect((await start(START)).started.ok).toBe(true);
     expect(spy.mock.calls).toHaveLength(1);
     const again = await start({ ...START, dryRun: true });
-    expect(again).toMatchObject({ prepared: { lifecycles: { kind: "unread" } }, started: { ok: false } });
+    expect(again).toMatchObject({ prepared: { unread: expect.stringContaining(PLAN) }, started: { ok: false } });
     expect(spy.mock.calls).toHaveLength(1);
+  });
+
+  it("prepares a lens that names the plan it shows, and none when it shows no lifecycle", async () => {
+    const root = await project();
+    await edited(root, LOSSY_DELIVERY_TYPES);
+    const prepared = () => inDirectory(root, async () => value(prepareContractReviewStart(START)));
+    expect(await prepared()).toMatchObject({ lens: { lifecyclePlan: contentDigest(DELIVERY_PLAN) }, unread: null });
+    write(root, PLAN, "# Plan\n\n## Contracts\n");
+    expect(await prepared()).toMatchObject({ unread: null });
+    expect((await prepared()).lens).not.toHaveProperty("lifecyclePlan");
+    rmSync(join(root, PLAN));
+    expect(await prepared()).toMatchObject({ unread: expect.stringContaining("ENOENT") });
+    expect((await prepared()).lens).not.toHaveProperty("lifecyclePlan");
+  });
+
+  it("has no way to start another review that names a plan, or to name one without the lens that shows it", () => {
+    const lifecyclePlan = contentDigest(DELIVERY_PLAN);
+    const shown = { label: "a lens", text: "a plan", lifecyclePlan };
+    const branch = { kind: "types", files: null, dryRun: false } as const;
+    const contractReview: FreshReview = { input: START, lens: shown };
+    // @ts-expect-error a branch review has no lens to name a plan in
+    const branchReview: FreshReview = { input: branch, lens: shown };
+    // @ts-expect-error a Fix Review's lens shows criticals, not a plan
+    const fixReview: FreshReview = { input: { ...branch, kind: "fix", since: [REFERENCE] }, lens: shown };
+    // @ts-expect-error the digest belongs to the lens
+    const beside: FreshReview = { input: START, lens: { label: "a lens", text: "no plan" }, lifecyclePlan };
+    expect([contractReview, branchReview, fixReview, beside]).toHaveLength(4);
   });
 
   it("registers the digest of the plan it showed, which only a contract review may carry", async () => {

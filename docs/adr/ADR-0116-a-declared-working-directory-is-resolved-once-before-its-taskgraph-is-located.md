@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-12-02). Amends ADR-0115 ("Symlinked paths and the refusal drain"). "Comparing supplied paths" was
 added the same day, after macOS CI on PR #303, and extended to settlement after review ("Settlement", below).
+Amended by [ADR-0220](ADR-0220-a-hook-script-only-rules-a-taskgraph-out.md): with no declared directory the graph's own
+project is used, not `CLAUDE_PROJECT_DIR`.
 
 ## Context
 `StateManager` holds the State File's parent to the strict no-follow rule: a path with a symlinked component is
