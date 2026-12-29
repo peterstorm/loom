@@ -102,20 +102,20 @@ const coverageTable = (ledger: CoverageLedger): string => {
   ].join("\n");
 };
 
-/** The incomplete-run notice. The token is upstream's closed vocabulary: the
- *  waiver's cause, or the cause the first deferred unit recorded (ADR-0131). Each
- *  deferral's own cause and reason are listed under "Units without a hunt
- *  result". An open run may hold a deferral that names no cause yet; it is no
- *  less a partial pass. A waived critic is named here with its reason, because
- *  the waiver may be the run's only gap, with no deferred unit to explain why it
- *  is incomplete (ADR-0218). */
-const incompleteNotice = (metadata: SecurityRunMetadata, critic: CriticStanding): string => {
-  if (metadata.runStatus !== "incomplete") return "";
+/** The lines of the incomplete-run notice; none for any other run. The token is
+ *  upstream's closed vocabulary: the waiver's cause, or the cause the first
+ *  deferred unit recorded (ADR-0131). Each deferral's own cause and reason are
+ *  listed under "Units without a hunt result". An open run may hold a deferral
+ *  that names no cause yet; it is no less a partial pass. A waived critic is
+ *  named here with its reason, because the waiver may be the run's only gap, with
+ *  no deferred unit to explain why it is incomplete (ADR-0218). */
+const incompleteNotice = (metadata: SecurityRunMetadata, critic: CriticStanding): readonly string[] => {
+  if (metadata.runStatus !== "incomplete") return [];
   const reason = metadata.incompleteReason === null ? "a deferred unit names no cause" : `\`${metadata.incompleteReason}\``;
   const waiver = critic.kind === "waived"
     ? ` The coverage critic was waived${replacedAnswerNote(critic.namedUnits)}, so no critic vouches for this coverage: ${critic.reason}`
     : "";
-  return `\n**Run status: incomplete — ${reason}.** This is a partial pass: the units without a hunt result are listed below and are not evidence of coverage.${waiver}\n`;
+  return [`**Run status: incomplete — ${reason}.** This is a partial pass: the units without a hunt result are listed below and are not evidence of coverage.${waiver}`, ""];
 };
 
 const confirmedTable = (confirmed: readonly ConfirmedFinding[], ledger: CoverageLedger): string =>
@@ -196,7 +196,8 @@ const runHeader = (metadata: SecurityRunMetadata, critic: CriticStanding): reado
   `- Execution policy: ${metadata.executionPolicy}`,
   `- Prior runs read: ${metadata.priorRuns.length === 0 ? "none" : metadata.priorRuns.join(", ")}`,
   `- Selected lenses: ${metadata.selectedCompanions.join(", ") || "ATTACK-CLASSES.md"}`,
-  incompleteNotice(metadata, critic),
+  "",
+  ...incompleteNotice(metadata, critic),
 ];
 
 const hardeningNotes = (hardening: readonly string[] | undefined): string =>

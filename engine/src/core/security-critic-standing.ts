@@ -209,9 +209,10 @@ export function criticStandingOf(record: CriticRecord | null, ledger: CoverageLe
   const { namedUnits } = record;
   const deferrals = causedDeferrals(ledger);
   if (!isNonEmpty(deferrals)) return { kind: "work-open", namedUnits, open: namedUnits };
+  const [{ cause }] = deferrals;
   const disclosed = new Set(deferrals.map(({ coverageId }) => coverageId));
   const open = namedUnits.filter((id) => !disclosed.has(id));
-  return isNonEmpty(open) ? { kind: "work-open", namedUnits, open } : { kind: "work-deferred", namedUnits, cause: deferrals[0].cause };
+  return isNonEmpty(open) ? { kind: "work-open", namedUnits, open } : { kind: "work-deferred", namedUnits, cause };
 }
 
 const NEW_ANSWER = "merge a critic's answer with `merge-critic`, or record why none will judge this coverage with " +
