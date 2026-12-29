@@ -46,13 +46,13 @@ import type { ActiveChildWriteGrant, PiChildWriteGrants } from "./child-write-gr
 export function piOrderAttempt(grant: ActiveChildWriteGrant | undefined, rejected: boolean): OrderAttemptResolution {
   if (rejected) return orderStandDown("the child's write grant was rejected, so it names no attempt epoch");
   if (grant === undefined || grant.kind !== "active") return NO_ORDER_ATTEMPT;
-  const { implementationTask, evidenceLedger } = grant;
-  if (implementationTask === undefined || evidenceLedger === undefined) return NO_ORDER_ATTEMPT;
+  const { work, evidenceLedger } = grant;
+  if (work.kind !== "task" || evidenceLedger === undefined) return NO_ORDER_ATTEMPT;
   return Object.freeze({
     kind: "attempt",
     attempt: Object.freeze({
-      taskGraphPath: implementationTask.taskGraphPath,
-      taskId: implementationTask.taskId,
+      taskGraphPath: work.taskGraphPath,
+      taskId: work.taskId,
       ledger: evidenceLedger.sessionId,
       epoch: epochOf(grant.agentId, evidenceLedger.agentType),
     }),

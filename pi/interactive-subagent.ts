@@ -27,6 +27,7 @@ import { childAgentEnvironment } from "./subagent-process";
 import { QUESTION_TOOL } from "../engine/src/core/cli-child-dialect";
 import { modelRefOf } from "../engine/src/core/model-reference";
 import { childEndReporter, type ChildEnd } from "./child-end-report";
+import { CHILD_HOLD_MESSAGE } from "./child-stop-record";
 import { runCliInterview, type DialogRelay } from "./cli-interview";
 import { cliTaskRefusal } from "./cli-worker-port";
 import { piAgentDefinitionPath } from "../engine/src/core/pi-agent-directory";
@@ -117,9 +118,22 @@ const errorText = (error: unknown): string => error instanceof Error ? error.mes
 const formatBinding = (binding: EffectivePiBinding): string =>
   `${binding.provider}/${binding.model}:${binding.thinking}`;
 
+/**
+ * The message an RPC event adds to the Agent's transcript, or null. Pi tells of a message at the end of a run, such as
+ * the one that holds the Agent open (ADR-0216), as an appended entry and never as a `message_end`.
+ */
+function transcriptMessageOf(type: string, payload: Readonly<Record<string, unknown>>): Record<string, unknown> | null {
+  if (type === "message_end") return isRecord(payload.message) ? payload.message : null;
+  const { entry } = payload;
+  if (type !== "entry_appended" || !isRecord(entry) || entry.customType !== CHILD_HOLD_MESSAGE) return null;
+  return { role: "custom", customType: CHILD_HOLD_MESSAGE, content: entry.content, display: true };
+}
+
+/** The Agent's last words. What it said before Loom held it open is no answer any more. */
 const textOfLastAssistant = (messages: readonly unknown[]): string => {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (isRecord(message) && message.customType === CHILD_HOLD_MESSAGE) return "";
     if (!isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content)) continue;
     for (const content of message.content) {
       if (isRecord(content) && content.type === "text" && typeof content.text === "string") return content.text;
@@ -457,8 +471,8 @@ async function runInPi(
     }
     if (parsed.value.kind === "extension-ui") return relayUiRequest(parsed.value.request);
     const { payload, type } = parsed.value;
-    if (type === "message_end" && isRecord(payload.message)) {
-      const message = payload.message;
+    const message = transcriptMessageOf(type, payload);
+    if (message !== null) {
       retainedMessageBytes += Buffer.byteLength(JSON.stringify(message), "utf8");
       if (retainedMessageBytes > MAX_RETAINED_MESSAGE_BYTES) {
         throw new Error(`Pi RPC retained messages exceeded ${MAX_RETAINED_MESSAGE_BYTES} bytes`);

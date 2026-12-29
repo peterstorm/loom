@@ -8,7 +8,7 @@
  * Pure: the shell runs the preflight, measures the files and reads them.
  */
 import { match } from "ts-pattern";
-import type { ChangeImports, UnknownImports } from "./change-imports";
+import type { FileImport, UnknownImports } from "./change-imports";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { CUT_STEP_LIMIT, reviewParts, sizedFile, type ReviewParts, type SizedFile } from "./review-parts";
 import type { StandalonePublicationReference } from "./standalone-lineage-contract";
@@ -85,7 +85,8 @@ function whyNotOneReview(files: readonly FileSize[]): string | null {
 export type BranchFiles = Readonly<{
   /** The size of each file of a scope, as a review of the branch's whole change would read it. */
   measure: (scope: readonly string[]) => readonly FileSize[];
-  importsAmong: (paths: readonly string[]) => ChangeImports;
+  /** The imports among these files, and the files that may have more. */
+  importsAmong: (paths: readonly string[]) => Readonly<{ between: readonly FileImport[]; unknown: readonly UnknownImports[] }>;
 }>;
 
 /** Plan a full review as one that can start, or as several. */
@@ -121,7 +122,7 @@ function describeCut({ parts, ended, unknownImports }: SplitPlan): string {
   ].join(", and ");
   return [
     ended === "settled"
-      ? "Files that import each other share a part where the budget allows."
+      ? "No single move or trade of files between these parts brings more imports together."
       : `The cut stopped after ${CUT_STEP_LIMIT} steps, so files that import each other may be apart although one part could hold them.`,
     unknownImports.length === 0
       ? `Loom could place every import it found in the ${files} files.`

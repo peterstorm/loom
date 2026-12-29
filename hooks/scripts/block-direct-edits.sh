@@ -1,12 +1,13 @@
 #!/bin/bash
-# Skip if no active loom task graph — drain stdin to avoid pipe hang.
+# Skip if no TaskGraph can govern the session (session-graph.sh) — drain stdin
+# to avoid pipe hang.
 #
-# Failure policy: when the guard SHOULD run (graph exists) but the runtime is
+# Failure policy: when the guard SHOULD run (a graph may govern) but the runtime is
 # unavailable (CLAUDE_PLUGIN_ROOT unset, bun off PATH), fail CLOSED like
 # enforce-phase-tools.sh — a direct-edit guard that silently disables itself
 # on PATH drift is no guard.
-GRAPH="${CLAUDE_PROJECT_DIR:-.}/.claude/state/active_task_graph.json"
-if [ ! -f "$GRAPH" ]; then
+. "${BASH_SOURCE[0]%/*}/session-graph.sh"
+if no_session_graph; then
   cat > /dev/null
   exit 0
 fi

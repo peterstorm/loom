@@ -7,6 +7,8 @@ import { expectedPiAgentDefinition } from "../../src/utils/render-pi-agent";
 import { LOCAL_PI_MODEL_ARGUMENT } from "../fixtures/local-pi-binding";
 import type { ExtensionUiResponse } from "../../../pi/interactive-rpc";
 import type { ChildEnd } from "../../../pi/child-end-report";
+import { CHILD_HOLD_MESSAGE } from "../../../pi/child-stop-record";
+import { parsePiMessages } from "../../../pi/transcript-adapter";
 import {
   registerInteractiveSubagentTool,
   relayExtensionUiRequest,
@@ -396,6 +398,34 @@ process.stdin.once("data", () => {
       projectAgentsDir: null,
       results: [{ status: "completed", agent: "arch-interviewer-agent", task: "Ask and return", exitCode: 0 }],
     });
+  });
+
+  it.each([
+    ["the report after the hold", [{ type: "text", text: "SECOND: the whole report" }], "SECOND: the whole report"],
+    ["nothing, when the Agent said nothing after the hold", [], "(no output)"],
+  ])("answers a held Agent with %s (ADR-0216)", async (_label, content, answer) => {
+    const piAgentDir = prepareAgentDir();
+    const said = (parts: readonly unknown[]) => ({ type: "message_end", message: { role: "assistant", content: parts } });
+    const entry = (customType: string) => ({ type: "entry_appended", entry: { type: "custom_message", customType, content: "HELD: repair it", display: true } });
+    const lines = [said([{ type: "text", text: "FIRST: done" }]), entry("another-extension"), entry(CHILD_HOLD_MESSAGE), said(content), { type: "agent_settled" }];
+    const script = `process.stdin.once("data", () => process.stdout.write(${JSON.stringify(lines.map((line) => `${JSON.stringify(line)}\n`).join(""))}));`;
+    type Result = Readonly<{ content: readonly unknown[]; details: { results: readonly { messages: readonly unknown[] }[] } }>;
+    let execute: ((...args: readonly unknown[]) => Promise<Result>) | undefined;
+    registerInteractiveSubagentTool({
+      on: () => undefined,
+      registerTool: (tool: { execute: typeof execute }) => { execute = tool.execute; },
+    } as never, ROOT, piAgentDir, {
+      spawnChild: () => spawn(process.execPath, ["-e", script], { cwd: ROOT, shell: false, stdio: ["pipe", "pipe", "pipe"] }),
+    });
+    const result = await execute?.("tool-held", { agent: "arch-interviewer-agent", task: "Return", agentScope: "user" }, undefined, undefined,
+      { hasUI: true, cwd: ROOT, ui: {} });
+
+    expect(result?.content).toEqual([{ type: "text", text: answer }]);
+    // The parent settles this transcript, and reads the hold in it as one more message.
+    const messages = result?.details.results[0]?.messages ?? [];
+    expect(messages[1]).toMatchObject({ role: "custom", customType: CHILD_HOLD_MESSAGE, content: "HELD: repair it" });
+    expect(messages).toHaveLength(3);
+    expect(parsePiMessages(messages)).toMatchObject({ ok: true });
   });
 
   it("rejects duplicate child UI request ids", async () => {

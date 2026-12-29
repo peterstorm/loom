@@ -101,13 +101,13 @@ describe("helper operations — the split is derived from each table's subagent 
   });
 
   it("refuses exactly the ADR-0067 D6 lists (and allows its read-only list)", () => {
-    for (const operation of ["start", "assign", "submit", "defer", "merge-critic", "verify", "publish", "disposition"]) {
+    for (const operation of ["start", "assign", "submit", "defer", "merge-critic", "waive-critic", "verify", "publish", "disposition"]) {
       expect(verdict(`loom helper security-audit ${operation} --out ${R}`), operation).toBe("authority-helper-operation");
     }
     for (const operation of ["start", "resume", "submit", "correlate", "decide", "abandon"]) {
       expect(verdict(`loom helper orchestration ${operation}`), operation).toBe("authority-helper-operation");
     }
-    for (const operation of ["nonce", "status", "findings"]) {
+    for (const operation of ["nonce", "critic-brief", "status", "findings"]) {
       expect(verdict(`loom helper security-audit ${operation} --out ${R}`), operation).toBe("allow");
     }
   });
@@ -470,7 +470,7 @@ describe("refusal text", () => {
   });
 
   it("lists the read-only operations from the tables", () => {
-    expect(render(`echo x > ${R}/ledger.json`)).toContain("security-audit findings|nonce|status; orchestration brief|inspect|status");
+    expect(render(`echo x > ${R}/ledger.json`)).toContain("security-audit critic-brief|findings|nonce|status; orchestration brief|inspect|status");
   });
 
   it("names the path for an authority write", () => {
@@ -578,6 +578,29 @@ describe("fence normalisations (F)", () => {
     expect(verdict("printf 'loom helper security-audit publish' > s.sh; bash s.sh")).toBe("unreadable-script");
     expect(verdict(`bash ./missing.sh ${R}`)).toBe("unreadable-script");
     expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({ rule: "unreadable-script" });
+  });
+
+  describe("a script that loads another nobody can read", () => {
+    const HOOK = "bun /opt/loom/engine/src/cli.ts subagent-stop dispatch";
+    /** What `bash s.sh` is refused for when the script holds `lines`. */
+    const refusedFor = (...lines: readonly string[]) => refusalOf("bash s.sh", context({
+      filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => (path === "/repo/s.sh" ? { kind: "text", text: `${lines.join("\n")}\n` } : FAKE_FILESYSTEM.readScript(path)) },
+    }));
+
+    it("is refused as the hook entrypoint it is, on its own line, in a pipe or through a further script", () => {
+      for (const line of [HOOK, `cat x | ${HOOK}`, "bash ./forged-hook.sh; echo helper"])
+        expect(refusedFor(". ./missing.sh", line), line).toMatchObject({ rule: "harness-hook-entrypoint" });
+      expect(refusedFor(`. ./missing.sh | ${HOOK}`)).toMatchObject({ rule: "harness-hook-entrypoint" });
+    });
+
+    it("is refused for the first script nobody could read whatever else it does, or does nothing else", () => {
+      for (const line of ["bash ./second.sh; echo helper","loom helper security-audit submit --out /x", "bash ./forge.sh; echo helper", `echo x > ${R}/verdicts.json`, "echo helper"])
+        expect(refusedFor(". ./missing.sh", line), line).toMatchObject({ rule: "unreadable-script", path: "/repo/missing.sh" });
+    });
+
+    it("changes nothing for a typed line: its first refusal stands", () => {
+      expect(refusalOf(`bash ./missing.sh; ${HOOK}`)).toMatchObject({ rule: "unreadable-script", path: "/repo/missing.sh" });
+    });
   });
 
   it.each([

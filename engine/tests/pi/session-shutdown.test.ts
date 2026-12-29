@@ -234,7 +234,7 @@ describe("shutdownPiSession releases through the settlement path", () => {
     const boundChild = async () => {
       await fsSessionRegistry.markActive(owner, childId);
       const childWriteGrants = createPiChildWriteGrants();
-      childWriteGrants.active.set(owner, { kind: "active", agentId: childId, pointerBinding: LEASE, scopeDirs: ["specs/"] });
+      childWriteGrants.active.set(owner, { kind: "active", agentId: childId, pointerBinding: LEASE, work: { kind: "none" }, scopeDirs: ["specs/"] });
       return childWriteGrants;
     };
 

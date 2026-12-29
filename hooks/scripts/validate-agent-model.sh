@@ -1,7 +1,7 @@
 #!/bin/bash
-# Skip if no active loom task graph — drain stdin to avoid pipe hang
-GRAPH="${CLAUDE_PROJECT_DIR:-.}/.claude/state/active_task_graph.json"
-if [ ! -f "$GRAPH" ]; then
+# Skip if no TaskGraph can govern the session (session-graph.sh) — drain stdin to avoid pipe hang
+. "${BASH_SOURCE[0]%/*}/session-graph.sh"
+if no_session_graph; then
   cat > /dev/null
   exit 0
 fi

@@ -140,10 +140,12 @@ export function usualCliRefusal({ agent, tools }: Omit<CliTask, "task">, backend
   const policy = resolveAgentPolicy(agent);
   const isIssued = policy.ok && match(policy.value.kind)
     .with({ kind: "impl" }, { kind: "phase" }, { kind: "arch-panel" }, { kind: "utility" }, () => false)
-    .with({ kind: "reviewer" }, { kind: "review-verifier" }, { kind: "spec-check" }, { kind: "security-verdict" }, () => true)
+    .with({ kind: "reviewer" }, { kind: "review-verifier" }, { kind: "spec-check" }, () => true)
+    // Of a security audit's Agents only the verifier is issued; the parent briefs the hunter and the critic.
+    .with({ kind: "security-verdict" }, () => isCliAnswerRole(policy.value.agent))
     .exhaustive();
-  if (isIssued) return issuedCliRefusal(policy.value.agent);
+  if (isIssued && isCliAnswerRole(policy.value.agent)) return null;
   if (policy.ok && writesDocument(policy.value.agent)) return authorRefusal(policy.value.agent, tools, true);
-  const request = cliRequestOf({ agent, tools, task: "" }, { backend, cwd: null });
+  const request = isIssued ? requestByTools(agent, tools, true) : cliRequestOf({ agent, tools, task: "" }, { backend, cwd: null });
   return request.kind === "refused" ? request.reason : null;
 }

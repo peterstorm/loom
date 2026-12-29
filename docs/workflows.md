@@ -47,7 +47,7 @@ Skip only with `--skip-brainstorm` when the problem and approach are already und
 
 ### When a phase ends
 
-A phase ends when its document is on disk and the parser of the later phase accepts it. A spec that is no canonical specification, a plan with a broken executable model, an invariant's rule file the linter cannot load, or a second plan is refused with that parser's own message. On Claude Code the same agent is held open, up to three times, to fix it. After that, and on Pi at once, the phase stays where it is and the orchestrator is told what to fix. See [ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md).
+A phase ends when its document is on disk and the parser of the later phase accepts it. A spec that is no canonical specification, a plan with a broken executable model, an invariant's rule file the linter cannot load, or a second plan is refused with that parser's own message. The same agent is held open, up to three times, to fix it. After that, and at once on a Pi before 0.87.0 or for a child on `claude` or `agy`, the phase stays where it is and the orchestrator is told what to fix. See [ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md).
 
 ### Phase 1: specify
 

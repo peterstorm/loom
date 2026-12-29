@@ -22,7 +22,7 @@ vi.mock("node:os", async (importOriginal) => {
 });
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import handler from "../../../src/handlers/pre-tool-use/validate-agent-model";
+import { AGENT_MODEL_VETO } from "../../../src/handlers/pre-tool-use/validate-agent-model";
 import {
   renderPiAgentDefinition,
   renderPiAgentDefinitionWithBinding,
@@ -85,7 +85,7 @@ describe("validate-agent-model: Pi spawn routing boundary", () => {
   });
 
   const agentFile = () => join(agentDir, "agents", `${AGENT}.md`);
-  const spawn = () => handler(JSON.stringify({
+  const spawn = () => AGENT_MODEL_VETO.handler(JSON.stringify({
     tool_name: "subagent",
     tool_input: { agent: AGENT, agentScope: "user", task: "Review the frozen scope" },
   }), []);

@@ -569,8 +569,10 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   Acceptance Stop Check enforces what a claimant owes when its agent tries to stop
   with contract obligations open (skeleton conformance included).
 - **Open Stop Checks (ADR-0171)**: what a stop let through without an answer (undecided,
-  or failed at its cap) stays listed in `helper orchestration status` for the Wave, on
-  Claude Code and Pi. It blocks nothing and is not completion evidence.
+  or failed at its cap) stays listed in `helper orchestration status` for the Wave, with how
+  often the stops were held, on Claude Code and Pi. It blocks nothing and is not completion evidence.
+- **A Pi child is held too (ADR-0216)**: from Pi 0.87.0 a child runs its stop checks, or judges
+  the end of its phase, before it ends, and works on when they fail. The parent judges again.
 - **Lint settles a Task (ADR-0164)**: the Wave Gate's full-tier lint also runs over a
   Task's changed files at its stop (blocks) and at its settlement (refuses), so the
   agent that wrote a violation fixes it, not a remediation after the Wave.
@@ -1064,6 +1066,11 @@ killed" — both engine-observed.
     asked for by name, a submit's fingerprints and units are checked in both directions
     before anything is recorded (`security-submission.ts`), and a `not_applicable` cell
     stays open until the critic confirms it;
+  - **complete only on the critic's current answer** (ADR-0218): `critic.json` keeps the
+    last answer and the hunts it judged, one function (`security-critic-standing.ts`)
+    says what it is worth now, and a run without one publishes only as `incomplete`
+    over a recorded waiver. The answer states the id of the brief `critic-brief`
+    printed, so a hunt that settles while the critic works is never counted as judged;
   - **one projection of a run's standing** (`security-run-report.ts`): an open run is
     told what blocks it and what to do; a published run is told facts only;
   - hunters run Read/Glob/Grep/Bash only, with **sandboxed** impact proof
@@ -2013,7 +2020,8 @@ readiness-sequence,launch-bridge}, interactive-{rpc,subagent}); questions to the
 their rules and dialogs, ask-user-question — the Pi tool; ADR-0198: cli-interview, question-desk, question-server.mjs —
 the same for a CLI program); capability machinery
 (write-grant, child-write-grant, cleanup-actions, session-shutdown); evidence
-(evidence-recorder — child → parent ledger under its grant's epoch; write-order-feedback —
+(evidence-recorder — child → parent ledger under its grant's epoch; child-hold — a child's own stop checks and
+phase end, which hold it open, ADR-0216; child-stop-record — what it tells its parent of them; write-order-feedback —
 the in-flight refusal and notice of the order the grant's attempt owes, ADR-0124, ADR-0151); review machinery
 (review-capture, review-run-authority, trusted-review-witness); adapters
 (review-request-expansion and implementation-brief-expansion — spawn preparation expands

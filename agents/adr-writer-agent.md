@@ -28,4 +28,4 @@ Constraints:
 - Write exactly one ADR per invocation.
 - Do not write code.
 - Do not create or modify files outside the path in `file_list`.
-- Do not commit — the wave-gate handles commits.
+- Do not stage or commit the file. Leave it in the worktree: Loom reads it there, and your Task settles without a commit.

@@ -148,6 +148,14 @@ Before any spawn gate runs, the extension replaces each marker with the text the
 
 Pi's subagent tool accepts at most eight items per call. Every engine-issued batch printed under Pi carries `spawnWidth: 8` and `spawnChunks`, its request ids in ordered chunks of at most eight (ADR-0156). Send each chunk as one call, in order; requests must not be changed, dropped or duplicated, and resume only after every chunk completes.
 
+## Stop checks in a child
+
+From Pi 0.87.0 a child with a write grant checks itself before it ends, as an agent on Claude Code does. A failing stop check, or a phase document the later phase refuses, keeps it working, at most as often as there. See [Stop checks of a Pi child](verification.md#stop-checks-of-a-pi-child).
+
+On an older Pi the child ends unchecked. The parent then runs the checks and reports them, and its note says that the child left no word that it checked itself. For a phase agent it says so only beside a refusal.
+
+A launcher that returns a child's last text must not look for it before a hold. Pi's JSON and RPC output shows a hold as an `entry_appended` event whose entry has the `customType` `loom-stop-check`, not as a `message_end`.
+
 ## Interactive phase Agents
 
 `specify-agent`, `clarify-agent`, `architecture-agent` and `arch-interviewer-agent` ask the user questions. Run them with `loom_interactive_subagent`, which keeps the child Agent alive and shows its `AskUserQuestion` dialogs in the parent Pi TUI. A route to `claude` or `agy` holds here too, and its questions look the same. The normal `subagent` tool is headless and refuses these four roles; every other role stays on `subagent`. `/loom` routes them for you. Design: [Interactive phase transport](pi-adapter.md#interactive-phase-transport).

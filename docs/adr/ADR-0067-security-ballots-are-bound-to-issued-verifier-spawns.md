@@ -385,6 +385,9 @@ Where the code forced a choice the ADR left open, or a deviation, it is recorded
   *Amended 2026-11-10: the split now reads an explicit `subagent: "read-only" | "parent-only"`
   trait each operation declares beside `runtimeSkew` (a separate fact: skew availability is not
   subagent authority); the lists above are unchanged.*
+  *Amended 2026-12-29: `security-audit` also allows a subagent `critic-brief`, which only
+  prints, and refuses it `waive-critic`
+  ([ADR-0218](ADR-0218-a-security-run-is-complete-only-on-its-critics-current-answer.md)).*
 - **Authority entries (amended).** The run directory's entry names have one owner,
   `core/audit-run-authority.ts`, imported by the CLI, its read seam, the disposition
   handoff and the guard. The protected set is every run document plus both facade runs

@@ -760,17 +760,27 @@ export const sessionTaskGraphPath = (directory: string): string => locatedOrThro
  */
 export const taskGraphPath = (): string => findTaskGraphPath();
 
-/** Task graph path — resolved once at import (consumers that never re-point) */
-export const TASK_GRAPH_PATH = findTaskGraphPath();
+/**
+ * The TaskGraph that governs a session working in this process's directory, or
+ * null when none does. It is asked at call time, so a test arms a gate by
+ * pointing `LOOM_STATE_PATH` at a graph. Only a proven absence is null
+ * (`pathExistsFailClosed`).
+ */
+export function governingTaskGraph(): string | null {
+  const path = taskGraphPath();
+  return pathExistsFailClosed(path) ? path : null;
+}
 
 /**
- * The ONE default task-graph existence probe: the fail-closed probe on the
- * import-time-resolved graph path. The `block-direct-edits` core guard and the
- * `guard-state-file` hook shell inject it instead of declaring byte-identical
- * twins; Pi passes its own override built on the same `probePathFailClosed`
- * core.
+ * Does a TaskGraph govern this process? A Claude Code gate asks before it
+ * judges, since its hook script starts it wherever a graph cannot be ruled out
+ * (ADR-0220). A gate that goes on to use the graph takes `governingTaskGraph`,
+ * and `phaseOrderDepsAt`, which Pi shares, probes the graph its caller names.
  */
-export const defaultTaskGraphExists = (): boolean => pathExistsFailClosed(TASK_GRAPH_PATH);
+export const runtimeTaskGraphExists = (): boolean => governingTaskGraph() !== null;
+
+/** Task graph path — resolved once at import (consumers that never re-point) */
+export const TASK_GRAPH_PATH = findTaskGraphPath();
 
 // --- Linter Configuration ---
 

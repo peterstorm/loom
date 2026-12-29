@@ -2,7 +2,9 @@
  * Where the State File that governs an invocation lives: one rule for the
  * engine (`config.ts` `locateDeclaredTaskGraph`) and for the engine launcher
  * (`engine-launch.ts`), which must pick the same graph before any other
- * engine module loads (ADR-0115).
+ * engine module loads (ADR-0115). Claude Code's hook scripts start no engine
+ * where `hooks/scripts/session-graph.sh` rules a graph out, so a place added
+ * here is added there too (ADR-0220).
  *
  * An attempt's own worktree is governed by the graph the attempt belongs to
  * (ADR-0167), wherever that graph is kept. It is asked first, so a State File

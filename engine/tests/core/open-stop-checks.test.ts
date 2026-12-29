@@ -10,16 +10,20 @@ import { latestAttemptOf } from "../../src/core/attempt-worktree";
 import {
   AFFECTED_NOTE_LEAVES_OPEN,
   findingStanding,
+  NO_HOLDS,
+  oneMoreHold,
   openStopChecksJson,
   openStopChecksNotObserved,
   openStopChecksReport,
   OPENABLE_CHECKS,
+  parseHoldCount,
   parseOpenStopChecks,
   renderOpenStopChecks,
   restated,
   STILL_FAILED,
   tasksWithOpenChecks,
   undecided,
+  type HoldCount,
   type OpenStanding,
   type OpenStopCheck,
   type OpenStopCheckName,
@@ -49,11 +53,25 @@ const openArb: fc.Arbitrary<readonly OpenStopCheck[]> = fc.oneof(
   standingArb.map((standing): readonly OpenStopCheck[] => [{ check: "all", standing }]),
 );
 
+/** `count` holds, counted one by one as the store does. */
+const heldTimes = (count: number): HoldCount => Array.from({ length: count }).reduce<HoldCount>(oneMoreHold, NO_HOLDS);
+
+describe("a hold count", () => {
+  it("counts up from none, and what it counted can always be read back", () => {
+    expect([heldTimes(0), heldTimes(3)]).toEqual([0, 3]);
+    const largest = parseHoldCount(Number.MAX_SAFE_INTEGER);
+    if (largest === null) throw new Error("the largest safe integer is a count");
+    expect(parseHoldCount(oneMoreHold(largest))).toBe(largest);
+  });
+
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN, "1", null])("is not %s", (raw) => expect(parseHoldCount(raw)).toBeNull());
+});
+
 describe("the record", () => {
   it("property: what is written for an attempt is read back for it, and for no other", () => {
-    fc.assert(fc.property(openArb, (open) => {
-      const raw: unknown = JSON.parse(openStopChecksJson(ATTEMPT, open));
-      expect(parseOpenStopChecks(raw, ATTEMPT)).toEqual(success(open));
+    fc.assert(fc.property(openArb, fc.nat(9).map(heldTimes), (open, holds) => {
+      const raw: unknown = JSON.parse(openStopChecksJson(ATTEMPT, { open, holds }));
+      expect(parseOpenStopChecks(raw, ATTEMPT)).toEqual(success({ open, holds }));
       expect(parseOpenStopChecks(raw, attemptDigest("b"))).toEqual(failure("the record is another attempt's"));
     }));
   });
@@ -67,6 +85,9 @@ describe("the record", () => {
     ["another version", { ...RECORD, schemaVersion: 2 }, "must be a version 1 loom-open-stop-checks"],
     ["another kind", { ...RECORD, kind: "loom-other" }, "must be a version 1 loom-open-stop-checks"],
     ["no list", { ...RECORD, open: {} }, "the record's open must be an array"],
+    ["a hold count that is no number", { ...RECORD, holds: "2" }, "the record's holds must be a positive integer"],
+    ["a hold count of none, which is left out", { ...RECORD, holds: 0 }, "the record's holds must be a positive integer"],
+    ["a broken hold count", { ...RECORD, holds: 1.5 }, "the record's holds must be a positive integer"],
     ["an entry that is no object", { ...RECORD, open: ["affected"] }, "open[0] must be an object"],
     ["an entry with an extra key", { ...RECORD, open: [{ check: "affected", standing: { kind: "failed" }, at: 1 }] }, "open[0]"],
     ["the lint check, which its settlement answers", entry("lint", { kind: "failed" }), "open[0].check must be one of acceptance, affected, mutation, owner, all"],
@@ -148,12 +169,14 @@ describe("the Tasks whose open checks still matter", () => {
 });
 
 describe("the status report", () => {
+  const left = (open: readonly OpenStopCheck[], holds = 0) => success({ open, holds: heldTimes(holds) });
+
   it("names each open check with what still answers it, and each record it could not read", () => {
     const report = openStopChecksReport([
-      { taskId: "T1", reachable: true, open: success(OPENABLE_CHECKS.map((check) => ({ check, standing: check === "affected" ? STILL_FAILED : undecided("why") }))) },
-      { taskId: "T2", reachable: true, open: success([]) },
-      { taskId: "T3", reachable: true, open: failure("EACCES") },
-      { taskId: "T4", reachable: true, open: success([{ check: "all", standing: undecided("why") }]) },
+      { taskId: "T1", reachable: true, kept: left(OPENABLE_CHECKS.map((check) => ({ check, standing: check === "affected" ? STILL_FAILED : undecided("why") }))) },
+      { taskId: "T2", reachable: true, kept: left([]) },
+      { taskId: "T3", reachable: true, kept: failure("EACCES") },
+      { taskId: "T4", reachable: true, kept: left([{ check: "all", standing: undecided("why") }]) },
     ], COMMANDS);
     expect(report).toMatchObject({ kind: "observed", tasks: [{ taskId: "T1" }, { taskId: "T4" }], unreadable: [{ taskId: "T3", reason: "EACCES" }] });
     expect(renderOpenStopChecks(report)).toEqual([
@@ -167,10 +190,25 @@ describe("the status report", () => {
     ]);
   });
 
+  it("counts the stops that held an agent, and says whether its last one left a check open", () => {
+    const report = openStopChecksReport([
+      { taskId: "T1", reachable: true, kept: left([], 2) },
+      { taskId: "T2", reachable: true, kept: left([{ check: "affected", standing: STILL_FAILED }], 1) },
+      { taskId: "T3", reachable: true, kept: left([]) },
+    ], COMMANDS);
+    expect(report).toMatchObject({ held: [{ taskId: "T1", holds: 2, leftOpen: false }, { taskId: "T2", holds: 1, leftOpen: true }] });
+    expect(renderOpenStopChecks(report)).toEqual([
+      "- openStopChecks (never blocking):",
+      "  - T2 affected tests: failed — only the Wave's own checks can still run these tests",
+      "  - T1: its stops were held 2 time(s), and none of these checks is open now",
+      "  - T2: its stops were held 1 time(s), and what is listed above is still open",
+    ]);
+  });
+
   it("names no command for an attempt whose files no check can read any more", () => {
-    const open = success(OPENABLE_CHECKS.map((check) => ({ check, standing: STILL_FAILED })));
+    const kept = left(OPENABLE_CHECKS.map((check) => ({ check, standing: STILL_FAILED })));
     const gone = "that attempt's files were never installed; the Task's next attempt is checked anew";
-    expect(renderOpenStopChecks(openStopChecksReport([{ taskId: "T1", reachable: false, open }], COMMANDS)).slice(1)).toEqual([
+    expect(renderOpenStopChecks(openStopChecksReport([{ taskId: "T1", reachable: false, kept }], COMMANDS)).slice(1)).toEqual([
       "  - T1 acceptance tests: failed — the Wave Gate runs these tests",
       "  - T1 affected tests: failed — only the Wave's own checks can still run these tests",
       `  - T1 Task mutation check: failed — ${gone}`,

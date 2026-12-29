@@ -7,6 +7,7 @@ import { CONTRACT_REVIEW_LENS_SECTION, CONTRACT_REVIEWERS, renderContractReviewL
 import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
 import { currentOrchestrationStatus, orchestrationHandler, type Emission } from "../../../../src/handlers/helpers/orchestration";
 import { observeOwedContractReviews, prepareContractReviewStart } from "../../../../src/handlers/helpers/programs";
+import { deriveChangedPaths } from "../../../../src/handlers/helpers/programs/changed-paths";
 import { parseStandaloneStartInput } from "../../../../src/handlers/helpers/programs/registration";
 import { standalonePackets } from "../../../../src/handlers/helpers/programs/standalone-requests";
 import { classifyScope } from "../../../../src/core/scope-classification";
@@ -209,7 +210,7 @@ describe("a contract review", () => {
   it("never goes out without the contract its reviewers judge", async () => {
     const root = await project();
     await inDirectory(root, async () => {
-      expect(() => standalonePackets("contract-1", classifyScope("contract", FILES, new Set(), 0), FILES, headOf(root), REVIEWER_PROTOCOL_V6))
+      expect(() => standalonePackets("contract-1", classifyScope("contract", FILES, new Set(), 0), FILES, deriveChangedPaths().authority, REVIEWER_PROTOCOL_V6))
         .toThrow("a review of this kind needs the lens its start prepares");
     });
   });

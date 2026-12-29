@@ -2,7 +2,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { describePlan, fullReviewOf, planFixReview, planFullReview, type BranchFiles, type FileSize, type FixReviewOwed } from "../../src/core/branch-review-plan";
-import type { ChangeImports } from "../../src/core/change-imports";
 import { sha256Hex } from "../../src/core/digest";
 import { CUT_STEP_LIMIT } from "../../src/core/review-parts";
 import { READ_COVERAGE_SCOPE_BUDGET_UNITS as BUDGET } from "../../src/core/standalone-read-coverage";
@@ -14,7 +13,7 @@ const readable = (path: string, units: number): FileSize => ({ kind: "readable",
 const sizes = (of: Readonly<Record<string, number>>): readonly FileSize[] => Object.entries(of).map(([path, units]) => readable(path, units));
 const LINK = { kind: "unreadable", path: "link", why: "it is a symlink" } as const;
 const pathsOf = (files: readonly FileSize[]): readonly string[] => files.map(({ path }) => path);
-const NO_IMPORTS: ChangeImports = { between: [], unknown: [] };
+const NO_IMPORTS: ReturnType<BranchFiles["importsAmong"]> = { between: [], unknown: [] };
 /** A branch whose files have these sizes, and these imports among them. */
 const holding = (files: readonly FileSize[], imports = NO_IMPORTS): BranchFiles => ({ measure: () => files, importsAmong: () => imports });
 /** A full review of changed files these sizes name, every one owed but for `owed`. */
@@ -133,7 +132,7 @@ describe("describePlan", () => {
   const TWO_PARTS = { kind: "split", parts: [["a.ts", "b.md"], ["c.md", "d.ts"]], ended: "settled", unknownImports: [], unreadable: [], noFixReview: null } as const;
 
   it("says that parts are cut along imports, and of how many files those may not all be known", () => {
-    expect(describePlan(TWO_PARTS)).toContain("Files that import each other share a part where the budget allows. Loom could place every import it found in the 4 files.\n");
+    expect(describePlan(TWO_PARTS)).toContain("No single move or trade of files between these parts brings more imports together. Loom could place every import it found in the 4 files.\n");
     const none = { kind: "no-reader", path: "b.md" } as const;
     const unread = { kind: "not-read", path: "d.ts", why: "it does not parse: 1:7 Expression expected." } as const;
     const some = describePlan({ ...TWO_PARTS, unknownImports: [none, { ...none, path: "c.md" }, unread] });
@@ -143,10 +142,10 @@ describe("describePlan", () => {
     expect(describePlan({ ...TWO_PARTS, unknownImports: [unread] })).toContain("Of 1 of the 4 files Loom may not know every import: d.ts (it does not parse:");
   });
 
-  it("does not say that files share a part where the budget allows when the cut stopped at its limit", () => {
+  it("does not say that no move or trade is left when the cut stopped at its limit", () => {
     const stopped = describePlan({ ...TWO_PARTS, ended: "step-limit" });
     expect(stopped).toContain(`The cut stopped after ${CUT_STEP_LIMIT} steps, so files that import each other may be apart although one part could hold them. Loom could place`);
-    expect(stopped).not.toContain("where the budget allows");
+    expect(stopped).not.toContain("No single move");
     expect(printedInputs(stopped)).toEqual(printedInputs(describePlan(TWO_PARTS)));
   });
 

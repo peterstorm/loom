@@ -15,14 +15,19 @@ import type { ImplementationAuthorityDigest } from "../core/implementation-compl
 import { latestAttemptOf } from "../core/attempt-worktree";
 import {
   findingStanding,
+  NO_HOLDS,
+  NOTHING_KEPT,
+  oneMoreHold,
   openStopChecksJson,
   parseOpenStopChecks,
   restated,
+  type KeptStopChecks,
   type OpenStanding,
   type OpenStopCheck,
   type RecordBlockCause,
+  type StopEnd,
 } from "../core/open-stop-checks";
-import type { DomainResult } from "../core/orchestration-contract/identity";
+import { success, type DomainResult } from "../core/orchestration-contract/identity";
 import type { TaskRecordFinding } from "../core/task-record";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
@@ -33,16 +38,30 @@ const STORE = PERSISTENT_SUBAGENT_STORES.openStopChecks;
 /** Where the open checks of `attempt` are kept. */
 export const openStopChecksPath = (attempt: ImplementationAuthorityDigest): string => join(STORE.dir(), `${attempt}.json`);
 
-/** What the last stop of `attempt` left open, or why its record cannot be read. No record is nothing open. */
-export function readOpenStopChecks(attempt: ImplementationAuthorityDigest): DomainResult<readonly OpenStopCheck[], string> {
-  return readJsonRecord(openStopChecksPath(attempt), [], (raw) => parseOpenStopChecks(raw, attempt));
+/** What is kept of the stops of `attempt`, or why its record cannot be read. No record is nothing kept. */
+export function readKeptStopChecks(attempt: ImplementationAuthorityDigest): DomainResult<KeptStopChecks, string> {
+  return readJsonRecord(openStopChecksPath(attempt), NOTHING_KEPT, (raw) => parseOpenStopChecks(raw, attempt));
 }
 
-/** Keep exactly `open` for `attempt`, replacing what an earlier stop left. Why it could not be kept, or null. */
-export function keepOpenStopChecks(attempt: ImplementationAuthorityDigest, open: readonly OpenStopCheck[]): string | null {
+/** What the last stop of `attempt` left open, or why its record cannot be read. */
+export function readOpenStopChecks(attempt: ImplementationAuthorityDigest): DomainResult<readonly OpenStopCheck[], string> {
+  const kept = readKeptStopChecks(attempt);
+  return kept.ok ? success(kept.value.open) : kept;
+}
+
+/**
+ * Keep exactly `open` for `attempt`, replacing what an earlier stop left, and
+ * count the stop when it held the agent. Why it could not be kept, or null. A
+ * record that cannot be read is replaced, its count begun again: the count is
+ * for a reader and caps nothing.
+ */
+export function keepOpenStopChecks(attempt: ImplementationAuthorityDigest, open: readonly OpenStopCheck[], end: StopEnd): string | null {
   const path = openStopChecksPath(attempt);
-  if (open.length > 0) {
-    const written = writeTaskRecordFile(path, openStopChecksJson(attempt, open), STORE.dir());
+  const before = readKeptStopChecks(attempt);
+  const earlier = before.ok ? before.value.holds : NO_HOLDS;
+  const holds = end === "held" ? oneMoreHold(earlier) : earlier;
+  if (open.length > 0 || holds > 0) {
+    const written = writeTaskRecordFile(path, openStopChecksJson(attempt, { open, holds }), STORE.dir());
     return written.ok ? null : written.error;
   }
   try {
@@ -79,6 +98,6 @@ function restate(graph: TaskGraph, taskId: string, check: "mutation" | "owner", 
   if (!open.ok) return open.error;
   if (!open.value.some((entry) => entry.check === check)) return null;
   return reachable
-    ? keepOpenStopChecks(attempt, restated(open.value, check, standing))
+    ? keepOpenStopChecks(attempt, restated(open.value, check, standing), "went-ahead")
     : `this run read the main tree, and the files of ${taskId}'s last attempt were never installed there`;
 }
