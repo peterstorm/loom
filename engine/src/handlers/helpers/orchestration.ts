@@ -229,7 +229,6 @@ import {
   earlierRoundRefusal,
   keepCompletion,
   observeOwedContractReviews,
-  observeOwedRevisionReviews,
   prepareContractReviewStart,
   prepareFixReviewStart,
   startPreparedContractReview,
@@ -761,7 +760,6 @@ async function deriveCurrentOrchestrationStatus(
     implementationReservations: implementationReservationObservation(parsedGraph, statePath),
     skeletons: skeletonStatusObservation(parsedGraph, statePath),
     contractReviews: parsedGraph.ok ? observeOwedContractReviews(parsedGraph.value, statePath) : [],
-    revisionReviews: parsedGraph.ok ? observeOwedRevisionReviews(parsedGraph.value, statePath) : [],
     spawnWidth: spawnWidthOf(emissionParentOf(process.env)),
     openStopChecks: openStopChecksObservation(parsedGraph),
   });

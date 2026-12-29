@@ -884,7 +884,8 @@ Repair each named file in the current Wave with the printed command, usually `he
 
 - the reviewers get the revised files and the plan's lifecycle blocks, as the plan's file stands when the review starts. The packet names the plan's digest, and says so when that is not the plan its design review accepted. Blocks longer than 40,000 characters together are named instead of shown, and read from the plan;
 - a finding is repaired by a further revision, which owes a review of its own. A revision of the tests alone owes none;
-- it blocks nothing. When the plan or the review records cannot be read, the line says that Loom cannot tell, with the reason. The revision is recorded, and the input still starts a review.
+- it blocks nothing. When the plan or the review records cannot be read, the line says that Loom cannot tell, with the reason. A heading that may hide a lifecycle, such as `## Lifecycle`, makes the plan unread, and the reason names it. The revision is recorded, and the input still starts a review;
+- a review settles the revision only when it put the plan's lifecycles to its reviewers. One started while the plan was unread says so on stderr (`contract-review-lifecycles-unread`) and settles nothing: repair the plan and start another.
 
 Under the same lock, before that write, the helper also settles the contract's engine-written **Skeletons** (below). It re-resolves the contract's **Export Bindings** against the revised types file, then, for each recorded skeleton of the contract:
 

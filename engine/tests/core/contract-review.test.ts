@@ -1,21 +1,18 @@
-/** The contract review (ADR-0170): which contracts are owed one, which one a start names, and what its reviewers are asked. */
-import fc from "fast-check";
+/** The contract review (ADR-0170): which contracts are written, which recorded reviews read one, which one a start names, and what its reviewers are asked. */
 import { describe, expect, it } from "vitest";
+import type { AcceptanceContract } from "../../src/core/acceptance-contract";
 import type { BranchReviewRecord, Recorded } from "../../src/core/branch-review";
 import {
-  contractReviewHeads, contractUnderReview, owedContractReview, renderContractReviewLens, renderContractReviewRefusal, renderOwedContractReview, writtenContracts,
-  type ReviewPlacement, type WrittenContract,
+  contractReviewHeads, contractUnderReview, renderContractReviewLens, renderContractReviewRefusal, writtenContracts, type WrittenContract,
 } from "../../src/core/contract-review";
 import { renderLifecycleLens, type LifecycleReading } from "../../src/core/contract-lifecycles";
 import { CONTRACT_SURFACE_RULE } from "../../src/core/contract-surface-section";
 import { sha256Hex } from "../../src/core/digest";
 import { parseGitSha } from "../../src/core/git-sha";
-import { deriveLoomStatusFromParsedGraph } from "../../src/core/loom-status";
 import type { Task } from "../../src/types";
 import { digest } from "../fixtures/acceptance-fixtures";
 import { contract, contractRevision, frozenPaths, surface, task } from "../fixtures/contract-status-fixtures";
 import { DELIVERY_BLOCK } from "../fixtures/delivery-lifecycle";
-import { graphObservedAt } from "../fixtures/graph-agents";
 import { graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 
 const INGRESS = surface("ingress");
@@ -36,7 +33,7 @@ const writer = (start?: string) => taskFixture({
   spec_anchors: [], spec_contributions: [], new_tests_required: false, status: "implemented", ...(start === undefined ? {} : { start_sha: start }),
 });
 const written = writer(POPULATED);
-const graph = (contractTask: Task, contracts = [CT1]) =>
+const graph = (contractTask: Task, contracts: readonly AcceptanceContract[] = [CT1]) =>
   ({ ...graphFixture([contractTask, task("T2", 1, ["src/other.ts"])]), acceptance_contracts: contracts });
 const OWED: WrittenContract = { id: "CT-1", contractTask: "T1", population: { kind: "recorded", commit: POPULATED }, files: FILES };
 
@@ -79,55 +76,6 @@ describe("contractReviewHeads", () => {
       recorded("e", "contract", ["src/extra.ts", ...FILES]),
       { sequence: 2, record: { schemaVersion: 1, kind: "fix-round", publication: { locator: "/runs/f", runId: "f", dispositionDigest: sha256Hex("f") }, headRevision: commit("f") } },
     ], FILES)).toEqual([commit("b"), commit("e")]);
-  });
-});
-
-describe("owedContractReview", () => {
-  const SINCE: ReviewPlacement = { kind: "since-population" };
-  const NOT_SINCE: ReviewPlacement = { kind: "not-since-population" };
-  const unknown = (reason: string): ReviewPlacement => ({ kind: "unknown", reason });
-
-  it("owes nothing once one review of this orchestration is on record, whatever the others are", () => {
-    const placement = fc.oneof(fc.constantFrom(SINCE, NOT_SINCE), fc.string().map(unknown));
-    fc.assert(fc.property(fc.array(placement), fc.array(placement), (before, after) => {
-      expect(owedContractReview(OWED, { ok: true, value: [...before, SINCE, ...after] })).toBeNull();
-    }));
-  });
-
-  it("owes one when no review is on record, or only older ones", () => {
-    for (const value of [[], [NOT_SINCE, NOT_SINCE]]) {
-      expect(owedContractReview(OWED, { ok: true, value })).toEqual({ contract: OWED, standing: { kind: "unreviewed" } });
-    }
-  });
-
-  it("cannot tell when the records cannot be read, or a review cannot be placed", () => {
-    expect(owedContractReview(OWED, { ok: false, error: "ledger is not JSON" })).toEqual({ contract: OWED, standing: { kind: "unknown", reason: "ledger is not JSON" } });
-    expect(owedContractReview(OWED, { ok: true, value: [NOT_SINCE, unknown("git timed out")] }))
-      .toEqual({ contract: OWED, standing: { kind: "unknown", reason: "git timed out" } });
-  });
-});
-
-describe("the owed review in status", () => {
-  const unreviewed = { contract: OWED, standing: { kind: "unreviewed" } } as const;
-  const DEPS = {
-    loadPlanModels: () => ({ kind: "none" as const }),
-    filePresence: () => ({ ok: true as const, exists: true }),
-    implementationReservations: graphObservedAt(Date.parse("2026-12-24T12:00:00.000Z")),
-  };
-  const next = (contractReviews?: readonly (typeof unreviewed)[]) =>
-    deriveLoomStatusFromParsedGraph({ ok: true, value: graph(written) }, { ...DEPS, ...(contractReviews === undefined ? {} : { contractReviews }) }).next;
-
-  it("is a reason on the contract Task with the exact start input, and leaves the owed action alone", () => {
-    const message = "T1 has written CT-1's files and no contract review has read them. The next Wave Gate freezes them; before it starts, run a "
-      + `standalone-review with input {"kind":"contract","files":["${INGRESS.types}","${INGRESS.acceptance}"],"dryRun":false}`;
-    expect(renderOwedContractReview(unreviewed)).toBe(message);
-    expect(next([unreviewed]).reasons).toEqual([...next().reasons, { kind: "contract-review-owed", message, taskId: "T1" }]);
-    expect(next([unreviewed]).action).toEqual(next().action);
-  });
-
-  it("says when the records cannot tell", () => {
-    expect(renderOwedContractReview({ contract: OWED, standing: { kind: "unknown", reason: "ledger is not JSON" } }))
-      .toContain("status cannot tell whether a contract review has read them (ledger is not JSON)");
   });
 });
 

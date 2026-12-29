@@ -347,6 +347,14 @@ describe("branch records", () => {
     for (const raw of [kept({ ...record, extra: 1 }), kept({ ...record, reviewed: [] }), kept(record, 0), record, null]) expect(parseRecorded(raw).ok).toBe(false);
   });
 
+  it("reads a contract review with the plan it showed, and one that names none, as every record before ADR-0222", () => {
+    const { record } = review("c1", 1, [file("a", "1")], { reviewKind: "contract" });
+    const parsed = (fields: object) => parseRecorded({ sequence: 1, record: { ...record, ...fields } });
+    expect(parsed({})).toEqual({ ok: true, value: { sequence: 1, record } });
+    expect(parsed({ lifecyclePlan: digestOf("plan") })).toEqual({ ok: true, value: { sequence: 1, record: { ...record, lifecyclePlan: digestOf("plan") } } });
+    for (const lifecyclePlan of [null, "", "docs/plan.md"]) expect(parsed({ lifecyclePlan }).ok).toBe(false);
+  });
+
   it("finds the latest round closed on this branch before the head, never one at it, whatever order they are read in", () => {
     const rounds = [round("p2", 2), round("p1", 1), round("p3", 3), round("p9", 9)];
     for (const read of [rounds, [...rounds].reverse()]) expect(latestEarlierFixRound(read, sha(3), commitsTo(3))).toEqual(round("p2", 2));

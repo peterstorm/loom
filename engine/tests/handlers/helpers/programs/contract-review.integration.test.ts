@@ -6,7 +6,7 @@ import { taskGraphPath } from "../../../../src/config";
 import { CONTRACT_REVIEW_LENS_SECTION, CONTRACT_REVIEWERS, renderContractReviewLens } from "../../../../src/core/contract-review";
 import { REVIEWER_PROTOCOL_V6 } from "../../../../src/core/reviewer-contract";
 import { currentOrchestrationStatus, orchestrationHandler, type Emission } from "../../../../src/handlers/helpers/orchestration";
-import { observeOwedContractReviews } from "../../../../src/handlers/helpers/programs";
+import { observeOwedContractReviews, prepareContractReviewStart } from "../../../../src/handlers/helpers/programs";
 import { parseStandaloneStartInput } from "../../../../src/handlers/helpers/programs/registration";
 import { standalonePackets } from "../../../../src/handlers/helpers/programs/standalone-requests";
 import { classifyScope } from "../../../../src/core/scope-classification";
@@ -167,6 +167,18 @@ describe("a contract review", () => {
     const record = gitResult(root, ["ls-files", "--others", "ledger"]).stdout.trim();
     writeFileSync(join(root, record), readFileSync(join(root, record), "utf8").slice(1));
     expect(await owed(root)).toMatchObject([{ standing: { kind: "unknown", reason: expect.stringContaining("is not JSON") } }]);
+  });
+
+  it("reads the plan's lifecycles only for a contract that has a types file", async () => {
+    const root = await project();
+    const path = await statePathOf(root);
+    const graph: Record<string, unknown> = JSON.parse(readFileSync(path, "utf8"));
+    const lifecyclesOf = async (types: object, files: readonly [string, ...string[]]) => {
+      writeFileSync(path, JSON.stringify({ ...graph, plan_file: "docs/gone.md", acceptance_contracts: [{ ...CT1, types }] }));
+      return value(await inDirectory(root, async () => prepareContractReviewStart({ ...START, files }))).lifecycles.kind;
+    };
+    expect(await lifecyclesOf(CT1.types, FILES)).toBe("unread");
+    expect(await lifecyclesOf({ kind: "none", reason: "strings only" }, [INGRESS.acceptance])).toBe("none");
   });
 
   it("starts over nothing but a written contract's files, and refuses before it claims a Run Directory", async () => {

@@ -691,18 +691,28 @@ export function parsePlanModels(markdown: string): PlanModels {
   return { lifecycles, pipeline, invariants, contracts, strays };
 }
 
+/** Whether `stray` may stand for a lifecycle that no block shows. */
+const mayHideLifecycle = (stray: Stray): boolean =>
+  match(stray)
+    .with({ kind: "unterminated-fence" }, () => true)
+    .with({ kind: "near-miss-heading" }, ({ heading }) => /^##\s+lifecycles?\b/i.test(heading))
+    .with({ kind: "empty-section" }, { kind: "bad-block-grammar" }, ({ section: declared }) => declared === "Lifecycles")
+    .with({ kind: "misplaced-heading" }, { kind: "misplaced-label" }, ({ home }) => home === "Lifecycles")
+    .exhaustive();
+
 /** One `### LC-N: <Title>` block as the plan's author wrote it, heading and fenced charts included. */
 export type PlanLifecycleBlock = Readonly<{ id: string; title: string; text: string }>;
 
 /**
  * The plan's lifecycle blocks for a reader, in plan order: the blocks
  * `parsePlanModels` finds, with their text taken from the plan itself, since
- * a state chart may stand in a fence. A plan that hides its end behind an
- * unterminated fence is refused: "no lifecycle" would be a guess.
+ * a state chart may stand in a fence. A plan with a stray that may hide a
+ * lifecycle is refused, naming it: "no lifecycle" would be a guess.
  */
 export function parsePlanLifecycleBlocks(markdown: string): DomainResult<readonly PlanLifecycleBlock[], string> {
-  const { text, unterminated } = stripFences(markdown);
-  if (unterminated) return failure("a code fence in it is never closed, which hides the text after it");
+  const hiding = parsePlanModels(markdown).strays.filter(mayHideLifecycle);
+  if (hiding.length > 0) return failure(hiding.map(renderStray).join("; "));
+  const { text } = stripFences(markdown);
   const lifecycles = section(text, "Lifecycles");
   if (lifecycles === null) return success([]);
   // Stripping keeps every line in its place, so a line number holds in both texts.

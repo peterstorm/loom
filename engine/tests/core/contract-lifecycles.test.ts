@@ -25,13 +25,33 @@ describe("parsePlanLifecycleBlocks", () => {
     }
   });
 
-  it("reads no block from a fenced example or from another section", () => {
-    expect(parsePlanLifecycleBlocks("# Plan\n\n```\n## Lifecycles\n\n### LC-1: Example\n```\n\n## Notes\n\n### LC-2: Stray\n")).toEqual({ ok: true, value: [] });
+  it("reads no block from a fenced example", () => {
+    expect(parsePlanLifecycleBlocks("# Plan\n\n```\n## Lifecycles\n\n### LC-1: Example\n```\n\n## Notes\n")).toEqual({ ok: true, value: [] });
   });
 
-  it("refuses a plan with an unterminated fence, which may hide a lifecycle", () => {
-    expect(parsePlanLifecycleBlocks("# Plan\n\n```\nan example\n\n## Lifecycles\n\n### LC-1: Hidden\n"))
-      .toEqual({ ok: false, error: "a code fence in it is never closed, which hides the text after it" });
+  it.each([
+    ["an unterminated fence", "```\nan example\n\n## Lifecycles\n\n### LC-1: Hidden\n", "unterminated code fence"],
+    ["a near-miss section heading", "## Lifecycle\n\n### Delivery\n", "near-miss section heading '## Lifecycle'"],
+    ["a section heading with more words", "## Lifecycles (draft)\n", "near-miss section heading '## Lifecycles (draft)'"],
+    ["an empty section", "## Lifecycles\n\nTo be written.\n", "'## Lifecycles' section is declared but contains no '### ' blocks"],
+    ["a block that is no LC-N", "## Lifecycles\n\n### Delivery\n", "heading '### Delivery' inside '## Lifecycles'"],
+    ["a block outside the section", "## Notes\n\n### LC-2: Stray\n", "heading '### LC-2: Stray' found outside its '## Lifecycles' section"],
+    ["a machine file outside the section", "## Notes\n\n**Machine file:** `src/m.ts`\n", "'**Machine file:**' line found outside a '## Lifecycles' section"],
+  ])("refuses a plan with %s, which may hide a lifecycle, and names it", (_what, body, named) => {
+    for (const before of ["", `## Lifecycles\n\n${DELIVERY_BLOCK}\n\n`]) {
+      if (before !== "" && body.startsWith("## Lifecycles\n")) continue;
+      expect(parsePlanLifecycleBlocks(`# Plan\n\n${before}${body}`)).toEqual({ ok: false, error: expect.stringContaining(named) });
+    }
+  });
+
+  it("names every one of them", () => {
+    expect(parsePlanLifecycleBlocks("# Plan\n\n## Lifecycle\n\n### LC-1: A\n")).toEqual({ ok: false, error: expect.stringMatching(/'## Lifecycle' .*; heading '### LC-1: A'/) });
+  });
+
+  it("is not stopped by the strays of the other models", () => {
+    const others = "## Pipelines\n\n## Invariants\n\n## Contracts\n\n### Delivery types\n\n## Notes\n\n### INV-1: stray\n\n**Tier:** T0\n";
+    expect(parsePlanLifecycleBlocks(`# Plan\n\n${others}`)).toEqual({ ok: true, value: [] });
+    expect(parsePlanLifecycleBlocks(`# Plan\n\n## Lifecycles\n\n${DELIVERY_BLOCK}\n\n${others}`)).toMatchObject({ ok: true, value: [{ id: "LC-1" }] });
   });
 
   it("gives back every block it is given, in order, whatever their prose", () => {
@@ -59,7 +79,7 @@ describe("readLifecycles", () => {
   it("is none for a plan that declares no lifecycle, and unread for one that cannot be parsed", () => {
     expect(readLifecycles(plan("# Plan\n\n## Contracts\n"), undefined)).toEqual({ kind: "none" });
     expect(readLifecycles(plan("```\n"), undefined))
-      .toEqual({ kind: "unread", reason: "docs/plan.md: a code fence in it is never closed, which hides the text after it" });
+      .toEqual({ kind: "unread", reason: expect.stringMatching(/^docs\/plan\.md: unterminated code fence/) });
   });
 });
 

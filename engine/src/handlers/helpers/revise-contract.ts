@@ -36,8 +36,10 @@
  * types (ADR-0197). One that no longer conforms is named with its repair; it
  * does not undo the revision, and the Wave Gate holds until it is repaired.
  *
- * Changed types may hold a lifecycle's states. The command that starts their
- * review is printed last (ADR-0222); it holds nothing back.
+ * Changed types may hold a lifecycle's states. When the plan declares one and
+ * no contract review compared these types with it, or Loom cannot tell, the
+ * input that starts such a review is printed last (ADR-0222); it holds nothing
+ * back.
  */
 
 import { readFileSync } from "node:fs";
@@ -60,14 +62,14 @@ import {
 } from "../../core/contract-revision";
 import { frozenPathsToObserve, type FrozenPathObservations } from "../../core/acceptance-contract";
 import { artifactDigestOfBytes } from "../../core/digest";
-import { renderOwedRevisionReview } from "../../core/revised-contract-review";
+import { renderOwedContractReview } from "../../core/owed-contract-review";
 import { settledConformanceProblem } from "../../core/settled-claimants";
 import { canonicalStructuralEquals, type ArtifactDigest, type DomainResult } from "../../core/orchestration-contract";
 import { observeAcceptanceContracts, observeFrozenDigests } from "../../orchestration/frozen-path-observation";
 import { probeRevision, type ProbeRevision, type RevisionProbe } from "../../orchestration/revision-collection-probe";
 import { openRevisionWrites, type RevisionWrites } from "../../orchestration/revision-writes";
 import { observeSettledConformance } from "../../orchestration/settled-conformance-observation";
-import { observeOwedRevisionReviews } from "./programs";
+import { observeOwedContractReviews } from "./programs";
 import { assertQuiescentUnderLock, subagentActiveRefusal, graphSubagentActivity, type SubagentActivity } from "./subagent-quiescence";
 import { describeCause } from "../../utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot, type CanonicalRepositoryRoot } from "../../utils/workspace-digest";
@@ -225,9 +227,10 @@ function settledNotice(root: CanonicalRepositoryRoot, graph: TaskGraph): string 
   return problem === null ? "" : `The next Wave Gate cannot start yet: ${problem}\n`;
 }
 
-/** The review the recorded revision owes, with the input that starts it, or nothing (ADR-0222). */
-const reviewNotice = (graph: TaskGraph, statePath: string, contract: string): string =>
-  observeOwedRevisionReviews(graph, statePath).filter((owed) => owed.contract.id === contract).map((owed) => `${renderOwedRevisionReview(owed)}\n`).join("");
+/** The review the recorded revision owes, with the input that starts it, or nothing (ADR-0222). Another contract's is left to status. */
+const reviewNotice = ({ acceptance_contracts = [], ...graph }: TaskGraph, statePath: string, contract: string): string =>
+  observeOwedContractReviews({ ...graph, acceptance_contracts: acceptance_contracts.filter(({ id }) => id === contract) }, statePath)
+    .map((owed) => `${renderOwedContractReview(owed)}\n`).join("");
 
 /** Try the judged revision's tests, then write and record it; what it prints, or the error that says what became of the files. */
 async function tryAndRecord(graph: TaskGraph, order: RevisionOrder, tried: JudgedRevision, probe: ProbeRevision, ports: CommitPorts): Promise<string> {

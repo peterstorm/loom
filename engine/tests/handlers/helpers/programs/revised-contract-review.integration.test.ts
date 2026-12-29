@@ -13,10 +13,11 @@ import { LIFECYCLE_TEXT_BUDGET_UNITS } from "../../../../src/core/contract-lifec
 import { CONTRACT_REVIEW_LENS_SECTION, CONTRACT_REVIEWERS } from "../../../../src/core/contract-review";
 import { STANDALONE_FROZEN_SOURCE_SECTION } from "../../../../src/core/standalone-frozen-source";
 import { unifiedDiff } from "../../../../src/core/unified-diff";
-import { observeOwedRevisionReviews } from "../../../../src/handlers/helpers/programs";
-import { parseStandaloneStartInput, type ContractReviewStartInput } from "../../../../src/handlers/helpers/programs/registration";
+import { observeOwedContractReviews, prepareContractReviewStart, startPreparedContractReview } from "../../../../src/handlers/helpers/programs";
+import { parseRegistration, parseStandaloneStartInput, type ContractReviewStartInput } from "../../../../src/handlers/helpers/programs/registration";
 import { currentOrchestrationStatus } from "../../../../src/handlers/helpers/orchestration";
 import { createReviseContractHandler } from "../../../../src/handlers/helpers/revise-contract";
+import { createRunDirectory } from "../../../../src/orchestration/run-directory-handle";
 import { StateManager } from "../../../../src/state-manager";
 import type { TaskGraph } from "../../../../src/types";
 import { spawnGit, type GitSpawn } from "../../../../src/utils/git-execution-policy";
@@ -114,8 +115,11 @@ function applying(from: string, to: string): readonly string[] {
 const owed = (root: string, spawn?: GitSpawn) => inDirectory(root, async () => {
   const state = StateManager.fromPath(taskGraphPath());
   if (state === null) throw new Error("fixture State File");
-  return observeOwedRevisionReviews(state.load(), resolve(root, taskGraphPath()), spawn);
+  return observeOwedContractReviews(state.load(), resolve(root, taskGraphPath()), spawn);
 });
+
+/** The path of the one record in the ledger. */
+const ledgerRecord = (root: string): string => join(root, gitResult(root, ["ls-files", "--others", "ledger"]).stdout.trim());
 
 const statusLines = (root: string) => inDirectory(root, async () => {
   const status: { next: { reasons: { kind: string; message: string; taskId?: string }[] } } =
@@ -136,6 +140,17 @@ async function reviewed(root: string, run: string) {
   const { handle, requests } = await reviewContractTo(root, run, START);
   return (label: string): readonly string[] => requests.map(({ authority }) =>
     Buffer.from(value(handle.readContext(authority.contextDigest)).fixedContext.find((section) => section.label === label)?.bytes ?? []).toString("utf8"));
+}
+
+/** Review the revised contract, and give what its start said on stderr about the lifecycles. */
+async function startReports(root: string, run: string): Promise<readonly unknown[]> {
+  const spy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    await reviewed(root, run);
+    return spy.mock.calls.map(([text]) => String(text)).filter((text) => text.includes("lifecycles-unread")).map((text): unknown => JSON.parse(text));
+  } finally {
+    spy.mockRestore();
+  }
 }
 
 describe("a Contract Revision of a lifecycle's types", () => {
@@ -221,16 +236,80 @@ describe("a Contract Revision of a lifecycle's types", () => {
     expect(printed).toContain("CT-1 revision 1 recorded");
     expect(printed).toMatch(/Loom cannot tell .*docs\/plan\.md.*ENOENT/);
     expect(await statusLines(root)).toMatchObject([{ message: expect.stringMatching(/Loom cannot tell .*ENOENT/) }]);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
     for (const lens of (await reviewed(root, "revised-1"))(CONTRACT_REVIEW_LENS_SECTION)) expect(lens).toMatch(/could not be read \(.*ENOENT/);
+  });
+
+  it("is not settled by a review that could not show the lifecycles, whose start says so, but by the next one that does", async () => {
+    const root = await project();
+    await edited(root, LOSSY_DELIVERY_TYPES);
+    write(root, PLAN, DELIVERY_PLAN.replace("## Lifecycles", "## Lifecycle"));
+    const unread = /near-miss section heading '## Lifecycle'/;
+    expect(await startReports(root, "revised-1")).toEqual([
+      { kind: "contract-review-lifecycles-unread", runId: "revised-1", reason: expect.stringMatching(unread), review: expect.stringContaining("start another") },
+    ]);
+    expect(await owed(root)).toMatchObject([{ standing: { kind: "unknown", reason: expect.stringMatching(unread) } }]);
+    write(root, PLAN, DELIVERY_PLAN);
+    expect(await owed(root)).toMatchObject([{ standing: { kind: "unreviewed", lifecycles: ["LC-1"] } }]);
+    expect(await startReports(root, "revised-2")).toEqual([]);
     expect(await owed(root)).toEqual([]);
+  });
+
+  it("is not settled by a review made while the plan declared no lifecycle, or by a record that names no plan", async () => {
+    const root = await project("# Plan\n\n## Contracts\n");
+    await edited(root, LOSSY_DELIVERY_TYPES);
+    expect(await startReports(root, "revised-1")).toEqual([]);
+    write(root, PLAN, DELIVERY_PLAN);
+    expect(await owed(root)).toMatchObject([{ standing: { kind: "unreviewed" } }]);
+
+    const older = await project();
+    await edited(older, LOSSY_DELIVERY_TYPES);
+    await reviewed(older, "revised-1");
+    const record = ledgerRecord(older);
+    const text = readFileSync(record, "utf8");
+    writeFileSync(record, text.replace(/,\s*"lifecyclePlan":\s*"[0-9a-f]{64}"/, ""));
+    expect(readFileSync(record, "utf8")).not.toBe(text);
+    expect(await owed(older)).toMatchObject([{ standing: { kind: "unreviewed" } }]);
+  });
+
+  it("says that the lifecycles are unread only of a review that started", async () => {
+    const root = await project();
+    rmSync(join(root, PLAN));
+    await edited(root, LOSSY_DELIVERY_TYPES);
+    const handle = value(createRunDirectory(join(root, "runs"), "revised-1"));
+    const spy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const start = (input: ContractReviewStartInput) => inDirectory(root, async () => {
+      const prepared = value(prepareContractReviewStart(input));
+      return { prepared, started: await startPreparedContractReview(handle, prepared) };
+    });
+    expect((await start(START)).started.ok).toBe(true);
+    expect(spy.mock.calls).toHaveLength(1);
+    const again = await start({ ...START, dryRun: true });
+    expect(again).toMatchObject({ prepared: { lifecycles: { kind: "unread" } }, started: { ok: false } });
+    expect(spy.mock.calls).toHaveLength(1);
+  });
+
+  it("registers the digest of the plan it showed, which only a contract review may carry", async () => {
+    const root = await project();
+    await edited(root, LOSSY_DELIVERY_TYPES);
+    const { handle } = await reviewContractTo(root, "revised-1", START);
+    const stored = value(handle.readProgramRegistration()) as Readonly<Record<string, unknown>>;
+    expect(parseRegistration(stored)).toMatchObject({ ok: true, value: { lifecyclePlan: contentDigest(DELIVERY_PLAN) } });
+    const { readCoverage, ...uncovered } = stored;
+    expect(readCoverage).toBeDefined();
+    expect(parseRegistration(uncovered)).toMatchObject({ ok: true, value: { lifecyclePlan: contentDigest(DELIVERY_PLAN) } });
+    const message = "a standalone-review registration's lifecyclePlan is the digest of the plan a contract review showed";
+    for (const forged of [{ ...stored, lifecyclePlan: PLAN }, { ...stored, lifecyclePlan: null }, { ...stored, input: { ...START, kind: "types" } }]) {
+      expect(parseRegistration(forged)).toEqual({ ok: false, message });
+    }
   });
 
   it("records the revision and says it cannot tell when the ledger cannot be read", async () => {
     const root = await project();
     await edited(root, LOSSY_DELIVERY_TYPES);
     await reviewed(root, "revised-1");
-    const record = gitResult(root, ["ls-files", "--others", "ledger"]).stdout.trim();
-    writeFileSync(join(root, record), readFileSync(join(root, record), "utf8").slice(1));
+    const record = ledgerRecord(root);
+    writeFileSync(record, readFileSync(record, "utf8").slice(1));
     expect(await edited(root, `${LOSSY_DELIVERY_TYPES}// again\n`)).toMatch(/CT-1 revision 2 recorded[^]*Loom cannot tell .*is not JSON/);
     expect(await owed(root)).toMatchObject([{ standing: { kind: "unknown", reason: expect.stringContaining("is not JSON") } }]);
   });
@@ -249,7 +328,7 @@ describe("a Contract Revision of a lifecycle's types", () => {
   });
 
   it("still starts when the lifecycles are too long to show, and says where to read them", async () => {
-    const root = await project(`${DELIVERY_PLAN.replace("## Contracts", `${"x".repeat(LIFECYCLE_TEXT_BUDGET_UNITS)}\n\n## Contracts`)}`);
+    const root = await project(DELIVERY_PLAN.replace("## Contracts", `${"x".repeat(LIFECYCLE_TEXT_BUDGET_UNITS)}\n\n## Contracts`));
     expect(inputIn(await edited(root, LOSSY_DELIVERY_TYPES))).toBe(INPUT);
     for (const lens of (await reviewed(root, "revised-1"))(CONTRACT_REVIEW_LENS_SECTION)) {
       expect(lens).toContain("are not shown here");
@@ -269,7 +348,7 @@ describe("a Contract Revision of a lifecycle's types", () => {
     const root = await project();
     await edited(root, LOSSY_DELIVERY_TYPES);
     const path = await statePathOf(root);
-    expect(observeOwedRevisionReviews(new StateManager(path).load(), path)).toMatchObject([{ standing: { kind: "unreviewed", lifecycles: ["LC-1"] } }]);
+    expect(observeOwedContractReviews(new StateManager(path).load(), path)).toMatchObject([{ standing: { kind: "unreviewed", lifecycles: ["LC-1"] } }]);
   });
 
   it("prints the revised contract's own review, and leaves another revised contract's to status", async () => {
@@ -299,11 +378,33 @@ describe("a Contract Revision of a lifecycle's types", () => {
     expect((await owed(root)).map((each) => each.contract.id)).toEqual(["CT-1", "CT-2"]);
   });
 
-  it("says it cannot tell when Git cannot name the project", async () => {
+  it("is told beside a contract still to be frozen, over one reading of the project", async () => {
+    const root = await project();
+    await edited(root, LOSSY_DELIVERY_TYPES);
+    const path = await statePathOf(root);
+    const revisedOnly = new StateManager(path).load();
+    const refund = surface("refund");
+    const writer = taskFixture({
+      id: "T3", description: "T3", agent: "code-implementer-agent", wave: 2, depends_on: [], file_list: [refund.types, refund.acceptance], spec_anchors: [], spec_contributions: [],
+      status: "implemented",
+    });
+    const both: TaskGraph = {
+      ...revisedOnly, tasks: [...revisedOnly.tasks, writer],
+      acceptance_contracts: [...revisedOnly.acceptance_contracts ?? [], contract({ id: "CT-2", contractTask: "T3", surface: refund, anchors: ["AS-002"], freeze: { state: "awaiting-red" } })],
+    };
+    const observed = (graph: TaskGraph) => {
+      const asked: string[] = [];
+      const reviews = observeOwedContractReviews(graph, path, (args, run) => { asked.push(args.join(" ")); return spawnGit(args, run); });
+      return { reviews: reviews.map(({ kind, contract: { id } }) => [kind, id]), asked };
+    };
+    expect(observed(both)).toEqual({ reviews: [["written", "CT-2"], ["revised", "CT-1"]], asked: observed(revisedOnly).asked });
+  });
+
+  it("says once why it cannot tell when Git cannot name the project", async () => {
     const root = await project();
     await edited(root, LOSSY_DELIVERY_TYPES);
     const [stdout, stderr] = [Buffer.alloc(0), Buffer.alloc(0)];
     const [line] = await owed(root, () => ({ kind: "timed-out", timeoutMs: 5, signal: null, stdout, stderr }));
-    expect(line?.standing).toMatchObject({ kind: "unknown", reason: expect.stringContaining("docs/plan.md: the project of the TaskGraph") });
+    expect(line?.standing).toMatchObject({ kind: "unknown", reason: expect.stringMatching(/^the project of the TaskGraph (?!.*the project of the TaskGraph)/) });
   });
 });

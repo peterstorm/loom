@@ -34,26 +34,35 @@ The contract review of ADR-0170 would have been the place. It did not show the t
 - **A `revised` contract may be reviewed.** `frozen` stays refused. The lens gives the revision's number and reason, and says
   that code may already be built against the contract as it was.
 - **A revision that changed the types file owes one review** while the contract is `revised`, the plan declares a lifecycle,
-  and no recorded contract review read the types file at its present digest. A later revision of the tests alone neither
-  owes one nor cancels it. `helper orchestration status` gives the reason `contract-review-owed`; `helper revise-contract`
+  and no recorded contract review compared the types file at its present digest with one. A later revision of the tests
+  alone neither owes one nor cancels it. `helper orchestration status` gives the reason `contract-review-owed`; `helper revise-contract`
   prints the same line, with and without `--apply`, and again when a recorded patch is repeated. Both hold the exact start
   input.
-- **Settled by digest.** The Branch Review ledger already records what a review read. Unlike the review before the first
-  freeze, any change of the types owes a new one: a revision is rare, deliberate, and frozen by the next gate.
+- **Settled by two digests.** The Branch Review ledger already records the bytes a review read. A contract review whose lens
+  put lifecycles to its reviewers also registers the digest of that plan, and its record keeps it as `lifecyclePlan`. A
+  record settles a revision when it read the types file at its present digest and names such a plan. One without it
+  compared nothing: the plan was unread or declared no lifecycle, or the record is older than this decision. Unlike the
+  review before the first freeze, any change of the types owes a new one: a revision is rare, deliberate, and frozen by
+  the next gate.
 - **The plan shown is its file as the start reads it.** The engine binds no plan text to a run: it stamps bindings and
   obligations, and records the digest a plan design review accepted. The packet freezes the text that was read, and names
   its digest. When that is not the accepted digest, the lens says that the plan changed. An operator may correct the table
   together with the types, so refusing the new text would judge the correction by the error.
 - **Lifecycles longer than 40,000 characters together are not shown.** That is about ten pages of the context reader, and far
-  below what a packet may hold. The lens names them and sends the reviewers to that section of the plan. The review starts all the same. A cut table would look like a whole one.
+  below what a packet may hold. A cut table would look like a whole one. The lens names them and sends the reviewers to that
+  section of the plan, so such a review settles a revision too.
 - **It blocks nothing, and says what it cannot tell.** An unreadable plan or ledger is given as the reason in the same line,
-  never as "nothing owed". The revision stays recorded, and the review can still be started.
+  never as "nothing owed". A plan with a heading, label or open fence that may hide a lifecycle is unread, and the reason
+  names it. The revision stays recorded, and the review can still be started; its start then says on stderr that the
+  lifecycles are unread.
 
 ## Consequences
 - A revision of lifecycle types costs two reviewers when the line is followed. An orchestrator can ignore it.
 - The engine does not know which types hold a lifecycle's states. In a plan with lifecycles, a revision of any contract's
   types owes the review; the lens tells the reviewers that a lifecycle the types do not hold asks nothing.
-- A types file put back to bytes a contract review read earlier owes nothing, also when the plan changed in between.
+- A types file put back to bytes a contract review compared earlier owes nothing, also when the plan changed in between.
+- An engine older than this decision refuses a ledger that holds a record with `lifecyclePlan`, as it refuses every key it
+  does not know.
 - A types revision whose review was never run is named again when a later revision changes only the tests, even if a gate
   froze those types in between.
 - Lifecycles too long to show are read from the repository, where the text may have changed since the start.
