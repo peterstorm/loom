@@ -90,7 +90,7 @@ const withoutSpans = (text: string, spans: readonly CodeSpan[]): string =>
 
 /** Extensions a bare file name is read by: the files a project's docs name. */
 const FILE_EXTENSION =
-  /\.(?:md|mdx|ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|jsonl|sh|bash|zsh|yml|yaml|toml|txt|java|kt|kts|scala|rs|py|go|html|css|scss|sql|xml|gradle|lock|nix|csv|svg|png)$/i;
+  /\.(?:md|mdx|ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|jsonl|sh|bash|zsh|yml|yaml|toml|txt|java|kt|kts|scala|rs|py|go|lua|html|css|scss|sql|xml|gradle|lock|nix|csv|svg|png)$/i;
 
 /** A `scheme:` prefix: a URL, `node:fs`, `mailto:`. */
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
