@@ -86,7 +86,7 @@ describe("claudeChildResult", () => {
 
   it("gives a command's output with its errors, and its exit", () => {
     const result = read(bash({ stdout: "ok", stderr: "a warning", interrupted: false }));
-    expect(result).toMatchObject({ toolName: "bash", isError: false, details: { exitCode: 0 }, content: [{ type: "text", text: "ok\na warning" }] });
+    expect(result).toMatchObject({ toolName: "bash", isError: false, details: { exitCode: 0 }, content: [{ type: "text", text: "a warning\nok" }] });
     expect(read(failed("Bash", { command: "npm test" }, "Exit code 3\n1 failed")))
       .toMatchObject({ isError: true, details: { exitCode: 3 }, content: [{ text: "1 failed\n\nCommand exited with code 3" }] });
   });

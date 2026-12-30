@@ -24,6 +24,7 @@
  * (AS-039).
  */
 
+import type { UnreadReceipt } from "../core/unread-receipt";
 import type { AgentType, SessionId, SessionRegistry } from "./evidence";
 import type { Epoch, Evidence } from "./types";
 
@@ -179,15 +180,23 @@ export type ToolEvidencePorts = Readonly<{
 }>;
 
 /**
+ * What one tool call minted: its facts, and each receipt of a helper that
+ * succeeded which no fact could be read from. The second is for the agent
+ * that made the call (`unreadReceiptNotice`), never for the ledger.
+ */
+export type MintedEvidence = Readonly<{ events: readonly Evidence[]; unreadReceipts: readonly UnreadReceipt[] }>;
+
+/**
  * The shared minting shell. It mints the call's facts with `extractEvidence`,
  * wires report discovery with the agent-authored-artifact veto (the target
  * epoch's FileWrites plus this call's own write targets) and the call-start
  * stamp read from `target.stamps`, resolves FileWrite paths against
  * `call.cwd`, appends the facts to `target.ledger` under `target.epoch`, and
- * returns exactly the facts it appended.
+ * returns exactly the facts it appended, beside the receipts it could not
+ * read, which each harness tells the agent of.
  */
 export type RecordToolEvidenceFn = (
   target: EvidenceTarget,
   call: HarnessToolCall,
   ports: ToolEvidencePorts,
-) => readonly Evidence[];
+) => MintedEvidence;

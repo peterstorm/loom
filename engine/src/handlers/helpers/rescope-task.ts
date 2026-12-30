@@ -30,7 +30,7 @@ import {
   type RescopeBaselineDuty,
   type TaskRescope,
 } from "../../core/task-rescope";
-import { planEditRemovalRefusal } from "../../core/plan-edit-removals";
+import { planEditRemovalNotices, planEditRemovalRefusal } from "../../core/plan-edit-removals";
 import { reshapedName } from "../../core/type-reshapes";
 import { StateManager } from "../../state-manager";
 import type { HookResult, TaskGraph } from "../../types";
@@ -109,10 +109,11 @@ export function createRescopeTaskOperation(
         if (orphaning !== null) throw new Error(orphaning.message);
         const { refusals, notices } = judgePlanEditCollection(locked, written ?? locked, collection);
         if (refusals.length > 0) throw new Error(refusals.join("; "));
-        return { state: written ?? locked, value: { outcome: decided.value, notices } };
+        const said = [...notices.map(renderCollectionNotice), ...planEditRemovalNotices(written ?? locked, sources.value)];
+        return { state: written ?? locked, value: { outcome: decided.value, notices: said } };
       });
       if (outcome.kind === "rescoped") process.stdout.write(`${JSON.stringify(outcome.audit, null, 2)}\n`);
-      process.stdout.write(outcomeMessage(outcome) + notices.map((notice) => `${renderCollectionNotice(notice)}\n`).join(""));
+      process.stdout.write(outcomeMessage(outcome) + notices.map((notice) => `${notice}\n`).join(""));
       return { kind: "allow" };
     } catch (error) {
       return { kind: "error", message: `rescope-task refused without changing state: ${describeCause(error)}` };

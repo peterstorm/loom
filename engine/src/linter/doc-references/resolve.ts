@@ -18,8 +18,9 @@
  *
  * A link resolves as GitHub resolves it: against the referring file's
  * directory, or the root for `/…`. An anchor on a Markdown target must be one
- * of its heading slugs or HTML anchors; an anchor on any other file (`#L12`)
- * is GitHub's line link and is not judged.
+ * of its heading slugs or HTML anchors, and a target whose anchors cannot be
+ * read is that, never one that lacks the heading; an anchor on any other file
+ * (`#L12`) is GitHub's line link and is not judged.
  *
  * A word resolves when it is one of the project's external names, written
  * exactly as listed (`external-names.ts`), or when the source holds it.
@@ -96,10 +97,17 @@ const isMarkdown = (path: string): boolean => /\.mdx?$/i.test(path);
 
 /** A located target, with its anchor checked when the target is a Markdown file. */
 function anchored(target: string, anchor: string | null, index: ReferenceIndex): Resolution {
-  if (anchor === null || !isMarkdown(target) || index.anchorsOf(target).has(anchor)) {
-    return resolved({ via: "entry", path: target });
+  const entry = resolved({ via: "entry", path: target });
+  if (anchor === null || !isMarkdown(target)) return entry;
+  const defined = index.anchorsOf(target);
+  switch (defined.kind) {
+    case "unreadable":
+      return dangling({ kind: "target-unreadable", target, detail: defined.detail });
+    case "read":
+      return defined.anchors.has(anchor) ? entry : dangling({ kind: "no-such-heading", target, anchor });
+    default:
+      return assertNever(defined);
   }
-  return dangling({ kind: "no-such-heading", target, anchor });
 }
 
 function resolveLink(path: string, anchor: string | null, frame: ReferenceFrame, index: ReferenceIndex): Resolution {

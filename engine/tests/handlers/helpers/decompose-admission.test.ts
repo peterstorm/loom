@@ -262,6 +262,28 @@ describe("admitDecomposition", () => {
     }), authority).kind).toBe("admitted");
   });
 
+  it("admits with a notice when a config it cannot read leaves imports unresolved, once for both rules that scan", () => {
+    const { plan, authority } = repository(MODEL_FREE, {
+      "tsconfig.json": "{ \"extends\": \"@tsconfig/base/tsconfig.json\" }\n",
+      "src/a.ts": "export const a = 1;\n",
+      "src/b.ts": "export const b = 1;\n",
+      "src/user.ts": "import { a } from \"@app/a\";\n",
+      "tests/a.test.ts": "import { a } from \"@app/a\";\n",
+    });
+    const noticesOf = (fields: Readonly<Record<string, JsonValue>>) => {
+      const admission = admit(singleTaskPayload(plan, { depends_on: [], ...fields }), authority);
+      return admission.kind === "admitted" ? admission.notices : admission;
+    };
+    const naming = (imports: string) => [expect.stringContaining(
+      `Imports not resolved: tsconfig tsconfig.json extends @tsconfig/base/tsconfig.json, which cannot be found, so Loom cannot tell which file ${imports}`,
+    )];
+    expect(noticesOf({ file_list: ["src/b.ts"] })).toEqual(naming("`@app/a` in tests/a.test.ts names."));
+    expect(noticesOf({ file_list: ["src/b.ts"], deleted_files: ["src/b.ts"] })).toEqual([
+      expect.stringMatching(/which file `@app\/a` in tests\/a\.test\.ts, `@app\/a` in src\/user\.ts name\./u),
+    ]);
+    expect(noticesOf({ file_list: ["tests/b.test.ts"] })).toEqual([]);
+  });
+
   it("reports a repository it cannot scan as unavailable", () => {
     const { plan, authority } = repository(MODEL_FREE, { "tests/huge.test.ts": "x".repeat(4 * 1024 * 1024 + 1) });
     expect(admit(singleTaskPayload(plan), authority)).toEqual({

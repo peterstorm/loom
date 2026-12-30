@@ -217,7 +217,7 @@ describe("createPiEvidenceRecorder — the Pi child's tool_result recorder", () 
     };
     const recorder = createPiEvidenceRecorder(grants, broken);
 
-    expect(recorder.recordToolResult(readEvent("/repo/README.md"), ctx(child))).toEqual([]);
+    expect(recorder.recordToolResult(readEvent("/repo/README.md"), ctx(child))).toEqual({ events: [], unreadReceipts: [] });
     expect(stderr.join("")).toContain("disk full");
   });
 });

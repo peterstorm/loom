@@ -112,11 +112,14 @@ export type ChildDialect = Readonly<{
 
 const withStatus = (text: string, status: string): string => text === "" ? status : `${text}\n\n${status}`;
 
-/** How a command ended, as Pi's Bash tool says it. Pi reads a result without an error as exit 0, so an unknown exit is an error here. */
+/**
+ * How a command ended, as Pi's Bash tool says it. Pi reads a result without an error as exit 0, so an unknown exit is an error here.
+ * `errors` stands before the output: a helper's receipt is read from the last line, and the helper writes it to its output.
+ */
 export const bashSaid = (outcome: BashToolOutcome, program: string, errors = ""): Pick<PiChildResult, "isError" | "details"> & Readonly<{ text: string }> =>
   match(outcome)
     .with({ kind: "exited" }, ({ exit, stdout }) => {
-      const text = [stdout, errors].filter((part) => part !== "").join("\n");
+      const text = [errors, stdout].filter((part) => part !== "").join("\n");
       return { text: exit === 0 ? text : withStatus(text, `Command exited with code ${exit}`), isError: exit !== 0, details: { exitCode: exit } };
     })
     .with({ kind: "interrupted" }, () => ({ text: "Command aborted", isError: true, details: undefined }))

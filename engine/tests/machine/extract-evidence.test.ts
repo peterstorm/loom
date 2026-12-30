@@ -13,9 +13,11 @@ import { TEST_COMMAND_PATTERNS } from "../../src/core/tool-vocabulary";
 import { claudeCall } from "../fixtures/claude-tool-call";
 import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
 
+const mintedEvents = (...call: Parameters<typeof extractEvidence>) => extractEvidence(...call).events;
+
 /** The TestRun event extractEvidence minted for a Bash call, or null. */
 function mintTestRun(command: string, exit: number, stdout = "") {
-  const events = extractEvidence(claudeCall("Bash", { command }, { exit_code: exit, stdout }), () => null);
+  const events = mintedEvents(claudeCall("Bash", { command }, { exit_code: exit, stdout }), () => null);
   const run = events.find((e) => e.kind === "TestRun");
   return run && run.kind === "TestRun" ? run : null;
 }
@@ -293,7 +295,7 @@ describe("exit-status ownership — the line's exit is attributed only when prov
     expect(run!.exit).toBe(0);
     // …and with a report it still judges trusted-pass end to end:
     const report = reportSummary(5, 0);
-    const events = extractEvidence(
+    const events = mintedEvents(
       claudeCall("Bash", { command: "cd engine && npx vitest run --reporter=json" }, { exit_code: 0, stdout: "" }),
       () => report,
     );
@@ -396,7 +398,7 @@ describe("extractShellWriteTargets — Bash-authored writes are visible to the v
   });
 
   it("extractEvidence mints Bash FileWrites BEFORE the TestRun — a test's own redirect never reads as write-after-pass", () => {
-    const events = extractEvidence(
+    const events = mintedEvents(
       claudeCall("Bash", { command: "npm test 2>&1 | tee /tmp/test.log" }, { exit_code: 0, stdout: "" }),
       () => null,
     );
@@ -405,7 +407,7 @@ describe("extractShellWriteTargets — Bash-authored writes are visible to the v
   });
 
   it("a redirect-only Bash call mints FileWrite even on an error-shaped response (the shell truncates the target before the command runs)", () => {
-    const events = extractEvidence(
+    const events = mintedEvents(
       claudeCall("Bash", { command: "cat > /tmp/r.json" }, { is_error: true, exit_code: 1 }),
       () => null,
     );
@@ -416,17 +418,17 @@ describe("extractShellWriteTargets — Bash-authored writes are visible to the v
 describe("extractEvidence — facts only", () => {
   it("emits TestRun facts for classified commands, nothing for prose", () => {
     const report = reportSummary(3, 0);
-    const events = extractEvidence(claudeCall("Bash", { command: "npm test" }, { exit_code: 0, stdout: "" }), () => report);
+    const events = mintedEvents(claudeCall("Bash", { command: "npm test" }, { exit_code: 0, stdout: "" }), () => report);
     expect(events).toEqual([{ kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "npm test", exit: 0, report }]);
 
     expect(
-      extractEvidence(claudeCall("Bash", { command: 'echo "npm test: 5 passing"' }, { exit_code: 0, stdout: "5 passing" }), () => null),
+      mintedEvents(claudeCall("Bash", { command: 'echo "npm test: 5 passing"' }, { exit_code: 0, stdout: "5 passing" }), () => null),
     ).toEqual([]);
   });
 
   it("passes the classified SEGMENT to report discovery, not the whole command", () => {
     let seen = "";
-    extractEvidence(
+    mintedEvents(
       claudeCall("Bash", { command: "cd pkg && npx vitest run --reporter=json" }, { exit_code: 0, stdout: "" }),
       (segment) => {
         seen = segment;
@@ -437,14 +439,14 @@ describe("extractEvidence — facts only", () => {
   });
 
   it("maps Read and file-modifying tools; handles path variants", () => {
-    expect(extractEvidence(claudeCall("Read", { file_path: "/a" }, {}), () => null)).toEqual([
+    expect(mintedEvents(claudeCall("Read", { file_path: "/a" }, {}), () => null)).toEqual([
       { kind: "FileRead", path: "/a" },
     ]);
-    expect(extractEvidence(claudeCall("Edit", { path: "/b" }, {}), () => null)).toEqual([
+    expect(mintedEvents(claudeCall("Edit", { path: "/b" }, {}), () => null)).toEqual([
       { kind: "FileWrite", path: "/b", via: "tool" },
     ]);
-    expect(extractEvidence(claudeCall("Write", { file_path: "  " }, {}), () => null)).toEqual([]);
-    expect(extractEvidence(claudeCall("Grep", { pattern: "x" }, {}), () => null)).toEqual([]);
+    expect(mintedEvents(claudeCall("Write", { file_path: "  " }, {}), () => null)).toEqual([]);
+    expect(mintedEvents(claudeCall("Grep", { pattern: "x" }, {}), () => null)).toEqual([]);
   });
 });
 
@@ -457,29 +459,29 @@ describe("extractEvidence — facts mean the tool SUCCEEDED", () => {
       { error: "old_string not found in file" },
       { error: { code: "ENOENT" } },
     ]) {
-      expect(extractEvidence(claudeCall("Read", { file_path: "/a" }, errorShape), () => null)).toEqual([]);
-      expect(extractEvidence(claudeCall("Edit", { file_path: "/a" }, errorShape), () => null)).toEqual([]);
-      expect(extractEvidence(claudeCall("Write", { file_path: "/a" }, errorShape), () => null)).toEqual([]);
-      expect(extractEvidence(claudeCall("MultiEdit", { file_path: "/a" }, errorShape), () => null)).toEqual([]);
+      expect(mintedEvents(claudeCall("Read", { file_path: "/a" }, errorShape), () => null)).toEqual([]);
+      expect(mintedEvents(claudeCall("Edit", { file_path: "/a" }, errorShape), () => null)).toEqual([]);
+      expect(mintedEvents(claudeCall("Write", { file_path: "/a" }, errorShape), () => null)).toEqual([]);
+      expect(mintedEvents(claudeCall("MultiEdit", { file_path: "/a" }, errorShape), () => null)).toEqual([]);
     }
   });
 
   it("still mints for success-shaped and unknown responses (recorder must not starve)", () => {
     for (const okShape of [undefined, null, {}, { type: "text", file: { filePath: "/a" } }, { success: true }, { error: "" }]) {
-      expect(extractEvidence(claudeCall("Read", { file_path: "/a" }, okShape), () => null)).toEqual([
+      expect(mintedEvents(claudeCall("Read", { file_path: "/a" }, okShape), () => null)).toEqual([
         { kind: "FileRead", path: "/a" },
       ]);
     }
   });
 
   it("Bash keeps minting TestRun on error responses — a failing run IS the ground truth", () => {
-    const events = extractEvidence(
+    const events = mintedEvents(
       claudeCall("Bash", { command: "npm test" }, { is_error: true, exit_code: 1, stdout: "3 failing" }),
       () => null,
     );
     expect(events).toEqual([{ kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "npm test", exit: 1, report: null }]);
     // …and an error response with no usable exit yields exit: null (never trusted):
-    const noExit = extractEvidence(claudeCall("Bash", { command: "npm test" }, { error: "spawn failed" }), () => null);
+    const noExit = mintedEvents(claudeCall("Bash", { command: "npm test" }, { error: "spawn failed" }), () => null);
     expect(noExit).toEqual([{ kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "npm test", exit: null, report: null }]);
   });
 });
@@ -494,7 +496,7 @@ describe("unquoted & — background compositions (round-10 Fix 3)", () => {
 
   it("drops even a parsed green report for a backgrounded test", () => {
     const green = reportSummary(5, 0);
-    const run = (command: string) => extractEvidence(
+    const run = (command: string) => mintedEvents(
       claudeCall("Bash", { command }, { exit_code: 0, stdout: "" }),
       () => green,
     ).find((event) => event.kind === "TestRun");
@@ -515,7 +517,7 @@ describe("unquoted & — background compositions (round-10 Fix 3)", () => {
   // never finished.
   it("drops even a parsed green report for an interrupted (killed) foreground test", () => {
     const green = reportSummary(5, 0);
-    const run = (toolResponse: unknown) => extractEvidence(
+    const run = (toolResponse: unknown) => mintedEvents(
       claudeCall("Bash", { command: "npm test" }, toolResponse),
       () => green,
     ).find((event) => event.kind === "TestRun");
@@ -531,7 +533,7 @@ describe("unquoted & — background compositions (round-10 Fix 3)", () => {
 
   it("an interrupted test run is judged untrusted, never a pass", () => {
     const green = reportSummary(5, 0);
-    const run = extractEvidence(
+    const run = mintedEvents(
       claudeCall("Bash", { command: "npm test" }, { interrupted: true, exit_code: 0, stdout: "" }),
       () => green,
     ).find((event) => event.kind === "TestRun");
@@ -550,7 +552,7 @@ describe("unquoted & — background compositions (round-10 Fix 3)", () => {
     expect(classified.opAfter).toBe("|");
     expect(classified.isBackgrounded).toBe(true);
 
-    const run = extractEvidence(
+    const run = mintedEvents(
       claudeCall("Bash", { command }, { exit_code: 0, stdout: "" }),
       () => green,
     ).find((event) => event.kind === "TestRun");

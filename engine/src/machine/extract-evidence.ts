@@ -20,7 +20,7 @@
 import { match } from "ts-pattern";
 import { editedFilePath, TEST_COMMAND_PATTERNS } from "../core/tool-vocabulary";
 import { parseSandboxReceipt } from "../core/security-sandbox";
-import type { BashToolOutcome, HarnessTool, HarnessToolCall } from "./harness-tool-call-types";
+import type { BashToolOutcome, HarnessTool, HarnessToolCall, MintedEvidence } from "./harness-tool-call-types";
 import {
   hasUnbalancedQuotes,
   splitCommandSegmentsWithOps,
@@ -36,6 +36,8 @@ import { extractShellWriteTargets } from "../core/shell-write-targets";
 import { parseEngineTestRunReceipt } from "../core/engine-test-run";
 import { parseProblemReportReceipt } from "../core/problem-report";
 import { recordedComparisons } from "../core/testcase-comparison";
+import { RECEIPT_HELPERS, type ReceiptHelper } from "../core/unread-receipt";
+import { success, type DomainResult } from "../core/orchestration-contract/identity";
 import { AGENT_COMMAND_ORIGIN, type Evidence, type FileWriteFact, type TestReportSummary } from "./types";
 
 /** `npx --prefix <dir> vitest …` resolves the runner from `<dir>`'s own
@@ -246,8 +248,11 @@ export type IsEngineCli = (scriptWord: string) => boolean;
 /** No engine CLI: nothing mints an engine-run TestRun. */
 export const NO_ENGINE_CLI: IsEngineCli = () => false;
 
-/** The helpers whose last output line is a receipt the recorder mints a fact from. */
-type ReceiptHelper = "run-tests" | "report-problem";
+/** The minting result of a call that made no helper receipt. */
+const minted = (events: readonly Evidence[]): MintedEvidence => ({ events, unreadReceipts: [] });
+
+/** Nothing recorded and nothing lost: a call that mints no fact. */
+export const NOTHING_MINTED: MintedEvidence = Object.freeze({ events: Object.freeze([]), unreadReceipts: Object.freeze([]) });
 
 /**
  * The text of ONE simple command, every character of it accounted for: plain
@@ -298,31 +303,38 @@ export const isEngineTestRunCommand = (command: string, isEngineCli: IsEngineCli
 export const isProblemReportCommand = (command: string, isEngineCli: IsEngineCli): boolean =>
   isSoleReceiptInvocation("report-problem", command, isEngineCli);
 
-/**
- * The engine-run TestRun one `helper run-tests` call minted, or null: the call
- * must be a sole bare invocation of the engine's own CLI that finished, and
- * its receipt must be the last line of its output.
- */
-function engineRunTestRun(command: string, run: BashRun, isEngineCli: IsEngineCli): Evidence | null {
-  if (run.interrupted || !isEngineTestRunCommand(command, isEngineCli)) return null;
-  const receipt = parseEngineTestRunReceipt(run.stdout);
-  if (!receipt.ok) return null;
-  const { repositoryRoot, manifestDigest, exit, report, testcases, scope } = receipt.value;
-  return {
-    kind: "TestRun",
-    origin: Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest, scope }),
-    command,
-    exit,
-    report,
-    ...(testcases === undefined ? {} : { testcases: recordedComparisons(testcases) }),
-  };
-}
+/** The fact each helper's receipt states, read from the last line of its output. */
+const RECEIPT_FACT: Readonly<Record<ReceiptHelper, (command: string, stdout: string) => DomainResult<Evidence, string>>> = Object.freeze({
+  "run-tests": (command, stdout) => {
+    const receipt = parseEngineTestRunReceipt(stdout);
+    if (!receipt.ok) return receipt;
+    const { repositoryRoot, manifestDigest, exit, report, testcases, scope } = receipt.value;
+    return success({
+      kind: "TestRun",
+      origin: Object.freeze({ kind: "engine-run", repositoryRoot, manifestDigest, scope }),
+      command,
+      exit,
+      report,
+      ...(testcases === undefined ? {} : { testcases: recordedComparisons(testcases) }),
+    });
+  },
+  "report-problem": (_command, stdout) => {
+    const receipt = parseProblemReportReceipt(stdout);
+    return receipt.ok ? success({ kind: "ProblemReport", reported: receipt.value }) : receipt;
+  },
+});
 
-/** The ProblemReport one `helper report-problem` call minted, or null, by the rule an engine run is minted by. */
-function reportedProblem(command: string, run: BashRun, isEngineCli: IsEngineCli): Evidence | null {
-  if (run.interrupted || !isProblemReportCommand(command, isEngineCli)) return null;
-  const receipt = parseProblemReportReceipt(run.stdout);
-  return receipt.ok ? { kind: "ProblemReport", reported: receipt.value } : null;
+/**
+ * What a call of one receipt helper minted: nothing unless it is a sole bare
+ * invocation of the engine's own CLI that finished. A helper that refused
+ * printed no receipt and said so itself, so only one that is known to have
+ * succeeded can have lost its receipt.
+ */
+function receiptEvidence(helper: ReceiptHelper, command: string, run: BashRun, isEngineCli: IsEngineCli): MintedEvidence {
+  if (run.interrupted || !isSoleReceiptInvocation(helper, command, isEngineCli)) return NOTHING_MINTED;
+  const fact = RECEIPT_FACT[helper](command, run.stdout);
+  if (fact.ok) return minted([fact.value]);
+  return run.exit === 0 ? { events: [], unreadReceipts: [{ helper, error: fact.error }] } : NOTHING_MINTED;
 }
 
 /**
@@ -339,18 +351,21 @@ function reportedProblem(command: string, run: BashRun, isEngineCli: IsEngineCli
  * always mints: its exit status IS the ground truth (a failing test run is a
  * trusted failure, not a non-event), and an unknown exit yields `exit: null`,
  * which downstream never trusts as success.
+ *
+ * A helper that succeeded and whose receipt cannot be read mints no fact
+ * either; the result names it, so that the harness can tell the agent.
  */
 export function extractEvidence(
   call: HarnessToolCall,
   findReportForSegment: FindReportForSegment,
   isEngineCli: IsEngineCli = NO_ENGINE_CLI,
-): Evidence[] {
-  if (call.tool === "Other") return [];
+): MintedEvidence {
+  if (call.tool === "Other") return NOTHING_MINTED;
   if (call.tool === "Bash") return bashEvidence(call.input, call.outcome, findReportForSegment, isEngineCli);
-  if (call.outcome.kind === "failed") return [];
-  if (call.tool !== "Read") return writeFactsOf(call);
+  if (call.outcome.kind === "failed") return NOTHING_MINTED;
+  if (call.tool !== "Read") return minted(writeFactsOf(call));
   const path = editedFilePath(call.input);
-  return path === null ? [] : [{ kind: "FileRead", path }];
+  return path === null ? NOTHING_MINTED : minted([{ kind: "FileRead", path }]);
 }
 
 /**
@@ -470,7 +485,7 @@ function bashEvidence(
   bashOutcome: BashToolOutcome,
   findReportForSegment: FindReportForSegment,
   isEngineCli: IsEngineCli,
-): Evidence[] {
+): MintedEvidence {
   const command = bashCommand(input);
   const events: Evidence[] = [];
   // Bash-authored writes (redirects, tee) mint FileWrite regardless of the
@@ -505,10 +520,8 @@ function bashEvidence(
   // An engine run (`helper run-tests`) is its own fact: the engine chose the
   // runner and the report path and printed the receipt last; the agent only
   // named the test files.
-  const engineRun = engineRunTestRun(command, run, isEngineCli);
-  if (engineRun !== null) events.push(engineRun);
-  const problem = reportedProblem(command, run, isEngineCli);
-  if (problem !== null) events.push(problem);
+  const receipts = RECEIPT_HELPERS.map((helper) => receiptEvidence(helper, command, run, isEngineCli));
+  events.push(...receipts.flatMap((receipt) => receipt.events));
   const classified = classifyTestCommandDetailed(command);
   if (classified !== null) {
     // The line's exit is attributed to the test segment only when the
@@ -545,5 +558,5 @@ function bashEvidence(
       report: unfinished ? null : report,
     });
   }
-  return events;
+  return { events, unreadReceipts: receipts.flatMap((receipt) => receipt.unreadReceipts) };
 }

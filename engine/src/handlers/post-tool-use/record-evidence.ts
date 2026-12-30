@@ -24,9 +24,12 @@
  * the SubagentStop resolver labels a bound-but-empty ledger as degraded —
  * so a broken recorder surfaces downstream instead of silently passing.
  *
- * Tells the model one thing (ADR-0124): when the facts a PostToolUse call
- * appended put the order an implementation attempt owes at risk, the notice
- * rides back as the call's `additionalContext`. For I6 that is a green after
+ * Tells the model two things. One is a receipt it could not read: a
+ * `helper run-tests` or `helper report-problem` that succeeded and is in no
+ * record (`unreadReceiptNotice`, ADR-0178). The other is the order
+ * (ADR-0124): when the facts a PostToolUse call appended put the order an
+ * implementation attempt owes at risk, the notice rides back as the call's
+ * `additionalContext`. For I6 that is a green after
  * the red with no implementation write, or the first implementation write
  * before any red; for a refactor reopening (ADR-0151), an implementation write
  * before the green baseline. The attempt is read before the append and the
@@ -46,6 +49,7 @@ import {
   type PersistedBashOutput,
 } from "../../core/harness-tool-call";
 import { isRecord } from "../../core/plain-record";
+import { unreadReceiptNotice, type UnreadReceipt } from "../../core/unread-receipt";
 import {
   attributeEvidence,
   type EvidenceAttribution,
@@ -64,7 +68,7 @@ import { isEngineCliScript } from "../../utils/engine-cli-path";
 import { enteredLoomCommands } from "../../utils/loom-package-root";
 import {
   claudeOrderAttempt,
-  productionOrderFeedbackPorts,
+  claudeOrderFeedbackPorts,
   stderrNote,
   watchCallOrder,
   type OrderWatch,
@@ -178,7 +182,7 @@ export type OrderWatchFn = (
 export const claudeOrderWatch: OrderWatchFn = (tool, sessionId, binding, registry) =>
   watchCallOrder(tool, {
     attempt: () => claudeOrderAttempt(sessionId, binding, "observe"),
-    ports: () => productionOrderFeedbackPorts(enteredLoomCommands(), registry),
+    ports: () => claudeOrderFeedbackPorts(enteredLoomCommands(), registry),
   });
 
 /**
@@ -189,27 +193,56 @@ export const claudeOrderWatch: OrderWatchFn = (tool, sessionId, binding, registr
  */
 const UNWATCHED: OrderWatch = Object.freeze({ kind: "none" });
 
+/** What the order watch has to say once the facts are appended: a notice for the model, or a failure for the operator. */
+type OrderWord = Readonly<{ kind: "none" }> | Readonly<{ kind: "model"; text: string }> | Readonly<{ kind: "operator"; text: string }>;
+
 /**
- * The model's PostToolUse context: the notice the recorded facts owe. The
- * evidence is already appended here, whatever the feedback did: a watch that
- * stood down before the append is noted on stderr, and a notice that stood
- * down after it is surfaced as a diagnostic.
+ * The evidence is already appended here, whatever the feedback did: a watch
+ * that stood down before the append is noted on stderr, and a notice that
+ * stood down after it is surfaced as a diagnostic.
  */
-function noticeResult(watch: OrderWatch, minted: readonly Evidence[], binding: MachineBinding): HookResult {
+function orderWord(watch: OrderWatch, minted: readonly Evidence[], binding: MachineBinding): OrderWord {
   return match(watch)
-    .returnType<HookResult>()
-    .with({ kind: "none" }, () => passthroughResult())
+    .returnType<OrderWord>()
+    .with({ kind: "none" }, () => ({ kind: "none" }))
     .with({ kind: "stand-down" }, ({ reason }) => {
       stderrNote(`record-evidence: red-then-green feedback not judged for ${binding.agentId} (evidence recorded): ${reason}`);
-      return passthroughResult();
+      return { kind: "none" };
     })
     .with({ kind: "watching" }, ({ noticeAfter }) =>
       match(noticeAfter(minted))
-        .returnType<HookResult>()
-        .with({ kind: "notice" }, ({ text }) => postToolUseContextResult(text))
-        .with({ kind: "none" }, () => passthroughResult())
-        .with({ kind: "stand-down" }, ({ reason }) => passthroughDiagnostic(`record-evidence: evidence recorded; red-then-green notice failed: ${reason}`))
+        .returnType<OrderWord>()
+        .with({ kind: "notice" }, ({ text }) => ({ kind: "model", text }))
+        .with({ kind: "none" }, () => ({ kind: "none" }))
+        .with({ kind: "stand-down" }, ({ reason }) => ({ kind: "operator", text: `record-evidence: evidence recorded; red-then-green notice failed: ${reason}` }))
         .exhaustive())
+    .exhaustive();
+}
+
+/**
+ * The model's PostToolUse context: the notice the recorded facts owe, and each
+ * receipt the recorder could not read. Only a helper that succeeded can have
+ * lost its receipt, so its call always arrives as PostToolUse, which has the
+ * context channel.
+ */
+function noticeResult(order: OrderWord, unread: readonly UnreadReceipt[]): HookResult {
+  const lost = unreadReceiptNotice(unread);
+  if (lost === null) {
+    return match(order)
+      .returnType<HookResult>()
+      .with({ kind: "none" }, () => passthroughResult())
+      .with({ kind: "model" }, ({ text }) => postToolUseContextResult(text))
+      .with({ kind: "operator" }, ({ text }) => passthroughDiagnostic(text))
+      .exhaustive();
+  }
+  return match(order)
+    .returnType<HookResult>()
+    .with({ kind: "none" }, () => postToolUseContextResult(lost))
+    .with({ kind: "model" }, ({ text }) => postToolUseContextResult(`${text}\n\n${lost}`))
+    .with({ kind: "operator" }, ({ text }) => {
+      stderrNote(text);
+      return postToolUseContextResult(lost, text);
+    })
     .exhaustive();
 }
 
@@ -273,7 +306,7 @@ export const runRecordEvidence = async (
       { registry, nowMs: Date.now, isEngineCli: isEngineCliScript },
     );
 
-    return noticeResult(watch, minted, binding);
+    return noticeResult(orderWord(watch, minted.events, binding), minted.unreadReceipts);
   } catch (e) {
     // Fail-open (never block) — but this catch wraps JSON.parse,
     // refreshBindingActivity, extractEvidence, readEvidence and appendEvidence,

@@ -153,7 +153,7 @@ async function runTests(at: Repository): Promise<Readonly<{ stdout: string; mint
   expect(await handler("", ["--files", TEST])).toEqual({ kind: "passthrough" });
   const stdout = printed.join("");
   const [minted] = extractEvidence(claudeCall("Bash", { command: RUN_TESTS }, { exit_code: 0, stdout }), () => null, (word) => word === ENGINE_CLI)
-    .filter((event) => event.kind === "TestRun" && event.origin.kind === "engine-run");
+    .events.filter((event) => event.kind === "TestRun" && event.origin.kind === "engine-run");
   if (minted === undefined) throw new Error(`no engine run was minted from:\n${stdout}`);
   return { stdout, minted };
 }

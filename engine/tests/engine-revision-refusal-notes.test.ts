@@ -8,10 +8,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { engineRevisionOf } from "../src/core/engine-revision-pin";
 import { ENGINE_REVISION_REFUSAL_HEADING } from "../src/core/engine-revision-refusal-note";
-import { ENGINE_MATERIALIZATION_MARKER, materializationMarkerText, materializedEngineRoot } from "../src/core/engine-store";
+import { ENGINE_LAUNCHER_ROOT_VARIABLE, ENGINE_MATERIALIZATION_MARKER, materializationMarkerText, materializedEngineRoot } from "../src/core/engine-store";
 import { preI6DefaultVerificationManifest } from "../src/core/verification-manifest";
 import {
   collectEngineRevisionRefusals,
@@ -19,7 +19,7 @@ import {
   EngineRevisionRefusedError,
 } from "../src/engine-revision-refusal";
 import { noteEngineRevisionRefusals, observePinnedEngine, publishEngineRevisionRefusalNotes } from "../src/engine-revision-refusal-notes";
-import { graphPinAt, surfaceStopCheckNotes } from "../src/handlers/post-tool-use/surface-stop-check-notes";
+import { graphPinAt, PRODUCTION_REFUSAL_PORTS, surfaceStopCheckNotes } from "../src/handlers/post-tool-use/surface-stop-check-notes";
 import { runningEngineIdentity, StateManager } from "../src/state-manager";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 
@@ -131,7 +131,7 @@ describe("a refused hook's note", () => {
       directory,
     })).toEqual([]);
 
-    const result = surfaceStopCheckNotes(agentCall, directory, { pinAt: () => ({ kind: "pinned", revision: OTHER }), adoptCommand: () => ADOPT });
+    const result = surfaceStopCheckNotes(agentCall, directory, { pinAt: () => ({ kind: "pinned", revision: OTHER }), adoption: () => ({ ok: true, value: ADOPT }) });
     expect(result.kind).toBe("post-tool-use-context");
     const context = result.kind === "post-tool-use-context" ? result.context : "";
     expect(context.split("\n")[0]).toBe(ENGINE_REVISION_REFUSAL_HEADING);
@@ -150,9 +150,28 @@ describe("a refused hook's note", () => {
       refusals: [{ statePath: "/g", mismatch: { pinned: OTHER, running: RUNNING } }],
       store: OFF,
     });
-    expect(surfaceStopCheckNotes(agentCall, directory, { pinAt: () => ({ kind: "pinned", revision: RUNNING }), adoptCommand: () => ADOPT }))
+    expect(surfaceStopCheckNotes(agentCall, directory, { pinAt: () => ({ kind: "pinned", revision: RUNNING }), adoption: () => ({ ok: true, value: ADOPT }) }))
       .toEqual({ kind: "passthrough" });
     expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it("is still surfaced when the launcher named no usable package, saying so instead of another package's command", () => {
+    const directory = temp("loom-refusal-notes-");
+    publishEngineRevisionRefusalNotes({
+      hook: "subagent-stop/dispatch", stdin: stopInput("agent-7"), directory,
+      refusals: [{ statePath: "/g", mismatch: { pinned: OTHER, running: RUNNING } }],
+      store: OFF,
+    });
+    vi.stubEnv(ENGINE_LAUNCHER_ROOT_VARIABLE, "plugins/loom");
+    try {
+      const result = surfaceStopCheckNotes(agentCall, directory, { ...PRODUCTION_REFUSAL_PORTS, pinAt: () => ({ kind: "pinned", revision: OTHER }) });
+      const context = result.kind === "post-tool-use-context" ? result.context : "";
+      expect(context).toContain(`/g is pinned to ${OTHER}`);
+      expect(context).toContain('the Loom package root "plugins/loom" must be an absolute path');
+      expect(context).not.toContain("cli.ts");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("keeps one note per Agent and one for the orchestrator's own hooks, the latest of each", () => {

@@ -38,6 +38,7 @@
 
 import { match, P } from "ts-pattern";
 import { declaredDeletions } from "./declared-deletions";
+import { unreadImportNotices } from "./file-reference";
 import { nonEmpty } from "./orchestration-contract/identity";
 import {
   fileRemovals,
@@ -48,6 +49,7 @@ import {
   removalReadScope,
   renderRemovalProblem,
   sameRemoval,
+  unreadRemovalImports,
   type JudgedRemoval,
   type RemovalProblem,
   type RemovalReadScope,
@@ -116,6 +118,13 @@ function introduced(problem: RemovalProblem, prior: readonly RemovalProblem[]): 
   const fresh = nonEmpty(problem.references.filter((reference) => !known.has(reference)));
   return fresh === null ? [] : [{ ...problem, references: fresh }];
 }
+
+/**
+ * What the operator is told beside a committed edit: the imports its read
+ * could not resolve (`unreadImportNotices`). None for an edit that owed no read.
+ */
+export const planEditRemovalNotices = (after: TaskGraph, sources: RemovalSources): readonly string[] =>
+  unreadImportNotices(unreadRemovalImports(storedRoster(after), sources));
 
 /**
  * Refuse a plan edit from `before` to `after` that leaves a reference of a

@@ -29,7 +29,7 @@ import {
 } from "../../core/task-addition";
 import { attestationExitNote } from "../../core/attestation-mode";
 import type { DomainResult } from "../../core/orchestration-contract";
-import { planEditRemovalRefusal } from "../../core/plan-edit-removals";
+import { planEditRemovalNotices, planEditRemovalRefusal } from "../../core/plan-edit-removals";
 import { StateManager } from "../../state-manager";
 import type { HookResult, TaskGraph } from "../../types";
 import { judgePlanEditCollection, renderCollectionNotice } from "../../core/test-collection";
@@ -99,9 +99,10 @@ function rosterOperation<Request, Outcome>(
         const { refusals, notices } = judgePlanEditCollection(locked, written ?? locked, collection);
         if (refusals.length > 0) throw new PlanChangeRefused({ kind: "test-file-uncollected", message: refusals.join("; ") });
         const state = written ?? locked;
-        return { state, value: { outcome: decided.value, notices, exits: attestationExitNote(locked.tasks, state.tasks) } };
+        const said = [...notices.map(renderCollectionNotice), ...planEditRemovalNotices(state, sources.value)];
+        return { state, value: { outcome: decided.value, notices: said, exits: attestationExitNote(locked.tasks, state.tasks) } };
       });
-      process.stdout.write(spec.report(outcome) + exits + notices.map((notice) => `${renderCollectionNotice(notice)}\n`).join(""));
+      process.stdout.write(spec.report(outcome) + exits + notices.map((notice) => `${notice}\n`).join(""));
       return { kind: "allow" };
     } catch (error) {
       if (error instanceof PlanChangeRefused) {

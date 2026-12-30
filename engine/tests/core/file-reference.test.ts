@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { isModuleConfig, referenceCorpus, referencesFile, scanFile, type ScannedFile } from "../../src/core/file-reference";
+import { isModuleConfig, referenceCorpus, referencesFile, scanFile, unreadImportNotices, type ScannedFile } from "../../src/core/file-reference";
 
 /**
  * `text` at `path`, its imports resolved against a corpus of `files` (with
@@ -204,6 +204,55 @@ describe("referencesFile — non-relative specifiers (loom#365)", () => {
     // A clean mapping that covers no pattern of the specifier leaves it to the suffix rule.
     const other = { "tsconfig.json": '{ "compilerOptions": { "paths": { "#lib/*": ["./lib/*"] } } }' };
     expect(referenced("src/app/main.ts", 'import { d } from "@/util/date";', ROOTS, other)).toEqual(["src/util/date.ts"]);
+  });
+
+  describe("an import whose governing config cannot be read", () => {
+    const PACKAGED = { "tsconfig.json": '{ "extends": "@tsconfig/strictest/tsconfig.json" }' };
+    const REASON = "tsconfig tsconfig.json extends @tsconfig/strictest/tsconfig.json, which cannot be found";
+    const unread = (path: string, text: string, configs: Readonly<Record<string, string>> = PACKAGED) => scanned(path, text, ROOTS, configs).unread;
+
+    it("is named with its cause when no file could be found for it", () => {
+      expect(unread("src/app/main.ts", 'import { c } from "@app/config";\nvi.mock("react");')).toEqual([
+        { reason: REASON, path: "src/app/main.ts", specifier: "@app/config" },
+        { reason: REASON, path: "src/app/main.ts", specifier: "react" },
+      ]);
+      expect(unread("src/view.vue", 'import a from "#gen/a";')).toHaveLength(1);
+    });
+
+    it("is not one that needs no config, or that its suffix resolved", () => {
+      expect(unread("src/app/main.ts", 'import a from "./gone";\nimport b from "/abs/b";\nimport c from "node:fs";\nimport { d } from "@/util/date";')).toEqual([]);
+    });
+
+    it("is not one a readable config or none governs", () => {
+      const text = 'import { c } from "@app/config";';
+      expect(unread("src/app/main.ts", text, {})).toEqual([]);
+      expect(unread("src/app/main.ts", text, { "tsconfig.json": "{}" })).toEqual([]);
+    });
+
+    it("is only an import of a file such a config governs: a document may quote one", () => {
+      for (const path of ["docs/notes.md", "src/gen.py", "src/notes.ts.txt"]) expect(unread(path, 'import { c } from "@app/config";')).toEqual([]);
+    });
+  });
+
+  describe("unreadImportNotices", () => {
+    const at = (path: string, specifier: string, reason = "tsconfig tsconfig.json does not parse") => ({ reason, path, specifier });
+
+    it("says nothing of nothing", () => {
+      expect(unreadImportNotices([])).toEqual([]);
+    });
+
+    it("names the cause, the imports and what they leave open, each import once", () => {
+      expect(unreadImportNotices([at("src/a.ts", "@app/x"), at("src/a.ts", "@app/x")])).toEqual([
+        "Imports not resolved: tsconfig tsconfig.json does not parse, so Loom cannot tell which file `@app/x` in src/a.ts names. If one is an " +
+          "alias of a file this plan changes or deletes, Loom did not count it as a reference: check that yourself.",
+      ]);
+    });
+
+    it("gives each cause its own line, and a long list only its first three", () => {
+      const [many, other] = unreadImportNotices([...["a", "b", "c", "d", "e"].map((name) => at("src/a.ts", name)), at("web/b.ts", "f", "tsconfig web/tsconfig.json extends itself")]);
+      expect(many).toContain("which file `a` in src/a.ts, `b` in src/a.ts, `c` in src/a.ts and 2 more name.");
+      expect(other).toContain("Imports not resolved: tsconfig web/tsconfig.json extends itself, so Loom cannot tell which file `f` in web/b.ts names.");
+    });
   });
 
   it("reads only tsconfig and jsconfig files as module configs", () => {

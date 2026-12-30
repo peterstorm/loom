@@ -31,7 +31,7 @@ function mintedWrites(call: Parameters<typeof recordToolEvidence>[1]): readonly 
     registry,
     nowMs: () => 0,
     isEngineCli: () => false,
-  }).filter((fact) => fact.kind === "FileWrite");
+  }).events.filter((fact) => fact.kind === "FileWrite");
 }
 
 const pathArb = fc.constantFrom("src/ledger.ts", "/repo/src/ledger.ts", "../outside.ts", "tests/ledger.test.ts");
@@ -110,7 +110,7 @@ describe("mintsOrderFacts: the tools whose calls can move a red-then-green order
       registry: inMemorySessionRegistry(),
       nowMs: () => 0,
       isEngineCli: () => false,
-    });
+    }).events;
   }
 
   const ORDER_FACTS: ReadonlySet<Evidence["kind"]> = new Set(["FileWrite", "TestRun"]);

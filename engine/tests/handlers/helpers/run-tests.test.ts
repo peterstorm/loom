@@ -429,7 +429,7 @@ describe("helper run-tests: the Run Scope (ADR-0127, loom#323)", () => {
   /** The engine-run TestRun the recorder mints from one helper call's stdout. */
   function minted(stdout: string): Extract<Evidence, { kind: "TestRun" }> {
     const run = extractEvidence(claudeCall("Bash", { command: RUN_TESTS }, { exit_code: 0, stdout }), () => null, (word) => word === ENGINE_CLI)
-      .find((event) => event.kind === "TestRun" && event.origin.kind === "engine-run");
+      .events.find((event) => event.kind === "TestRun" && event.origin.kind === "engine-run");
     if (run?.kind !== "TestRun") throw new Error(`no engine run was minted from:\n${stdout}`);
     return run;
   }

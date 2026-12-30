@@ -26,7 +26,8 @@
 import { piToolCall, type PiToolResultEvent } from "../engine/src/core/harness-tool-call";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import type { AgentId } from "../engine/src/machine/evidence";
-import type { Evidence } from "../engine/src/machine/types";
+import { NOTHING_MINTED } from "../engine/src/machine/extract-evidence";
+import type { MintedEvidence } from "../engine/src/machine/harness-tool-call-types";
 import {
   epochOf,
   eventsForEpoch,
@@ -88,9 +89,10 @@ type PiSessionContext = Readonly<{ cwd: string; sessionManager: Readonly<{ getSe
 export type PiEvidenceRecorder = Readonly<{
   /** Note whether this session is a Loom subagent child (`before_agent_start`). */
   observeAgentStart: (event: Readonly<{ systemPrompt: string }>, ctx: PiSessionContext) => void;
-  /** Record one finished tool call (`tool_result`); returns the appended facts.
-   *  Never throws: a failure is reported on stderr and records nothing. */
-  recordToolResult: (event: PiToolResultEvent, ctx: PiSessionContext) => readonly Evidence[];
+  /** Record one finished tool call (`tool_result`); returns the appended facts
+   *  and the receipts it could not read. Never throws: a failure is reported on
+   *  stderr and records nothing. */
+  recordToolResult: (event: PiToolResultEvent, ctx: PiSessionContext) => MintedEvidence;
 }>;
 
 /**
@@ -131,14 +133,14 @@ export function createPiEvidenceRecorder(
           : piEvidenceTarget(grants.active.get(raw), grants.rejectedSessions.has(raw), session);
         if (decision.kind === "no-record") {
           explain(raw, decision.reason);
-          return [];
+          return NOTHING_MINTED;
         }
         return recordToolEvidence(decision, piToolCall(event, ctx.cwd), ports);
       } catch (error) {
         ports.writeStderr(
           `loom(pi): evidence recorder: UNEXPECTED failure — evidence for this call may be lost: ${error instanceof Error ? error.message : String(error)}\n`,
         );
-        return [];
+        return NOTHING_MINTED;
       }
     },
   });

@@ -342,6 +342,23 @@ describe("rescope-task keeps a Declared Deletion's references in scope (loom#365
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 
+  it("says beside a committed deletion which imports it could not resolve, and nothing of them for an edit that reads nothing", async () => {
+    installRepository({ "tsconfig.json": "{ \"extends\": \"@tsconfig/base/tsconfig.json\" }\n", "src/far.ts": "import { legacy } from \"@app/legacy\";\n" });
+    const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      expect(await createRescopeTaskOperation(quiescentActivity, noRead)([
+        "--task", "T1", "--delete-file", "src/legacy.ts", "--reason", "retire the legacy module",
+      ])).toEqual({ kind: "allow" });
+      expect(said.mock.calls.at(-1)?.[0]).toMatch(/\nImports not resolved: tsconfig tsconfig\.json extends .* `@app\/legacy` in src\/far\.ts names\. .*\n$/u);
+      expect(await createRescopeTaskOperation(quiescentActivity, noRead)([
+        "--task", "T1", "--add-file", "src/new.ts", "--reason", "one more file",
+      ])).toEqual({ kind: "allow" });
+      expect(said.mock.calls.at(-1)?.[0]).not.toContain("Imports not resolved");
+    } finally {
+      said.mockRestore();
+    }
+  });
+
   it("commits --delete-file once the importer is in scope, and a deletion set that travels together", async () => {
     const statePath = installRepository();
     expect(await createRescopeTaskOperation(quiescentActivity, noRead)([
