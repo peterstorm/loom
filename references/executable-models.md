@@ -192,6 +192,8 @@ A contract fixes behavior before the code exists. One task writes the surface co
 - Several contracts per feature are normal. A vertical slice with `**Types file:** none` carries the controls that must fail.
 - Contracts need a verification manifest whose test check writes a JUnit report, with the test runner as its own check or the last step of one. Say so in the plan when the project has none, so the operator installs it before Tasks are populated.
 
+**Plan an early test of each contract.** Order the phases so that one covered Requirement is completed by the first or second Wave that builds toward the contract: a thin path through the real entry point, with the rest behind it still simple. A contract that two or more Waves build toward before any gate can require one of its tests is refused at decompose unless it gives a reason. When the plan forces that order (a later phase delivers what every test needs), say why in the plan, so decompose can state it.
+
 Decompose creates one contract task per `CT-N` in an early Wave, and every task completing a covered Requirement depends on it. The frozen bytes change afterwards only through an operator Contract Revision.
 
 ## 5. Export bindings

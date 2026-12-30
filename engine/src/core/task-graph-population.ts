@@ -1,6 +1,13 @@
 import type { OwnerObligation, Phase, PlanContract, PlanInvariant, Task, TaskGraph } from "../types";
 import { populationEngineRevision, type EngineRevisionObservation } from "./engine-revision-pin";
-import { acceptanceContractsFromPlan, frozenPaths, redWindowPolicy, redWindowTaskIds, type AcceptanceContract } from "./acceptance-contract";
+import {
+  acceptanceContractsFromPlan,
+  frozenPaths,
+  redWindowPolicy,
+  redWindowTaskIds,
+  type AcceptanceContract,
+  type LateContractReason,
+} from "./acceptance-contract";
 import type { DeclaredArtifactBaseline } from "./artifact-baseline";
 import { declaredDeletions, deletedFilesField } from "./declared-deletions";
 import { mayChangeFiles, mayChangeFilesField } from "./may-change-files";
@@ -182,6 +189,9 @@ export type TaskGraphPopulationCommand = Readonly<{
   engineRevision: EngineRevisionObservation;
   /** The validated plan's `## Contracts`; empty when the plan declares none. */
   contracts: readonly PlanContract[];
+  /** The admitted decomposition's reason for each Late Contract, stamped on
+   *  the contract it names. Absent means it gave none, the same as `[]`. */
+  lateContracts?: readonly LateContractReason[];
   /** The validated plan's `## Invariants`; empty when the plan declares none.
    *  Population stamps their Owner Obligations, `[]` included (AD-2). */
   invariants: readonly PlanInvariant[];
@@ -729,7 +739,7 @@ export function populateTaskGraph(
   const specRefusal = specIndexRefusal(command.specIndex, command.tasks);
   if (specRefusal !== null) return specRefusal;
 
-  const contracts = acceptanceContractsFromPlan(command.contracts, command.tasks);
+  const contracts = acceptanceContractsFromPlan(command.contracts, command.tasks, command.lateContracts);
   if (!contracts.ok) return reject("invalid-contracts", contracts.error.join("; "));
   // The one derivation (INV-3): an owned Invariant whose paths play two roles,
   // or one owned twice, derives no stamp, so the graph is never stamped with

@@ -238,3 +238,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0223](ADR-0223-a-failure-nobody-reads-is-refused-at-the-edit.md) | A failure nobody reads is refused at the edit | Accepted (2026-12-29) | implements loom#598; follows ADR-0072, ADR-0095 |
 | [ADR-0224](ADR-0224-a-manifest-can-be-installed-where-no-taskgraph-is.md) | A manifest can be installed where no TaskGraph is | Accepted (2026-12-30) | amends ADR-0065; serves ADR-0163 |
 | [ADR-0225](ADR-0225-a-process-still-exiting-was-not-left-behind.md) | A process still exiting was not left behind | Accepted (2026-12-30) | serves ADR-0163 |
+| [ADR-0227](ADR-0227-a-contract-built-untested-for-two-waves-needs-a-reason.md) | A contract built untested for two Waves needs a reason | Accepted (2026-12-30) | closes loom#278; extends ADR-0129 |

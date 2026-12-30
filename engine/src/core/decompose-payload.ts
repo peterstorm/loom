@@ -30,6 +30,7 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
+import { parseLateContractReasons, type LateContractReason } from "./acceptance-contract";
 import { KNOWN_AGENTS } from "./agent-catalog-projections";
 import { isProtectedVerificationPath } from "./completion-suite";
 import { parseDeletedFiles } from "./declared-deletions";
@@ -94,6 +95,7 @@ export const DECOMPOSE_FIELDS: readonly string[] = Object.freeze([
   "plan_title",
   "plan_file",
   "spec_file",
+  "late_contracts",
   "tasks",
 ]);
 
@@ -146,6 +148,8 @@ export type DecomposeInput = Readonly<{
   plan_title: string;
   plan_file: string;
   spec_file: string;
+  /** The reason for each contract the plan builds for two or more Waves before a gate can test it (ADR-0227). */
+  late_contracts: readonly LateContractReason[];
   tasks: readonly [DecomposeTask, ...DecomposeTask[]];
 }>;
 
@@ -405,6 +409,7 @@ export function parseDecomposeInput(
     plan_title: requiredTopString(envelope, "plan_title"),
     plan_file: requiredTopString(envelope, "plan_file"),
     spec_file: requiredTopString(envelope, "spec_file"),
+    late_contracts: parseLateContractReasons(envelope.late_contracts),
   }, { before: surplusFieldErrors(envelope), after: [...results.flatMap(errorsOf), ...rosterRules(envelope, admitted)] });
   if (!top.ok) return top;
   const [first, ...rest] = admitted;

@@ -237,7 +237,7 @@ describe("renderContractStatus", () => {
       ...built,
       wave_gate_history: [archived(1, "failed"), archived(2, "passed"), completedWaveGateFixture({ runId: "run.wave-3", wave: 3 }), archived(4, "failed")],
     };
-    const WINDOW = "built from Wave 2, but no gate requires an acceptance test to pass before Wave 4";
+    const WINDOW = "built in Wave 2, but no gate requires an acceptance test to pass before Wave 4";
     const REGRESSED = `0 of 1 acceptance tests pass at Wave 4; no longer passing: ${ACCEPTANCE} › AS-001: wins (passed at Wave 2)`;
 
     it("the contract shows its unjudged Waves, then how its tests stood at each gate that ran them", () => {
@@ -261,6 +261,15 @@ describe("renderContractStatus", () => {
     it("population is told each contract's unjudged Waves, and nothing for one judged where it is first built", () => {
       expect(unjudgedWavesNotice(built)).toEqual([`CT-1: ${WINDOW}`]);
       expect(unjudgedWavesNotice(graph([task("T1", 1), task("T3", 2, ["AS-001"])], built.acceptance_contracts))).toEqual([]);
+    });
+
+    it("a contract two Waves build untested shows the plan's reason, or that none is recorded, and one Wave shows neither (ADR-0227)", () => {
+      const late: readonly Task[] = [...tasks, { ...task("T4", 3), spec_contributions: ["AS-001"] }];
+      const explained = [{ ...built.acceptance_contracts![0]!, lateReason: "Its broker comes in Wave 4" }];
+      const LATE = "built in Waves 2, 3, but no gate requires an acceptance test to pass before Wave 4";
+      expect(renderContractStatus(graph(late, explained))).toContain(`${LATE} (reason: Its broker comes in Wave 4)`);
+      expect(renderContractStatus(graph(late, built.acceptance_contracts))).toContain(`${LATE} (no reason recorded)`);
+      expect(renderContractStatus(graph(tasks, explained))).toContain(WINDOW);
     });
   });
 

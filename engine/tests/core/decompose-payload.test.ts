@@ -56,6 +56,7 @@ const decomposeInput: fc.Arbitrary<DecomposeInput> = fc.record(
     plan_title: fc.string({ minLength: 1 }),
     plan_file: fc.string({ minLength: 1 }),
     spec_file: fc.string({ minLength: 1 }),
+    late_contracts: fc.constantFrom([], [{ contract: "CT-1", reason: "Its broker comes in Wave 5" }]),
     tasks: fc.tuple(decomposeTask, fc.array(decomposeTask, { maxLength: 3 })).map(([first, rest]) => [first, ...rest] as const),
   },
 );
@@ -119,6 +120,14 @@ describe("parseDecomposeInput — a Task is admitted only with every field answe
       const { [field]: _omitted, ...rest } = input;
       expect(errorsOf(decode(wireOf({ ...rest, tasks: input.tasks })))).toEqual([`Missing required field: ${field}`]);
       expect(errorsOf(decode(wireOf({ ...input, [field]: 7 })))).toEqual([`Field '${field}' must be a string`]);
+    }));
+  });
+
+  it("requires late_contracts, [] included, and names every entry it cannot read (ADR-0227)", () => {
+    fc.assert(fc.property(decomposeInput, (input) => {
+      const { late_contracts: _omitted, ...rest } = input;
+      expect(errorsOf(decode(wireOf(rest)))).toEqual(["Missing required field: late_contracts (use [] when the plan has no late contract)"]);
+      expect(errorsOf(decode(wireOf({ ...input, late_contracts: [1, 2] })))).toHaveLength(2);
     }));
   });
 

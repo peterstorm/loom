@@ -97,8 +97,10 @@ Use only these agents; validation rejects any other name. Never assign `distill-
     - Each task completing a covered Requirement (that Requirement in its `spec_anchors`) depends, directly or transitively, on the contract task. When the contract declares an `**Entry point:**`, that task also writes the entry-point file or depends on a task other than the contract task that does; put the claim on the task that builds the entry point, or on one after it.
     - Such a task may waive new tests with `"new_tests":{"kind":"waived","reason":"covered-by-acceptance-contract"}`, but only when it claims a covered Requirement of a contract it depends on and the frozen tests cover everything it adds.
     - Do not copy the contract into `plan_context`. The engine renders each task's role into its brief.
+    - **Test each contract early.** No Wave Gate can require one of a contract's tests before the first wave that completes a covered Requirement. Count the waves before it whose tasks, contract tasks aside, contribute to a covered Requirement. When there are two or more, the contract is **late**: complete one covered Requirement in the second of those waves or earlier, by a thin path through the real entry point. Claim it there only if that wave truly satisfies it.
+    - Only when the plan makes that impossible, keep the contract late and say why in the top-level `late_contracts`: `{"contract": "CT-1", "reason": "<one line: what the tests need that no earlier wave can deliver>"}`. The reason is stored and shown to the operator and to every task that builds before the first test. Emit `late_contracts: []` when no contract is late. Never leave out a contribution to make a contract look early.
 
-    Validation refuses a contract no single task writes, a frozen path written by any other task, a bound path on the contract task, a bound path no non-contract task lists, a holder that does not depend on the contract task, a bound path on a task with a `documentation-only` or `generated-artifact` regression waiver, a contract task claiming a covered Requirement, a covered Requirement no task claims, a claimant that does not depend on the contract task, a claimant that neither writes the declared entry point nor waits for its writer, and a misused `covered-by-acceptance-contract` waiver.
+    Validation refuses a late contract without a reason, a reason for a contract that is not late or not in the plan, a contract no single task writes, a frozen path written by any other task, a bound path on the contract task, a bound path no non-contract task lists, a holder that does not depend on the contract task, a bound path on a task with a `documentation-only` or `generated-artifact` regression waiver, a contract task claiming a covered Requirement, a covered Requirement no task claims, a claimant that does not depend on the contract task, a claimant that neither writes the declared entry point nor waits for its writer, and a misused `covered-by-acceptance-contract` waiver.
 13. **Judged paths: a judgement lands while its subject's Wave is open.** A task **judges** a path when its tests decide whether code another task writes is acceptable: a memory, latency or size budget, a benchmark gate, an end-to-end acceptance run over another task's module. Emit `judged_paths` on every task: the paths it judges and does not write (`[]` when it judges none).
     - A judgement can only be fixed while the writer's Wave is open: a completed Wave is verified history, and no task of the run may change it afterwards. So every task that writes a judged path sits in the judge's Wave or a **later** one.
     - Prefer the Acceptance Contract shape: the budget or acceptance tests are written first (by a contract task, rule 12, when the plan declares the CT; otherwise by the judge in an earlier Wave), and the task that writes the judged code claims the Requirement and turns them green. A Requirement that constrains the behavior of code (a budget, a latency bound) is claimed by the task that writes that code, never by a later measuring task alone.
@@ -144,7 +146,7 @@ Use only these agents; validation rejects any other name. Never assign `distill-
     - At least one file must owe a change, and a file in `deleted_files` always does. Never name the file the task exists to write, nor the test file it owes new tests in.
 
     Admission (when you stop, and again at population) refuses a `may_change_files` path outside the task's `file_list`, a deleted one, a path named twice, a list that names every file, and an omitted field.
-19. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Admission (when you stop, and again at population) refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task, and refuses any top-level field outside `spec_trace_version`, `plan_title`, `plan_file`, `spec_file` and `tasks` beside the Task defects; it never fills a default, drops a field or repairs the graph.
+19. **Every field is an answer.** Every task carries exactly the fields of the Per-Task table: no field may be left out, and no other field may be added. Say "none" explicitly: `[]` for an empty list, `""` for no plan context. Admission (when you stop, and again at population) refuses an omitted field and an unknown field (such as `status` or `findings`), naming the field and the task, and refuses any top-level field outside `spec_trace_version`, `plan_title`, `plan_file`, `spec_file`, `late_contracts` and `tasks` beside the Task defects; it never fills a default, drops a field or repairs the graph.
 
 ---
 
@@ -163,6 +165,7 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
   "plan_title": "Short title for GH issue",
   "spec_file": "ABSOLUTE_SPEC_FILE_PATH",
   "plan_file": "ABSOLUTE_PLAN_FILE_PATH",
+  "late_contracts": [],
   "tasks": [
     {
       "id": "T1",
@@ -198,6 +201,7 @@ In your output, replace `ABSOLUTE_SPEC_FILE_PATH` and `ABSOLUTE_PLAN_FILE_PATH` 
 | `plan_title` | yes | string | Short title for GitHub issue |
 | `spec_file` | yes | string | Absolute path to spec.md |
 | `plan_file` | yes | string | Absolute path to plan.md |
+| `late_contracts` | yes | object[] | `{"contract","reason"}` for each contract two or more waves build toward before a gate can require one of its tests (rule 12); can be empty `[]` |
 
 ### Per-Task Fields
 
