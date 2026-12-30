@@ -63,8 +63,8 @@ describe("the segment a here-document is redirected into (placeNested, core/shel
       count: fc.nat({ max: 3 }),
       after: fc.constantFrom("", "  ", "\t", " z", " > $(f)"),
     });
-    // A delimiter is read up to a blank; what is glued to one is the plain spelling's to part (core/shell-line-lexer).
-    fc.assert(fc.property(fc.array(fc.tuple(segment, fc.constantFrom(" | ", " ; ", " && ", " || ", " & ")), { minLength: 1, maxLength: 6 }), (parts) => {
+    const joint = fc.constantFrom(" | ", " ; ", " && ", " || ", " & ", "|", ";", "&&", "||", "&");
+    fc.assert(fc.property(fc.array(fc.tuple(segment, joint), { minLength: 1, maxLength: 6 }), (parts) => {
       const own = parts.map(([{ count }], at) => Array.from({ length: count }, (_, index) => `text ${at} ${index}\n`));
       const line = parts.map(([{ before, after }, join], at) =>
         `x ${before}${own[at].map((_, index) => `<<E${at}_${index}`).join(" ")}${after}${at === parts.length - 1 ? "" : join}`).join("");

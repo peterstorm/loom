@@ -198,6 +198,7 @@ import {
 } from "./shell-heredoc";
 import { inlinePrograms, scriptWords, segmentCommand, type InterpreterReading, type SegmentCommand } from "./shell-inline-program";
 import { argumentCommands, commandAsSplit, lineTexts, placeNested, quotedCommands, type HandedText, type SegmentTexts } from "./shell-nested-programs";
+import { LOOSE_TEXT_ADVICE, looseTexts } from "./shell-loose-texts";
 import { redirectOperands } from "./shell-redirects";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
@@ -386,8 +387,11 @@ type JudgedRefusal =
   | Readonly<{ rule: "unparseable-authority-command"; segment: string }>
   /** Reading the command spends the whole budget of its decision (ADR-0199): `segment` is how the command begins. */
   | Readonly<{ rule: "too-much-to-read"; segment: string }>
-  /** A shell is given a text that the line does not tell (`HandedText`), so it may be any command. */
-  | Readonly<{ rule: "unread-program"; segment: string; source: string; reason: string }>
+  /** `reader` is given a text that the line does not tell (`HandedText`), so it may be any command. */
+  | Readonly<{ rule: "unread-program"; segment: string; reader: "shell" | "interpreter"; source: string; reason: string }>
+  /** A text (`segment`, from `source`) that no reading of the line opened would be refused if it ran, and a program on the
+   *  line may run it (core/shell-loose-texts). */
+  | Readonly<{ rule: "unopened-text"; segment: string; source: string }>
   | Readonly<{ rule: "composed-problem-report"; segment: string }>
   | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string }>
   | Readonly<{ rule: "nested-harness"; segment: string; harness: string }>
@@ -1478,11 +1482,14 @@ function executedPrograms(head: string, args: readonly string[], reading: Interp
 
 /** What one segment is fed as a program: shell text (judged as lines), code
  *  of another interpreter (scanned), a script the guard could not read, or a
- *  typed text for a shell that the guard cannot tell. */
+ *  text the guard cannot tell. A typed line that gives one to a shell may run
+ *  anything (`unread`); one for another interpreter, or for the shell of a
+ *  script, counts as such a script does (`untold`). */
 type FedProgram =
   | Readonly<{ kind: "shell"; text: string; source: string; from: "file" | "literal" }>
   | Readonly<{ kind: "code"; text: string; source: string; from: "file" | "literal" }>
   | Readonly<{ kind: "unread"; source: string; reason: string }>
+  | Readonly<{ kind: "untold"; reader: "shell" | "interpreter"; source: string; reason: string }>
   | Readonly<{ kind: "unreadable"; path: string; reason: string }>;
 
 /** Code of another interpreter a segment runs: fed to it, or a here-document it reads. */
@@ -1506,26 +1513,33 @@ function inlineCodeOf({ head, reading }: SegmentCommand): readonly InlineCode[] 
   }));
 }
 
-/** Where the shell will look for a script word: each directory the line may
- *  run in for a relative word, `~` against home; null when it cannot know. */
-function scriptLocations(word: string, scope: PathScope): readonly string[] | null {
-  if (hasRuntimePart(word) || word === "") return null;
-  if (word === "~" || word.startsWith("~/")) return scope.home === null ? null : [absoluteUnder("/", `${scope.home}${word.slice(1)}`)];
-  if (word.startsWith("~")) return null;
-  if (isAbsolute(word)) return [absoluteUnder("/", word)];
-  return scope.cwdUnresolved || scope.cwds.length === 0 ? null : scope.cwds.map((cwd) => absoluteUnder(cwd, word));
+/** Where the shell will look for a script word, and whether it may look in a place nobody can tell. */
+type ScriptLocations = Readonly<{ known: readonly string[]; mayBeElsewhere: boolean }>;
+
+const NOWHERE_KNOWN: ScriptLocations = Object.freeze({ known: [], mayBeElsewhere: true });
+const onlyAt = (path: string): ScriptLocations => ({ known: [absoluteUnder("/", path)], mayBeElsewhere: false });
+
+/** The locations of a script word: `~` against home, and for a relative word each directory the line is known to run in.
+ *  A move nobody can place adds a place, and takes none away: the script may stand before it. */
+function scriptLocations(word: string, scope: PathScope): ScriptLocations {
+  if (hasRuntimePart(word) || word === "") return NOWHERE_KNOWN;
+  if (word === "~" || word.startsWith("~/")) return scope.home === null ? NOWHERE_KNOWN : onlyAt(`${scope.home}${word.slice(1)}`);
+  if (word.startsWith("~")) return NOWHERE_KNOWN;
+  if (isAbsolute(word)) return onlyAt(word);
+  return { known: scope.cwds.map((cwd) => absoluteUnder(cwd, word)), mayBeElsewhere: scope.cwdUnresolved || scope.cwds.length === 0 };
 }
 
 /** Read the script a word names, through the port, in every location it may be. None is read past the budget: the
  *  command is then refused for its size. */
 function readScriptWord(word: string, scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] {
-  const locations = scriptLocations(word, scope);
-  if (locations === null) return [{ kind: "unreadable", path: word, reason: "the path is completed by the shell at runtime" }];
-  if (!spend(scope.budget, locations.length * SCRIPT_COST)) return [];
-  return locations.map((location): FedProgram => {
+  const { known, mayBeElsewhere } = scriptLocations(word, scope);
+  if (!spend(scope.budget, known.length * SCRIPT_COST)) return [];
+  const found = known.map((location): FedProgram => {
     const read = filesystem.readScript(location);
     return read.kind === "text" ? { kind, text: read.text, source: location, from: "file" } : { kind: "unreadable", path: location, reason: read.reason };
   });
+  if (!mayBeElsewhere) return found;
+  return [...found.filter((one) => one.kind !== "unreadable"), { kind: "unreadable", path: word, reason: "the path is completed by the shell at runtime" }];
 }
 
 /** A path executed as a command (`./x.sh`, `/opt/hook.sh`): its content is a
@@ -1543,8 +1557,7 @@ function executedFilePrograms(literalHead: string, scope: PathScope, filesystem:
   });
 }
 
-/** The texts a line hands to a program that reads them (core/shell-nested-programs), each file read where `scope` finds it.
- *  In a script, and for another interpreter, a text the guard cannot tell is one more script it could not read. */
+/** The texts a line hands to a program that reads them (core/shell-nested-programs), each file read where `scope` finds it. */
 const handedPrograms = (texts: readonly HandedText[], scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] =>
   texts.flatMap((one) =>
     match(one)
@@ -1552,7 +1565,9 @@ const handedPrograms = (texts: readonly HandedText[], scope: PathScope, filesyst
       .with({ kind: "file" }, ({ word }) => readScriptWord(word, scope, filesystem, kind))
       .with({ kind: "literal" }, ({ text, source }) => [{ kind, text, source, from: "literal" }])
       .with({ kind: "unread" }, ({ source, reason }) =>
-        [kind === "shell" && scope.mode === "typed" ? { kind: "unread", source, reason } : { kind: "unreadable", path: source, reason }])
+        [kind === "shell" && scope.mode === "typed"
+          ? { kind: "unread", source, reason }
+          : { kind: "untold", reader: kind === "shell" ? "shell" : "interpreter", source, reason }])
       .exhaustive());
 
 /**
@@ -1763,6 +1778,9 @@ const isHeredocCode = (body: HeredocBody): body is HeredocCode => body.kind === 
  *  the command line (a body, an executed or fed program) is guard text too. */
 type LineParser = (text: string, depth: number) => ParsedLine;
 
+/** One command's parser, and whether a text of the command was given to it: every text the guard opens is. */
+type CommandParser = Readonly<{ parse: LineParser; wasParsed: (text: string) => boolean }>;
+
 const NO_SPELLINGS: readonly string[] = Object.freeze([]);
 
 /**
@@ -1773,17 +1791,19 @@ const NO_SPELLINGS: readonly string[] = Object.freeze([]);
  * text pays for once. The memo and the decision's `budget` are what is mutable
  * here; the memo lives exactly as long as the command's tree.
  */
-function lineParser(budget: ReadingBudget): (line: LiteralText) => ParsedLine {
+function lineParser(budget: ReadingBudget): CommandParser {
   const parsed = new Map<string, ParsedLine>();
+  const asked = new Set<string>();
   const parse: LineParser = (text, depth) => {
     const key = `${depth}:${text}`;
     const known = parsed.get(key);
     if (known !== undefined) return known;
     const line = parseLine(text, depth, parse, budget);
     parsed.set(key, line);
+    asked.add(text);
     return line;
   };
-  return (line) => parse(line, 0);
+  return { parse, wasParsed: (text) => asked.has(text) };
 }
 
 /** One line at `depth` as written, with its plain spelling beside it. */
@@ -1908,7 +1928,7 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
     const facts: SegmentFacts[] = [];
     for (const { site, move, scope } of chain) {
       const fed = judgeFedPrograms(line, fedPrograms(site, scope, context.filesystem), site.segment, context, scope);
-      if (fed?.rule === "unreadable-script" && scope.mode === "script") {
+      if ((fed?.rule === "unreadable-script" || fed?.rule === "unread-program") && scope.mode === "script") {
         unreadable ??= fed;
         continue;
       }
@@ -1932,10 +1952,19 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
   return later === null ? unreadable : refusing(later);
 }
 
+/** Judge every text that no reading of the typed line opened and that a program on it may run (core/shell-loose-texts), by
+ *  what it names literally, in every directory the line is known to reach: nobody knows that it runs, so what it leaves to
+ *  its runtime is not held against it, nor a move that nobody can place (`eval "$x"`). */
+function judgeLooseTexts({ line, everywhere }: ScopedLine, parser: CommandParser, context: LiteralContext): Judged {
+  const scope: PathScope = { ...asScript(everywhere), cwdUnresolved: false };
+  const refused = looseTexts(line.text, scope.budget, parser.wasParsed).find(({ text }) => judgeLine(parser.parse(text, 1), context, scope) !== null);
+  return refused === undefined ? null : { rule: "unopened-text", segment: commandShown(refused.text), source: refused.source };
+}
+
 /** Judge every program `segment` of a line is fed: shell text as lines of
  *  their own, interpreter code by its literal authority content, an
- *  unreadable script by whether the LINE may concern authority at all, and a
- *  text nobody can tell as one that does. */
+ *  unreadable script and an untold text by whether the LINE may concern
+ *  authority at all, and an unread text as one that does. */
 function judgeFedPrograms(line: ParsedText, programs: readonly FedProgram[], segment: string, context: LiteralContext, scope: PathScope): Judged {
   // Asked once, however many places a script is looked for in.
   let concerns: boolean | null = null;
@@ -1948,7 +1977,9 @@ function judgeFedPrograms(line: ParsedText, programs: readonly FedProgram[], seg
       .with({ kind: "code" }, (code) => judgeCode(code, segment, context, scope))
       .with({ kind: "unreadable" }, ({ path, reason }) =>
         mayConcernAuthority() ? { rule: "unreadable-script", segment, path, reason } : null)
-      .with({ kind: "unread" }, ({ source, reason }) => ({ rule: "unread-program", segment, source, reason }))
+      .with({ kind: "untold" }, ({ reader, source, reason }) =>
+        mayConcernAuthority() ? { rule: "unread-program", segment, reader, source, reason } : null)
+      .with({ kind: "unread" }, ({ source, reason }) => ({ rule: "unread-program", segment, reader: "shell", source, reason }))
       .exhaustive();
     if (judged !== null) return judged;
   }
@@ -2061,9 +2092,9 @@ function runsReadOnlyScript(
   const second = spelled(words[1]);
   const script = first !== "bun" ? first : second === "run" ? spelled(words[2]) : second;
   if (script === null || (first === script && !script.includes("/"))) return false;
-  const locations = scriptLocations(script, scope);
-  return locations !== null && locations.length > 0 &&
-    locations.every((location) => scripts.includes(location) || scripts.includes(scope.canonicalize(location)));
+  const { known, mayBeElsewhere } = scriptLocations(script, scope);
+  return !mayBeElsewhere &&
+    known.every((location) => scripts.includes(location) || scripts.includes(scope.canonicalize(location)));
 }
 
 /**
@@ -2108,7 +2139,7 @@ export function decideProtectedPathWrite(command: string, context: ProtectedPath
     .with({ rule: P.union("authority-path-write", "unreadable-script") }, ({ segment, path }) => mayWrite(segment, path))
     .with({ rule: "too-much-to-read" }, ({ segment }) => Object.freeze({ kind: "too-much", segment }))
     .with(
-      { rule: P.union("authority-helper-operation", "parent-only-helper", "unparseable-authority-command", "composed-problem-report", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code", "unread-program") },
+      { rule: P.union("authority-helper-operation", "parent-only-helper", "unparseable-authority-command", "composed-problem-report", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code", "unread-program", "unopened-text") },
       ({ segment }) => mayWrite(segment, null),
     )
     .exhaustive();
@@ -2198,7 +2229,8 @@ const decided = (refusal: Judged): SubagentAuthorityDecision =>
 export function readAuthorityLine(raw: string, observed: SubagentAuthorityContext, budget: ReadingBudget = readingBudget()): AuthorityLine {
   const command = literalText(raw);
   const context = literalFields(observed);
-  const line = lineParser(budget)(command);
+  const parser = lineParser(budget);
+  const line = parser.parse(command, 0);
   const scope = pathScope(command, context, budget);
   const scoped = line.kind === "parsed" ? scopedLine(line, scope) : null;
   const collected = <Found extends Readonly<{ segment: string }>>(reader: LineReader<Found>): readonly Found[] => {
@@ -2208,7 +2240,9 @@ export function readAuthorityLine(raw: string, observed: SubagentAuthorityContex
   return {
     moves: scoped?.chains.map((chain) => chain.map(({ site, move }) => ({ segment: site.segment, move }))) ?? [],
     decision: () => {
-      const judged = scoped === null ? judgeLine(line, context, scope) : judgeReadings(scoped, context, scope);
+      const judged = scoped === null
+        ? judgeLine(line, context, scope)
+        : judgeReadings(scoped, context, scope) ?? judgeLooseTexts(scoped, parser, context);
       return decided(isSpent(budget) ? refuseTooMuch(command) : judged);
     },
     verifyInvocations: () => displayFields(collected(verifyReader(context, budget))),
@@ -2267,11 +2301,13 @@ function verifyInvocationOf(segment: string, invocation: HelperInvocation | null
 /** Text a line may run that the walk cannot follow: nested past the depth it
  *  reads, a line it cannot cut into commands (`spellings`: every text to
  *  search for a name in its place), a script file it could not read, or a
- *  text for a shell that the line does not tell. */
+ *  text that the line does not tell: `unread-program` or `untold-text`, as a
+ *  `FedProgram` is `unread` or `untold`. */
 type UnreadText =
   | Readonly<{ kind: "unread-program"; segment: string; source: string; reason: string }>
   | Readonly<{ kind: "too-deep"; text: string }>
   | Readonly<{ kind: "unparseable"; text: string; spellings: NonEmpty<string> }>
+  | Readonly<{ kind: "untold-text"; line: string; segment: string; source: string; reason: string }>
   | Readonly<{ kind: "script"; line: string; segment: string; path: string }>;
 
 /** What a collector reads at each place of a line: what it finds in one simple
@@ -2337,6 +2373,7 @@ function collectScoped<Found extends Readonly<{ segment: string }>>(
         reader.fed(collectFromLine(line.fed(text), context, from === "file" ? asScript(scope) : scope, reader), source))
       .with({ kind: "code" }, (code) => reader.code(code, segment))
       .with({ kind: "unreadable" }, ({ path }) => reader.unread({ kind: "script", line: line.text, segment, path }, scope))
+      .with({ kind: "untold" }, ({ source, reason }) => reader.unread({ kind: "untold-text", line: line.text, segment, source, reason }, scope))
       .with({ kind: "unread" }, ({ source, reason }) => reader.unread({ kind: "unread-program", segment, source, reason }, scope))
       .exhaustive());
   for (const { site, scope } of chains.flat()) {
@@ -2364,6 +2401,9 @@ const unreadVerifyInvocations = (unread: UnreadText): readonly FoundVerifyInvoca
       : [])
     .with({ kind: "script" }, ({ line, segment, path }) => /security-audit/.test(line)
       ? [{ kind: "unresolved", segment, reason: `the script ${path} cannot be read to check what it imports` }]
+      : [])
+    .with({ kind: "untold-text" }, ({ line, segment, source, reason }) => /security-audit/.test(line)
+      ? [{ kind: "unresolved", segment, reason: `a program is given a text that cannot be read to check what it imports (${source}: ${reason})` }]
       : [])
     .with({ kind: "unread-program" }, ({ segment, source, reason }) =>
       [{ kind: "unresolved", segment, reason: `a shell is given a text that cannot be read to check what it imports (${source}: ${reason})` }])
@@ -2506,7 +2546,7 @@ const GIT_READER: LineReader<FoundGitInvocation> = {
   segment: gitInvocationsOf,
   code: () => [],
   unread: (unread, { mode }) => {
-    if (unread.kind === "script" || mode === "script") return [];
+    if (unread.kind === "script" || unread.kind === "untold-text" || mode === "script") return [];
     if (unread.kind === "unread-program") return [{ kind: "unread-line", cause: unread.kind, segment: unread.segment }];
     return [{ kind: "unread-line", cause: unread.kind, segment: unread.text, spellings: unread.kind === "too-deep" ? nonEmptyOf(unread.text) : unread.spellings }];
   },
@@ -2538,13 +2578,21 @@ const tooMuchToRead = (segment: DisplayText): string => [
   TOO_MUCH_ADVICE,
 ].join("\n");
 
-/** The refusal of a command that gives a shell a text the guard cannot tell: which, why, and how to have it read. */
-const unreadProgram = ({ segment, source, reason }: Extract<SubagentAuthorityRefusal, { rule: "unread-program" }>): string => [
+/** The refusal of a command that gives a program a text the guard cannot tell: which, why, and how to have it read. */
+const unreadProgram = ({ segment, reader, source, reason }: Extract<SubagentAuthorityRefusal, { rule: "unread-program" }>): string => [
   "BLOCKED by loom guard-subagent-authority (ADR-0179): this command runs text the guard cannot read, so the guard cannot tell what it writes.",
   "Rule: unread-program",
-  `A shell is given ${source}: ${reason}.`,
+  `${reader === "shell" ? "A shell" : "An interpreter"} is given ${source}: ${reason}.`,
   `Offending segment: ${JSON.stringify(segment)}`,
   "Write the commands out on the line, or put them in a script file and run that.",
+].join("\n");
+
+/** The refusal of a command that holds a text a program on it may run: the text, where it stands, and how to have it read. */
+const unopenedText = ({ segment, source }: Extract<SubagentAuthorityRefusal, { rule: "unopened-text" }>): string => [
+  "BLOCKED by loom guard-subagent-authority (ADR-0179): a text on this line would change audit or orchestration authority, and a program on the line may run it.",
+  "Rule: unopened-text",
+  `The text, ${source}: ${JSON.stringify(segment)}`,
+  LOOSE_TEXT_ADVICE,
 ].join("\n");
 
 /** The refusal text both harnesses show the subagent: the rule that matched
@@ -2556,12 +2604,13 @@ export function renderSubagentAuthorityRefusal(
 ): string {
   if (refusal.rule === "composed-problem-report") return composedProblemReport(refusal.segment);
   if (refusal.rule === "unread-program") return unreadProgram(refusal);
+  if (refusal.rule === "unopened-text") return unopenedText(refusal);
   return refusal.rule === "too-much-to-read" ? tooMuchToRead(refusal.segment) : renderAuthorityChange(refusal, context);
 }
 
 /** The refusal of a command that may change audit or orchestration authority. */
 function renderAuthorityChange(
-  refusal: Exclude<SubagentAuthorityRefusal, { rule: "composed-problem-report" | "too-much-to-read" | "unread-program" }>,
+  refusal: Exclude<SubagentAuthorityRefusal, { rule: "composed-problem-report" | "too-much-to-read" | "unread-program" | "unopened-text" }>,
   context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
 ): string {
   const reason = match(refusal)

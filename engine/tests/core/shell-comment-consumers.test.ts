@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { attestedBashRefusal, placeAttestedScope } from "../../src/core/attestation-writes";
+import { splitHeredocs } from "../../src/core/shell-heredoc";
 import { plainReading } from "../../src/core/shell-line-lexer";
 import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
 import { subagentAuthorityBlock } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
@@ -242,9 +243,13 @@ describe("a program in quotes that hold quotes", () => {
 });
 
 it("a here-document that no function of the text runs is data", () => {
-  const usage = (reader: string): string => `usage() { ${reader} <<E\nrm ${GUARDED}\nE\n}; sh; usage`;
-  expect(guardDecision(usage("cat"))).toBe("allow");
-  expect(guardDecision(usage("sh"))).toBe("block");
+  const usage = (reader: string, beside: string): string => `usage() { ${reader} <<E\nrm ${GUARDED}\nE\n}; ${beside}; usage`;
+  expect(splitHeredocs(usage("cat", "sh")).bodies).toEqual([]);
+  expect(splitHeredocs(usage("sh", "ls")).bodies).toEqual([{ kind: "shell", text: `rm ${GUARDED}\n` }]);
+  expect(guardDecision(usage("cat", "ls"))).toBe("allow");
+  expect(guardDecision(usage("sh", "ls"))).toBe("block");
+  // Beside a shell that may get it, the net refuses it though no route to that shell is known (core/shell-loose-texts).
+  expect(guardDecision(usage("cat", "sh"))).toBe("block");
 });
 
 describe("a long command is read in time that its length bounds", () => {

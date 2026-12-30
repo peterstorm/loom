@@ -17,7 +17,7 @@
  */
 
 import { match, P } from "ts-pattern";
-import { segmentWords, splitFusedRedirect } from "./shell-command-head";
+import { redirectIn, segmentWords, type WordRedirect } from "./shell-command-head";
 import { braceCloses, normalizeShellSpan, type BraceCloses, type NormalizedSpan } from "./shell-normalize";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 
@@ -43,13 +43,9 @@ export type OutputRedirect = Readonly<
   )
 >;
 
-/** One redirect of a segment: the text fused before its operator (an fd
- *  number, empty, or a word the redirect is glued to), the operator, and its
- *  operand — the rest of the word, or else the next word (consumed). */
-type RedirectOperand = Readonly<{ fd: string; operator: string; operand: string | undefined }>;
-
-/** Every redirect operator, longest first. */
-const REDIRECT_OPERATOR = /^(?:<<<|<<-|<<|&>>|&>|>>|>\||<>|>&|<&|>|<)/;
+/** One redirect of a segment: its descriptor and operator (`redirectIn`), and
+ *  its operand — the rest of the word, or else the next word (consumed). */
+export type RedirectOperand = Pick<WordRedirect, "fd" | "operator"> & Readonly<{ operand: string | undefined }>;
 
 /**
  * Every redirect of one segment, in order, each with its operand. The ONE
@@ -63,10 +59,9 @@ export function redirectOperands(segment: string): readonly RedirectOperand[] {
   const words = segmentWords(segment);
   const redirects: RedirectOperand[] = [];
   for (let index = 0; index < words.length; index++) {
-    const { head: fd, rest } = splitFusedRedirect(words[index]) ?? { head: "", rest: "" };
-    const operator = REDIRECT_OPERATOR.exec(rest)?.[0];
-    if (operator === undefined) continue;
-    const inline = rest.slice(operator.length);
+    const redirect = redirectIn(words[index]);
+    if (redirect === null) continue;
+    const { fd, operator, inline } = redirect;
     redirects.push({ fd, operator, operand: inline !== "" ? inline : words[++index] });
   }
   return redirects;

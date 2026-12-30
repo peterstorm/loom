@@ -27,8 +27,32 @@ const KEPT_EMPTY = 64;
 /** How deep groups may stand in one another. */
 const MAX_DEPTH = 200;
 
+/** A `{…}` that bash takes for a sequence, finds to be none, and leaves as it stands: no group in it is one. */
+type KeptRange = Readonly<{ close: number; sequence: "kept" }>;
+
 /** One word being expanded: its text, the same with each quoted brace, comma and dot masked, and what may still be spelled. */
-type Expansion = { readonly text: string; readonly masked: string; readonly groups: ReadonlyMap<number, BraceGroup>; room: number; isCut: boolean; joins: number };
+type Expansion = { readonly text: string; readonly masked: string; readonly groups: ReadonlyMap<number, BraceGroup | KeptRange>; room: number; isCut: boolean; joins: number };
+
+/** How the two ends of a sequence begin, both numbers or both letters by themselves. */
+const SEQUENCE_ENDS: readonly Readonly<{ first: RegExp; last: RegExp }>[] = [
+  { first: /^[+-]?\d/, last: /^[+-]?\d/ },
+  { first: /^[A-Za-z]\./, last: /^[A-Za-z][.}]/ },
+];
+
+/**
+ * Those of the `ranges` of `word` that count through nothing and that bash takes for a sequence all the same. It looks only
+ * at how the two ends begin (`SEQUENCE_ENDS`). They part at the first `..`, wherever that stands and whatever quotes it.
+ */
+function keptRanges(word: string, ranges: ReadonlyMap<number, number>): readonly (readonly [start: number, range: KeptRange])[] {
+  let parted = -1;
+  // By where they start, so that the `..` is looked for only ahead of the last one found. Each range holds one.
+  return [...ranges].reverse().flatMap(([start, close]) => {
+    if (parted <= start) parted = word.indexOf("..", start + 1);
+    const isKept = parted < close &&
+      SEQUENCE_ENDS.some(({ first, last }) => first.test(word.slice(start + 1, start + 3)) && last.test(word.slice(parted + 2, parted + 4)));
+    return isKept ? [[start, { close, sequence: "kept" }] as const] : [];
+  });
+}
 
 const isEmpty = (word: string): boolean => word === "";
 const isNothing = (words: readonly string[]): boolean => words.length === 1 && words.every(isEmpty);
@@ -66,7 +90,7 @@ const asText = ({ text, masked }: Expansion, from: number, to: number): string =
  * The group that begins at `index` of what is read from `from` to `to`. To bash, one that would end past `to` is text,
  * and so is a `{}` where it begins to read: at `from`, which is after the last group too.
  */
-function groupAt({ groups, masked }: Expansion, index: number, from: number, to: number): BraceGroup | null {
+function groupAt({ groups, masked }: Expansion, index: number, from: number, to: number): BraceGroup | KeptRange | null {
   const group = groups.get(index);
   return group === undefined || group.close >= to || (index === from && masked.startsWith("{}", index)) ? null : group;
 }
@@ -104,6 +128,12 @@ function sequenceOptions(expansion: Expansion, sequence: readonly string[]): rea
   return options;
 }
 
+/** What the group that begins at `index` offers, in turn. */
+function optionsOf(expansion: Expansion, index: number, { close, sequence }: BraceGroup | KeptRange, depth: number): readonly string[] {
+  if (sequence === "kept") return [asText(expansion, index, close + 1)];
+  return sequence === null ? listOptions(expansion, index + 1, close, depth + 1) : sequenceOptions(expansion, sequence);
+}
+
 /** Every word that `[from, to)` can be, in bash's order. */
 function expand(expansion: Expansion, from: number, to: number, depth: number): readonly string[] {
   if (depth > MAX_DEPTH) expansion.isCut = true;
@@ -113,8 +143,7 @@ function expand(expansion: Expansion, from: number, to: number, depth: number): 
     const group = groupAt(expansion, index, read, to);
     if (group === null) continue;
     words = eachWithEach(expansion, words, [asText(expansion, read, index)]);
-    words = eachWithEach(expansion, words,
-      group.sequence === null ? listOptions(expansion, index + 1, group.close, depth + 1) : sequenceOptions(expansion, group.sequence));
+    words = eachWithEach(expansion, words, optionsOf(expansion, index, group, depth));
     index = group.close;
     read = index + 1;
   }
@@ -134,9 +163,10 @@ const asWord = (word: string): string => (word.startsWith("#") ? `\\${word}` : w
  */
 export function braceExpansion(word: string, syntax: ReadonlySet<number>, room: number): BraceWords | null {
   const masked = word.replace(/[{},.]/g, (char, at: number) => (syntax.has(at) ? char : "_"));
-  const { groups } = bracesOf(masked);
+  const { groups, brokenRanges } = bracesOf(masked);
   if (groups.size === 0) return null;
-  const expansion: Expansion = { text: word, masked, groups, room, isCut: false, joins: 0 };
+  const spans = new Map<number, BraceGroup | KeptRange>([...groups, ...keptRanges(word, brokenRanges)]);
+  const expansion: Expansion = { text: word, masked, groups: spans, room, isCut: false, joins: 0 };
   const words = expand(expansion, 0, word.length, 0).filter((one) => !isEmpty(one)).map(asWord);
   return { words, isCut: expansion.isCut, joins: expansion.joins };
 }

@@ -73,7 +73,9 @@
  * here-string: core/shell-nested-programs) is judged as a line too, one level
  * deeper, whether or not this line names guarded state: the quotes inside that
  * text are the inner shell's, and only its own reading takes them off. What the
- * outer line's reading refuses stays refused.
+ * outer line's reading refuses stays refused. A text that names guarded state
+ * and that no reading opened blocks too, on a line that may run one
+ * (`judgeLooseTexts`): a route nobody knows fails closed.
  *
  * One decision reads its command within one budget (`ReadingBudget`,
  * core/shell-match-views, ADR-0199), and a command that costs more is blocked
@@ -133,7 +135,9 @@
  *    as a spelling a later walker could read as literal text.
  *  - commandWords / splitFusedRedirect / unquote — the simple-command
  *    tokenizer feeding analyzeCommandHead; treats `( ) { }` as standalone
- *    tokens so compound syntax never hides a head. The caller names the cut
+ *    tokens so compound syntax never hides a head. redirectIn is the one parse
+ *    of a word's redirect: its descriptor, its operator and the operand it
+ *    holds, for the head walk and for redirectOperands. The caller names the cut
  *    of the words after the head (`WordCut`): `head-judgment` for a judgment
  *    by the head, `as-bash-splits` for a move's operand.
  *  - directoryMove (core/shell-directory-moves) — THE one move resolver:
@@ -150,6 +154,12 @@
  *    inline `-c` programs because they inherit the command's stdin).
  *  - unquoted-heredoc bodies are scanned quote-INSENSITIVELY (only `\`
  *    escapes), because quote chars are literal data there.
+ *  - stdinUse (core/shell-heredoc) — what ONE command does with its stdin:
+ *    runs it, reads it, or runs what was read. commandsExecuteStdin joins it
+ *    over a here-document's group and core/shell-nested-programs over a whole
+ *    line, so a pipe and a here-document have one answer.
+ *  - looseTexts (core/shell-loose-texts) — the net under all of these: the
+ *    texts that none of them opened, on a line that may run one.
  *
  * When adding a walker, prefer extending these rather than writing a new
  * quote loop; when changing quote semantics, run the walker net + every pin
@@ -193,7 +203,9 @@ import { MAX_SUBSTITUTION_DEPTH, splitHeredocs, type HeredocDocument } from "./s
 import { plainReading } from "./shell-line-lexer";
 import { nestedShellTexts, placeNested } from "./shell-nested-programs";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
+import { LOOSE_TEXT_ADVICE, looseTexts, type LooseText } from "./shell-loose-texts";
 import {
+  commandShown,
   isSpent,
   leadingDotPolicyOf,
   PARSED_COST,
@@ -389,6 +401,8 @@ export interface GuardScope {
    *  prints and from both spellings of its line, so without this the work
    *  would multiply at every level and spend the budget. */
   readonly judgedOnce: (text: string, depth: number, judge: () => HookResult) => HookResult;
+  /** Has `judgedOnce` been asked for this text, at any depth? */
+  readonly wasJudged: (text: string) => boolean;
   /** What is left of this decision's reading: every reader it asks spends from here. */
   readonly budget: ReadingBudget;
   /** The one spelling bash gives a word (`spellingWithin` the budget), or null. */
@@ -442,20 +456,25 @@ export function guardScope(
     protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy, budget),
     ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
     protectedPlaceholder: (output) => [...insideSubagentDir, output],
-    judgedOnce: rememberedJudgments(),
+    ...rememberedJudgments(),
     budget,
     spell: spellingWithin(budget),
   };
 }
 
-/** `GuardScope.judgedOnce` of one decision: the answers given so far are its own. */
-function rememberedJudgments(): GuardScope["judgedOnce"] {
+/** What one decision remembers of its judgments: the answers given so far are its own. */
+function rememberedJudgments(): Pick<GuardScope, "judgedOnce" | "wasJudged"> {
   const answers = new Map<string, HookResult>();
-  return (text, depth, judge) => {
-    const key = `${depth}:${text}`;
-    const answer = answers.get(key) ?? judge();
-    answers.set(key, answer);
-    return answer;
+  const judged = new Set<string>();
+  return {
+    judgedOnce: (text, depth, judge) => {
+      const key = `${depth}:${text}`;
+      const answer = answers.get(key) ?? judge();
+      answers.set(key, answer);
+      judged.add(text);
+      return answer;
+    },
+    wasJudged: (text) => judged.has(text),
   };
 }
 
@@ -555,8 +574,32 @@ export function guardStateFileDecision(command: string, configured: GuardedLocat
   return isSpent(budget) ? TOO_MUCH_BLOCK : decision;
 }
 
-/** The decision for a command line read as outside text: the grammar's entry. */
-const decide = (line: LiteralText, scope: GuardScope): HookResult => decideAt(line, 0, scope);
+/** The decision for a command line read as outside text: the grammar's entry. What the reading of the line allows, the
+ *  net under it may still refuse (`judgeLooseTexts`). */
+function decide(line: LiteralText, scope: GuardScope): HookResult {
+  const judged = decideAt(line, 0, scope);
+  return judged.kind === "block" ? judged : judgeLooseTexts(line, scope);
+}
+
+/** The judgment of every text that no reading of the line opened and that a program on it may run
+ *  (core/shell-loose-texts): one that names guarded state is judged as the line it would be. */
+function judgeLooseTexts(line: LiteralText, scope: GuardScope): HookResult {
+  const refused = looseTexts(line, scope.budget, scope.wasJudged)
+    .find(({ text }) => scope.guardedState(text) && decideAt(text, 1, scope).kind === "block");
+  return refused === undefined ? { kind: "allow" } : looseBlock(refused);
+}
+
+/** The block for a line that holds such a text. */
+const looseBlock = ({ text, source }: LooseText): HookResult => ({
+  kind: "block",
+  message: [
+    "BLOCKED: A text on this line names loom-guarded state, and a program on the line may run it.",
+    `The text, ${source}: ${JSON.stringify(displayText(commandShown(text)))}`,
+    LOOSE_TEXT_ADVICE,
+    "State is managed by hooks and helper scripts only.",
+    ALLOWED_LINE,
+  ].join("\n"),
+});
 
 /** What may hide a name from who reads a text without opening it: a quote or a backslash, which a shell further in takes
  *  off, and a substitution joined to other text, which its output completes. */

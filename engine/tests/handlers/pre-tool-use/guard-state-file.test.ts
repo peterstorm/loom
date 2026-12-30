@@ -4,6 +4,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import fc from "fast-check";
 import { DEFAULT_SUBAGENT_DIR, machinesDir } from "../../../src/config";
 import { guardStateFileDecision, WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
+import { splitHeredocs } from "../../../src/core/shell-heredoc";
 import { TOO_MUCH_ADVICE } from "../../../src/core/shell-match-views";
 import { guardStateFile, runGuardStateFile, stampCallStart } from "../../../src/handlers/pre-tool-use/guard-state-file";
 import { SPENDING_COMMAND } from "../../fixtures/spending-command";
@@ -1125,6 +1126,13 @@ describe("guard-state-file — heredoc script-body detection stays fail-closed (
   const G = ".claude/state/active_task_graph.json";
   const guardedWrite = `rm ${G}`;
   const prose = `this prose mentions ${G} but is data`;
+  /** Is the here-document of `line` data to every command that gets it, and refused by the net alone
+   *  (core/shell-loose-texts, ADR-0179), since the line also holds a program that runs texts? */
+  const isDataBesideAProgram = (line: string): boolean => {
+    const decision = decide(line);
+    return splitHeredocs(line).bodies.every((body) => body.text !== `${prose}\n`) &&
+      decision.kind === "block" && decision.message.includes("A text on this line names loom-guarded state");
+  };
 
   it("brace-grouped pipelines execute the body: { cat << 'EOF'; } | bash blocks", () => {
     expect(guardDecision(`{ cat << 'EOF' ; } | bash\n${guardedWrite}\nEOF`)).toBe("block");
@@ -1150,11 +1158,12 @@ describe("guard-state-file — heredoc script-body detection stays fail-closed (
   it("reader-only and executor-only compounds stay data", () => {
     expect(guardDecision(`while read l; do echo "$l"; done << 'EOF'\n${prose}\nEOF`)).toBe("allow");
     expect(guardDecision(`while read l; do sh -c 'echo hi'; done << 'EOF'\n${prose}\nEOF`)).toBe("allow");
-    expect(guardDecision(`read x; eval "$x" << 'EOF'\n${prose}\nEOF`)).toBe("allow");
     expect(guardDecision(`echo "$(cat)" << 'EOF'\n${prose}\nEOF`)).toBe("allow");
+    expect(isDataBesideAProgram(`read x; eval "$x" << 'EOF'\n${prose}\nEOF`)).toBe(true);
     // A word that is only substitution output names nothing, as `"$X"` names nothing (ADR-0148).
-    expect(guardDecision(`eval "$(printf 'x')" << 'EOF'\n${prose}\nEOF`)).toBe("allow");
-    expect(guardDecision(`eval "$X" << 'EOF'\n${prose}\nEOF`)).toBe("allow");
+    expect(isDataBesideAProgram(`eval "$(printf 'x')" << 'EOF'\n${prose}\nEOF`)).toBe(true);
+    expect(isDataBesideAProgram(`eval "$X" << 'EOF'\n${prose}\nEOF`)).toBe(true);
+    for (const reader of [`eval "$(printf 'x')"`, `eval "$X"`]) expect(guardDecision(`${reader} << 'EOF'\nharmless\nEOF`)).toBe("allow");
   });
 
   it("a `<<` inside ${…} word text is not a heredoc opener (concealment fails closed)", () => {
@@ -1213,7 +1222,7 @@ describe("guard-state-file — heredoc script-body detection stays fail-closed (
     expect(guardDecision(`python3 -c 'print(1)' << 'EOF'\n${prose}\nEOF`)).toBe("allow");
     expect(guardDecision(`python3 -m json.tool << 'EOF'\n${prose}\nEOF`)).toBe("allow");
     expect(guardDecision(`python3 script.py << 'EOF'\n${prose}\nEOF`)).toBe("allow");
-    expect(guardDecision(`cat << 'EOF' | grep -c bash\n${prose}\nEOF`)).toBe("allow");
+    expect(isDataBesideAProgram(`cat << 'EOF' | grep -c bash\n${prose}\nEOF`)).toBe(true);
   });
 
   it("inline programs that read the body as THEIR program are scripts (bash -c 'sh' class)", () => {
@@ -1243,7 +1252,7 @@ describe("guard-state-file — heredoc script-body detection stays fail-closed (
     expect(guardDecision(`sh -c 'eval "$(cat)"' << 'EOF'\n${guardedWrite}\nEOF`)).toBe("block");
     expect(guardDecision(`bash -c 'eval "$(sed -n 1p)"' << 'EOF'\n${guardedWrite}\nEOF`)).toBe("block");
     // A reader WITHOUT an executor inside the program stays data.
-    expect(guardDecision(`bash -c 'echo "$(cat)"' << 'EOF'\n${prose}\nEOF`)).toBe("allow");
+    expect(isDataBesideAProgram(`bash -c 'echo "$(cat)"' << 'EOF'\n${prose}\nEOF`)).toBe(true);
     // An inline program that merely reads its own stdin as DATA stays data.
     expect(guardDecision(`bash -c 'cat' << 'EOF'\n${prose}\nEOF`)).toBe("allow");
     expect(guardDecision(`bash -c 'sh file.sh' << 'BODY'\n${prose}\nBODY`)).toBe("allow");
@@ -1269,7 +1278,7 @@ describe("guard-state-file — heredoc script-body detection stays fail-closed (
     expect(guardDecision(`>log sh<<'EOF'\n${guardedWrite}\nEOF`)).toBe("block");
     // A fused DATA heredoc stays data: the body is opaque, not a script.
     expect(guardDecision(`cat<<'EOF'\n${prose}\nEOF`)).toBe("allow");
-    expect(guardDecision(`cat<<'EOF'|grep -c bash\n${prose}\nEOF`)).toBe("allow");
+    expect(isDataBesideAProgram(`cat<<'EOF'|grep -c bash\n${prose}\nEOF`)).toBe(true);
   });
 
   it("F2: subshell-wrapped interpreter heredocs with the close on the opener line stay scripts", () => {
@@ -1295,7 +1304,8 @@ describe("guard-state-file — heredoc script-body detection stays fail-closed (
   it("data/script group split is preserved: cat << 'A' && bash << 'B'", () => {
     expect(guardDecision(`cat << 'A' && bash << 'B'\n${prose}\nA\nrm ${G}\nB\n`)).toBe("block");
     // The data body A stays data even though the sibling group B is a script.
-    expect(guardDecision(`cat << 'A' && bash << 'B'\n${prose}\nA\necho hi\nB\n`)).toBe("allow");
+    expect(isDataBesideAProgram(`cat << 'A' && bash << 'B'\n${prose}\nA\necho hi\nB\n`)).toBe(true);
+    expect(guardDecision(`cat << 'A' && ls << 'B'\n${prose}\nA\necho hi\nB\n`)).toBe("allow");
   });
 
   // A `source`/`.` reading commands from a bound descriptor, or an interpreter
@@ -1327,7 +1337,7 @@ describe("guard-state-file — heredoc script-body detection stays fail-closed (
   it("a NAMED file argument that merely resembles a descriptor path stays data", () => {
     // Not fd 0/N device paths: a real file whose name contains "stdin" or "fd".
     expect(guardDecision(`bash /home/me/dev/stdin.sh << 'EOF'\n${prose}\nEOF`)).toBe("allow");
-    expect(guardDecision(`source ./config/fd0 << 'EOF'\n${prose}\nEOF`)).toBe("allow");
+    expect(isDataBesideAProgram(`source ./config/fd0 << 'EOF'\n${prose}\nEOF`)).toBe(true);
     expect(guardDecision(`bash script.sh << 'EOF'\n${prose}\nEOF`)).toBe("allow");
   });
 });

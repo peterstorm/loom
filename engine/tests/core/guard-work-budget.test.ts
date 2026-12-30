@@ -227,22 +227,22 @@ describe("the price of a reading", () => {
   const { context } = observing({ "/repo/run.sh": "cat a.txt\n" });
 
   it.each([
-    ["a read", "cat a.txt", 1_206],
-    ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_070],
-    ["a pattern", "cat /a/.*/b*", 1_552],
-    ["a line with another spelling", "cat $'a b' # c", 2_871],
-    ["a script", "bash run.sh", 5_731],
-    ["a move", "cd a; cat b", 3_872],
-    ["a move and one back", "cd a; cd /repo; cat b", 6_616],
-    ["a move nobody can place", "cd a; cd $(x); cat b", 7_799],
+    ["a read", "cat a.txt", 1_215],
+    ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_093],
+    ["a pattern", "cat /a/.*/b*", 1_564],
+    ["a line with another spelling", "cat $'a b' # c", 2_885],
+    ["a script", "bash run.sh", 5_918],
+    ["a move", "cd a; cat b", 3_883],
+    ["a move and one back", "cd a; cd /repo; cat b", 6_637],
+    ["a move nobody can place", "cd a; cd $(x); cat b", 7_819],
   ])("to the authority guard: %s", (_what, command, units) => {
     expect(spentBy((budget) => decision(command, budget, context))).toBe(units);
   });
 
   it.each([
-    ["a read of guarded state", "cat .claude/state/a.json", 4_206],
-    ["a read of it in another spelling", "cat $'.claude/state/a.json' # c", 10_282],
-    ["a pattern", "cat .claude/st*/a", 3_844],
+    ["a read of guarded state", "cat .claude/state/a.json", 4_230],
+    ["a read of it in another spelling", "cat $'.claude/state/a.json' # c", 10_313],
+    ["a pattern", "cat .claude/st*/a", 3_861],
   ])("to the State File guard: %s", (_what, command, units) => {
     expect(spentBy((budget) => guardStateFileDecision(command, LOCATIONS, budget))).toBe(units);
   });

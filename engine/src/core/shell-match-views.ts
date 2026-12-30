@@ -193,8 +193,9 @@ const BLANK_WRITTEN: Fragments = { solid: NONE, heads: new Set([""]), tails: new
 /** A brace group of a text: the `}` that ends it, and what it counts through when it is a sequence. */
 export type BraceGroup = Readonly<{ close: number; sequence: readonly string[] | null }>;
 
-/** The braces of a text: its groups, by where each starts, and the braces that a bash may drop though they are no group. */
-type Braces = Readonly<{ groups: ReadonlyMap<number, BraceGroup>; droppable: ReadonlySet<number> }>;
+/** The braces of a text: its groups, by where each starts; where each `{…}` ends that has a `..` for its separator and
+ *  counts through nothing; and the braces that a bash may drop though they are no group. */
+type Braces = Readonly<{ groups: ReadonlyMap<number, BraceGroup>; brokenRanges: ReadonlyMap<number, number>; droppable: ReadonlySet<number> }>;
 
 /**
  * The brace groups of `text`, by where each starts. bash ends a group at the
@@ -222,6 +223,7 @@ export function bracesOf(text: string): Braces {
     if (start !== undefined) balanced.set(start, index);
   }
   const groups = new Map<number, BraceGroup>();
+  const brokenRanges = new Map<number, number>();
   const droppable = new Set<number>();
   const none = text.length;
   const comma = new Int32Array(none + 1).fill(none);
@@ -243,10 +245,14 @@ export function bracesOf(text: string): Braces {
     if (end === none) continue;
     const isList = at(comma, index + 1) < end;
     const sequence = isList ? null : sequenceOptions(text.slice(index + 1, end));
-    if (isList || sequence !== null) groups.set(index, { close: end, sequence });
-    else if (anyComma < end) droppable.add(index).add(end);
+    if (isList || sequence !== null) {
+      groups.set(index, { close: end, sequence });
+      continue;
+    }
+    brokenRanges.set(index, end);
+    if (anyComma < end) droppable.add(index).add(end);
   }
-  return { groups, droppable };
+  return { groups, brokenRanges, droppable };
 }
 
 /** The reading of one text: its braces, where the parts of its words begin, the words found, what it may still spend, and

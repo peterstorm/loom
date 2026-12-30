@@ -26,10 +26,14 @@ describe.skipIf(MODERN_BASH === null)("a text it gives is what bash prints", () 
     .map((parts) => parts.join("")).filter((format) => !format.startsWith("-"));
   const WORD = fc.array(fc.constantFrom("a", "b c", "7", "-3", "010", "0x1f", "\\n", "\\0101", "\\101", "\\x42", "\\c", "\\\"", "\\'", "\\q", "\\\\", "'", '"', "%s", "", "/x", "."), { maxLength: 3 })
     .map((parts) => parts.join(""));
+  /** A format and its words. A `*` takes a word for its width, and bash prints that many blanks: a number of four digits,
+   *  joined of small ones, would outgrow the buffer the test reads from (`a wide width from a word` has one). */
+  const CASE = fc.tuple(FORMAT, fc.array(WORD, { maxLength: 5 }))
+    .filter(([format, words]) => !format.includes("*") || !words.some((word) => /\d{4}|0x[\da-f]{4}/.test(word)));
 
   it("property: printf, for any format and any number of words", () => {
     let told = 0;
-    fc.assert(fc.property(fc.array(fc.tuple(FORMAT, fc.array(WORD, { maxLength: 5 })), { minLength: 40, maxLength: 80 }), (cases) => {
+    fc.assert(fc.property(fc.array(CASE, { minLength: 40, maxLength: 80 }), (cases) => {
       const words = cases.map(([format, args]) => [format, ...args].map(quoteShellArgument));
       const bash = bashPrints(words.map((all) => `builtin printf ${all.join(" ")}`));
       words.forEach((all, index) => {
@@ -86,6 +90,7 @@ describe("a format that cannot be told is unread", () => {
     ["a floating point number", ["%f", "1"]],
     ["a date", ["'%(%Y)T'", "1"]],
     ["a width from a word", ["'%*s'", "3", "a"]],
+    ["a wide width from a word", ["'%*s'", "7010010", "a"]],
     ["a number that is none", ["%d", "0x1f"]],
     ["a number with a precision", ["%.3d", "7"]],
     ["a cut through a word the shell completes", ["%.2s", '"$x"']],

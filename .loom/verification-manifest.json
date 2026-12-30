@@ -714,6 +714,26 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/guard-routes-one-reader-repair.xml"
       }
+    },
+    {
+      "id": "project:guard-routes-net-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/shell-heredoc.test.ts",
+        "tests/core/shell-redirects.test.ts",
+        "tests/core/shell-nested-programs.test.ts",
+        "--outputFile=../.loom/completion-reports/guard-routes-net-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/guard-routes-net-repair.xml"
+      }
     }
   ],
   "acceptanceRunner": {

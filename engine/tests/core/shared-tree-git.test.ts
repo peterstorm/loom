@@ -338,6 +338,23 @@ describe("decideSharedTreeGit: another repository", () => {
     expect(verdict(command)).toBe("allowed");
   });
 
+  it("runs a substitution where the moves before it lead, and not where one behind it does", () => {
+    for (const line of [
+      (after: string) => `echo $(git add .)${after}`, (after: string) => `echo "$(git add .)"${after}`, (after: string) => `echo \`git add .\`${after}`,
+      (after: string) => `cat <(git add .)${after}`,
+    ]) {
+      expect(verdict(line("")), line("")).toBe("project");
+      expect(verdict(`cd ${OTHER} && ${line("")}`), line("")).toBe("allowed");
+      expect(verdict(`cd ${PROJECT} && ${line("")}`, { cwd: OTHER }), line("")).toBe("project");
+      expect(verdict(line(` && cd ${OTHER}`)), line("")).toBe("project");
+      expect(verdict(`cd ${OTHER}; ${line("")}`), line("")).toBe("unknown");
+    }
+    // One in a here-document is read wherever the line may be: its lines stand behind the whole line.
+    expect(verdict("cat <<E\n$(git add .)\nE")).toBe("project");
+    expect(verdict(`cd ${OTHER} && cat <<E\n$(git add .)\nE`)).toBe("unknown");
+    expect(verdict(`cat <<E && cd ${OTHER}\n$(git add .)\nE`)).toBe("unknown");
+  });
+
   it("allows every write in a repository the command names by an absolute path, wherever it starts", () => {
     fc.assert(fc.property(
       fc.constantFrom("add .", "commit -m x", "reset --hard", "stash", "checkout -b x", "merge y"),

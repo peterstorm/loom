@@ -5,6 +5,8 @@
  *  - commandWords / splitFusedRedirect / unquote — the simple-command
  *    tokenizer feeding analyzeCommandHead; treats `( ) { }` as standalone
  *    tokens so compound syntax never hides a head.
+ *  - redirectIn — the one parse of a word's redirect, for the head walk and
+ *    for core/shell-redirects.
  *  - analyzeCommandHead — the head walker. The caller names the cut its
  *    argument words are read in (`WordCut`: `head-judgment` or
  *    `as-bash-splits`), and the cut travels with the words.
@@ -33,7 +35,7 @@ import { FILTER_INERT_ENVIRONMENT, isReadOnlyFilterInvocation } from "./read-onl
 import { GH_INERT_ENVIRONMENT, isReadOnlyGhInvocation } from "./read-only-gh";
 import { isReadOnlyGitInvocation } from "./read-only-git";
 import { decodeAnsiC } from "./shell-ansi-c";
-import { plainReading } from "./shell-line-lexer";
+import { plainReading, REDIRECT_DESCRIPTOR } from "./shell-line-lexer";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 import { collapseVariants, hasRuntimePart, literalSpelling, PARSED_COST, spend, type ReadingBudget } from "./shell-match-views";
 import { namesLongOption } from "./option-words";
@@ -159,10 +161,10 @@ const READ_ONLY_CLASSIFIERS: readonly ReadOnlyClassifier[] = [
  *  target after it, and a word fused with its target (`2>/dev/null`, `<in`). */
 function withoutRedirects(words: readonly string[]): readonly string[] {
   const kept: string[] = [];
-  for (let index = 0; index < words.length; index++) {
-    const word = words[index] as string;
-    if (PURE_REDIRECT.test(word)) index++;
-    else if (!isFusedRedirect(word)) kept.push(word);
+  for (let index = 0; index < words.length;) {
+    const taken = redirectWords(words, index);
+    if (taken === 0) kept.push(words[index]);
+    index += Math.max(1, taken);
   }
   return kept;
 }
@@ -372,15 +374,7 @@ export function bindingNames(segment: string): readonly string[] | null {
  * Is the segment, once its compound syntax is removed, only redirects — the
  * `done > out` or `} < in` that closes a compound command?
  */
-export function isRedirectsOnly(text: string): boolean {
-  const words = commandWords(text);
-  for (let k = 0; k < words.length; k++) {
-    const w = words[k] as string;
-    if (PURE_REDIRECT.test(w)) { k++; continue; }
-    if (!isFusedRedirect(w)) return false;
-  }
-  return true;
-}
+export const isRedirectsOnly = (text: string): boolean => withoutRedirects(commandWords(text)).length === 0;
 
 /**
  * One simple command of a pipe-chain with the separators around it. The one
@@ -719,8 +713,9 @@ export const segmentWords = (segment: string): readonly string[] => shellWords(s
 /**
  * Quote-aware word split of one simple-command slice for HEAD resolution:
  * unquoted `(`/`)`/`{`/`}` are standalone tokens so compound syntax never
- * hides a head (`(bash`, `{ sh`). Quoted regions and escape pairs stay inside
- * their word, verbatim.
+ * hides a head (`(bash`, `{ sh`), but for the `{name}` that a redirect opens
+ * its descriptor in (`NAMED_DESCRIPTOR`). Quoted regions and escape pairs stay
+ * inside their word, verbatim.
  *
  * Why two tokenizers on the one quote scan: shellWords models what a word
  * EXPANDS to, so a `${…}` span with its braces must stay one word
@@ -737,6 +732,9 @@ export function commandWords(text: string): readonly string[] {
 /** One commandWords word and the offset just past it in the text it was cut from. */
 type CommandToken = Readonly<{ word: string; end: number }>;
 
+/** The `{name}` of a redirect that opens its descriptor in a variable: the one brace that is part of a word here. */
+const NAMED_DESCRIPTOR = /\{[A-Za-z_][A-Za-z0-9_]*\}(?=[<>])/y;
+
 function commandTokens(text: string): readonly CommandToken[] {
   const tokens: CommandToken[] = [];
   let start = 0;
@@ -744,9 +742,12 @@ function commandTokens(text: string): readonly CommandToken[] {
     if (end > start) tokens.push({ word: text.slice(start, end), end });
   };
   scanUnquoted<never>(text, 0, (char, index) => {
+    NAMED_DESCRIPTOR.lastIndex = index;
     if (/\s/.test(char)) {
       cut(index);
       start = index + 1;
+    } else if (start === index && NAMED_DESCRIPTOR.test(text)) {
+      return skip(NAMED_DESCRIPTOR.lastIndex);
     } else if (char === "(" || char === ")" || char === "{" || char === "}") {
       cut(index);
       tokens.push({ word: char, end: index + 1 });
@@ -786,32 +787,42 @@ export function splitFusedRedirect(word: string): { readonly head: string; reado
   return at === null ? null : { head: word.slice(0, at), rest: word.slice(at) };
 }
 
-/** A word that is ONLY a redirect operator; its target/delimiter is the next word. */
-const PURE_REDIRECT = /^(?:[0-9]*[<>]{1,2}|<<<|&>+|<<-|<>)$/;
-/** A word that is a redirect fused with its target (`3>file`, `2>&1`,
- *  `&>out`, `<<'EOF'`, `<<<'a b'`): it opens, after an optional fd number,
- *  with an UNQUOTED redirect operator. A quoted `<`/`>` is word text, so
+/** Every redirect operator, longest first. */
+const REDIRECT_OPERATOR = /^(?:<<<|<<-|<<|&>>|&>|>>|>\||<>|>&|<&|>|<)/;
+
+/**
+ * The first redirect of a raw word: `before`, the word it is glued to when that
+ * is none of the redirect (`bash` of `bash<<'EOF'`, the `}` of `}<f`); its
+ * descriptor, a number or a `{name}`, or empty; its operator; and what the word
+ * holds of its operand, empty when that is the next word.
+ */
+export type WordRedirect = Readonly<{ before: string; fd: string; operator: string; inline: string }>;
+
+/** The one parse of a word's redirect, or null when it holds none. A quoted `<` or `>` is word text, so
  *  `perl -e '<STDIN>; …'` keeps its program word. */
-const isFusedRedirect = (word: string): boolean => {
+export function redirectIn(word: string): WordRedirect | null {
   const fused = splitFusedRedirect(word);
-  return fused !== null && /^[0-9]*$/.test(fused.head);
-};
+  if (fused === null) return null;
+  const operator = REDIRECT_OPERATOR.exec(fused.rest)?.[0] ?? fused.rest;
+  const isDescribed = !operator.startsWith("&") && REDIRECT_DESCRIPTOR.test(fused.head);
+  return {
+    before: isDescribed ? "" : fused.head, fd: isDescribed ? fused.head : "", operator, inline: fused.rest.slice(operator.length),
+  };
+}
+
+/** How many of `words` the redirect that opens the one at `at` takes, its operand counted: none when no redirect opens it. */
+function redirectWords(words: readonly string[], at: number): 0 | 1 | 2 {
+  const redirect = redirectIn(words[at]);
+  if (redirect === null || redirect.before !== "") return 0;
+  return redirect.inline === "" ? 2 : 1;
+}
 
 /** The argument words among the words after a head: redirect operators and
  *  their targets/delimiters are consumed (`<< 'EOF'`, `3>file`, `2>&1`), and
  *  compound-closing `)`/`}` words (or the empty word left where a close was cut
  *  off) are syntax junk, never script-file arguments. */
-function argumentWords(words: readonly string[]): readonly string[] {
-  const args: string[] = [];
-  for (let k = 0; k < words.length; k++) {
-    const w = words[k] as string;
-    if (w === "" || w === ")" || w === "}") continue; // compound closes are syntax, never args
-    if (PURE_REDIRECT.test(w)) { k++; continue; } // operator + target/delimiter
-    if (isFusedRedirect(w)) continue; // `3>file`, `2>&1`, `<<'EOF'`
-    args.push(w);
-  }
-  return args;
-}
+const argumentWords = (words: readonly string[]): readonly string[] =>
+  withoutRedirects(words).filter((word) => word !== "" && word !== ")" && word !== "}");
 
 /** Each cut's argument words of the command whose head is `tokens[at]` of
  *  `text`. Total over WordCut, so a new cut does not compile until it says how
@@ -879,21 +890,19 @@ export function analyzeCommandHead<Cut extends WordCut>(segment: string, cut: Cu
     // `case` PATTERN: a word immediately followed by a standalone `)` with
     // a real word after it. A `)` followed only by redirects is a subshell
     // close (`( x ) << 'EOF'`), not a pattern terminator.
-    if (words[i + 1] === ")" && i + 2 < words.length && words[i + 2] !== ")" &&
-        !PURE_REDIRECT.test(words[i + 2]) && !isFusedRedirect(words[i + 2])) {
+    if (words[i + 1] === ")" && i + 2 < words.length && words[i + 2] !== ")" && redirectWords(words, i + 2) === 0) {
       i += 2;
       continue;
     }
     if (HEAD_KEYWORDS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*\(\)$/.test(w)) { i++; continue; }
     if (ASSIGNMENT_WORD.test(raw)) { prefixed = true; i++; continue; }
     // A fused redirect on the head word: `bash<<'EOF'` → head `bash`, the
-    // remainder is redirect syntax and is discarded. A leading pure-`N>` word
-    // (`2>/dev/null`, `>log`, `&>x`) is also redirect syntax — skip it.
-    const split = splitFusedRedirect(raw);
-    if (split !== null) {
-      if (split.head === "" || /^[0-9]+$/.test(split.head)) { i++; continue; }
-      return analyzedCommand(cut, split.head, stripped, tokens, i, prefixed);
-    }
+    // remainder is redirect syntax and is discarded. A redirect before the
+    // head (`2>/dev/null`, `> log`, `{fd}<x`) is skipped with its operand.
+    const taken = redirectWords(words, i);
+    if (taken > 0) { i += taken; continue; }
+    const glued = redirectIn(raw);
+    if (glued !== null) return analyzedCommand(cut, glued.before, stripped, tokens, i, prefixed);
     break;
   }
   if (i >= words.length) return null;

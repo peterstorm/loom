@@ -346,15 +346,17 @@ notice naming why and which policy applies.
 A refused subagent is told to return its result to the parent session, which
 runs every write. The guard is **defence in depth, not the proof**: it reads
 shell strings, and it does not see a command or helper name the shell builds
-from pieces (`eval "$a $b"`), a variable whose value it cannot see (built at
-runtime, set by a shell profile, or inherited with a value that does not
-splice) holding an authority path, interpreter code built at runtime, a
-pattern that matches only an ancestor of an authority root and that a program
-hands to a shell (`watch "rm -rf /tm*"`) or that code expands in a way the
-guard does not read (`glob.glob("/" + "t*")`), names spelled in
-`printf` escapes, or a script whose text is runtime-built.
+from pieces, none of which it would refuse by itself, a variable
+whose value it cannot see (built at runtime, set by a shell profile, or
+inherited with a value that does not splice) holding an authority path,
+interpreter code built at runtime, a pattern that matches only an ancestor of
+an authority root and that a program hands to a shell (`watch "rm -rf /tm*"`)
+or that code expands in a way the guard does not read
+(`glob.glob("/" + "t*")`), or a script whose text is runtime-built.
 `engine/tests/core/subagent-authority.test.ts` pins each of these as a known
-gap. It also trusts that the harness gives the agent's shell the environment
+gap. What `printf` and `echo` print for a shell is read with its escapes
+decoded. A text on a line that also runs a shell is judged even where no known
+route leads from one to the other (ADR-0179). The guard also trusts that the harness gives the agent's shell the environment
 it gives the hook. State an earlier Bash call leaves behind (`HOME`, `CDPATH`,
 `IFS`, an alias or a function) reaches a later call only through the protected
 shell state or the user's own profile. None of these gaps can produce an *attested*

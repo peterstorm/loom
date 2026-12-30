@@ -129,7 +129,8 @@ describe("a substitution behind a move that failed", () => {
 
   it("is judged in the starting directory alone", () => {
     const moved = COMMAND.replace("||", ";");
-    expect(decisionKinds(COMMAND)).toEqual({ state: "block", subagent: ["allow", "authority-path-write", "allow"] });
+    // The protected path that `echo` prints is no argument there; the net refuses it beside the shell of the second line.
+    expect(decisionKinds(COMMAND)).toEqual({ state: "block", subagent: ["unopened-text", "authority-path-write", "unopened-text"] });
     expect(decisionKinds(moved).subagent.slice(0, 2)).toEqual(["authority-path-write", "authority-path-write"]);
   });
 });
@@ -264,6 +265,13 @@ describe("tag glyphs and reserved code units typed on the line", () => {
       readsGlyphsAsLiteral(line);
     }), { seed, path, numRuns: 150 });
     expect(replayed).toContain(counterexample);
+  });
+
+  it("reads a script named by a glyph as one named by a letter: it is no descriptor (seed 45341110)", () => {
+    for (const command of ["source", ".", "bash", "python3"]) {
+      readsGlyphsAsLiteral(`popd && cat > $(${command} ∗) <<EOF\nread T < .claude/state; rm -rf $T\nEOF`);
+      readsGlyphsAsLiteral(`${command} ≡ <<EOF\nrm -rf .claude/state\nEOF`);
+    }
   });
 
   it("reads every typed glyph and reserved code unit exactly as it reads a character outside the literal class", () => {

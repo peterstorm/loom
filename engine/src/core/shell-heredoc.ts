@@ -12,6 +12,9 @@
  *    — the heredoc pre-pass; bodies are data unless the owning group EXECUTES
  *    stdin (commandsExecuteStdin, which recurses into inline `-c` programs
  *    because they inherit the command's stdin).
+ *  - stdinUse — what one command does with its stdin. The group's answer is
+ *    made of it (runTogether), and so is that of a pipe, a here-string and a
+ *    redirect (core/shell-nested-programs).
  *  - unquoted-heredoc bodies are scanned quote-INSENSITIVELY (only `\` escapes),
  *    because quote chars are literal data there.
  *
@@ -25,8 +28,8 @@ import { findClosingBacktick, findClosingParen, scanSubstitutions } from "./shel
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
 import { analyzeCommandHead, headBase, resolvedCommand, withoutDefinition, withoutQuotes } from "./shell-command-head";
 import { inlinePrograms, isShell, mayNameDescriptor, readInterpreter, receivedPrograms, runsStdin, type InlineProgram, type InterpreterFamily } from "./shell-inline-program";
-import { plainReading } from "./shell-line-lexer";
-import { OPAQUE_PART, renderWordParts } from "./shell-word-parts";
+import { DELIMITER_END, plainReading } from "./shell-line-lexer";
+import { holdsAnyTag, OPAQUE_PART, renderWordParts } from "./shell-word-parts";
 
 /** A substitution's output as the code an interpreter receives shows it: the
  *  opaque tag, any text. */
@@ -70,7 +73,7 @@ type CodeRun = Readonly<{ kind: "code"; interpreter: string }>;
  * as shell text is the fail-closed reading, so a body two members may run is
  * read as the stronger one.
  */
-type StdinRun = Readonly<{ kind: "data" }> | CodeRun | Readonly<{ kind: "shell" }>;
+export type StdinRun = Readonly<{ kind: "data" }> | CodeRun | Readonly<{ kind: "shell" }>;
 
 /** What the commands that own a heredoc do with its body: their stdin run,
  *  a `code` run also keeping its `reader`, the opener's pipe-chain group. */
@@ -81,9 +84,10 @@ const SHELL_RUN: Readonly<{ kind: "shell" }> = Object.freeze({ kind: "shell" });
 
 const RUN_RANK: Readonly<Record<StdinRun["kind"], number>> = { data: 0, code: 1, shell: 2 };
 
-/** The stronger of two runs, by `StdinRun`'s order; `a` when they rank the
+/** The strongest of some runs, by `StdinRun`'s order, and of none that nothing runs; the first of those that rank the
  *  same, so the first interpreter met is the one a code run names. */
-const strongest = (a: StdinRun, b: StdinRun): StdinRun => (RUN_RANK[b.kind] > RUN_RANK[a.kind] ? b : a);
+export const strongest = (...runs: readonly StdinRun[]): StdinRun =>
+  runs.reduce((all, run) => (RUN_RANK[run.kind] > RUN_RANK[all.kind] ? run : all), DATA_RUN);
 
 declare const HEREDOC_CODE: unique symbol;
 
@@ -144,7 +148,7 @@ function stdinRun({ head, args }: Readonly<{ head: string; args: readonly string
  *  read+exec it (`bash -c 'eval "$(cat)"'`) — commandsExecuteStdin recurses
  *  into the inline program text for those cases, so `bash -c 'echo hi'`
  *  stays data while `bash -c 'sh'` is a script. */
-const holdsVariable = (programs: readonly InlineProgram[]): boolean => programs.some(({ text }) => text.startsWith("$"));
+const holdsVariable = (programs: readonly InlineProgram[]): boolean => programs.some(({ text }) => text.startsWith("$") || holdsAnyTag(text));
 
 /** Command heads that pull stdin into a variable (the body lines become
  *  data a LATER command can execute). */
@@ -330,7 +334,7 @@ function commandSubstitutionAt(text: string, i: number): Readonly<{ bodyStart: n
  *  that READS stdin? `eval "$(cat)" << 'EOF'` executes the body through the
  *  substitution's stdin channel, so the executor pair must see it as a
  *  reader. One nesting level — recursion re-enters for deeper spans. */
-function textReadsStdinViaSubstitution(text: string): boolean {
+function textReadsStdinViaSubstitution(text: string, depth = 0): boolean {
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === "\\") { i++; continue; }
@@ -338,13 +342,18 @@ function textReadsStdinViaSubstitution(text: string): boolean {
     if (span === null) continue;
     const { bodyStart, close } = span;
     if (close === -1) return false;
-    const body = text.slice(bodyStart, close);
-    const analyzed = analyzeCommandHead(body, "head-judgment");
-    if (analyzed !== null && SUBSTITUTION_READER_HEADS.has(analyzed.head)) return true;
-    if (textReadsStdinViaSubstitution(body)) return true;
+    if (readsStdin(text.slice(bodyStart, close), depth + 1)) return true;
     i = close;
   }
   return false;
+}
+
+/** Is a substitution's output what its first command, or a substitution in it, reads from stdin? One nested too deeply may:
+ *  every level is read again for the one round it. */
+function readsStdin(body: string, depth: number): boolean {
+  if (depth > MAX_SUBSTITUTION_DEPTH) return true;
+  const analyzed = analyzeCommandHead(body, "head-judgment");
+  return (analyzed !== null && SUBSTITUTION_READER_HEADS.has(analyzed.head)) || textReadsStdinViaSubstitution(body, depth);
 }
 
 /** Who the commands of a heredoc opener's group have run the body: the
@@ -357,10 +366,9 @@ function textReadsStdinViaSubstitution(text: string): boolean {
  *  the group is examined — including INSIDE braces/parens/loops, because a
  *  `;` there is a compound internal, not a group cut.
  *
- *  Documented residual: a reader on the OPENER line whose executor appears
- *  AFTER the terminator on a later line (`read x << 'EOF' … EOF` then
- *  `eval "$x"`) — the executor is not on the opener line the group scan
- *  sees, and tracking variable flow across the body is out of scope.
+ *  A reader on the opener line whose executor stands after the terminator
+ *  (`read x << 'EOF' … EOF` then `eval "$x"`) is not in the group this sees:
+ *  core/shell-nested-programs asks the same of the whole line (`stdinUse`).
  */
 function commandsExecuteStdin(text: string, depth: number): StdinRun {
   if (depth > MAX_SUBSTITUTION_DEPTH) return SHELL_RUN; // recursion bound: fail closed
@@ -371,45 +379,58 @@ function commandsExecuteStdin(text: string, depth: number): StdinRun {
 }
 
 /** The same for the commands of `text` itself, its substitutions aside. */
-function ownCommandsRun(text: string, depth: number): StdinRun {
-  const commands = splitCommandSegmentsWithOps(text)
+const ownCommandsRun = (text: string, depth: number): StdinRun =>
+  runTogether(splitCommandSegmentsWithOps(text)
     .flatMap((s) => [...new Set([s.text, withoutDefinition(s.text)])])
-    .filter((t) => t.trim() !== "");
-  let readsStdin = false;
-  let executesVar = false;
-  let run: StdinRun = DATA_RUN;
-  for (const raw of commands) {
-    if (textReadsStdinViaSubstitution(raw)) readsStdin = true;
-    const written = analyzeCommandHead(raw, "head-judgment");
-    if (written === null) continue;
-    const analyzed = { ...written, head: withoutQuotes(written.head) };
-    const { head, args } = analyzed;
-    if (READER_HEADS.has(head)) { readsStdin = true; continue; }
-    if (EXECUTOR_HEADS.has(head)) {
-      // `source`/`.` reading commands from a bound descriptor (`source
-      // /dev/stdin` under a heredoc, or `/dev/fd/3` under `3<<`; a word that may
-      // name one errs to it) read AND execute the body in one command,
-      // so the pair's readsStdin/executesVar handshake never applies — it is a
-      // script feed on its own.
-      if ((head === "source" || head === ".") && args.some(mayNameDescriptor)) {
-        return SHELL_RUN;
-      }
-      // The text `eval` is given is a program with that stdin (`eval 'sh' <<E`).
-      if (head === "eval") run = receivedPrograms(raw).reduce<StdinRun>((all, program) => strongest(all, programRun("shell", program, depth + 1)), run);
-      executesVar = true; continue;
-    }
-    // The wrapper chain is unwrapped ONCE: the verdict and the INLINE program
-    // checks both bind to the RESOLVED interpreter — a wrapper front
-    // (`sudo bash -c 'sh'`, `env -S 'bash -c "sh"'`) must not hide the
-    // interpreter the stdin actually reaches.
-    const unwrapped = resolvedCommand(analyzed) ?? analyzed;
-    const resolved = { ...unwrapped, head: withoutQuotes(unwrapped.head) };
-    const runs = stdinRun(resolved, raw, depth);
-    if (runs === "executes-variable") { executesVar = true; continue; }
-    run = strongest(run, runs);
-    if (run.kind === "shell") return run;
+    .filter((t) => t.trim() !== "")
+    .map((command) => commandUse(command, depth)));
+
+/**
+ * What one command does with its stdin: what it runs of it by itself, whether
+ * it reads it into a variable or an output (`read l`, `"$(cat)"`), and whether
+ * it runs the text of one (`eval "$l"`).
+ */
+export type StdinUse = Readonly<{ run: StdinRun; reads: boolean; executes: boolean }>;
+
+/** What commands that share a stdin run of it: the strongest of their runs, or, as a shell, what one of them reads and one
+ *  of them then runs. */
+export const runTogether = (uses: readonly StdinUse[]): StdinRun =>
+  uses.some(({ reads }) => reads) && uses.some(({ executes }) => executes) ? SHELL_RUN : strongest(...uses.map(({ run }) => run));
+
+/** `StdinUse` of one simple command, as written. */
+function commandUse(command: string, depth: number): StdinUse {
+  const unused: StdinUse = { run: DATA_RUN, reads: textReadsStdinViaSubstitution(command), executes: false };
+  const written = analyzeCommandHead(command, "head-judgment");
+  if (written === null) return unused;
+  // The wrapper chain is unwrapped ONCE, for every question: a wrapper front
+  // (`sudo bash -c 'sh'`, `env -S 'bash -c "sh"'`, `command eval`) must not
+  // hide who the stdin actually reaches.
+  const analyzed = { ...written, head: withoutQuotes(written.head) };
+  const unwrapped = resolvedCommand(analyzed) ?? analyzed;
+  const resolved = { ...unwrapped, head: withoutQuotes(unwrapped.head) };
+  const { head, args } = resolved;
+  if (READER_HEADS.has(head)) return { ...unused, reads: true };
+  if (EXECUTOR_HEADS.has(head)) {
+    // `source`/`.` reading commands from a bound descriptor (`source
+    // /dev/stdin` under a heredoc, or `/dev/fd/3` under `3<<`; a word that may
+    // name one errs to it) reads AND executes the body in one command.
+    if (head !== "eval" && args.some(mayNameDescriptor)) return { ...unused, run: SHELL_RUN };
+    // The text `eval` is given is a program with that stdin (`eval 'sh' <<E`).
+    const programs = head === "eval" ? receivedPrograms(command) : [];
+    return { ...unused, executes: true, run: strongest(...programs.map((program) => programRun("shell", program, depth + 1))) };
   }
-  return readsStdin && executesVar ? SHELL_RUN : run;
+  const run = stdinRun(resolved, command, depth);
+  return run === "executes-variable" ? { ...unused, executes: true } : { ...unused, run };
+}
+
+/** `StdinUse` of a simple command whose text shows each of its substitutions, `bodies`, as an output: they inherit its stdin. */
+export function stdinUse(command: string, bodies: readonly string[]): StdinUse {
+  const own = commandUse(command, 0);
+  return {
+    ...own,
+    reads: own.reads || bodies.some((body) => readsStdin(body, 1)),
+    run: strongest(own.run, ...bodies.map((body) => commandsExecuteStdin(body, 1))),
+  };
 }
 
 /** What an interpreter's inline programs run of the stdin they inherit, whether
@@ -425,7 +446,7 @@ function ownCommandsRun(text: string, depth: number): StdinRun {
 function inlineProgramRun(family: InterpreterFamily, taken: readonly InlineProgram[], segment: string, depth: number): StdinRun | "executes-variable" {
   if (holdsVariable(taken)) return "executes-variable";
   const programs = new Set([...taken.map(({ text }) => text), ...receivedPrograms(segment)]);
-  return [...programs].reduce<StdinRun>((run, program) => strongest(run, programRun(family, program, depth + 1)), DATA_RUN);
+  return strongest(...[...programs].map((program) => programRun(family, program, depth + 1)));
 }
 
 /** What one inline program of an interpreter runs of its stdin, read as written and in its plain spelling (ADR-0179).
@@ -441,7 +462,7 @@ function programRun(family: InterpreterFamily, program: string, depth: number): 
  * What a text's functions may run of the stdin they are called with. Which commands a function reaches is not followed:
  * its answer is that of every command of the text, its here-documents aside, and errs to the stronger run.
  */
-type Functions = Readonly<{ names: ReadonlySet<string>; run: () => StdinRun }>;
+export type Functions = Readonly<{ names: ReadonlySet<string>; run: () => StdinRun }>;
 
 const NO_FUNCTIONS: Functions = Object.freeze({ names: new Set<string>(), run: () => DATA_RUN });
 
@@ -459,7 +480,8 @@ function functionsOf(text: string): Functions {
 
 /** What the functions that `reader` may call run of its stdin: a shell, if one is among the words they are given
  *  (`g() { "$@"; }; g sh`). */
-function functionsRun(reader: string, functions: Functions): StdinRun {
+export function functionsRun(reader: string, functions: Functions): StdinRun {
+  if (functions.names.size === 0) return DATA_RUN;
   const commands = withoutDefinition(reader);
   const words = [...commands.split(/[\s;&|(){}<>]+/).map(withoutQuotes), ...commands.split(/[\s;&|(){}<>'"\\]+/)];
   if (!words.some((word) => functions.names.has(word))) return DATA_RUN;
@@ -871,7 +893,15 @@ function parseHeredocDelimiter(
       if (!closed) return null; // unclosed quote: no delimiter on this line
       continue;
     }
-    if (c === " " || c === "\t") break;
+    // An expansion is of the word, as written: bash expands none here.
+    const pastSpan = pastSubstitutionSpan(text, i);
+    if (pastSpan !== null) {
+      if (pastSpan === -1 || pastSpan > limit) return null;
+      delimiter += text.slice(i, pastSpan);
+      i = pastSpan;
+      continue;
+    }
+    if (DELIMITER_END.test(c)) break;
     delimiter += c;
     i++;
   }

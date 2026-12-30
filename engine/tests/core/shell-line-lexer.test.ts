@@ -302,6 +302,13 @@ describe("a here-document", () => {
     expect(readable(`cat <<${written}\nx`)).toBe(false);
   });
 
+  it.each<[string, boolean]>([
+    ["$(a;b)", false], ["$(a|b)", false], ["x<(a&&b)", false], [">(a >b)", false], ["$( a)", false], ["$(a  b)", false],
+    ["$(a)", true], ["$(a b)", true], ["x<(./a-b.c d)", true], ["$((1;2))", true],
+  ])("reads a delimiter only where bash looks for it as it is written: %s", (delimiter, isKnown) => {
+    expect(readable(`cat <<${delimiter}\nx\n${delimiter}\nls`)).toBe(isKnown);
+  });
+
   it.each([
     ["backticks", "cat <<E\n`ls`\nE", "cat <<E\n$( ls )\nE"],
     ["a comment in a substitution, not one beside it", "cat <<E\n# it's \"$(ls # it's\n)\nE", `cat <<E\n# it's "$(ls ${" ".repeat(6)}\n)\nE`],

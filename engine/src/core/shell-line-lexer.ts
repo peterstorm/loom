@@ -367,7 +367,7 @@ const ENDS_AT_PAREN: ReadonlySet<string> = new Set([...COMMAND_FOLLOWS, ...TIME_
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^]*\])?\+?=/;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A word a redirect directly after it takes as its descriptor. */
-const DESCRIPTOR = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/;
+export const REDIRECT_DESCRIPTOR = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/;
 
 const isBlank = (char: string | undefined): boolean => char === " " || char === "\t";
 
@@ -1026,7 +1026,7 @@ const MOVED_DESCRIPTOR = /<&\d+-(?![^\s;&|<>()])/y;
 /** The redirect operator at `i`: past it, and past a here-document's delimiter word. */
 function redirect(walk: Walk, frame: CommandFrame, i: number): number {
   const { text } = walk;
-  const described = frame.wordFrom !== null && DESCRIPTOR.test(text.slice(frame.wordFrom, i));
+  const described = frame.wordFrom !== null && REDIRECT_DESCRIPTOR.test(text.slice(frame.wordFrom, i));
   if (described) frame.wordFrom = null;
   endWord(walk, frame, i);
   if (text.startsWith("<<", i) && text[i + 2] !== "<") {
@@ -1290,7 +1290,10 @@ function bodyLine(text: string, start: number, quoted: boolean): Readonly<{ line
   }
 }
 
-const DELIMITER_END = /[ \t\n;&|()<>]/;
+/** The characters that end a here-document's delimiter where they stand unquoted and open no `<(…)`. */
+export const DELIMITER_END = /[ \t\n;&|()<>]/;
+/** A substitution that bash spells anew in a delimiter (`$(a;b)` is `$(a; b)` there): all but plain words with a blank between. */
+const RESPELLED_IN_DELIMITER = /[$<>]\((?!\(|[\w./-]+(?: [\w./-]+)*\))/;
 /** The characters a backslash escapes inside double quotes. */
 const DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])|\\\n/g;
 
@@ -1317,8 +1320,8 @@ function heredocOperator(walk: Walk, start: number): HeredocOperator {
     quoted ||= piece.quoted;
     i = piece.end;
   }
-  // No line is a delimiter that holds a newline, and bash joins the lines of some.
-  if (i === wordStart || delimiter.includes("\n")) return { start, end: operatorEnd, minus, word: null };
+  // No line is a delimiter that holds a newline, and bash joins the lines of some. Nor is the line known for one it spells anew.
+  if (i === wordStart || delimiter.includes("\n") || RESPELLED_IN_DELIMITER.test(delimiter)) return { start, end: operatorEnd, minus, word: null };
   return { start, end: i, minus, word: { delimiter, quoted } };
 }
 

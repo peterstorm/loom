@@ -107,6 +107,17 @@ describe.skipIf(MODERN_BASH === null)("the plain spelling writes a brace word as
     // A comment would swallow what `bashWords` writes after the text.
     .filter((text) => !/\s#/.test(text));
 
+  it("the same words where a range that is none stands round a group", () => {
+    const [starts, middles, ends] = [["3", "-3", "+3", "33", "x", "xy", "-", "3'", "3..4..", "x..y..", "3..", "x.."], ["{b,c}", "{1..3}", "{a..c}", "{b}"], ["..4", "..x", "..\\}", "..-", "", "..x..{d,e}", "'..'4"]];
+    const texts = starts.flatMap((start) => middles.flatMap((middle) => ends.flatMap((end) => [`a{${start}${middle}${end}}`, `{b,{${start}${middle}${end}}}{{{`])))
+      // A quote that nothing closes would take in the next text.
+      .filter((text) => (text.match(/'/g) ?? []).length % 2 === 0);
+    const plain = texts.map((text) => plainReading(`x ${text}`).text.slice(2));
+    const [written, spelled] = [bashWords(texts), bashWords(plain)];
+    expect(texts.length).toBeGreaterThan(400);
+    expect(texts.flatMap((text, index) => String(written[index]) === String(spelled[index]) ? [] : [{ text, plain: plain[index] }])).toEqual([]);
+  });
+
   it("property: the same words, in the same order, with no group left to expand", () => {
     fc.assert(fc.property(fc.array(WORDS, { minLength: 50, maxLength: 150 }), (texts) => {
       // Each plain spelling runs beside its text: bash says what both are, so a brace left alive would show.
@@ -131,6 +142,13 @@ describe("the plain spelling of a brace word", () => {
     ["a path behind text the shell completes in another way", "a ${b%/*}{c,d} $(e /){f,g}", "a ${b%/*}c ${b%/*}d $(e /)f $(e /)g"],
     ["an empty word is none", "a {,b}", "a b"],
     ["a brace that stays is text, whatever the group beside it makes of it", "a{x..{b,c}}", "a\\{x..b\\} a\\{x..c\\}"],
+    ["a group of numbers without dots is a group, at the start of a word too", "{3,4}x a{3,4} {3{b,c}}", "3x 4x a3 a4 \\{3b\\} \\{3c\\}"],
+    ["a group in what begins as a range of numbers and is none is text","a{3{1..3}..\\}}{{{", "a\\{3\\{1..3\\}..\\}\\}\\{\\{\\{"],
+    ["a list in one is text, and a group behind it is not", "a {-3{b,c}..4{d,e}}{f,g}", "a \\{-3\\{b,c\\}..4\\{d,e\\}\\}f \\{-3\\{b,c\\}..4\\{d,e\\}\\}g"],
+    ["a group in what begins as a range of letters and is none is text", "a {x..y..5{b,c}} {d,e}", "a \\{x..y..5\\{b,c\\}\\} d e"],
+    ["a group in what begins as a range on one side only is a group", "a {3..x{b,c}} {3{b,x}y..z} {xy{b,c}..4}", "a \\{3..xb\\} \\{3..xc\\} \\{3by..z\\} \\{3xy..z\\} \\{xyb..4\\} \\{xyc..4\\}"],
+    ["dots in quotes are the ones that part a range to bash", "a {3'..'{b,c}..5}", "a \\{3'..'b..5\\} \\{3'..'c..5\\}"],
+    ["one in a list is an option of it", "a {b,{3{1..3}..x}}", "a b \\{3\\{1..3\\}..x\\}"],
     ["a word that begins with # opens no comment", "a {#,b}; c", "a \\# b; c"],
     ["a number before a redirect is a word", "a {1,2}>f", "a 1 2 >f"],
     ["a character of a sequence that is syntax is text", "a {Z..a}", "a Z \\[ \\] \\^ \\_ \\` a"],

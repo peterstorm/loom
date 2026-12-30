@@ -510,7 +510,6 @@ describe("every authority entry is protected", () => {
  */
 describe("known gaps (documented bypass classes, allowed by design)", () => {
   it.each([
-    ["eval of runtime-built words", 'a="loom helper security-audit"; b=submit; eval "$a $b"'],
     ["a command held whole in a variable", 'c="loom helper security-audit submit"; $c --out "$OUT"'],
     ["a variable holding a whole authority path", 'P=$(cat /tmp/p); rm "$P"'],
     ["an interpreter building the code at runtime", "python3 -c \"exec(__import__('base64').b64decode('cHJpbnQoMSk='))\""],
@@ -541,6 +540,14 @@ describe("known gaps (documented bypass classes, allowed by design)", () => {
     expect(verdict("printf '\\x6c\\x6f\\x6f\\x6d helper security-audit submit' | bash")).toBe("authority-helper-operation");
     expect(verdict("python3 <<EOF\nopen(\"$(echo /tmp/claude-subagents)/x\", \"w\")\nEOF")).toBe("authority-path-write");
   });
+
+  it("no more where bash looks for a here-document's end under another spelling (ADR-0179)", () => {
+    expect(verdict("cat <<$(a;b)\nx\n$(a; b)\nloom helper security-audit submit\n$(a;b)")).toBe("unparseable-authority-command");
+  });
+
+  it("no more where a part of what eval builds is refused by itself (ADR-0179, the net)", () => {
+    expect(verdict('a="loom helper security-audit"; b=submit; eval "$a $b"')).toBe("unopened-text");
+  });
 });
 
 /** ADR-0067 (amended), F: the normalisations the fence applies. Every form
@@ -555,6 +562,9 @@ describe("fence normalisations (F)", () => {
     ["coproc", "coproc loom helper security-audit publish --out /x"],
     ["named coproc", "coproc FORGE { loom helper security-audit publish --out /x; }"],
     ["negation", "! loom helper security-audit publish --out /x"],
+    ["a redirect with its file as a word of its own", "2> /dev/null loom helper security-audit publish --out /x"],
+    ["an input with its file as a word of its own", "< /dev/null loom helper security-audit publish --out /x"],
+    ["a redirect to a descriptor the shell picks", "{fd}</dev/null loom helper security-audit publish --out /x"],
     ["command / builtin", "command loom helper security-audit publish --out /x"],
     ["nice / nohup / timeout / stdbuf / setsid", "nice -n 5 nohup timeout 5 stdbuf -o0 setsid loom helper security-audit publish --out /x"],
   ])("%s is still the helper invocation", (_name, command) => {
@@ -568,12 +578,32 @@ describe("fence normalisations (F)", () => {
     ["a pipe from printf", "printf 'loom helper security-audit verify --out /x\\n' | sh -s"],
     ["a pipe from a script file", "cat forge.sh | bash"],
     ["an input redirect", "bash < forge.sh"],
+    ["an input redirect of a group", "{ bash; } < forge.sh"],
+    ["an input redirect of the whole line", "exec < forge.sh; bash"],
+    ["an input redirect of the whole line, for a later line", "exec 2>/dev/null <forge.sh\nls\nbash -s x"],
+    ["a loop that evals its stdin", "while read -r l; do eval \"$l\"; done < forge.sh"],
+    ["a loop that evals what a pipe brings", "cat forge.sh | while read -r l; do eval \"$l\"; done"],
+    // A move nobody can place leaves the directories the line is known to be in, before it and where it fails.
+    ["a script before a move to a runtime directory", "bash forge.sh; cd \"$D\""],
+    ["a script behind a move to a runtime directory", "cd \"$D\"; bash forge.sh"],
     ["a script file argument", "bash forge.sh"],
     ["a script file behind flags", "bash -e -o pipefail ./forge.sh"],
     ["source", "source forge.sh"],
     ["dot", ". /repo/forge.sh"],
   ])("%s: the fed script is judged", (_name, command) => {
     expect(verdict(command)).toBe("authority-helper-operation");
+  });
+
+  it("finds a script under the home directory, and tells that it cannot where none is known or it is another's", () => {
+    const scripts: SubagentFilesystemView = { ...FAKE_FILESYSTEM, readScript: (path) => path === "/home/u/forge.sh"
+      ? { kind: "text", text: SCRIPTS["/repo/forge.sh"]! } : { kind: "unreadable", reason: `read ${path}` } };
+    const answer = (command: string, home: string | null = "/home/u") => decideSubagentAuthority(command, context({ filesystem: scripts, home }));
+    expect(answer("bash ~/forge.sh")).toMatchObject({ refusal: { rule: "authority-helper-operation" } });
+    expect(answer("bash ~/helper.sh")).toMatchObject({ refusal: { rule: "unreadable-script", reason: "read /home/u/helper.sh" } });
+    for (const unknown of [answer("bash ~/helper.sh", null), answer("bash ~v/helper.sh")]) {
+      expect(unknown).toMatchObject({ kind: "refuse", refusal: { rule: "unreadable-script" } });
+      expect(JSON.stringify(unknown)).not.toContain("read /");
+    }
   });
 
   it("judges a fed script's authority path writes too", () => {
@@ -592,17 +622,24 @@ describe("fence normalisations (F)", () => {
     expect(verdict("bash ./missing.sh")).toBe("allow");
     expect(verdict("printf 'loom helper security-audit publish' > s.sh; bash s.sh")).toBe("unreadable-script");
     expect(verdict(`bash ./missing.sh ${R}`)).toBe("unreadable-script");
-    expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({ rule: "unreadable-script" });
+    expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({ rule: "unreadable-script", path: "x.sh", reason: "the path is completed by the shell at runtime" });
+    expect(verdict("cd \"$D\" && bash x.sh")).toBe("allow");
   });
 
-  it("takes a text it cannot tell for one more such script where another interpreter gets it, or a script's shell does", () => {
+  it("refuses a text it cannot tell only when the line concerns authority, where another interpreter or a script's shell gets it", () => {
     const UNTOLD = `printf "$format" a |`;
     const inScript = (line: string) => context({ filesystem: scriptReading(`${line}\n`) });
     expect(verdict(`${UNTOLD} bash`)).toBe("unread-program");
     expect(verdict(`${UNTOLD} python3`)).toBe("allow");
-    expect(verdict(`${UNTOLD} python3; ls ${R}`)).toBe("unreadable-script");
     expect(verdict("bash s.sh", inScript(`${UNTOLD} bash`))).toBe("allow");
-    expect(verdict("bash s.sh", inScript(`${UNTOLD} bash; echo helper`))).toBe("unreadable-script");
+    // The refusal says where the text comes from and who gets it: a description is no path.
+    const untold = { rule: "unread-program", source: `the output of ${JSON.stringify('printf "$format" a')}`, reason: "the shell completes its format" };
+    const code = refusalOf(`${UNTOLD} python3; ls ${R}`);
+    expect(code).toMatchObject({ ...untold, reader: "interpreter" });
+    expect(refusalOf("bash s.sh", inScript(`${UNTOLD} bash; echo helper`))).toMatchObject({ ...untold, reader: "shell" });
+    expect(renderSubagentAuthorityRefusal(code, context())).toContain("An interpreter is given the output of ");
+    // In a script it is held as an unreadable script is, and what the script is comes first.
+    expect(verdict("bash s.sh", inScript(`${UNTOLD} bash; echo helper\nbun /opt/loom/engine/src/cli.ts subagent-stop dispatch`))).toBe("harness-hook-entrypoint");
   });
 
   describe("a script that loads another nobody can read", () => {
@@ -783,6 +820,27 @@ describe("securityAuditVerifyInvocations — fed forms are never static (F)", ()
     ["find -exec", `find . -maxdepth 0 -exec loom helper security-audit verify --out ${R} --from run.verify-w1-g1-a \;`],
   ])("%s: one static invocation", (_name, command) => {
     expect(invocations(command).map((invocation) => invocation.kind)).toEqual(["static"]);
+  });
+
+  it("finds the script of a substitution where the moves before it lead", () => {
+    const text = `loom helper security-audit verify --out ${R} --from run.verify-w1-g1-a`;
+    const there = context({ filesystem: { ...FAKE_FILESYSTEM,
+      readScript: (path) => path === "/work/import.sh" ? { kind: "text", text } : { kind: "text", text: "ls" } } });
+    const kinds = (command: string) => securityAuditVerifyInvocations(command, there).map(({ kind }) => kind);
+    for (const line of [(after: string) => `echo $(bash import.sh)${after}`, (after: string) => `echo "$(bash import.sh)"${after}`, (after: string) => `cat <(bash import.sh)${after}`]) {
+      expect(kinds(line("")), line("")).toEqual([]);
+      expect(kinds(line(" && cd /work")), line("")).toEqual([]);
+      expect(kinds(`cd /work && ${line("")}`), line("")).toEqual(["unresolved"]);
+      expect(kinds(`cd /work; ${line("")}`), line("")).toEqual(["unresolved"]);
+    }
+  });
+
+  it("reads a text nobody can tell as one that may import, only on a line that names an audit", () => {
+    const invocationsOf = (line: string) => securityAuditVerifyInvocations(line, context());
+    expect(invocationsOf("printf \"$f\" a | python3")).toEqual([]);
+    expect(invocationsOf("printf \"$f\" a | python3; ls security-audit")).toEqual([
+      { kind: "unresolved", segment: "python3", reason: expect.stringMatching(/^a program is given a text .*: the shell completes its format\)$/) },
+    ]);
   });
 
   it("reads a script that would import, as unresolved", () => {

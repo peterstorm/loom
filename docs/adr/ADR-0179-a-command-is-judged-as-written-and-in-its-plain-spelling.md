@@ -49,7 +49,8 @@ either is refused.**
   (`core/shell-brace-expansion.ts`, amended 2026-12-30). A path was already matched in every spelling its braces give it
   (ADR-0199), but a command's name and a helper's operation were read from the word as typed. What the words may add to one
   text is bounded, sequences counted out and empty words included, and the bound is asked before a word is built. Past it the
-  word counts as text that only the shell knows. Two kinds stay as they are typed:
+  word counts as text that only the shell knows. A `{…}` whose two ends look like those of a sequence, and that counts through
+  nothing (`{3x..5}`), stays whole with every group in it, as bash leaves it. Two kinds stay as they are typed:
   the words a loop goes through, and a word that is only paths behind a variable (`$dir/{a,b}`). None of their words names
   a command or an operation by itself, each is still matched in every spelling, and written out they were refused for
   their number alone.
@@ -64,16 +65,31 @@ either is refused.**
   segment stands: the authority guard judged a substitution in every directory the line may reach, and so refused a write in
   another repository as one in this project. A trap's action, and what passes to a shell through a group, a subshell, a loop
   or a branch, is tied to no one segment, and is judged in every directory the line may reach. It passes only where a pipe
-  leaves or enters the compound before the shell, or a redirect stands at the compound's end after it. A text is literal,
-  it is a file that only the authority guard reads, or it is `unread`.
+  leaves or enters the compound before the shell, where a redirect stands at the compound's end after it, or where an
+  `exec` with no program redirects the whole line before it. A text is literal, it is a file that only the authority guard
+  reads, or it is `unread`. That guard reads the file in each directory the line is known to be in; a move nobody can place
+  adds a place and takes none away.
 - **What reaches a stdin has one answer**, for a command and for a compound: every form of redirect, a here-document, and
   what the commands before it write into its pipe (amended 2026-12-30). A compound had a shorter list of its own, so a text
   passed to a shell through a group was judged by fewer rules than one passed to the shell itself.
+- **Who runs a stdin has one answer too** (`stdinUse` in `core/shell-heredoc.ts`, amended 2026-12-30): a command runs it, reads
+  it, or runs what was read, and a loop that does the last two runs it. Only a here-document knew that. A redirect is
+  parsed once (`redirectIn` in `core/shell-command-head.ts`), so its descriptor is a number or a `{name}` and never another
+  word it is glued to. What `xargs` reads counts as a program, unless its command is one that can neither write nor run
+  anything under any option.
+- **Under all of this lies a net** (`core/shell-loose-texts.ts`, amended 2026-12-30). Each review found one more route by
+  which a text reaches a shell, and a list of routes is never known to be whole. So a line that holds anything that runs text
+  has each of its other texts judged too: what `echo` and `printf` print, a here-document, a here-string, the value of a
+  variable. A text that would be refused as a command is refused as a text, with a reason of its own. "Judged already" means
+  that the guard opened that very text, by any route, so the net holds no list of them. It judges a text by what it names
+  literally: nobody knows that it runs.
 - **`printf` is read by its one rule** (`core/shell-printed-text.ts`): the format is used again until no word is left, and
   what it holds between two directives stands between their words. The words were joined with blanks, which hid that each
   may be a line of its own. The escapes that `printf`, `%b` and `echo` decode are decoded.
 - **A text the guard cannot tell is `unread`, never left out:** a format it does not know, bytes that are no text, a copy of
-  another descriptor. Both guards refuse it where a shell gets it. Where no shell does, it means nothing.
+  another descriptor. Both guards refuse it where a shell gets it. Where another interpreter does, or the shell of a script,
+  the authority guard refuses it when the line may concern authority, as it does a script it cannot read, and says where the
+  text comes from. Where no program does, it means nothing.
 - **A program is read as its shell receives it** (`receivedPrograms`): `bash -c "echo \"it's\"; …"` hands on
   `echo "it's"; …`. It was read with the inner backslashes still there. A here-document inside a substitution of such a
   program is read as commands too: it may be what the substitution prints.
@@ -87,7 +103,8 @@ either is refused.**
 - **Text bash may not parse as the walk did is `unreadable`.** No quote, comment or here-document in it can be trusted to
   be data. The reading carries every spelling to search for a name in: as written, with the quotes gone, and with
   them blanks. Both guards search the same ones, and refuse a name they protect anywhere in them. An unreadable
-  program inside a readable line does its worst: it reads its stdin as commands, and rebinds every name.
+  program inside a readable line does its worst: it reads its stdin as commands, and rebinds every name. A here-document
+  whose delimiter bash spells anew is such a text (amended 2026-12-30): the line it ends at is not known.
 - What a reading costs is bounded by the length of the text: 200 levels of nesting, 64 steps a character. Text past
   either bound is unreadable. The recorder reads the command, its substitutions and the here-documents a shell reads, up to 64 times the command's length; past
   that it takes the texts still waiting as they are written.
@@ -124,11 +141,29 @@ judged once in a decision, however many ways the line reaches it.
 - One answer for every stdin, and what `printf` prints (2026-12-30): of those 335,000 commands, 47,044 hold a text that this
   can touch. The authority guard refuses 3 more of them and allows none that it refused. The state-file guard changes no
   answer. The 3 are long lines that write a script and also feed a loop of shells, or that run what a script prints.
+- The net and the one answer for who runs a stdin (2026-12-30) refuse 69 more of those 335,000 commands, about 1 in 4,900, and
+  allow none that was refused. 43 are the net's own, 1 in 7,800; the others hold a text that does reach a program by a route
+  now followed. The median decision costs 17% more in the state-file guard and 11% more in the authority guard. The commands
+  that hold nothing the change can touch, 304,000 of them, were left out, and a sample of 12,000 of those changed no answer.
 - `tests/core/shell-line-lexer.differential.test.ts` holds the readings to real bash: over generated lines, no command
   bash traces is hidden from the state-file guard, the authority guard or the write recorder, by its name or by what it
   names after every other word.
 
+**How wide the net is was decided by what it costs**, over the same commands with a prototype:
+
+| Texts judged | Beside a shell | Beside any interpreter |
+|---|---|---|
+| Every text, one that goes to a file included | 1 in 464 | 1 in 138 |
+| None that goes to a file | 1 in 1,643 | 1 in 334 |
+| Printed and given texts, values of variables, operands of other commands | 1 in 2,967 | not measured |
+| Printed and given texts, values of variables **(chosen beside a shell)** | 1 in 7,287 | 1 in 1,284 |
+| Printed and given texts only **(chosen beside another interpreter)** | 1 in 23,945 | 1 in 11,559 |
+
+An interpreter whose words give its program, or name the script it runs, does not count as one that may run another text.
+
 **Negative:**
+- A line that keeps a refused command as text and also starts a shell, or only names one (`grep -c bash`), is refused, though
+  no shell gets the text. The refusal says so: write the text to a file, or give it a call of its own.
 - A harmless command refused today for an odd comment or quote stays refused.
 - A test run the old reading does not see is not credited: `# it's the suite`, then the tests on a line with another
   apostrophe in a comment.
@@ -137,7 +172,7 @@ judged once in a decision, however many ways the line reaches it.
   substitution's `<(` anywhere in a quoted `${…}`, an array where bash takes none, a here-document in a `((` that opens a subshell.
 
 **Known gaps (not addressed):**
-- A here-document read by an `alias` of a shell.
+- A text built at runtime, and a launcher that Loom does not know.
 - `extractShellWriteTargets` does not read the program of a `bash -c`, an `eval` or `xargs`.
 - A variable that holds `..` or part of a name. The state-file guard reads words as written, without values.
 - `extractShellWriteTargets` returns a list of paths, and has no way to say that the writes of a command are unknown. For

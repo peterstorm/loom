@@ -57,6 +57,14 @@ describe("the two cuts of a command's words", () => {
     expect(analyzeCommandHead("cd '/tmp/x'", "as-bash-splits")?.args).toEqual(["'/tmp/x'"]);
     expect(analyzeCommandHead("cd '/tmp/x'", "head-judgment")?.args).toEqual(["/tmp/x"]);
   });
+
+  it.each<[string, string, readonly string[]]>([
+    ["bash<f", "bash", []], ["bash<<<'a b' x.sh", "bash", ["x.sh"]], ["bash 3<f x.sh > g", "bash", ["x.sh"]], ["b3<f a", "b3", ["a"]], ["$x<f", "$x", []],
+    ["{fd}<f bash a", "bash", ["a"]], ["2>/dev/null bash", "bash", []], ["< f bash", "bash", []],
+    ["( bash )", "bash", []], ["( bash a )", "bash", ["a"]], ["{ bash }", "bash", []],
+  ])("read past a redirect and the end of a compound: %s", (line, head, args) => {
+    for (const cut of CUTS) expect(analyzeCommandHead(line, cut), cut).toMatchObject({ head, args });
+  });
 });
 
 describe("a builtin reached through a wrapper", () => {
