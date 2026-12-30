@@ -448,6 +448,15 @@ describe("decideSharedTreeGit: a repository or a command that cannot be told", (
     expect(verdict("bash f.sh", scripted({ [`${PROJECT}/f.sh`]: "f(){ git add .; }\n" }))).toBe("allowed");
   });
 
+  it("reads the action of a trap, and a program in a function's body", () => {
+    for (const line of ["trap 'git add .' EXIT", "trap -- \"git 'stash'\" INT; npm test", "f(){ bash -c 'git add .'; }; f", "f(){ trap 'git add .' EXIT; }; f"]) {
+      expect(verdict(line), line).toBe("project");
+    }
+    for (const line of ["trap 'git status' EXIT", `trap 'git -C ${OTHER} add .' EXIT`, `trap 'cd ${OTHER} && git add .' EXIT`, "trap - EXIT"]) {
+      expect(verdict(line), line).toBe("allowed");
+    }
+  });
+
   it.each(["$(which git)", "\"$(command -v git)\"", "`which git`", "$(type -p git)", "sudo $(which git)", "$(which -a git)", "$(which /usr/bin/git)", "G=$(which git); $G"])("reads %s as Git, the program it looks up", (head) => {
     expect(decide(`${head} add .`)).toMatchObject({ effect: { kind: "writes", subcommand: "add" }, repository: { kind: "project" } });
     expect(verdict(`${head} status`)).toBe("allowed");

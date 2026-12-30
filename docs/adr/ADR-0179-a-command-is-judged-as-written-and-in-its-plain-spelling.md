@@ -44,7 +44,15 @@ either is refused.**
 - The module is the one walk that knows where in a text bash is. Its header lists each form it spells otherwise and each
   rule of bash it follows. Most commands hold none of them, and their plain spelling is the text itself.
 - It is asked wherever a whole text enters a guard: a command, a here-document's body a shell reads, a substitution's
-  body, the program of a `bash -c`, an `eval`. A piece cut from a line is never respelled.
+  body, and every text the line hands to a shell of its own. A piece cut from a line is never respelled.
+- **One module says which texts a line hands to a shell of its own** (`core/shell-nested-programs.ts`, amended
+  2026-12-29), and both guards judge each of them as they judge a typed line, at every depth: the program of a
+  `bash -c`, an `eval`, `xargs`, `find -exec` or `env -S`, the action of a `trap`, a here-string or literal text piped to
+  a shell, and what `echo`, `printf` or a here-document prints where a substitution's output is in such a program or is
+  the script. The state-file guard read such a text only as words of the outer line. That takes one layer of quotes off, so
+  a path split by the inner shell's own quotes was not recognised there, though the same command was refused when typed.
+  A trap's action and the program of a function's first command run later, so the authority guard reads them in every
+  directory the line may reach.
 - **A program is read as its shell receives it** (`receivedPrograms`): `bash -c "echo \"it's\"; …"` hands on
   `echo "it's"; …`. It was read with the inner backslashes still there. A here-document inside a substitution of such a
   program is read as commands too: it may be what the substitution prints.
@@ -73,8 +81,12 @@ pipe.
 returns every path a word may be, and both guards match each. A segment counts when a name follows it: with nothing
 after it, `rm $(mktemp)` is any path at all, as it was. More than 256 ways to fold one path is a reference.
 
-**The state-file guard judges a substitution's body that names guarded state even when the line does not.** An
-expansion may drop the text a command ran inside it (`: ${x:?$(rm …)}`).
+**The state-file guard judges a substitution's body and a nested text even when the line does not name guarded state.**
+An expansion may drop the text a command ran inside it (`: ${x:?$(rm …)}`), and quotes may hide a name until the shell
+that gets the text reads it. On a line that names guarded state every substitution's body is opened. Any other text is
+opened when it names guarded state itself or holds what may hide a name: a quote, a backslash, or a substitution joined
+to other text, whose output completes the word. A text that is opened deeper than the guard reads is refused. One text is
+judged once in a decision, however many ways the line reaches it.
 
 ## Consequences
 
@@ -82,6 +94,9 @@ expansion may drop the text a command ran inside it (`: ${x:?$(rm …)}`).
 - Nothing the guards refused is allowed. Over about 195,000 real commands neither guard allowed one it had refused. The
   state-file guard refuses 3 more and the authority guard 17 more: commands a comment or a continued line had hidden,
   and commands bash rejects or reads otherwise than their author meant (backticks between double quotes).
+- Reading every nested text (2026-12-29) refuses 2 more of about 335,000 real commands, both in the state-file guard and
+  both refused when their inner program is typed. No refused command became allowed. The state-file guard judges
+  each text once per decision; a line that holds nested texts costs more to judge than it did.
 - `tests/core/shell-line-lexer.differential.test.ts` holds the readings to real bash: over generated lines, no command
   bash traces is hidden from the state-file guard, the authority guard or the write recorder, by its name or by what it
   names after every other word.
