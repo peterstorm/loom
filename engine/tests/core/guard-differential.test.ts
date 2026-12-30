@@ -97,6 +97,29 @@ describe("a brace group inside a function body or a group command", () => {
 });
 
 /**
+ * A text handed to a shell of its own is judged as a typed line (ADR-0179). These golden commands moved from allow to
+ * block in the state-file guard; each holds a nested text that was always refused when typed.
+ */
+describe("a nested shell's text that is refused when typed", () => {
+  it.each([
+    [
+      "sh -c 'rm -rf \".l*\"' | read T < out.txt; bun cli.ts helper store-review-findings $T && local T=\"$(printf -- --output=x)\"",
+      "rm -rf \".l*\"",
+    ],
+    ["sh << EOF\nsh -c 'command /tmp/claude\"-subagents/agent.active\"'\nEOF", "command /tmp/claude\"-subagents/agent.active\""],
+    [
+      "if bash -c 'python3 -c .claude/stat${PWD:+e}'; then T=${HOME:?$(builtin known_heredoc_text)}; fi; f() { bun cli.ts helper store-review-findings `echo x`; }",
+      "python3 -c .claude/stat${PWD:+e}",
+    ],
+    ["sh -c 'find . -name x .cl$(:)e' & { bash -c 'tee \".claude/st?te\"' & CDPATH=out.'txt'; }", "tee \".claude/st?te\""],
+  ])("refuses %j", (command, nested) => {
+    expect(GOLDEN.some((entry) => entry.command === command)).toBe(true);
+    expect(guardDecisions(nested).state.kind).toBe("block");
+    expect(guardDecisions(command).state.kind).toBe("block");
+  });
+});
+
+/**
  * loom#286 item 1: a substitution's output is a tagged word part, so the words
  * its placeholders were once spelled with (`__subst__`, `known_heredoc_text`)
  * are literal text like any other. These four golden commands are the only
