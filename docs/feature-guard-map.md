@@ -779,8 +779,8 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   **Residual:** a pass that runs no test before its first edit leaves nothing to judge.
 - **Problem Reports (ADR-0178, loom#331 C5).** An implementation agent that finds a bug it may not fix, a file
   outside its list that must change, or a wrong frozen acceptance test runs `helper report-problem`. The recorder
-  mints a `ProblemReport` fact from its receipt, as it mints an engine run (the agent is told when either receipt cannot
-  be read, `core/unread-receipt.ts`), and the settlement copies the attempt's
+  mints a `ProblemReport` fact from its receipt, as it mints an engine run (the agent is told when either call was not
+  recorded and why, `core/unread-receipt.ts`), and the settlement copies the attempt's
   own reports to `problem_reports`, whatever the outcome (`withProblemReports`). No Proof or outcome reads one. An
   open report is a failed start prerequisite of its Wave's gate (`openProblemReportsReason`), and status names it
   with its recovery and its command until the operator runs `helper orchestration answer-report`. A repeat adds
@@ -1921,7 +1921,7 @@ tool-vocabulary.ts — tool and test-runner vocabulary (TEST_COMMAND_PATTERNS, F
 type-reshapes.ts — a type that gains a case, a constructor component or a required member, or a function whose callers must change, travels with the files that depend on it (loom#375, loom#530, ADR-0168) ·
 type-diagnostics.ts — compiler-in-the-loop advisory diagnostics ·
 unified-diff.ts — deterministic line-based diff ·
-unread-receipt.ts — a helper receipt the recorder could not read, and the one text that tells the agent (ADR-0178) ·
+unread-receipt.ts — a helper call the recorder has no fact of, why, and the one text that tells the agent (ADR-0178) ·
 user-decision.ts — the decision input `decide` reads ·
 validate-* (phase-order/task-execution/template-substitution) — the spawn-gate cores ·
 verification-* (manifest/manifest-install/policy), verified-claim-hashes.ts — manifest freeze and waivers; hash re-anchoring ·

@@ -169,7 +169,7 @@ by hand, after every Task has settled.
 
   `add-dependency` only grows a scope and `amend-export-binding` touches no file list, so neither can orphan a
   reference, and neither is routed through the guard.
-- **A plan edit refuses only what it introduces** (`planEditRemovalRefusal`, `core/plan-edit-removals.ts`). It
+- **A plan edit refuses only what it introduces** (`judgePlanEditRemovals`, `core/plan-edit-removals.ts`). It
   judges the stored graph's Removals, which are its Declared Deletions (`removed_symbols` is not stored, per
   ADR-0133), before and after the edit, and refuses a reference out of scope after that was not before. A graph
   populated before this ADR still loads, and an edit is never refused for a reference the graph already left out:
@@ -214,9 +214,15 @@ rule finds no file for was dropped without a word, and a pin or a reference coul
 
 - **It is a notice, not a refusal.** A config that extends a package is common and correct, and most imports it leaves
   open are packages. Loom cannot tell those from an alias, so a refusal would block good plans.
-- **What is told** (`unreadImportNotices`, `core/file-reference.ts`): a line for each cause, with up to three of the
-  imports, and that an alias among them was not counted as a reference. Only an import in a TypeScript or JavaScript
-  file (Vue and Svelte included) counts, never a relative one, an absolute one or a `node:` module.
+- **What is told** (`unreadImportNotices`, `core/file-reference.ts`): a line for each cause, with each import
+  once and the first file that has it, and that an alias among them was not counted as a reference. Only an import in a
+  TypeScript or JavaScript file (Vue and Svelte included) counts, never a relative one, an absolute one or a module of
+  the runtime (`fs`, `node:fs`).
+- **The likeliest alias comes first.** The line names twenty imports and counts the rest, so an order decides what it
+  only counts: first what no package can be called (`~/x`, `#x`, `@/x`), then what has a scope or a path, then a bare
+  name. The order reads the name alone. A `package.json` could say which are dependencies, but the pinning scan does not
+  read one, and an npm workspace declares its own packages there as if they came from outside.
+- **A plan edit's judgement carries it.** `judgePlanEditRemovals` refuses, or admits with these notices, in one value.
 - **Where.** With an admitted decomposition: at the decompose agent's stop, in `validate-task-graph` and in
   `populate-task-graph`. Beside a committed `rescope-task`, `add-task` or `withdraw-task` that had to read the
   repository. The pinning rule names the imports of the test files, the Removal rule those of every file it read once a

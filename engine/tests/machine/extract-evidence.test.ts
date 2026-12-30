@@ -525,9 +525,16 @@ describe("unquoted & — background compositions (round-10 Fix 3)", () => {
     expect(run({ interrupted: true, exit_code: 0, stdout: "" })).toEqual({
       kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "npm test", exit: null, report: null,
     });
-    // The same command that ran to completion still keeps its report.
+    // Nor does one that Claude Code moved to its background, which still runs.
+    expect(run({ interrupted: false, exit_code: 0, stdout: "", backgroundTaskId: "b1" })).toEqual({
+      kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "npm test", exit: null, report: null,
+    });
+    // The same command that ran to completion still keeps its report, whether or not its exit is known.
     expect(run({ exit_code: 0, stdout: "" })).toEqual({
       kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "npm test", exit: 0, report: green,
+    });
+    expect(run("5 passed")).toEqual({
+      kind: "TestRun", origin: AGENT_COMMAND_ORIGIN, command: "npm test", exit: null, report: green,
     });
   });
 

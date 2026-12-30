@@ -1764,7 +1764,6 @@
     "engine/src/handlers/helpers/validate-task-graph.ts::handler",
     "engine/src/handlers/helpers/validate-task-graph.ts::validateFull",
     "engine/src/handlers/helpers/write-verification-manifest.ts::handler",
-    "engine/src/handlers/post-tool-use/record-evidence.ts::runRecordEvidence",
     "engine/src/handlers/pre-tool-use/enforce-phase-tools.ts::runEnforcePhaseTools",
     "engine/src/handlers/pre-tool-use/validate-agent-model.ts::<anonymous>",
     "engine/src/handlers/pre-tool-use/validate-agent-skill.ts::<anonymous>",

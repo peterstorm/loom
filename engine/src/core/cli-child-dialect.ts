@@ -122,7 +122,8 @@ export const bashSaid = (outcome: BashToolOutcome, program: string, errors = "")
       const text = [errors, stdout].filter((part) => part !== "").join("\n");
       return { text: exit === 0 ? text : withStatus(text, `Command exited with code ${exit}`), isError: exit !== 0, details: { exitCode: exit } };
     })
-    .with({ kind: "interrupted" }, () => ({ text: "Command aborted", isError: true, details: undefined }))
+    // Pi has no background: only its word for a killed command says that this one never ended, so that no exit is read.
+    .with({ kind: "interrupted" }, { kind: "backgrounded" }, () => ({ text: "Command aborted", isError: true, details: undefined }))
     .with({ kind: "exit-unknown" }, ({ stdout }) => ({ text: withStatus(stdout, `${program} did not say how this command ended`), isError: true, details: undefined }))
     .exhaustive();
 

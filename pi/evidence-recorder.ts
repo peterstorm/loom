@@ -26,8 +26,8 @@
 import { piToolCall, type PiToolResultEvent } from "../engine/src/core/harness-tool-call";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import type { AgentId } from "../engine/src/machine/evidence";
-import { NOTHING_MINTED } from "../engine/src/machine/extract-evidence";
-import type { MintedEvidence } from "../engine/src/machine/harness-tool-call-types";
+import { NOTHING_MINTED, unstoredReceipts } from "../engine/src/machine/extract-evidence";
+import type { EvidenceTarget, HarnessToolCall, MintedEvidence } from "../engine/src/machine/harness-tool-call-types";
 import {
   epochOf,
   eventsForEpoch,
@@ -90,10 +90,25 @@ export type PiEvidenceRecorder = Readonly<{
   /** Note whether this session is a Loom subagent child (`before_agent_start`). */
   observeAgentStart: (event: Readonly<{ systemPrompt: string }>, ctx: PiSessionContext) => void;
   /** Record one finished tool call (`tool_result`); returns the appended facts
-   *  and the receipts it could not read. Never throws: a failure is reported on
-   *  stderr and records nothing. */
+   *  and the helper calls it recorded nothing of. Never throws: a failure is
+   *  reported on stderr, records nothing, and names the receipt it lost. */
   recordToolResult: (event: PiToolResultEvent, ctx: PiSessionContext) => MintedEvidence;
 }>;
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const unexpectedFailure = (error: unknown): string =>
+  `loom(pi): evidence recorder: UNEXPECTED failure — evidence for this call may be lost: ${messageOf(error)}\n`;
+
+/** The call recorded, or the helper receipt lost because it could not be: the child was told that its helper succeeded. */
+function recorded(target: EvidenceTarget, call: HarnessToolCall, ports: PiEvidenceRecorderPorts): MintedEvidence {
+  try {
+    return recordToolEvidence(target, call, ports);
+  } catch (error) {
+    ports.writeStderr(unexpectedFailure(error));
+    return { events: [], unreadReceipts: unstoredReceipts(call, messageOf(error), (word) => ports.isEngineCli(call.cwd, word)) };
+  }
+}
 
 /**
  * The per-process recorder over this process's child write grants. It owns
@@ -135,11 +150,9 @@ export function createPiEvidenceRecorder(
           explain(raw, decision.reason);
           return NOTHING_MINTED;
         }
-        return recordToolEvidence(decision, piToolCall(event, ctx.cwd), ports);
+        return recorded(decision, piToolCall(event, ctx.cwd), ports);
       } catch (error) {
-        ports.writeStderr(
-          `loom(pi): evidence recorder: UNEXPECTED failure — evidence for this call may be lost: ${error instanceof Error ? error.message : String(error)}\n`,
-        );
+        ports.writeStderr(unexpectedFailure(error));
         return NOTHING_MINTED;
       }
     },
@@ -175,6 +188,6 @@ export function piEpochEvidence(
   try {
     return { kind: "read", events: eventsForEpoch(registry.readEvidence(parentSession), epochOf(agentId, agentType)) };
   } catch (error) {
-    return { kind: "unreadable", reason: error instanceof Error ? error.message : String(error) };
+    return { kind: "unreadable", reason: messageOf(error) };
   }
 }

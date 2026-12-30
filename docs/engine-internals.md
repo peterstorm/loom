@@ -240,7 +240,7 @@ The parent never copies transcripts. The harness captures exact final bytes into
 | `SandboxRun` | a security sandbox receipt, minted only from the simple command that ran the sandbox with its own `--nonce` |
 | `ProblemReport` | the receipt a sole bare `helper report-problem` prints last: what the agent stated, for which Task and attempt. The fact is that it said so; no judgment reads it (ADR-0178) |
 
-One minting rule for both harnesses (ADR-0027): `Claude PostToolUse(+Failure)` or `Pi child tool_result` → pure adapter (`core/harness-tool-call.ts`) → `HarnessToolCall` → `recordToolEvidence` (shell) → `extractEvidence` (pure) → ledger append. A duplicate `callId` folds away. `extractEvidence` also returns each receipt a successful helper left unreadable; it goes to no ledger, and the agent is told of it in the call's result (`core/unread-receipt.ts`).
+One minting rule for both harnesses (ADR-0027): `Claude PostToolUse(+Failure)` or `Pi child tool_result` → pure adapter (`core/harness-tool-call.ts`) → `HarnessToolCall` → `recordToolEvidence` (shell) → `extractEvidence` (pure) → ledger append. A duplicate `callId` folds away. `extractEvidence` also returns each helper call that did not fail and minted nothing (its receipt unreadable, or the call in the background), and each recorder names the one it failed to store; none goes to a ledger, and the agent is told of it in the call's result (`core/unread-receipt.ts`).
 
 Trust rules for a `TestRun` (machines/README §When a test run is trusted):
 

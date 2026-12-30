@@ -350,14 +350,27 @@ declare const IN_SCOPE: unique symbol;
  * other (`removalSources`). That coverage is the contract `removalProblems`
  * relies on: a defining file is always of a family the scope names, so one
  * absent here is absent from the repository. The texts may hold more families
- * than one removal's; the rule keeps only its own.
+ * than one removal's; the rule keeps only its own. `scanned` is every text as
+ * `referencesFile` reads it, its imports resolved against those same files:
+ * scanned when first asked for, and once, however many rosters are judged.
  */
-export type RemovalSources = Readonly<{ scope: RemovalReadScope; texts: ReadonlyMap<string, string>; [IN_SCOPE]: true }>;
+export type RemovalSources = Readonly<{
+  scope: RemovalReadScope;
+  texts: ReadonlyMap<string, string>;
+  scanned: () => readonly ScannedFile[];
+  [IN_SCOPE]: true;
+}>;
 
 /** The sources of `scope` among the `texts` read for it, which may hold files that only another rule needed. */
 export function removalSources(scope: RemovalReadScope, texts: ReadonlyMap<string, string>): RemovalSources {
   const inScope: ReadonlyMap<string, string> = new Map([...texts].filter(([path]) => isRemovalSource(scope, path)));
-  return Object.freeze({ scope, texts: inScope }) as RemovalSources;
+  // Mutable only as a cache of this one value's scan.
+  let scan: readonly ScannedFile[] | null = null;
+  const scanAll = (): readonly ScannedFile[] => {
+    const corpus = referenceCorpus(inScope.keys(), inScope);
+    return Object.freeze([...inScope].map(([path, text]) => scanFile(corpus, path, text)));
+  };
+  return Object.freeze({ scope, texts: inScope, scanned: () => (scan ??= scanAll()) }) as RemovalSources;
 }
 
 /** The sources of `scope`. It needs the text of each file the scope names, and nothing when it names none. */
@@ -388,27 +401,6 @@ function dependencyClosure(byId: ReadonlyMap<string, RemovalTaskView>, holder: R
   return closure;
 }
 
-/**
- * What the rule reads: the texts by path and, when a roster removes a file,
- * every text scanned once, its imports resolved against the corpus of those
- * same files.
- */
-type ScannedSources = Readonly<{ texts: ReadonlyMap<string, string>; scanned: readonly ScannedFile[] }>;
-
-/** Mutable only as a cache: one read of the repository is scanned once, however many rosters are judged against it. */
-const scans = new WeakMap<RemovalSources, readonly ScannedFile[]>();
-
-/** Every text of `sources` scanned when `roster` removes a file; a named removal is judged by its text alone. */
-function scannedFor(roster: readonly RemovalTaskView[], sources: RemovalSources): readonly ScannedFile[] {
-  if (!roster.some(({ removals }) => removals.some(({ kind }) => kind === "file"))) return [];
-  const known = scans.get(sources);
-  if (known !== undefined) return known;
-  const corpus = referenceCorpus(sources.texts.keys(), sources.texts);
-  const scanned = Object.freeze([...sources.texts].map(([path, text]) => scanFile(corpus, path, text)));
-  scans.set(sources, scanned);
-  return scanned;
-}
-
 /** The other files of `definingPath`'s Reference Family whose text `refers` to what it defines, sorted. */
 export const familyReferences = (texts: ReadonlyMap<string, string>, definingPath: string, refers: (text: string) => boolean): readonly string[] =>
   [...texts]
@@ -417,9 +409,9 @@ export const familyReferences = (texts: ReadonlyMap<string, string>, definingPat
     .sort();
 
 /** The other repository files that reference `removal`, sorted. */
-function referencesOf(removal: Removal, sources: ScannedSources): readonly string[] {
+function referencesOf(removal: Removal, sources: RemovalSources): readonly string[] {
   return removal.kind === "file"
-    ? sources.scanned.filter((file) => referencesFile(file, removal.path)).map(({ path }) => path).sort()
+    ? sources.scanned().filter((file) => referencesFile(file, removal.path)).map(({ path }) => path).sort()
     : familyReferences(sources.texts, removal.path, (text) => spellsName(text, removal));
 }
 
@@ -466,7 +458,7 @@ export function judgeReferences(
 }
 
 /** One removal's problems against the holder's scope: its declaration, its unreached references, its waivers. */
-function problemsOf(judged: JudgedRemoval, sources: ScannedSources): readonly RemovalProblem[] {
+function problemsOf(judged: JudgedRemoval, sources: RemovalSources): readonly RemovalProblem[] {
   const { taskId, wave, removal, scope } = judged;
   const outOfScope = (unreached: NonEmpty<string> | null): readonly RemovalProblem[] =>
     (unreached === null ? [] : [{ kind: "references-out-of-scope", taskId, wave, removal, references: unreached }]);
@@ -501,13 +493,15 @@ export function judgedRemovals(roster: readonly RemovalTaskView[]): readonly Jud
  * waived.
  */
 export function removalProblems(roster: readonly RemovalTaskView[], sources: RemovalSources): readonly RemovalProblem[] {
-  const read: ScannedSources = { texts: sources.texts, scanned: scannedFor(roster, sources) };
-  return Object.freeze(judgedRemovals(roster).flatMap((removal) => problemsOf(removal, read)));
+  return Object.freeze(judgedRemovals(roster).flatMap((removal) => problemsOf(removal, sources)));
 }
 
-/** The imports, among the files a roster's deletions were judged against, that a config Loom could not read may resolve. */
+/**
+ * The imports, among the files a roster's deletions were judged against, that a config Loom could not read may resolve.
+ * None when it deletes nothing: a named removal is judged by the texts alone.
+ */
 export const unreadRemovalImports = (roster: readonly RemovalTaskView[], sources: RemovalSources): readonly UnreadImport[] =>
-  scannedFor(roster, sources).flatMap(({ unread }) => unread);
+  roster.some(({ removals }) => removals.some(({ kind }) => kind === "file")) ? sources.scanned().flatMap(({ unread }) => unread) : [];
 
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
 

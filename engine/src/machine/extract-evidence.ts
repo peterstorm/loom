@@ -36,7 +36,7 @@ import { extractShellWriteTargets } from "../core/shell-write-targets";
 import { parseEngineTestRunReceipt } from "../core/engine-test-run";
 import { parseProblemReportReceipt } from "../core/problem-report";
 import { recordedComparisons } from "../core/testcase-comparison";
-import { RECEIPT_HELPERS, type ReceiptHelper } from "../core/unread-receipt";
+import { RECEIPT_HELPERS, type ReceiptHelper, type UnreadReceipt } from "../core/unread-receipt";
 import { success, type DomainResult } from "../core/orchestration-contract/identity";
 import { AGENT_COMMAND_ORIGIN, type Evidence, type FileWriteFact, type TestReportSummary } from "./types";
 
@@ -327,14 +327,33 @@ const RECEIPT_FACT: Readonly<Record<ReceiptHelper, (command: string, stdout: str
 /**
  * What a call of one receipt helper minted: nothing unless it is a sole bare
  * invocation of the engine's own CLI that finished. A helper that refused
- * printed no receipt and said so itself, so only one that is known to have
- * succeeded can have lost its receipt.
+ * printed no receipt and said so itself, and a killed one is seen to be killed,
+ * so only one that is known to have succeeded, or that went to the background,
+ * can have lost its receipt without a word.
  */
-function receiptEvidence(helper: ReceiptHelper, command: string, run: BashRun, isEngineCli: IsEngineCli): MintedEvidence {
-  if (run.interrupted || !isSoleReceiptInvocation(helper, command, isEngineCli)) return NOTHING_MINTED;
-  const fact = RECEIPT_FACT[helper](command, run.stdout);
+function receiptEvidence(helper: ReceiptHelper, command: string, outcome: BashToolOutcome, isEngineCli: IsEngineCli): MintedEvidence {
+  if (outcome.kind === "interrupted" || !isSoleReceiptInvocation(helper, command, isEngineCli)) return NOTHING_MINTED;
+  if (outcome.kind === "backgrounded") return { events: [], unreadReceipts: [{ helper, cause: { kind: "background" } }] };
+  const fact = RECEIPT_FACT[helper](command, outcome.stdout);
   if (fact.ok) return minted([fact.value]);
-  return run.exit === 0 ? { events: [], unreadReceipts: [{ helper, error: fact.error }] } : NOTHING_MINTED;
+  return succeeded(outcome) ? { events: [], unreadReceipts: [{ helper, cause: { kind: "unparsed", error: fact.error } }] } : NOTHING_MINTED;
+}
+
+const succeeded = (outcome: BashToolOutcome): boolean => outcome.kind === "exited" && outcome.exit === 0;
+
+/**
+ * The receipt a call lost because recording it failed with `error`: that of a
+ * helper known to have succeeded. One that went to the background would have
+ * been recorded by no recorder, so that stays its cause.
+ */
+export function unstoredReceipts(call: HarnessToolCall, error: string, isEngineCli: IsEngineCli): readonly UnreadReceipt[] {
+  if (call.tool !== "Bash") return [];
+  const { outcome } = call;
+  const backgrounded = outcome.kind === "backgrounded";
+  if (!backgrounded && !succeeded(outcome)) return [];
+  return RECEIPT_HELPERS
+    .filter((helper) => isSoleReceiptInvocation(helper, bashCommand(call.input), isEngineCli))
+    .map((helper) => ({ helper, cause: backgrounded ? { kind: "background" } : { kind: "not-stored", error } }));
 }
 
 /**
@@ -352,8 +371,9 @@ function receiptEvidence(helper: ReceiptHelper, command: string, run: BashRun, i
  * trusted failure, not a non-event), and an unknown exit yields `exit: null`,
  * which downstream never trusts as success.
  *
- * A helper that succeeded and whose receipt cannot be read mints no fact
- * either; the result names it, so that the harness can tell the agent.
+ * A helper that succeeded and whose receipt cannot be read, or that went to the
+ * background, mints no fact either; the result names it, so that the harness
+ * can tell the agent.
  */
 export function extractEvidence(
   call: HarnessToolCall,
@@ -409,14 +429,15 @@ const shellWriteFacts = (targets: readonly string[]): FileWriteFact[] =>
   targets.map((path) => ({ kind: "FileWrite", path, via: "shell" }));
 
 /** The reading of a Bash outcome that minting needs: an exit (null when
- *  unknown or killed), the stdout, and whether the harness killed the call. */
-type BashRun = Readonly<{ exit: number | null; stdout: string; interrupted: boolean }>;
+ *  unknown or not reached), the stdout, and whether the command ended within
+ *  the call: not when the harness killed it or let it run in the background. */
+type BashRun = Readonly<{ exit: number | null; stdout: string; ended: boolean }>;
 
 function bashRun(outcome: BashToolOutcome): BashRun {
   return match(outcome)
-    .with({ kind: "exited" }, ({ exit, stdout }) => ({ exit, stdout, interrupted: false }))
-    .with({ kind: "exit-unknown" }, ({ stdout }) => ({ exit: null, stdout, interrupted: false }))
-    .with({ kind: "interrupted" }, () => ({ exit: null, stdout: "", interrupted: true }))
+    .with({ kind: "exited" }, ({ exit, stdout }) => ({ exit, stdout, ended: true }))
+    .with({ kind: "exit-unknown" }, ({ stdout }) => ({ exit: null, stdout, ended: true }))
+    .with({ kind: "interrupted" }, { kind: "backgrounded" }, () => ({ exit: null, stdout: "", ended: false }))
     .exhaustive();
 }
 
@@ -506,11 +527,11 @@ function bashEvidence(
   // must RUN the script (sandboxNonces) and the receipt must parse: a
   // hunter's prose about reproducing a bug is not evidence, so a script call
   // whose output lost the receipt mints nothing and its finding stays a lead.
-  // An interrupted call is excluded outright — the harness killed the script,
-  // so any receipt in truncated output describes a run that never finished.
+  // A call that did not end is excluded outright: any receipt in what it had
+  // printed so far describes a run that never finished.
   // The receipt must carry the nonce THAT invocation passed: without it the
   // receipt is a line of text the call could have printed itself.
-  if (!run.interrupted) {
+  if (run.ended) {
     const nonces = new Set(sandboxNonces(command));
     for (const nonce of nonces) {
       const receipt = parseSandboxReceipt(run.stdout, nonce);
@@ -520,7 +541,7 @@ function bashEvidence(
   // An engine run (`helper run-tests`) is its own fact: the engine chose the
   // runner and the report path and printed the receipt last; the agent only
   // named the test files.
-  const receipts = RECEIPT_HELPERS.map((helper) => receiptEvidence(helper, command, run, isEngineCli));
+  const receipts = RECEIPT_HELPERS.map((helper) => receiptEvidence(helper, command, bashOutcome, isEngineCli));
   events.push(...receipts.flatMap((receipt) => receipt.events));
   const classified = classifyTestCommandDetailed(command);
   if (classified !== null) {
@@ -544,12 +565,13 @@ function bashEvidence(
     // nothing bounds completeness, so the only honest answer here is no
     // evidence at all.
     //
-    // An INTERRUPTED call (harness timeout/abort) breaks the same
-    // precondition by the same mechanism — the runner was killed mid-write,
-    // so the classes that finished first left a partial-but-green report —
-    // and it too arrives here as `exit: null`. Both unfinished cases drop the
-    // report; only a run that actually ended may pair one with an exit.
-    const unfinished = classified.isBackgrounded || run.interrupted;
+    // A call that did not END (a harness timeout or abort, or the harness's
+    // own background) breaks the same precondition by the same mechanism —
+    // the runner was killed mid-write or still writes, so the classes that
+    // finished first left a partial-but-green report — and it too arrives
+    // here as `exit: null`. Every unfinished case drops the report; only a
+    // run that actually ended may pair one with an exit.
+    const unfinished = classified.isBackgrounded || !run.ended;
     events.push({
       kind: "TestRun",
       origin: AGENT_COMMAND_ORIGIN,

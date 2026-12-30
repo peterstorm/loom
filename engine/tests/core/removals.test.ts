@@ -440,7 +440,9 @@ describe("removalQuestion", () => {
 
   it("answers with its scope and the files in it, never one that only another rule needed", () => {
     const view = { files: PATHS, texts: new Map(PATHS.map((path) => [path, "a"])), present: new Set<string>() };
-    expect(removalQuestion(scope).answer(view)).toEqual({ scope, texts: new Map([["src/a.ts", "a"]]) });
+    const sources = removalQuestion(scope).answer(view);
+    expect(sources).toEqual({ scope, texts: new Map([["src/a.ts", "a"]]), scanned: expect.any(Function) });
+    expect(sources.scanned().map(({ path }) => path)).toEqual(["src/a.ts"]);
   });
 });
 

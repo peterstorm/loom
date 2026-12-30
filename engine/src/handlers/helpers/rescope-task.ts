@@ -17,7 +17,7 @@
  *    under the lock. The decision refuses baselines read at any revision but
  *    the locked Task's `start_sha`, so a Task re-registered in between never
  *    takes bytes from the wrong commit, and refuses an edit that leaves a
- *    Declared Deletion's references out of scope (`planEditRemovalRefusal`)
+ *    Declared Deletion's references out of scope (`judgePlanEditRemovals`)
  *    or answers for a test file the runner does not collect (`judgePlanEditCollection`).
  */
 
@@ -30,7 +30,7 @@ import {
   type RescopeBaselineDuty,
   type TaskRescope,
 } from "../../core/task-rescope";
-import { planEditRemovalNotices, planEditRemovalRefusal } from "../../core/plan-edit-removals";
+import { judgePlanEditRemovals } from "../../core/plan-edit-removals";
 import { reshapedName } from "../../core/type-reshapes";
 import { StateManager } from "../../state-manager";
 import type { HookResult, TaskGraph } from "../../types";
@@ -104,13 +104,13 @@ export function createRescopeTaskOperation(
         assertQuiescentUnderLock(subagentActive, statePath, OPERATION);
         const decided = rescopeTask(locked, request.value, observed);
         if (!decided.ok) throw new Error(decided.error.message);
-        const written = writtenGraph(decided.value);
-        const orphaning = written === null ? null : planEditRemovalRefusal(locked, written, sources.value);
-        if (orphaning !== null) throw new Error(orphaning.message);
-        const { refusals, notices } = judgePlanEditCollection(locked, written ?? locked, collection);
+        // A replay that writes nothing is judged as no edit: it exposes no removal and adds no test file.
+        const state = writtenGraph(decided.value) ?? locked;
+        const removals = judgePlanEditRemovals(locked, state, sources.value);
+        if (removals.kind === "refused") throw new Error(removals.refusal.message);
+        const { refusals, notices } = judgePlanEditCollection(locked, state, collection);
         if (refusals.length > 0) throw new Error(refusals.join("; "));
-        const said = [...notices.map(renderCollectionNotice), ...planEditRemovalNotices(written ?? locked, sources.value)];
-        return { state: written ?? locked, value: { outcome: decided.value, notices: said } };
+        return { state, value: { outcome: decided.value, notices: [...notices.map(renderCollectionNotice), ...removals.notices] } };
       });
       if (outcome.kind === "rescoped") process.stdout.write(`${JSON.stringify(outcome.audit, null, 2)}\n`);
       process.stdout.write(outcomeMessage(outcome) + notices.map((notice) => `${notice}\n`).join(""));

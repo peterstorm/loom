@@ -106,7 +106,11 @@ export type PinningObservation = Readonly<{
   pinningTests: ReadonlyMap<string, readonly string[]>;
   /** The declared paths that exist in the repository. */
   presentPaths: ReadonlySet<string>;
-  /** The imports of the test files that a config Loom could not read may resolve: a pin among them was not found. */
+  /**
+   * The imports of the test files that a config Loom could not read may resolve: a pin among them was not found.
+   * A chosen limit: every test file's are here, not only those of tests that could pin a declared file, because
+   * which file such an import names is what nobody can tell.
+   */
   unread: readonly UnreadImport[];
 }>;
 

@@ -6,7 +6,7 @@
  * affected runner about each test file it adds (`observePlanEditCollection`,
  * ADR-0175), then decides and commits in one StateManager update that
  * re-checks quiescence under the lock and refuses an edit that leaves a
- * Declared Deletion's references out of scope (`planEditRemovalRefusal`) or
+ * Declared Deletion's references out of scope (`judgePlanEditRemovals`) or
  * adds a test file the runner does not collect (`judgePlanEditCollection`).
  *
  * A refusal leaves the locked update as a `PlanChangeRefused`, which carries
@@ -29,7 +29,7 @@ import {
 } from "../../core/task-addition";
 import { attestationExitNote } from "../../core/attestation-mode";
 import type { DomainResult } from "../../core/orchestration-contract";
-import { planEditRemovalNotices, planEditRemovalRefusal } from "../../core/plan-edit-removals";
+import { judgePlanEditRemovals } from "../../core/plan-edit-removals";
 import { StateManager } from "../../state-manager";
 import type { HookResult, TaskGraph } from "../../types";
 import { judgePlanEditCollection, renderCollectionNotice } from "../../core/test-collection";
@@ -93,13 +93,13 @@ function rosterOperation<Request, Outcome>(
         }
         const decided = spec.decide(locked, request.value);
         if (!decided.ok) throw new PlanChangeRefused(decided.error);
-        const written = spec.written(decided.value);
-        const orphaning = written === null ? null : planEditRemovalRefusal(locked, written, sources.value);
-        if (orphaning !== null) throw new PlanChangeRefused(orphaning);
-        const { refusals, notices } = judgePlanEditCollection(locked, written ?? locked, collection);
+        // A replay that writes nothing is judged as no edit: it exposes no removal and adds no test file.
+        const state = spec.written(decided.value) ?? locked;
+        const removals = judgePlanEditRemovals(locked, state, sources.value);
+        if (removals.kind === "refused") throw new PlanChangeRefused(removals.refusal);
+        const { refusals, notices } = judgePlanEditCollection(locked, state, collection);
         if (refusals.length > 0) throw new PlanChangeRefused({ kind: "test-file-uncollected", message: refusals.join("; ") });
-        const state = written ?? locked;
-        const said = [...notices.map(renderCollectionNotice), ...planEditRemovalNotices(state, sources.value)];
+        const said = [...notices.map(renderCollectionNotice), ...removals.notices];
         return { state, value: { outcome: decided.value, notices: said, exits: attestationExitNote(locked.tasks, state.tasks) } };
       });
       process.stdout.write(spec.report(outcome) + exits + notices.map((notice) => `${notice}\n`).join(""));

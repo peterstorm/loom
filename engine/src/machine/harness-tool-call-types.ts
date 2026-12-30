@@ -69,10 +69,13 @@ export type FileToolOutcome =
  *   harness reinterpreted from a non-zero exit). A TestRun gets
  *   `exit: null`, which never counts as success on its own. A report may
  *   still pair with it, because the run finished.
- * - `interrupted`: the harness killed the call (timeout or abort), or ran it
- *   in the background, so the command never finished within the call. A TestRun gets `exit: null` and `report: null`:
+ * - `interrupted`: the harness killed the call (timeout or abort), so the
+ *   command never finished. A TestRun gets `exit: null` and `report: null`:
  *   a killed runner leaves a partial report that can read green, so only a
  *   finished run may vouch. No stdout is carried, because none is trusted.
+ * - `backgrounded`: the call returned while its command still ran (Claude Code
+ *   only), and no later call reports its end. It mints what `interrupted` does;
+ *   apart from that one, because the agent can run it in the foreground.
  *
  * `stdout` is the call's captured standard output, which report discovery
  * reads for a JSON reporter on stdout.
@@ -80,7 +83,8 @@ export type FileToolOutcome =
 export type BashToolOutcome =
   | Readonly<{ kind: "exited"; exit: number; stdout: string }>
   | Readonly<{ kind: "exit-unknown"; stdout: string }>
-  | Readonly<{ kind: "interrupted" }>;
+  | Readonly<{ kind: "interrupted" }>
+  | Readonly<{ kind: "backgrounded" }>;
 
 /** Every outcome a harness can report for a call that mints facts. */
 export type ToolOutcome = FileToolOutcome | BashToolOutcome;
@@ -180,9 +184,9 @@ export type ToolEvidencePorts = Readonly<{
 }>;
 
 /**
- * What one tool call minted: its facts, and each receipt of a helper that
- * succeeded which no fact could be read from. The second is for the agent
- * that made the call (`unreadReceiptNotice`), never for the ledger.
+ * What one tool call minted: its facts, and each helper call that did not fail
+ * and of which no fact was recorded. The second is for the agent that made the
+ * call (`unreadReceiptNotice`), never for the ledger.
  */
 export type MintedEvidence = Readonly<{ events: readonly Evidence[]; unreadReceipts: readonly UnreadReceipt[] }>;
 

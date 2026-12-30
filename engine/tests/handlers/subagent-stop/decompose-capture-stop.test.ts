@@ -311,6 +311,17 @@ describe("captureDecomposeStop asks whether the affected runner collects the dec
     expect(messageOf(untold.outcome)).toContain(`. Test collection: Loom could not tell whether the affectedRunner collects \`${TEST}\`: the runner wrote no report`);
   });
 
+  it("carries that notice beside the one of the imports it could not resolve", async () => {
+    const made = runnerProject();
+    const root = dirname(made.plan);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "tsconfig.json"), "{ broken");
+    writeFileSync(join(root, "src", "other.test.ts"), "import { x } from \"@app/x\";\n");
+    const { outcome } = await capture(made, collectionUndetermined("the runner wrote no report").probe, singleTaskPayload(made.plan, NEW_TESTS));
+    expect(outcome.kind).toBe("admitted");
+    expect(messageOf(outcome)).toMatch(/Imports not resolved: .*`@app\/x` in src\/other\.test\.ts names\..*Test collection: Loom could not tell/su);
+  });
+
   it("asks nothing of a refused answer, of one with no test file, or without an affected runner", async () => {
     const { probe, asked } = collectingAllBut();
     const made = runnerProject();

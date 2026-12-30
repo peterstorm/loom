@@ -97,6 +97,7 @@ describe("claudeChildResult", () => {
     expect(read(bash(undefined))).toMatchObject({ isError: true });
     expect(text(bash({ stdout: "half", stderr: "", interrupted: true }))).toBe("Command aborted");
     expect(text(failed("Bash", { command: "npm test" }, "", true))).toBe("Command aborted");
+    expect(text(bash({ stdout: "half", stderr: "", interrupted: false, backgroundTaskId: "b1" }))).toBe("Command aborted");
   });
 
   it("marks a file tool's failure, in either shape Claude Code reports it", () => {

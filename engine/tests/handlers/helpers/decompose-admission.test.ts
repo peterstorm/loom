@@ -278,9 +278,7 @@ describe("admitDecomposition", () => {
       `Imports not resolved: tsconfig tsconfig.json extends @tsconfig/base/tsconfig.json, which cannot be found, so Loom cannot tell which file ${imports}`,
     )];
     expect(noticesOf({ file_list: ["src/b.ts"] })).toEqual(naming("`@app/a` in tests/a.test.ts names."));
-    expect(noticesOf({ file_list: ["src/b.ts"], deleted_files: ["src/b.ts"] })).toEqual([
-      expect.stringMatching(/which file `@app\/a` in tests\/a\.test\.ts, `@app\/a` in src\/user\.ts name\./u),
-    ]);
+    expect(noticesOf({ file_list: ["src/b.ts"], deleted_files: ["src/b.ts"] })).toEqual(naming("`@app/a` in tests/a.test.ts (and 1 more file) names."));
     expect(noticesOf({ file_list: ["tests/b.test.ts"] })).toEqual([]);
   });
 
