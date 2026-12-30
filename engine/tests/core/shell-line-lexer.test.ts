@@ -474,6 +474,7 @@ describe("text the walk calls unclosed, so a guard refuses it", () => {
     ["a `let` behind a redirect", ">f let 'a[$(rm x)]=1'"],
     ["a separator in an array", "a=(1; 2)"],
     ["a redirect in an array", "a=(1 <f)"],
+    ["an array behind a command that declares none", "echo b=(x)"],
   ])("%s", (_name, line) => expect(readable(line)).toBe(false));
 
   it.each([

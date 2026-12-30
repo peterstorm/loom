@@ -45,14 +45,26 @@ either is refused.**
   rule of bash it follows. Most commands hold none of them, and their plain spelling is the text itself.
 - It is asked wherever a whole text enters a guard: a command, a here-document's body a shell reads, a substitution's
   body, and every text the line hands to a shell of its own. A piece cut from a line is never respelled.
-- **One module says which texts a line hands to a shell of its own** (`core/shell-nested-programs.ts`, amended
-  2026-12-29), and both guards judge each of them as they judge a typed line, at every depth: the program of a
-  `bash -c`, an `eval`, `xargs`, `find -exec` or `env -S`, the action of a `trap`, a here-string or literal text piped to
-  a shell, and what `echo`, `printf` or a here-document prints where a substitution's output is in such a program or is
-  the script. The state-file guard read such a text only as words of the outer line. That takes one layer of quotes off, so
-  a path split by the inner shell's own quotes was not recognised there, though the same command was refused when typed.
-  A trap's action and the program of a function's first command run later, so the authority guard reads them in every
-  directory the line may reach.
+- **A word with a brace expansion is written as the words bash makes of it**, in bash's order
+  (`core/shell-brace-expansion.ts`, amended 2026-12-30). A path was already matched in every spelling its braces give it
+  (ADR-0199), but a command's name and a helper's operation were read from the word as typed. What the words may add to one
+  text is bounded, and past the bound the word counts as text that only the shell knows. Two kinds stay as they are typed:
+  the words a loop goes through, and a word that is only paths behind a variable (`$dir/{a,b}`). None of their words names
+  a command or an operation by itself, each is still matched in every spelling, and written out they were refused for
+  their number alone.
+- **One module says which texts a line hands to a program that runs them** (`lineTexts` in
+  `core/shell-nested-programs.ts`, amended 2026-12-29 and 2026-12-30), and both guards judge each shell text as they judge a
+  typed line, at every depth: the program of a `bash -c`, an `eval`, `xargs`, `find -exec` or `env -S`, the action of a
+  `trap`, a here-string or literal text piped to a shell, and what `echo`, `printf` or a here-document prints where a
+  substitution's output is in such a program or is the script. The state-file guard read such a text only as words of the
+  outer line. That takes one layer of quotes off, so a path split by the inner shell's own quotes was not recognised there,
+  though the same command was refused when typed.
+- **Each text says where it runs.** One that a segment runs, and each of that segment's substitutions, is judged where the
+  segment stands: the authority guard judged a substitution in every directory the line may reach, and so refused a write in
+  another repository as one in this project. A trap's action, and what passes to a shell through a group, a subshell, a loop
+  or a branch, is tied to no one segment, and is judged in every directory the line may reach. It passes only where a pipe
+  leaves or enters the compound before the shell, or a redirect stands at the compound's end after it. A text is literal, or
+  it is a file that only the authority guard reads.
 - **A program is read as its shell receives it** (`receivedPrograms`): `bash -c "echo \"it's\"; …"` hands on
   `echo "it's"; …`. It was read with the inner backslashes still there. A here-document inside a substitution of such a
   program is read as commands too: it may be what the substitution prints.
@@ -97,6 +109,9 @@ judged once in a decision, however many ways the line reaches it.
 - Reading every nested text (2026-12-29) refuses 2 more of about 335,000 real commands, both in the state-file guard and
   both refused when their inner program is typed. No refused command became allowed. The state-file guard judges
   each text once per decision; a line that holds nested texts costs more to judge than it did.
+- Brace words, and the place each text runs in (2026-12-30), change no answer of either guard over the same 335,000
+  commands. One command more counts as a verification run that cannot be read. The median decision of the authority guard
+  costs 0.4% more.
 - `tests/core/shell-line-lexer.differential.test.ts` holds the readings to real bash: over generated lines, no command
   bash traces is hidden from the state-file guard, the authority guard or the write recorder, by its name or by what it
   names after every other word.

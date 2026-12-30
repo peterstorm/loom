@@ -443,7 +443,8 @@ describe("decideSharedTreeGit: a repository or a command that cannot be told", (
     }
     expect(verdict(`f(){ git -C ${OTHER} add .; }; f`)).toBe("allowed");
     expect(verdict("f(){ git status; }; f")).toBe("allowed");
-    expect(verdict("f(){ xargs git add; }; ls | f")).toBe("unknown");
+    // What `xargs` runs is a program of the function's first command, as `bash -c 'git add'` is.
+    expect(verdict("f(){ xargs git add; }; ls | f")).toBe("project");
     expect(decide("f(){ git add .; }; f")?.segment).toBe("git add .");
     expect(verdict("bash f.sh", scripted({ [`${PROJECT}/f.sh`]: "f(){ git add .; }\n" }))).toBe("allowed");
   });

@@ -352,11 +352,12 @@ the State File through the old contract). Design, verified in source:
   whole for a guarded name.
 - **A text handed to a shell of its own is judged as a typed line** (`core/shell-nested-programs.ts`, ADR-0179): the
   program of a `bash -c`, `eval`, `xargs`, `find -exec` or `env -S`, a trap's action, a here-string, and literal text
-  piped or printed to a shell. It is judged at every depth, and whether or not the outer line names guarded state, since
-  the quotes inside the text are the inner shell's.
+  piped or printed to a shell, through a group, a loop or a branch too. It is judged at every depth, and whether or not
+  the outer line names guarded state, since the quotes inside the text are the inner shell's.
 - **Brace expansion** is read one word at a time, as bash does it (`braceWords`), so a script full of object
   literals is not refused for its size, and a group inside a function body or a group command is expanded:
-  `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199).
+  `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199). The plain spelling writes the words out
+  (`core/shell-brace-expansion.ts`, ADR-0179), so a command's name and its operation are read from them too.
 - **One decision reads its command within one budget** (`ReadingBudget` in `core/shell-match-views.ts`, ADR-0199),
   in this guard and in the subagent authority guard. What a guard spells out, matches, places, parses, resolves or reads
   from a script is charged before it is done, as so many characters. A command that costs more is refused for its size:
@@ -408,7 +409,8 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
 | `shell-inline-program.ts` | THE one table of interpreters and the one reading of an invocation (`readInterpreter`): every program it may run (`ProgramSource`: inline, file, module, stdin), by its own option grammar (`InlineGrammar`; ADR-0150, ADR-0209); where shells or versions differ, each way is followed | `perl -lne`, `python3 -Sc`, `bash -ec`, `perl -e a -e b` read as no program: friction on a brace regex, and code never judged (#315); three lists of interpreters and a second flag scan for stdin (#388) |
-| `shell-nested-programs.ts` | THE one answer to which texts a command hands to a shell of its own (`nestedShellTexts`), each as that shell receives it, and which of them run later (`deferredShellTexts`: a trap, a function's body) (ADR-0179) | a path split by quotes refused when typed and allowed inside `bash -c '…'`: one guard descended, the other read the text as words |
+| `shell-brace-expansion.ts` | the words bash makes of one word's braces, in bash's order (`braceExpansion`), for the plain spelling (ADR-0179) | an operation read from the word as typed, while a path was matched in every spelling of its braces |
+| `shell-nested-programs.ts` | THE one answer to which texts a line hands to a program that runs them (`lineTexts`), each as that program receives it: per segment, from its words and on its stdin, and those no one segment runs (a trap's action, what passes through a group or a loop). `nestedShellTexts` is its projection for a guard to which places are nothing (ADR-0179) | a path split by quotes refused when typed and allowed inside `bash -c '…'`: one guard descended, the other read the text as words; then two lists of what a pipe or a here-string feeds a shell |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory, and the budget one decision reads within (`ReadingBudget`) | guards missing brace/class/parameter spellings of a path |
 | `shell-path-pieces.ts` | where a path may hide in a word or a token of code, and whether the shell globs it there (`PieceExpansion`: a whole word is `globbed`, text inside one or code is `embedded`); the one text for every spelling of a path (`lexicalPath`) | a Javadoc `/**` inside a quoted script read as a glob reaching `/tmp` (#378) |
 | `shell-write-targets.ts` | the ledger-side reader: redirect targets (`redirectTargetsOf`: by kind, valued by the normalizer), `tee`, `mv`/`git mv`/`cp` destinations (device streams never targets) | evidence missing writes the guard would see |

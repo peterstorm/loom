@@ -120,6 +120,21 @@ describe("a nested shell's text that is refused when typed", () => {
 });
 
 /**
+ * A substitution is judged where its segment runs (ADR-0179). This golden command moved from refuse to allow in the
+ * authority guard: behind `cd .. ||` bash runs it only when the move failed, so in the starting directory. It is refused
+ * where the move may have been made.
+ */
+describe("a substitution behind a move that failed", () => {
+  const COMMAND = GOLDEN.map(({ command }) => command).find((command) => command.startsWith("cd .\".\" || awk ")) ?? "";
+
+  it("is judged in the starting directory alone", () => {
+    const moved = COMMAND.replace("||", ";");
+    expect(decisionKinds(COMMAND)).toEqual({ state: "block", subagent: ["allow", "authority-path-write", "allow"] });
+    expect(decisionKinds(moved).subagent.slice(0, 2)).toEqual(["authority-path-write", "authority-path-write"]);
+  });
+});
+
+/**
  * loom#286 item 1: a substitution's output is a tagged word part, so the words
  * its placeholders were once spelled with (`__subst__`, `known_heredoc_text`)
  * are literal text like any other. These four golden commands are the only

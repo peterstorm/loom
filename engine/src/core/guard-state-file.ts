@@ -158,7 +158,7 @@
 
 import { match, P } from "ts-pattern";
 import type { HookResult } from "../types";
-import { findSubstitutions, scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
+import { findSubstitutions, scanSubstitutions, substitutionOutput, type RenderedBodies, type SubstitutionContext } from "./shell-substitution";
 import { displayText, holdsAnyTag, literalFields, literalText, tagAt, wordParts, type LiteralFields, type LiteralText, type WordPart } from "./shell-word-parts";
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
 import { stripComment, stripEnvPrefix } from "./shell-command";
@@ -172,6 +172,7 @@ import {
   isSetByShell,
   mayBindUnseenName,
   pipeChains,
+  placeBodies,
   placedPipeChains,
   resolvedCommand,
   SHELL_STATE_NAMES,
@@ -383,11 +384,11 @@ export interface GuardScope {
    *  (`LiteralLocations`, ADR-0125), so it is one literal part: no character
    *  of it can be a tag. */
   readonly protectedPlaceholder: (output: WordPart) => readonly WordPart[];
-  /** The answer for each text this decision has judged, by its depth and the
-   *  text (`decideAt`). One text is reached as a substitution's body, as what
-   *  it prints and from both spellings of its line, so without this the work
+  /** `judge`'s answer for a text at a depth, asked once in this decision
+   *  (`decideAt`). One text is reached as a substitution's body, as what it
+   *  prints and from both spellings of its line, so without this the work
    *  would multiply at every level and spend the budget. */
-  readonly judged: Map<string, HookResult>;
+  readonly judgedOnce: (text: string, depth: number, judge: () => HookResult) => HookResult;
   /** What is left of this decision's reading: every reader it asks spends from here. */
   readonly budget: ReadingBudget;
   /** The one spelling bash gives a word (`spellingWithin` the budget), or null. */
@@ -441,9 +442,20 @@ export function guardScope(
     protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy, budget),
     ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
     protectedPlaceholder: (output) => [...insideSubagentDir, output],
-    judged: new Map(),
+    judgedOnce: rememberedJudgments(),
     budget,
     spell: spellingWithin(budget),
+  };
+}
+
+/** `GuardScope.judgedOnce` of one decision: the answers given so far are its own. */
+function rememberedJudgments(): GuardScope["judgedOnce"] {
+  const answers = new Map<string, HookResult>();
+  return (text, depth, judge) => {
+    const key = `${depth}:${text}`;
+    const answer = answers.get(key) ?? judge();
+    answers.set(key, answer);
+    return answer;
   };
 }
 
@@ -458,9 +470,8 @@ const endsWithLeadingPart = (path: readonly string[], dir: readonly string[]): b
 /** The guarded class a guarded placeholder starts with, as literal text. */
 const GUARDED_CLASS: readonly WordPart[] = wordParts("active_task_graph_");
 
-interface FlattenedCommand {
-  /** Substitution bodies, outermost-first — each is judged as its own line. */
-  readonly bodies: readonly string[];
+/** A line without its substitutions: each body is judged as its own line. */
+interface FlattenedCommand extends RenderedBodies {
   /** The line with each substitution replaced by a token-preserving placeholder. */
   readonly flattened: string;
 }
@@ -526,7 +537,7 @@ export function flattenSubstitutions(
 ): FlattenedCommand | null {
   const scan = scanSubstitutions(command, (body, context) => placeholderFor(body, scope, context));
   if (scan.unclosed) return null;
-  return { bodies: scan.bodies, flattened: scan.rebuilt };
+  return { bodies: scan.bodies, starts: scan.starts, flattened: scan.rebuilt };
 }
 
 /**
@@ -557,15 +568,9 @@ const mayNameGuarded = (text: string, scope: GuardScope): boolean => MAY_HIDE_A_
 
 /** The decision for guard text at a nesting depth: the line at 0, and each
  *  text cut from it (a heredoc's, a substitution's, a nested shell's) one
- *  level deeper. Each text is judged once in a decision (`GuardScope.judged`). */
-function decideAt(command: string, depth: number, scope: GuardScope): HookResult {
-  const key = `${depth}:${command}`;
-  const known = scope.judged.get(key);
-  if (known !== undefined) return known;
-  const decision = decideBothSpellings(command, depth, scope);
-  scope.judged.set(key, decision);
-  return decision;
-}
+ *  level deeper. */
+const decideAt = (command: string, depth: number, scope: GuardScope): HookResult =>
+  scope.judgedOnce(command, depth, () => decideBothSpellings(command, depth, scope));
 
 /** A text is judged as written and in its plain spelling, and either may refuse
  *  it (ADR-0179); a text bash may not parse is refused for a guarded name
@@ -606,9 +611,10 @@ function judgeReading(command: string, depth: number, scope: GuardScope): HookRe
   // (Checked on the quote-COLLAPSED line: a token hidden inside a
   // substitution body is still present in the raw text, and a token split
   // across adjacent quoted parts — `.cl'aude'/state/…` — reassembles under
-  // collapse, so neither escapes this gate. Patterns resolve machinesDir()
-  // at decision time — a re-pointed LOOM_MACHINES_DIR is guarded without a
-  // module reload.)
+  // collapse. One that is split by the quotes INSIDE a text the line hands to
+  // a shell does not: that text passes this gate and is judged by itself,
+  // below. Patterns resolve machinesDir() at decision time — a re-pointed
+  // LOOM_MACHINES_DIR is guarded without a module reload.)
   // An engine helper's quoted literal argument is the literal it spells (ADR-0142, `inertHelperPatterns`).
   const namesGuarded = scope.guardedState(inertHelperPatterns(hd.stripped));
   const flat = flattenSubstitutions(hd.stripped, scope);
@@ -628,8 +634,8 @@ function judgeReading(command: string, depth: number, scope: GuardScope): HookRe
  * level deeper. A line's own reading takes one layer of quotes off, so it does not show what the quotes inside such a
  * text spell (`bash -c 'rm -rf ".claude"/state'`): the text is read as the shell that gets it reads it.
  */
-function judgeNestedTexts({ flattened, bodies }: FlattenedCommand, depth: number, scope: GuardScope): HookResult {
-  for (const text of nestedShellTexts({ chains: pipeChains(flattened), bodies })) {
+function judgeNestedTexts(flat: FlattenedCommand, depth: number, scope: GuardScope): HookResult {
+  for (const text of nestedShellTexts(placeBodies(placedPipeChains(flat.flattened), flat).chains)) {
     if (!mayNameGuarded(text, scope)) continue;
     const judged = decideAt(text, depth + 1, scope);
     if (judged.kind === "block") return judged;

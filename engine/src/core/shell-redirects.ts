@@ -10,10 +10,14 @@
  * (`redirectTargetsOf`) are projections of it here, each driven by the
  * redirect's kind, so no consumer classifies a redirect's text again.
  *
+ * What a segment is given on its stdin is read from its words
+ * (`redirectOperands`, `hereStrings`, `inputRedirectFiles`).
+ *
  * Pure module: no I/O, no clock, no randomness.
  */
 
 import { match, P } from "ts-pattern";
+import { segmentWords, splitFusedRedirect, unquote, withoutQuotes } from "./shell-command-head";
 import { normalizeShellSpan, type NormalizedSpan } from "./shell-normalize";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 
@@ -38,6 +42,45 @@ export type OutputRedirect = Readonly<
     | { kind: "fd-dup" | "stderr-discard" | "file-dup" | "read-write" | "process-substitution" | "missing-target" }
   )
 >;
+
+/** One redirect of a segment: the text fused before its operator (an fd
+ *  number, empty, or a word the redirect is glued to), the operator, and its
+ *  operand — the rest of the word, or else the next word (consumed). */
+type RedirectOperand = Readonly<{ fd: string; operator: string; operand: string | undefined }>;
+
+/** Every redirect operator, longest first. */
+const REDIRECT_OPERATOR = /^(?:<<<|<<-|<<|&>>|&>|>>|>\||<>|>&|<&|>|<)/;
+
+/**
+ * Every redirect of one segment, in order, each with its operand. The ONE
+ * walk over a segment's redirect words: output targets, here-strings and
+ * input files are filters over it. An operator with no inline operand takes
+ * the next word whatever the operator is — after a redirect operator bash
+ * reads a word, so a following operator word is a syntax error, never a
+ * redirect of its own.
+ */
+export function redirectOperands(segment: string): readonly RedirectOperand[] {
+  const words = segmentWords(segment);
+  const redirects: RedirectOperand[] = [];
+  for (let index = 0; index < words.length; index++) {
+    const { head: fd, rest } = splitFusedRedirect(words[index]) ?? { head: "", rest: "" };
+    const operator = REDIRECT_OPERATOR.exec(rest)?.[0];
+    if (operator === undefined) continue;
+    const inline = rest.slice(operator.length);
+    redirects.push({ fd, operator, operand: inline !== "" ? inline : words[++index] });
+  }
+  return redirects;
+}
+
+/** The text of every here-string (`<<< word`) of a segment. */
+export const hereStrings = (segment: string): readonly string[] =>
+  redirectOperands(segment).flatMap(({ operator, operand }) =>
+    operator === "<<<" && operand !== undefined ? [...new Set([unquote(operand), withoutQuotes(operand)])] : []);
+
+/** The files a segment's `<` input redirects read (`< f`, `0<f`). */
+export const inputRedirectFiles = (segment: string): readonly string[] =>
+  redirectOperands(segment).flatMap(({ fd, operator, operand }) =>
+    /^0?$/.test(fd) && operator === "<" && operand !== undefined ? [unquote(operand)] : []);
 
 /**
  * What file a redirect of each kind writes, as a guard can know it from the

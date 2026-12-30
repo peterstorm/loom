@@ -9,18 +9,11 @@
  */
 import { describe, expect, it } from "vitest";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
-import {
-  deferredShellTexts,
-  hereStrings,
-  inputRedirectFiles,
-  launchedCommands,
-  literalOutputs,
-  nestedShellTexts,
-  trapActions,
-  wordPrograms,
-} from "../../src/core/shell-nested-programs";
+import { readingBudget } from "../../src/core/shell-match-views";
+import { argumentCommands, lineTexts, literalOutputs, nestedShellTexts, trapActions, wordPrograms } from "../../src/core/shell-nested-programs";
+import { hereStrings, inputRedirectFiles } from "../../src/core/shell-redirects";
 import { OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
-import { decideSubagentAuthority } from "../../src/core/subagent-authority";
+import { decideSubagentAuthority, readAuthorityLine } from "../../src/core/subagent-authority";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { defaultGuardedLocations, GUARDED, guardDecision } from "../fixtures/guard-decision";
 
@@ -61,6 +54,30 @@ const ROUTES: readonly (readonly [name: string, line: (text: string) => string])
   ["env -S behind options", (text) => `nice -n 5 env -i -u A B=1 -S ${single(text)}`],
   ["env --split-string=", (text) => `env --split-string=${single(text)}`],
   ["env -vS, fused", (text) => `env -vS${single(text)}`],
+  ["env --split, abbreviated", (text) => `env --split ${single(text)}`],
+  ["env --s=, abbreviated and fused", (text) => `env -i --s=${single(text)}`],
+  ["env -S behind another env", (text) => `env A=1 env -u B -S ${single(text)}`],
+  ["env -S behind a wrapper that env runs", (text) => `env nice -n 5 env -S${single(text)}`],
+  ["eval --", (text) => `eval -- ${single(text)}`],
+  ["eval -- behind a wrapper, in double quotes", (text) => `command eval "--" ${double(text)}`],
+  ["echo -e piped to a shell", (text) => `echo -e ${single(text)} | bash`],
+  ["echo -n -E in a process substitution", (text) => `bash <(echo -n -E ${single(text)})`],
+  ["printf with a bare format", (text) => `printf %s ${single(text)} | bash`],
+  ["printf -- with a bare format in a substitution", (text) => `eval "$(printf -- '%s' ${single(text)})"`],
+  ["printf with a format of words", (text) => `printf '%s %s' ${text.split(" ").map(double).join(" ")} | bash`],
+  ["a group piped to a shell", (text) => `{ true; echo ${single(text)}; } | bash`],
+  ["a subshell piped to a shell", (text) => `(echo ${single(text)}; true) | cat | bash`],
+  ["a loop piped to a shell", (text) => `for i in 1; do echo ${single(text)}; done | bash`],
+  ["a branch piped to a shell", (text) => `if true; then echo ${single(text)}; fi | sh`],
+  ["a here-string in a group piped to a shell", (text) => `{ cat <<<${single(text)}; true; } | bash`],
+  ["a pipe into a group", (text) => `echo ${single(text)} | { true; bash; }`],
+  ["a pipe into a subshell", (text) => `echo ${single(text)} | (true; bash)`],
+  ["a pipe into a loop", (text) => `echo ${single(text)} | while true; do bash; done`],
+  ["a here-string of a group", (text) => `{ true; bash; } <<<${single(text)}`],
+  ["a here-string of a subshell", (text) => `(bash; true) <<<${single(text)}`],
+  ["a here-string of a loop", (text) => `while true; do bash; done <<<${single(text)}`],
+  ["a here-string of a case", (text) => `case a in a) bash;; esac <<<${single(text)}`],
+  ["a process substitution on the stdin of a group", (text) => `{ true; bash; } < <(echo ${single(text)})`],
   ["a function's first command", (text) => `f() { bash -c ${single(text)}; }; f`],
   ["a here-string in a function", (text) => `function f { bash <<<${single(text)}; }; f`],
   ["a pipe in a function", (text) => `f() { echo ${single(text)} | sh; }; f`],
@@ -177,6 +194,49 @@ describe("the authority guard answers a nested shell's text as it answers the ty
     expect(decideSubagentAuthority(`trap 'rm d"i"r/x' EXIT`, inside).kind).toBe("refuse");
     expect(decideSubagentAuthority(`trap 'rm d"i"r/x' EXIT; cd /protected`, PROTECTED_DIR_CONTEXT).kind).toBe("refuse");
     expect(decideSubagentAuthority(`trap 'rm d"i"r/x' EXIT; cd /elsewhere`, PROTECTED_DIR_CONTEXT).kind).toBe("allow");
+    // A move the guard cannot place may lead there.
+    expect(decideSubagentAuthority(`trap 'rm d"i"r/x' EXIT; cd "$DIR"`, inside).kind).toBe("refuse");
+    expect(decideSubagentAuthority(`trap 'rm ledger.json' EXIT; cd "$DIR"`, PROTECTED_DIR_CONTEXT).kind).toBe("refuse");
+    expect(decideSubagentAuthority(`trap 'rm notes.json' EXIT; cd "$DIR"`, PROTECTED_DIR_CONTEXT).kind).toBe("allow");
+  });
+
+  describe("judges a substitution, and what it prints for a shell, where its segment runs", () => {
+    const answer = (command: string, cwd = PROTECTED_DIR_CONTEXT.cwd): string =>
+      decideSubagentAuthority(command, { ...PROTECTED_DIR_CONTEXT, cwd }).kind;
+    /** The removal of `dir/x`, which is protected in /protected and nowhere else. */
+    const COMMANDS = [
+      ["its commands", "echo $(rm dir/x)"], ["the commands in one of its own", "echo \"$(echo $(rm dir/x))\""],
+      ["its commands, between backticks", "echo `rm dir/x`"],
+    ] as const;
+    const REMOVALS = [
+      ...COMMANDS,
+      ["what echo prints in it", "eval \"$(echo rm dir/x)\""], ["what printf prints in it", "bash <(printf '%s\\n' 'rm dir/x')"],
+      ["a here-string in it", "bash <(cat <<<'rm dir/x')"],
+    ] as const;
+
+    it.each(COMMANDS)("%s, on a line that names the protected directory elsewhere", (_name, command) => {
+      expect(answer(`${command}; cd /protected`)).toBe("allow");
+      expect(answer(`cd /protected && ls; cd /elsewhere && ${command}`)).toBe("allow");
+    });
+
+    it.each(REMOVALS)("%s", (_name, command) => {
+      expect(answer(`cd /elsewhere && ${command}`)).toBe("allow");
+      expect(answer(`cd /elsewhere && ${command}`, "/protected")).toBe("allow");
+      expect(answer(command, "/protected")).toBe("refuse");
+      expect(answer(`cd /protected && ${command}`)).toBe("refuse");
+      expect(answer(`cd /protected; ls; ${command}`)).toBe("refuse");
+      expect(answer(`cd "$DIR" && ${command.replace("dir/x", "ledger.json")}`)).toBe("refuse");
+    });
+
+    it.each(REMOVALS)("%s, everywhere where a function or a loop may run it later", (_name, command) => {
+      expect(answer(`f() { ${command}; }; cd /protected; f`)).toBe("refuse");
+      expect(answer(`for i in 1 2; do ${command}; cd /protected; done`)).toBe("refuse");
+    });
+
+    it("pairs each segment with its own substitutions", () => {
+      expect(answer("echo $(ls) \u{1F600} $(ls); cd /protected && echo $(ls) $(rm dir/x)")).toBe("refuse");
+      expect(answer("echo $(rm dir/x) \u{1F600}; cd /protected && echo $(ls) $(ls)")).toBe("allow");
+    });
   });
 });
 
@@ -187,7 +247,9 @@ describe("what only reads, or names nothing protected, stays allowed on every ro
   ];
   /** Routes whose whole program is what a substitution prints: naming the state directory there is refused whatever the
    *  program does with it, in its plain spelling too. */
-  const PRINTED_PROGRAMS: ReadonlySet<string> = new Set(["eval of what echo prints", "bash -c of a here-document"]);
+  const PRINTED_PROGRAMS: ReadonlySet<string> = new Set([
+    "eval of what echo prints", "bash -c of a here-document", "printf -- with a bare format in a substitution",
+  ]);
 
   it.each(ROUTES)("%s", (name, line) => {
     const allowed = PRINTED_PROGRAMS.has(name) ? UNRELATED : [...READS, ...UNRELATED];
@@ -211,6 +273,8 @@ describe("what only reads, or names nothing protected, stays allowed on every ro
 
 describe("the texts one command hands to a shell", () => {
   const output = renderWordParts([OPAQUE_PART]);
+  /** A pipe-chain of `segments`, none of which holds a substitution. */
+  const chainOf = (...segments: readonly string[]) => segments.map((text) => ({ text, bodies: [] }));
 
   it("reads the words of a command as the shell that gets them does", () => {
     expect(wordPrograms(`bash -c "rm \\"a\\"/b"`)).toEqual([`rm "a"/b`]);
@@ -220,16 +284,69 @@ describe("the texts one command hands to a shell", () => {
   });
 
   it("tells what runs later from what runs where the segment stands", () => {
-    const later = (...chain: readonly string[]) => deferredShellTexts({ chains: [chain], bodies: [] });
-    expect(later("trap 'rm a' EXIT")).toEqual(["rm a"]);
-    expect(later("then trap 'rm a' EXIT")).toEqual(["rm a"]);
-    expect(later("g() { bash -c 'rm a'")).toEqual(["rm a"]);
-    expect(later("do g() { trap 'rm a' EXIT")).toEqual(["rm a"]);
+    const later = (...segments: readonly string[]) => lineTexts([chainOf(...segments)]).later;
+    const action = { kind: "literal", text: "rm a", source: "the action of a trap" };
+    expect(later("trap 'rm a' EXIT")).toEqual([action]);
+    expect(later("then trap 'rm a' EXIT")).toEqual([action]);
+    expect(later("do g() { trap 'rm a' EXIT")).toEqual([action]);
     expect(later("bash -c 'rm a'")).toEqual([]);
     expect(later("echo 'rm a'", "bash")).toEqual([]);
-    expect(later("f() { echo 'rm a'", "bash")).toEqual([]);
-    expect(nestedShellTexts({ chains: [["do bash -c 'rm a'"], ["f() { echo 'rm b'", "sh"]], bodies: [] })).toEqual(["rm a", "rm b"]);
-    expect(deferredShellTexts({ chains: [[`eval ${output}`], [`bash ${output}`]], bodies: ["echo 'rm a'"] })).toEqual(["rm a"]);
+    expect(nestedShellTexts([chainOf("do bash -c 'rm a'"), chainOf("f() { echo 'rm b'", "sh")])).toEqual(["rm a", "rm b"]);
+  });
+
+  it("says what each segment's stdin gives the program that reads it, a file by the word that names it", () => {
+    const stdin = (...segments: readonly string[]) => lineTexts([chainOf(...segments)]).chains[0].map((texts) => texts.stdin);
+    expect(stdin("cat a.sh 'b c.sh'", "bash")).toEqual([null, { reader: "shell", texts: [{ kind: "file", word: "a.sh" }, { kind: "file", word: "b c.sh" }] }]);
+    expect(stdin("echo 'rm a'", "tee b", "python3")).toEqual([null, null, { reader: "code", texts: [
+      { kind: "literal", text: "rm a", source: `the output of "echo 'rm a'"` }, { kind: "literal", text: "b", source: `the output of "tee b"` },
+    ] }]);
+    expect(stdin("sh <<<'rm a' <b")).toEqual([{ reader: "shell", texts: [{ kind: "literal", text: "rm a", source: "a here-string" }, { kind: "file", word: "b" }] }]);
+    expect(stdin("echo 'rm a'", "bash x.sh")).toEqual([null, null]);
+    const many = Array.from({ length: 9 }, (_, index) => `f${index}`);
+    expect(stdin(`cat ${many.join(" ")}`, "sh")[1]?.texts).toHaveLength(8);
+  });
+
+  it("hands what a line prints through a compound to each shell of it, and a line without one nothing", () => {
+    const words = (line: readonly (readonly string[])[]) =>
+      lineTexts(line.map((chain) => chainOf(...chain))).later.map((one) => (one.kind === "literal" ? one.text : `file ${one.word}`));
+    expect(words([["{ echo 'rm a'"], ["cat b.sh"], ["cat <<<'rm c'"], ["node 'rm d'"], ["}", "bash"]])).toEqual(["rm a", "file b.sh", "rm c"]);
+    expect(words([["echo 'rm a'"], ["{ ls"], ["}", "wc"], ["bash"]])).toEqual(["rm a"]);
+    expect(words([["{ echo 'rm a'"], ["}", "wc"]])).toEqual([]);
+    expect(words([["{ echo 'rm a'"], ["}"], ["ls", "bash"]])).toEqual([]);
+    expect(words([["while true"], ["do bash"], ["done <<<'rm a' <b"]])).toEqual(["rm a", "file b"]);
+    expect(words([["fixture 'rm a'", "sh"]])).toEqual([]);
+  });
+
+  it("takes for a compound's stdin only the redirect behind its end, and for its output no file a command only reads", () => {
+    const words = (line: readonly (readonly string[])[]) =>
+      lineTexts(line.map((chain) => chainOf(...chain))).later.map((one) => (one.kind === "literal" ? one.text : `file ${one.word}`));
+    expect(words([["if read T < a"], ["then ls"], ["fi"], ["bash"]])).toEqual([]);
+    expect(words([["{ read T < a"], ["}"], ["bash"]])).toEqual([]);
+    for (const end of ["fi", "done", "esac", "}", "} }", "true)", "(true)"]) expect(words([["bash"], [`${end} < a`]]), end).toEqual(["file a"]);
+    expect(words([["bash"], ["donee < a"], ["echo ${x} < a"]])).toEqual([]);
+    expect(words([["{ touch b < a"], ["tee c <<<'rm d'"], ["}", "bash"]])).toEqual(["rm d"]);
+  });
+
+  it("feeds through a compound only a shell that the pipe or the redirect reaches", () => {
+    const later = (...line: readonly (readonly string[])[]) => lineTexts(line.map((chain) => chainOf(...chain))).later;
+    // The pipe ends within the subshell, enters none, leaves the opening of a function, or stands behind the shell.
+    expect(later(["(bash"], ["echo 'rm a')"], ["(ls", "sed b)"])).toEqual([]);
+    expect(later(["r() { sed a", "bash"], ["echo 'rm b'"], ["}"])).toEqual([]);
+    expect(later(["bash"], ["{ echo 'rm a'"], ["}", "wc"])).toEqual([]);
+    // No shell stands on the line at all.
+    expect(later(["{ cat"], ["} < a"])).toEqual([]);
+    // The shell runs after the loop that is given the file.
+    expect(later(["while read f"], ["do ls"], ["done < a"], ["bash"])).toEqual([]);
+    for (const open of ["{ ls", "(ls", "while ls", "until ls", "if ls", "for a in b", "select a in b", "case a in b) ls", "! { ls"]) {
+      expect(later(["echo 'rm a'", open], ["bash"]), open).toMatchObject([{ text: "rm a" }]);
+    }
+    for (const word of ["format ls", "ls while", "do ls"]) expect(later(["echo 'rm a'", word], ["bash"]), word).toEqual([]);
+  });
+
+  it("takes the braces of a parameter for no group", () => {
+    const later = (...line: readonly (readonly string[])[]) => lineTexts(line.map((chain) => chainOf(...chain))).later;
+    expect(later(["echo 'rm a'", "ls ${x}"], ["bash"])).toEqual([]);
+    expect(later(["echo 'rm a'", "{ ls ${x}"], ["bash"])).toMatchObject([{ text: "rm a" }]);
   });
 
   it("reads the command line env splits, and no option of the command env runs", () => {
@@ -239,6 +356,19 @@ describe("the texts one command hands to a shell", () => {
     expect(wordPrograms("env A=1 ls -S a")).toEqual([]);
     expect(wordPrograms("env -- ls -S a")).toEqual([]);
     expect(wordPrograms("sudo -S ls a")).toEqual([]);
+    expect(wordPrograms(`env -i --spl 'rm "a"' b`)).toEqual([`rm "a" b`]);
+    expect(wordPrograms(`env --split="rm a=b"`)).toEqual(["rm a=b"]);
+    expect(wordPrograms("env --unset=S ls a")).toEqual([]);
+    expect(wordPrograms(`env -S 'env -S "rm a"'`)).toEqual([`env -S "rm a"`]);
+  });
+
+  it("runs what follows the -- of eval, and a -- that is a word of its text", () => {
+    expect(wordPrograms(`eval -- 'rm "a"'`)).toEqual([`rm "a"`]);
+    expect(wordPrograms("eval rm -- a")).toEqual(["rm -- a"]);
+    expect(wordPrograms("eval --")).toEqual([""]);
+    // What it binds counts too: after an alias no name on the line is trusted as a read.
+    for (const evaluated of [`eval -- 'alias cat=rm'`, `eval alias cat=rm`, `eval -- "$x"`]) expect(guardDecision(`${evaluated}; cat ${GUARDED}`), evaluated).toBe("block");
+    for (const evaluated of ["eval -- 'ls a'", "eval --", "eval"]) expect(guardDecision(`${evaluated}; cat ${GUARDED}`), evaluated).toBe("allow");
   });
 
   it("takes a trap's action, and nothing from another command", () => {
@@ -254,42 +384,60 @@ describe("the texts one command hands to a shell", () => {
     expect(literalOutputs("echo")).toEqual([]);
   });
 
+  it("prints no option of echo, and no format of printf that prints only its words", () => {
+    expect(literalOutputs("echo -e -nE 'rm a' -n")).toEqual(["rm a -n"]);
+    expect(literalOutputs("echo -n")).toEqual([]);
+    expect(literalOutputs("echo -x a")).toEqual(["-x a"]);
+    expect(literalOutputs("printf %s 'rm a'")).toEqual(["rm a"]);
+    expect(literalOutputs("printf -- %s%b r 'm a'")).toEqual(["rm a"]);
+    expect(literalOutputs("printf '%s %s\\n' rm a")).toEqual(["rm a"]);
+    expect(literalOutputs("printf 'rm %s' a")).toEqual(["rm %s a"]);
+    expect(literalOutputs("printf %s")).toEqual(["%s"]);
+    expect(literalOutputs("tee -- %s a")).toEqual(["-- %s a"]);
+  });
+
   it("gives a shell what is piped or handed to it, and a program with its own words none of it", () => {
-    const from = (chain: readonly string[]) => nestedShellTexts({ chains: [chain], bodies: [] });
+    const from = (chain: readonly string[]) => nestedShellTexts([chainOf(...chain)]);
     expect(from(["echo 'rm a'", "bash"])).toEqual(["rm a"]);
     expect(from(["echo 'rm a'", "bash x.sh"])).toEqual([]);
     expect(from(["echo 'rm a'", "wc -l"])).toEqual([]);
     expect(from(["bash <<<'rm a'"])).toEqual(["rm a"]);
     expect(from(["cat notes.txt", "bash"])).toEqual([]);
+    expect(from(["echo 'rm a'", "python3"])).toEqual([]);
   });
 
   it("reads the operand of its own redirect only, and launches from its own launchers only", () => {
     expect(hereStrings("bash <<<'rm a' > b < c")).toEqual(["rm a"]);
     expect(inputRedirectFiles("bash <<<'rm a' > b < c 0<d 3<e")).toEqual(["c", "d"]);
-    expect(launchedCommands("find", [".", "-exec", "rm", "a", ";"])).toEqual([["rm", "a"]]);
-    expect(launchedCommands("grep", [".", "-exec", "rm", "a", ";"])).toEqual([]);
+    expect(argumentCommands("find", [".", "-exec", "rm", "a", ";"])).toEqual([["rm", "a"]]);
+    expect(argumentCommands("grep",[".", "-exec", "rm", "a", ";"])).toEqual([]);
   });
 
   it("takes what a substitution prints where its output is in a program or is the script", () => {
-    const from = (segment: string) => nestedShellTexts({ chains: [[segment]], bodies: ["echo 'rm a'", "ls b"] });
+    const from = (text: string) => nestedShellTexts([[{ text, bodies: ["echo 'rm a'", "ls b"] }]]);
     for (const segment of [`bash -c "${output}"`, `bash -c "cd c; ${output}"`, `eval ${output}`, `bash ${output}`, `. ${output}`, `bash < ${output}`, `bash <<<${output}`]) {
       expect(from(segment), segment).toContain("rm a");
       expect(from(segment), segment).not.toContain("b");
     }
     for (const segment of [`bash x.sh ${output}`, `bash x${output}`, `cat ${output}`, `cat < ${output}`]) expect(from(segment), segment).not.toContain("rm a");
+    // Each shell runs what its own substitutions print.
+    expect(nestedShellTexts([[{ text: `eval ${output}`, bodies: ["ls b"] }], [{ text: `echo ${output}`, bodies: ["echo 'rm a'"] }]])).not.toContain("rm a");
   });
 });
 
 describe("what reading the nested texts costs", () => {
   it("does not grow with the square of a line of many shells, each with a substitution", () => {
-    // Reading what every substitution prints once for each shell took the authority guard 20 seconds here. A hook that
-    // runs into its timeout refuses nothing.
-    const wide = (text: string): string => Array.from({ length: 6 }, (_, index) => `eval "$(echo ${single(`${text}${index}`)})"`).join("; ");
-    const line = wide(wide(wide("ls ")));
-    const start = performance.now();
-    expect(guardDecision(line)).toBe("allow");
-    expect(decideSubagentAuthority(line, PROTECTED_DIR_CONTEXT).kind).toBe("allow");
-    expect(performance.now() - start).toBeLessThan(8_000);
+    // Reading what every substitution prints once for each shell would make eight times the shells sixty-four times the work.
+    const line = (shells: number): string => Array.from({ length: shells }, (_, index) => `eval "$(echo 'ls ${index + 100}')"`).join("; ");
+    const spentBy = (decide: (command: string, budget: ReturnType<typeof readingBudget>) => string) => (shells: number): number => {
+      const budget = readingBudget();
+      const before = budget.charactersLeft;
+      expect(decide(line(shells), budget)).toBe("allow");
+      return before - budget.charactersLeft;
+    };
+    const state = spentBy((command, budget) => guardStateFileDecision(command, defaultGuardedLocations(), budget).kind);
+    const authority = spentBy((command, budget) => readAuthorityLine(command, PROTECTED_DIR_CONTEXT, budget).decision().kind);
+    for (const spent of [state, authority]) expect(spent(80) / spent(10)).toBeLessThan(12);
   }, 60_000);
 
   it("does not open a text that names nothing and hides nothing, however deeply it nests", () => {

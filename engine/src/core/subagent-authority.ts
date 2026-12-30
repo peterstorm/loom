@@ -159,6 +159,7 @@ import {
   ASSIGNMENT_WORD,
   commandNamesRebound,
   commandWords,
+  evaluatedWords,
   hasReadOnlyHead,
   isReadOnlySubcommandInvocation,
   headBase,
@@ -167,6 +168,8 @@ import {
   mayBindUnseenName,
   mayRebind,
   pipeChains,
+  placeBodies,
+  segmentWords,
   SHELL_STATE_NAMES,
   unquote,
   viewedPipeChains,
@@ -193,22 +196,9 @@ import {
   type HeredocBody,
   type HeredocCode,
 } from "./shell-heredoc";
-import { inlinePrograms, runsStdin, scriptWords, type InterpreterReading } from "./shell-inline-program";
-import {
-  commandAsSplit,
-  deferredShellTexts,
-  hereStrings,
-  inputRedirectFiles,
-  launchedCommands,
-  literalOutputs,
-  printedFiles,
-  quotedCommands,
-  redirectOperands,
-  segmentCommand,
-  segmentWords,
-  wordPrograms,
-  type SegmentCommand,
-} from "./shell-nested-programs";
+import { inlinePrograms, scriptWords, segmentCommand, type InterpreterReading, type SegmentCommand } from "./shell-inline-program";
+import { argumentCommands, commandAsSplit, lineTexts, quotedCommands, type HandedText, type SegmentTexts } from "./shell-nested-programs";
+import { redirectOperands } from "./shell-redirects";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
   collapseVariants,
@@ -987,9 +977,9 @@ function moveOperandNames(line: ParsedLine): ReadonlySet<string> | null {
   if (line.kind === "blank") return new Set();
   if (line.kind === "too-deep") return null;
   const names = new Set<string>();
-  const nested: ParsedLine[] = [...line.nested, ...line.deferred];
+  const nested: ParsedLine[] = [...line.nested, ...line.later.flatMap((one) => (one.kind === "literal" ? [line.fed(one.text)] : []))];
   for (const site of line.chains.flat()) {
-    nested.push(...site.executed.programs);
+    nested.push(...site.bodies, ...site.executed.programs);
     if (site.move.kind === "stays") continue;
     for (const name of referencedNames(site.move.operand ?? site.segment)) names.add(name);
   }
@@ -1431,13 +1421,11 @@ function executedPrograms(head: string, args: readonly string[], reading: Interp
     const programs = inlinePrograms(reading).map(({ text }) => text);
     return { programs, words: new Set(programs) };
   }
-  const commands = head === "eval" ? [args] : launchedCommands(head, args);
+  const commands = head === "eval" ? [evaluatedWords(args)] : argumentCommands(head, args);
   return { programs: commands.map((words) => words.join(" ")), words: new Set(commands.flat()) };
 }
 
 // ── Programs a segment is FED (scripts, pipes, here-strings, interpreters) ───
-
-const MAX_PIPE_PRODUCER_FILES = 8;
 
 /** What one segment is fed as a program: shell text (judged as lines), code
  *  of another interpreter (scanned), or a script the guard could not read. */
@@ -1504,27 +1492,19 @@ function executedFilePrograms(literalHead: string, scope: PathScope, filesystem:
   });
 }
 
-/** What a pipe-chain's earlier segments write into the segment they feed: a
- *  file reader's files, or every other producer's literal argument text
- *  (`echo`/`printf` and anything else — an over-approximation that only
- *  ever judges MORE text). */
-function pipedText(producers: readonly string[], scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] {
-  return producers.flatMap((producer): readonly FedProgram[] => {
-    const files = printedFiles(segmentCommand(producer));
-    if (files.length > 0) return files.slice(0, MAX_PIPE_PRODUCER_FILES).flatMap((file) => readScriptWord(file, scope, filesystem, kind));
-    return literalOutputs(producer).map((text) => ({ kind, text, source: `the output of ${JSON.stringify(producer)}`, from: "literal" }));
-  });
-}
+/** The texts a line hands to a program that reads them (core/shell-nested-programs), each file read where `scope` finds it. */
+const handedPrograms = (texts: readonly HandedText[], scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] =>
+  texts.flatMap((one): readonly FedProgram[] => one.kind === "file"
+    ? readScriptWord(one.word, scope, filesystem, kind)
+    : [{ kind, text: one.text, source: one.source, from: "literal" }]);
 
 /**
  * Every program a segment is FED, beyond its own words: a shell's script file
  * (`bash x.sh`, `source x`, `. x`, an executed `./x.sh`), what a shell or an
- * interpreter that reads its program from stdin receives through a pipe, a
- * here-string or an input redirect, and an interpreter's inline code
- * (`SegmentSite.inlineCode`).
+ * interpreter that reads its program from stdin receives (`SegmentSite.stdin`),
+ * and an interpreter's inline code (`SegmentSite.inlineCode`).
  */
-function fedPrograms(site: SegmentSite, scope: PathScope, filesystem: LiteralFilesystem): readonly FedProgram[] {
-  const { segment, chain, index, command, inlineCode } = site;
+function fedPrograms({ command, inlineCode, stdin }: SegmentSite, scope: PathScope, filesystem: LiteralFilesystem): readonly FedProgram[] {
   const { literalHead, head, args, reading } = command;
   const fed: FedProgram[] = [...executedFilePrograms(literalHead, scope, filesystem)];
   if (head === "source" || head === ".") {
@@ -1533,12 +1513,7 @@ function fedPrograms(site: SegmentSite, scope: PathScope, filesystem: LiteralFil
   }
   if (reading?.family === "shell") fed.push(...scriptWords(reading).flatMap((word) => readScriptWord(word, scope, filesystem, "shell")));
   fed.push(...inlineCode.map(({ code }) => code));
-  if (reading !== null && runsStdin(reading)) {
-    const kind = reading.family === "shell" ? "shell" : "code";
-    for (const text of hereStrings(segment)) fed.push({ kind, text, source: "a here-string", from: "literal" });
-    for (const file of inputRedirectFiles(segment)) fed.push(...readScriptWord(file, scope, filesystem, kind));
-    if (index > 0) fed.push(...pipedText(chain.slice(0, index), scope, filesystem, kind));
-  }
+  if (stdin !== null) fed.push(...handedPrograms(stdin.texts, scope, filesystem, stdin.reader === "shell" ? "shell" : "code"));
   return fed;
 }
 
@@ -1630,10 +1605,11 @@ type SegmentSite = Readonly<{
    *  after the one before, and whether it runs in a subshell. */
   opBefore: SegmentOp | null;
   opAfter: SegmentOp | null;
-  /** The segment's pipe-chain, as texts, and its position there — what a
-   *  pipe-fed program is read from. */
-  chain: readonly string[];
-  index: number;
+  /** The segment's own substitutions, each parsed one level deeper: they run
+   *  where the segment does. */
+  bodies: readonly ParsedLine[];
+  /** What the segment's program is given when it is read from stdin. */
+  stdin: SegmentTexts["stdin"];
   command: SegmentCommand;
   /** The programs the command's own words hand an interpreter, judged as code. */
   inlineCode: readonly InlineCode[];
@@ -1694,15 +1670,13 @@ type ParsedLine =
       /** Every spelling to search for a protected name when bash may not parse the line; none when it does. */
       unreadable: readonly string[];
       /** Heredoc bodies a shell executes, the substitutions in every other
-       *  heredoc body the shell expands, then the line's own substitution
-       *  bodies. A quoted data body drops out. */
+       *  heredoc body the shell expands, then the substitutions that stand in
+       *  no segment. A quoted data body drops out. */
       nested: readonly ParsedLine[];
-      /** Shell texts not tied to the place of one segment: the actions of
-       *  traps, the programs of a function's first command, and what a
-       *  substitution prints for a shell (`deferredShellTexts`). The line may
+      /** Shell texts that no one segment runs (`LineTexts.later`). The line may
        *  have moved by the time one runs, so they are read after its own
        *  segments, in every directory it may reach. */
-      deferred: readonly ParsedLine[];
+      later: readonly HandedText[];
       /** Heredoc bodies another interpreter reads as its program
        *  (`python3 - <<'EOF'`): code, judged as code, never as shell lines. */
       code: readonly HeredocCode[];
@@ -1773,8 +1747,8 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
   const views = substitutionViews(heredocs.stripped);
   const deeper = (program: string): ParsedLine => parse(program, depth + 1);
   const lookedUp = views.bodies.flatMap(lookedUpPrograms);
-  const viewedChains = viewedPipeChains(views);
-  const deferred = deferredShellTexts({ chains: viewedChains.map((viewed) => viewed.map(({ text: segment }) => segment)), bodies: views.bodies });
+  const placed = placeBodies(viewedPipeChains(views), views);
+  const texts = lineTexts(placed.chains);
   return {
     kind: "parsed",
     text,
@@ -1782,26 +1756,24 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
     unreadable: NO_SPELLINGS,
     nested: [
       ...heredocs.bodies.flatMap((body) => (body.kind === "shell" ? [body.text] : body.substitutions)),
-      ...views.bodies,
+      ...placed.unplaced,
       ...heredocsForFunctions(heredocs.stripped, views.bodies),
     ].map(deeper),
-    deferred: deferred.map(deeper),
+    later: texts.later,
     code: heredocs.bodies.filter(isHeredocCode),
     unparseable: heredocs.unparseable || views.unclosed,
     unflattened: heredocs.stripped,
-    chains: viewedChains.map((viewed) => {
-      const chain = viewed.map(({ text: segment }) => segment);
-      return viewed.map(({ text: segment, known, opBefore, opAfter }, index): SegmentSite => {
-        const command = segmentCommand(segment);
-        const executed = executedPrograms(command.head, command.args, command.reading);
-        const programs = new Set([...executed.programs, ...wordPrograms(segment)]);
-        return {
-          segment, known, opBefore, opAfter, chain, index, command, inlineCode: inlineCodeOf(command),
-          move: writtenMove(segment), executed: { programs: [...programs].map(deeper), words: executed.words },
-          lookedUp,
-        };
-      });
-    }),
+    chains: placed.chains.map((chain, at) => chain.map(({ text: segment, known, opBefore, opAfter, bodies }, index): SegmentSite => {
+      const command = segmentCommand(segment);
+      const { programs: handed, stdin } = texts.chains[at][index];
+      const executed = executedPrograms(command.head, command.args, command.reading);
+      const programs = new Set([...executed.programs, ...handed]);
+      return {
+        segment, known, opBefore, opAfter, bodies: bodies.map(deeper), stdin, command, inlineCode: inlineCodeOf(command),
+        move: writtenMove(segment), executed: { programs: [...programs].map(deeper), words: executed.words },
+        lookedUp,
+      };
+    })),
     fed: deeper,
   };
 }
@@ -1838,6 +1810,13 @@ function judgeReadings(written: ScopedLine, context: LiteralContext, scope: Path
 const namesAuthority = (text: string, everywhere: PathScope): boolean =>
   segmentTouches(text, everywhere) !== null || /security-audit|orchestration/.test(text);
 
+/** Every body nested in a line, in the scope it runs in: a segment's own substitutions where the segment runs, the rest
+ *  wherever the line may be. */
+const nestedBodies = ({ line, everywhere, chains }: ScopedLine): readonly Readonly<{ body: ParsedLine; scope: PathScope }>[] => [
+  ...line.nested.map((body) => ({ body, scope: everywhere })),
+  ...chains.flat().flatMap(({ site, scope }) => site.bodies.map((body) => ({ body, scope }))),
+];
+
 /** The first refusal of a line in one spelling. In a script file's own text one refusal outranks an earlier one: a hook
  *  entrypoint says what the script is, a script it loads that nobody could read only what was not seen. That refusal is
  *  held for the segments after it, and never dropped. */
@@ -1845,8 +1824,8 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
   let unreadable: Judged = null;
   const refusing = (found: JudgedRefusal): JudgedRefusal => found.rule === "harness-hook-entrypoint" ? found : unreadable ?? found;
   // What the line does to the shell reaches its nested bodies too (`T=/tmp; echo $(rm -rf $T/x)`).
-  for (const body of line.nested) {
-    const judged = judgeLine(body, context, everywhere);
+  for (const { body, scope } of nestedBodies({ line, everywhere, chains })) {
+    const judged = judgeLine(body, context, scope);
     if (judged !== null) return judged;
   }
   for (const body of line.code) {
@@ -1866,7 +1845,7 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
   for (const chain of chains) {
     const facts: SegmentFacts[] = [];
     for (const { site, move, scope } of chain) {
-      const fed = judgeFedPrograms(line, site, context, scope);
+      const fed = judgeFedPrograms(line, fedPrograms(site, scope, context.filesystem), site.segment, context, scope);
       if (fed?.rule === "unreadable-script" && scope.mode === "script") {
         unreadable ??= fed;
         continue;
@@ -1887,22 +1866,18 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
       return { rule: "authority-path-write", segment: writer.segment, path: touched };
     }
   }
-  for (const program of line.deferred) {
-    const judged = judgeLine(program, context, everywhere);
-    if (judged !== null) return refusing(judged);
-  }
-  return unreadable;
+  const later = judgeFedPrograms(line, handedPrograms(line.later, everywhere, context.filesystem, "shell"), line.text, context, everywhere);
+  return later === null ? unreadable : refusing(later);
 }
 
-/** Judge every program a segment is fed: shell text as lines of their own,
- *  interpreter code by its literal authority content, and an unreadable
- *  script by whether the LINE may concern authority at all. */
-function judgeFedPrograms(line: ParsedText, site: SegmentSite, context: LiteralContext, scope: PathScope): Judged {
-  const { segment } = site;
+/** Judge every program `segment` of a line is fed: shell text as lines of
+ *  their own, interpreter code by its literal authority content, and an
+ *  unreadable script by whether the LINE may concern authority at all. */
+function judgeFedPrograms(line: ParsedText, programs: readonly FedProgram[], segment: string, context: LiteralContext, scope: PathScope): Judged {
   // Asked once, however many places a script is looked for in.
   let concerns: boolean | null = null;
   const mayConcernAuthority = (): boolean => concerns ??= lineMayConcernAuthority(line.text, scope);
-  for (const program of fedPrograms(site, scope, context.filesystem)) {
+  for (const program of programs) {
     const judged = match(program)
       .returnType<Judged>()
       .with({ kind: "shell" }, ({ text, from }) =>
@@ -2247,7 +2222,7 @@ type LineReader<Found> = Readonly<{
 
 /** Everything `reader` finds in one parsed line (parseLine — the same
  *  structure `judgeLine` folds): executed heredoc and substitution bodies, what
- *  runs later (`deferred`), every pipe-chain segment, the programs a segment executes (`bash -c`,
+ *  runs later (`later`), every pipe-chain segment, the programs a segment executes (`bash -c`,
  *  `eval`, `xargs`, `find -exec`) and the programs it is FED (scripts, pipes,
  *  here-strings, interpreter code). */
 function collectFromLine<Found extends Readonly<{ segment: string }>>(
@@ -2278,32 +2253,31 @@ function collectReadings<Found extends Readonly<{ segment: string }>>(
 }
 
 function collectScoped<Found extends Readonly<{ segment: string }>>(
-  { line, everywhere, chains }: ScopedLine,
+  scoped: ScopedLine,
   context: LiteralContext,
   reader: LineReader<Found>,
 ): readonly Found[] {
+  const { line, everywhere, chains } = scoped;
   const found: Found[] = [
-    ...line.nested.flatMap((body) => collectFromLine(body, context, everywhere, reader)),
+    ...nestedBodies(scoped).flatMap(({ body, scope }) => collectFromLine(body, context, scope, reader)),
     ...line.code.flatMap((body) => reader.code(heredocProgram(body), body.reader)),
   ];
   const spellings = nonEmpty(line.unparseable ? [line.text, ...line.unreadable] : line.unreadable);
   if (spellings !== null) found.push(...reader.unread({ kind: "unparseable", text: line.text, spellings }, everywhere));
+  const readFed = (programs: readonly FedProgram[], segment: string, scope: PathScope): readonly Found[] => programs.flatMap((program) =>
+    match(program)
+      .returnType<readonly Found[]>()
+      .with({ kind: "shell" }, ({ text, source, from }) =>
+        reader.fed(collectFromLine(line.fed(text), context, from === "file" ? asScript(scope) : scope, reader), source))
+      .with({ kind: "code" }, (code) => reader.code(code, segment))
+      .with({ kind: "unreadable" }, ({ path }) => reader.unread({ kind: "script", line: line.text, segment, path }, scope))
+      .exhaustive());
   for (const { site, scope } of chains.flat()) {
-    for (const program of fedPrograms(site, scope, context.filesystem)) {
-      found.push(...match(program)
-        .returnType<readonly Found[]>()
-        .with({ kind: "shell" }, ({ text, source, from }) =>
-          reader.fed(collectFromLine(line.fed(text), context, from === "file" ? asScript(scope) : scope, reader), source))
-        .with({ kind: "code" }, (code) => reader.code(code, site.segment))
-        .with({ kind: "unreadable" }, ({ path }) =>
-          reader.unread({ kind: "script", line: line.text, segment: site.segment, path }, scope))
-        .exhaustive());
-    }
+    found.push(...readFed(fedPrograms(site, scope, context.filesystem), site.segment, scope));
     for (const program of site.executed.programs) found.push(...collectFromLine(program, context, scope, reader));
     found.push(...reader.segment(site, scope));
   }
-  for (const program of line.deferred) found.push(...collectFromLine(program, context, everywhere, reader));
-  return found;
+  return [...found, ...readFed(handedPrograms(line.later, everywhere, context.filesystem, "shell"), line.text, everywhere)];
 }
 
 /** Interpreter code that may run `security-audit verify`: unresolved, since

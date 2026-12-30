@@ -191,7 +191,7 @@ const NOTHING_WRITTEN = solidly("");
 const BLANK_WRITTEN: Fragments = { solid: NONE, heads: new Set([""]), tails: new Set([""]) };
 
 /** A brace group of a text: the `}` that ends it, and what it counts through when it is a sequence. */
-type BraceGroup = Readonly<{ close: number; sequence: readonly string[] | null }>;
+export type BraceGroup = Readonly<{ close: number; sequence: readonly string[] | null }>;
 
 /** The braces of a text: its groups, by where each starts, and the braces that a bash may drop though they are no group. */
 type Braces = Readonly<{ groups: ReadonlyMap<number, BraceGroup>; droppable: ReadonlySet<number> }>;
@@ -210,7 +210,7 @@ type Braces = Readonly<{ groups: ReadonlyMap<number, BraceGroup>; droppable: Rea
  * that is quoted or of a deeper level, and drops its braces: `sta{te/..{,}}` is
  * `state/..` there, and `sta{te/..}` to bash 5.3.
  */
-function bracesOf(text: string): Braces {
+export function bracesOf(text: string): Braces {
   const balanced = new Map<number, number>();
   const open: number[] = [];
   for (const { index, 0: brace } of text.matchAll(/[{}]/g)) {

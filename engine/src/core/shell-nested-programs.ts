@@ -1,103 +1,48 @@
 /**
- * The shell texts one command of a line hands to a shell of its own: the one
- * place that says which there are, for every Bash guard. A guard judges each
- * by the function it judges the typed line with, so a rule that holds for a
- * typed command holds for it on every route and at every depth.
+ * The texts a line hands to a program that runs them: the one place that says
+ * which there are, for every Bash guard. A guard judges each shell text by the
+ * function it judges the typed line with, so a rule that holds for a typed
+ * command holds for it on every route and at every depth.
  *
- * - `wordPrograms`: from the command's own words (`bash -c`, `eval`, `xargs`,
- *   `find -exec`, `env -S`), behind wrappers;
- * - `trapActions`: the action of a `trap`;
- * - `stdinTexts`: what a shell that reads its program from stdin gets from a
- *   here-string or a pipe;
- * - `printedTexts`: what a substitution prints, where its output is part of a
- *   program or is the script (`readsPrinted`).
+ * `lineTexts` is the whole answer. For each segment, in the place where it runs:
  *
- * `nestedShellTexts` is all of a line's, and `deferredShellTexts` those that
- * are not tied to the place of the segment that names them.
+ * - `programs`: the shell texts of its own words (`bash -c`, `eval`, `xargs`,
+ *   `find -exec`, `env -S`), behind wrappers, and what its own substitutions
+ *   print where their output is part of such a program or is the script;
+ * - `stdin`: what a program that is read from stdin gets from a here-string,
+ *   a file or a pipe, as text or as the word that names the file.
+ *
+ * And what no one segment runs (`later`): the action of a trap, and what goes
+ * to a shell through a group, a subshell, a loop or a branch.
+ *
+ * `nestedShellTexts` is every literal shell text of it, for a guard to which the
+ * place of a segment is nothing.
  *
  * Each text is what the receiving shell reads: the quotes of the outer word are
  * gone and those inside the text are not, so `bash -c 'rm "a"/b'` hands on
- * `rm "a"/b`. Here-documents are core/shell-heredoc's. A text that is not on
- * the line as a literal (a variable, a file) is not found here.
+ * `rm "a"/b`. Not here: a here-document (core/shell-heredoc), the script file
+ * that a shell's own words name (`scriptWords`), and a text that only a
+ * variable or a program knows.
  *
  * Pure.
  */
 
-import { stripComment } from "./shell-command";
 import {
   analyzeCommandHead,
-  ASSIGNMENT_WORD,
-  headBase,
+  commandWords,
   pipeChains,
   resolvedCommand,
-  shellWords,
-  splitFusedRedirect,
   unquote,
   withoutDefinition,
   withoutQuotes,
   withoutReservedWords,
+  type SegmentWithBodies,
 } from "./shell-command-head";
 import { heredocsAsLines } from "./shell-heredoc";
-import { readInterpreter, receivedPrograms, runsStdin, scriptWords, type InterpreterReading } from "./shell-inline-program";
+import { receivedPrograms, runsStdin, scriptWords, segmentCommand, type InterpreterFamily, type SegmentCommand } from "./shell-inline-program";
 import { namesLongOption } from "./option-words";
+import { hereStrings, inputRedirectFiles } from "./shell-redirects";
 import { holdsAnyTag } from "./shell-word-parts";
-
-/** A segment's command as the shell runs it: its literal head (for `cd` and
- *  executed paths), the head and arguments behind any wrapper, and how that
- *  head reads them when it is an interpreter (null: it is none). */
-export type SegmentCommand = Readonly<{ literalHead: string; head: string; args: readonly string[]; reading: InterpreterReading | null }>;
-
-export function segmentCommand(segment: string): SegmentCommand {
-  const analyzed = analyzeCommandHead(segment, "head-judgment");
-  const resolved = analyzed === null ? null : resolvedCommand(analyzed);
-  const { head, args } = resolved ?? analyzed ?? { head: "", args: [] };
-  return { literalHead: analyzed?.head ?? "", head, args, reading: readInterpreter(head, args) };
-}
-
-/** A segment's words as the shell splits them, its comment dropped: the ONE
- *  tokenising every per-segment reading shares. */
-export const segmentWords = (segment: string): readonly string[] => shellWords(stripComment(segment).trim());
-
-// ── Redirects ────────────────────────────────────────────────────────────────
-
-/** One redirect of a segment: the text fused before its operator (an fd
- *  number, empty, or a word the redirect is glued to), the operator, and its
- *  operand — the rest of the word, or else the next word (consumed). */
-type RedirectOperand = Readonly<{ fd: string; operator: string; operand: string | undefined }>;
-
-/** Every redirect operator, longest first. */
-const REDIRECT_OPERATOR = /^(?:<<<|<<-|<<|&>>|&>|>>|>\||<>|>&|<&|>|<)/;
-
-/**
- * Every redirect of one segment, in order, each with its operand. The ONE
- * walk over a segment's redirect words: output targets, here-strings and
- * input files are filters over it. An operator with no inline operand takes
- * the next word whatever the operator is — after a redirect operator bash
- * reads a word, so a following operator word is a syntax error, never a
- * redirect of its own.
- */
-export function redirectOperands(segment: string): readonly RedirectOperand[] {
-  const words = segmentWords(segment);
-  const redirects: RedirectOperand[] = [];
-  for (let index = 0; index < words.length; index++) {
-    const { head: fd, rest } = splitFusedRedirect(words[index]) ?? { head: "", rest: "" };
-    const operator = REDIRECT_OPERATOR.exec(rest)?.[0];
-    if (operator === undefined) continue;
-    const inline = rest.slice(operator.length);
-    redirects.push({ fd, operator, operand: inline !== "" ? inline : words[++index] });
-  }
-  return redirects;
-}
-
-/** The text of every here-string (`<<< word`) of a segment. */
-export const hereStrings = (segment: string): readonly string[] =>
-  redirectOperands(segment).flatMap(({ operator, operand }) =>
-    operator === "<<<" && operand !== undefined ? [...new Set([unquote(operand), withoutQuotes(operand)])] : []);
-
-/** The files a segment's `<` input redirects read (`< f`, `0<f`). */
-export const inputRedirectFiles = (segment: string): readonly string[] =>
-  redirectOperands(segment).flatMap(({ fd, operator, operand }) =>
-    /^0?$/.test(fd) && operator === "<" && operand !== undefined ? [unquote(operand)] : []);
 
 // ── From the command's own words ─────────────────────────────────────────────
 
@@ -131,7 +76,7 @@ function xargsCommand(args: readonly string[]): readonly string[] {
 const FIND_EXEC_ACTIONS: ReadonlySet<string> = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
 /** The commands `xargs` or `find -exec` runs, each as its words; none for another program. */
-export function launchedCommands(head: string, args: readonly string[]): readonly (readonly string[])[] {
+export function argumentCommands(head: string, args: readonly string[]): readonly (readonly string[])[] {
   if (head === "xargs") {
     const command = xargsCommand(args);
     return command.length > 0 ? [command] : [];
@@ -148,40 +93,23 @@ export function launchedCommands(head: string, args: readonly string[]): readonl
 }
 
 /** The command a segment runs behind its wrappers, its words as bash splits them, or null when it runs none. */
-export function commandAsSplit(segment: string): Readonly<{ head: string; args: readonly string[] }> | null {
+export function commandAsSplit(segment: string): Readonly<{ head: string; args: readonly string[]; splitText: string | null }> | null {
   const analyzed = analyzeCommandHead(segment, "as-bash-splits");
-  return analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
+  return analyzed === null ? null : resolvedCommand(analyzed) ?? { ...analyzed, splitText: null };
 }
 
 /** The commands `xargs` or `find -exec` runs, their words with the quotes the head judgment no longer sees:
  *  `xargs bash -c "echo \"it's\"; …"` hands on one program word. */
 export function quotedCommands(segment: string): readonly string[] {
   const command = commandAsSplit(segment);
-  return command === null ? [] : launchedCommands(command.head, command.args).map((words) => words.join(" "));
-}
-
-/** The option with which `env` splits a word into a command line, and what is fused to it: `-S`, `-iS…`, `--split-string=…`. */
-const SPLIT_STRING = /^(?:-[^-CuS]*S|--split-string(?:=|$))/;
-/** The options of `env` that take the next word. */
-const ENV_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-u", "--unset", "-C", "--chdir", "--argv0"]);
-
-/** The command line each `env -S` of a segment splits, joined with the words after it. */
-function splitStrings(segment: string): readonly string[] {
-  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
-  const words = analyzed === null ? [] : [analyzed.head, ...analyzed.args].map(withoutQuotes);
-  for (let at = words.findIndex((word) => headBase(word) === "env") + 1; at > 0 && at < words.length; at++) {
-    const word = words[at];
-    const option = SPLIT_STRING.exec(word)?.[0];
-    if (option !== undefined) return [[word.slice(option.length), ...words.slice(at + 1)].join(" ").trim()];
-    if (ENV_VALUE_OPTIONS.has(word)) at++;
-    else if (word === "--" || !(word.startsWith("-") || ASSIGNMENT_WORD.test(word))) return [];
-  }
-  return [];
+  return command === null ? [] : argumentCommands(command.head, command.args).map((words) => words.join(" "));
 }
 
 /** The programs a segment's own words hand to a shell, or to a launcher that runs them as a command. */
-export const wordPrograms = (segment: string): readonly string[] =>
-  [...new Set([...receivedPrograms(segment), ...quotedCommands(segment), ...splitStrings(segment)])];
+export function wordPrograms(segment: string): readonly string[] {
+  const splitText = commandAsSplit(segment)?.splitText ?? null;
+  return [...new Set([...receivedPrograms(segment), ...quotedCommands(segment), ...(splitText === null ? [] : [splitText])])];
+}
 
 /** The action a `trap` sets. `-` and an empty one run nothing, which is what they read as. */
 export function trapActions(segment: string): readonly string[] {
@@ -190,30 +118,48 @@ export function trapActions(segment: string): readonly string[] {
   return command.args.map(withoutQuotes).filter((word) => word !== "--").slice(0, 1);
 }
 
-// ── From stdin, and from what a substitution prints ──────────────────────────
+// ── What a command prints ────────────────────────────────────────────────────
 
 /** Commands that print the words they are given. */
 const PRINTERS: ReadonlySet<string> = new Set(["echo", "printf"]);
 /** Pipe producers whose OUTPUT is their file arguments' content. */
 const FILE_READERS: ReadonlySet<string> = new Set(["cat", "tac", "head", "tail", "less", "more"]);
 
+/** A `printf` format that prints nothing but the words after it. */
+const BARE_FORMAT = /^(?:%[sb]|\\n|\s)+$/;
+
+/** What a command prints of its words: neither the options of `echo` nor a bare format of `printf` begins a command. */
+function printedLine(head: string, args: readonly string[]): string {
+  if (head === "echo") {
+    const first = args.findIndex((word) => !/^-[neE]+$/.test(word));
+    return first === -1 ? "" : args.slice(first).join(" ");
+  }
+  const words = head === "printf" && args[0] === "--" ? args.slice(1) : args;
+  const format = words[0] ?? "";
+  if (head !== "printf" || words.length === 1 || !BARE_FORMAT.test(format)) return words.join(" ");
+  return words.slice(1).join(/\\n|\s/.test(format) ? " " : "");
+}
+
 /** What a command may print of the text it is given: its words, with one layer of quotes off and with all of them, and
  *  its here-strings. */
 export function literalOutputs(segment: string): readonly string[] {
-  const words = [segmentCommand(segment).args, (commandAsSplit(segment)?.args ?? []).map(withoutQuotes)];
-  const texts = [...words.map((args) => args.join(" ").replace(/\\n/g, "\n")), ...hereStrings(segment)];
-  return [...new Set(texts)].filter((text) => text.trim() !== "");
+  const { head, args } = segmentCommand(segment);
+  const texts = [args, (commandAsSplit(segment)?.args ?? []).map(withoutQuotes)].map((words) =>
+    printedLine(head, words).replace(/\\n/g, "\n"));
+  return [...new Set([...texts, ...hereStrings(segment)])].filter((text) => text.trim() !== "");
 }
 
 /** The files whose content this command prints. */
-export const printedFiles = ({ head, args }: SegmentCommand): readonly string[] =>
+const printedFiles = ({ head, args }: SegmentCommand): readonly string[] =>
   FILE_READERS.has(head) ? args.filter((arg) => !arg.startsWith("-")) : [];
 
-/** What a shell that reads its program from stdin gets as literal text. */
-function stdinTexts(chain: readonly string[], index: number): readonly string[] {
-  const producers = chain.slice(0, index).filter((producer) => printedFiles(segmentCommand(producer)).length === 0);
-  return [...hereStrings(chain[index]), ...producers.flatMap(literalOutputs)];
-}
+/** What the substitutions of a segment may print for a shell to run: a here-document or a here-string in one, and what
+ *  `echo` or `printf` is given. */
+const printedTexts = (bodies: readonly string[]): readonly string[] => [
+  ...heredocsAsLines(bodies),
+  ...bodies.flatMap((body) => pipeChains(body).flat()).flatMap((segment) =>
+    PRINTERS.has(segmentCommand(segment).head) ? literalOutputs(segment) : hereStrings(segment)),
+];
 
 /** Is this word one substitution's output and nothing else? */
 const isOutput = (word: string): boolean => {
@@ -231,52 +177,115 @@ function readsPrinted(segment: string): boolean {
   return programs.some(holdsAnyTag) || files.some(isOutput);
 }
 
-/** What the substitutions of a line may print for a shell to run: a here-document or a here-string in one, and what
- *  `echo` or `printf` is given. */
-const printedTexts = (bodies: readonly string[]): readonly string[] => [
-  ...heredocsAsLines(bodies),
-  ...bodies.flatMap((body) => pipeChains(body).flat()).flatMap((segment) =>
-    PRINTERS.has(segmentCommand(segment).head) ? literalOutputs(segment) : hereStrings(segment)),
-];
+// ── A line's texts ───────────────────────────────────────────────────────────
+
+/** One text a line hands to a program that runs it: the text itself and where it comes from, or the word that names the
+ *  file it is in. */
+export type HandedText =
+  | Readonly<{ kind: "literal"; text: string; source: string }>
+  | Readonly<{ kind: "file"; word: string }>;
+
+/** What one segment runs where it stands: the shell texts from its words, and its stdin when it reads its program there. */
+export type SegmentTexts = Readonly<{
+  programs: readonly string[];
+  stdin: Readonly<{ reader: InterpreterFamily; texts: readonly HandedText[] }> | null;
+}>;
+
+/** Every text a line hands to a program that runs it: for each segment, in its pipe-chain, and those that no one segment
+ *  runs, which may run wherever the line has moved by then. */
+export type LineTexts = Readonly<{ chains: readonly (readonly SegmentTexts[])[]; later: readonly HandedText[] }>;
+
+/** A line cut into pipe-chains, each substitution replaced by its output and beside the segment it stands in. */
+type CutLine = readonly (readonly SegmentWithBodies[])[];
+
+const MAX_PIPE_PRODUCER_FILES = 8;
+
+const literalFrom = (source: string) => (text: string): HandedText => ({ kind: "literal", text, source });
+const fileNamed = (word: string): HandedText => ({ kind: "file", word });
 
 /** The command of a segment behind its reserved words and the definition of a function it opens: `f() { sh` runs `sh`. */
 const calledCommand = (segment: string): string => withoutReservedWords(withoutDefinition(withoutReservedWords(segment)));
 
-/** What the command at `index` of a pipe-chain hands to a shell from its own words and its stdin. */
-function handedTexts(chain: readonly string[], index: number): readonly string[] {
-  const command = chain[index];
+/** What a segment's own redirects give on stdin. */
+const redirectedTexts = (segment: string): readonly HandedText[] =>
+  [...hereStrings(segment).map(literalFrom("a here-string")), ...inputRedirectFiles(segment).map(fileNamed)];
+
+/** What a pipe's `producer` writes into it: a file reader's files, or the literal text any other command is given, an
+ *  over-approximation that only ever judges more text. */
+function pipedTexts(producer: string): readonly HandedText[] {
+  const files = printedFiles(segmentCommand(producer));
+  return files.length > 0
+    ? files.slice(0, MAX_PIPE_PRODUCER_FILES).map(fileNamed)
+    : literalOutputs(producer).map(literalFrom(`the output of ${JSON.stringify(producer)}`));
+}
+
+/** What the command at `index` of a chain runs where it stands. */
+function segmentTexts(commands: readonly string[], index: number, bodies: readonly string[]): SegmentTexts {
+  const command = commands[index];
   const { reading } = segmentCommand(command);
+  return {
+    programs: [...wordPrograms(command), ...(bodies.length > 0 && readsPrinted(command) ? printedTexts(bodies) : [])],
+    stdin: reading === null || !runsStdin(reading)
+      ? null
+      : { reader: reading.family, texts: [...redirectedTexts(command), ...commands.slice(0, index).flatMap(pipedTexts)] },
+  };
+}
+
+/** The word a compound other than a group or a subshell begins with, behind what may stand before a pipeline. */
+const COMPOUND_START = /^(?:(?:!|time(?:\s+-p)?)\s+)*(?:if|for|select|while|until|case)(?![^\s<>])/;
+/** The word a segment begins with where a compound other than a subshell ends: what follows is redirected for all of it. */
+const COMPOUND_END = /^(?:fi|done|esac|\})(?![^\s<>])/;
+/** What `commandWords` splits off that marks no compound: the braces of a parameter, and the `()` of a function. */
+const NO_COMPOUND_MARK = /\$\{[^}]*\}|\(\s*\)/g;
+
+const hasMark = (segment: string, marks: readonly string[]): boolean =>
+  commandWords(segment.replace(NO_COMPOUND_MARK, "x")).some((word) => marks.includes(word));
+const startsCompound = (segment: string): boolean => COMPOUND_START.test(segment) || hasMark(segment, ["{", "("]);
+const endsCompound = (segment: string): boolean => COMPOUND_END.test(segment) || hasMark(segment, [")"]);
+
+/**
+ * What a compound command hands to a shell in it or behind it: what the line
+ * prints when a pipe leaves a compound or enters one before the shell (`{ echo
+ * …; } | sh`, `echo … | while …; do sh; done`), and what is redirected into one
+ * that ends after it (`done <<<…`). Which command prints for which shell is not
+ * followed, so it is asked once for the line: once for each shell would cost
+ * the square of the line's length.
+ */
+function compoundTexts(line: CutLine, texts: LineTexts["chains"]): readonly HandedText[] {
+  const shells = texts.flat().flatMap(({ stdin }, at) => (stdin?.reader === "shell" ? [at] : []));
+  const [first] = shells;
+  const last = shells.at(-1);
+  if (first === undefined || last === undefined) return [];
+  const segments = line.flat();
+  const isReachedByPipe = line
+    .flatMap((chain) => chain.map(({ text }, index) => index > 0 && (endsCompound(chain[index - 1].text) || startsCompound(text))))
+    .slice(0, last + 1).includes(true);
   return [
-    ...wordPrograms(command),
-    ...trapActions(command),
-    ...(reading?.family === "shell" && runsStdin(reading) ? stdinTexts(chain, index) : []),
+    ...(isReachedByPipe ? segments.map(({ text }) => calledCommand(text)).flatMap((command) => {
+      const { head } = segmentCommand(command);
+      return PRINTERS.has(head) || FILE_READERS.has(head) ? pipedTexts(command) : hereStrings(command).map(literalFrom("a here-string"));
+    }) : []),
+    ...segments.slice(first).filter(({ text }) => endsCompound(text)).flatMap(({ text, bodies }) => [
+      ...redirectedTexts(text),
+      // An output anywhere in the word: a guard may write one that names what it guards as a path there.
+      ...(inputRedirectFiles(text).some(holdsAnyTag) ? printedTexts(bodies).map(literalFrom("what a substitution prints")) : []),
+    ]),
   ];
 }
 
-/** A line cut into pipe-chains, each substitution replaced by its output, and the text of each substitution. */
-type CutLine = Readonly<{ chains: readonly (readonly string[])[]; bodies: readonly string[] }>;
-
-/** What the line's substitutions print for one of its shells. Which one prints for which shell is not followed, so it is
- *  asked once for the line: once for each shell would cost the square of the line's length. */
-const printedPrograms = ({ chains, bodies }: CutLine): readonly string[] =>
-  bodies.length > 0 && chains.flat().map(calledCommand).some(readsPrinted) ? printedTexts(bodies) : [];
+/** Every text `line` hands to a program that runs it. */
+export function lineTexts(line: CutLine): LineTexts {
+  const called = line.map((chain) => chain.map(({ text }) => calledCommand(text)));
+  const chains = line.map((chain, at) => chain.map(({ bodies }, index) => segmentTexts(called[at], index, bodies)));
+  return { chains, later: [...called.flat().flatMap(trapActions).map(literalFrom("the action of a trap")), ...compoundTexts(line, chains)] };
+}
 
 /** Every literal text a line hands to a shell of its own, now or later, each once. */
-export const nestedShellTexts = (line: CutLine): readonly string[] => [...new Set([
-  ...line.chains.map((chain) => chain.map(calledCommand)).flatMap((chain) => chain.flatMap((_command, index) => handedTexts(chain, index))),
-  ...printedPrograms(line),
-])];
-
-/**
- * Those of `nestedShellTexts` that are not tied to the place of one segment,
- * and may run wherever the line has moved by then: the action of a trap, what
- * the first command of a function's body hands on when the function is called,
- * and what a substitution prints.
- */
-export const deferredShellTexts = (line: CutLine): readonly string[] => [...new Set([
-  ...line.chains.flatMap((chain) => chain.flatMap((segment, index) => {
-    const command = withoutReservedWords(segment);
-    return command === withoutDefinition(command) ? trapActions(command) : handedTexts(chain.map(calledCommand), index);
-  })),
-  ...printedPrograms(line),
-])];
+export function nestedShellTexts(line: CutLine): readonly string[] {
+  const { chains, later } = lineTexts(line);
+  const handed = [...chains.flat().flatMap(({ stdin }) => (stdin?.reader === "shell" ? stdin.texts : [])), ...later];
+  return [...new Set([
+    ...chains.flat().flatMap(({ programs }) => programs),
+    ...handed.flatMap((one) => (one.kind === "literal" ? [one.text] : [])),
+  ])];
+}

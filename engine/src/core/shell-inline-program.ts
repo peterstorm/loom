@@ -320,6 +320,18 @@ function readApplet(args: readonly string[]): InterpreterReading | null {
   return applet === "awk" || isShell(applet) ? readInterpreter(applet, args.slice(at + 1)) : null;
 }
 
+/** A segment's command as the shell runs it: its literal head (for `cd` and
+ *  executed paths), the head and arguments behind any wrapper, and how that
+ *  head reads them when it is an interpreter (null: it is none). */
+export type SegmentCommand = Readonly<{ literalHead: string; head: string; args: readonly string[]; reading: InterpreterReading | null }>;
+
+export function segmentCommand(segment: string): SegmentCommand {
+  const analyzed = analyzeCommandHead(segment, "head-judgment");
+  const resolved = analyzed === null ? null : resolvedCommand(analyzed);
+  const { head, args } = resolved ?? analyzed ?? { head: "", args: [] };
+  return { literalHead: analyzed?.head ?? "", head, args, reading: readInterpreter(head, args) };
+}
+
 /**
  * The shell programs a segment's command runs from its own words, each as the
  * shell that runs it receives it (`withoutQuotes`): `bash -c "…"` and `eval …`,

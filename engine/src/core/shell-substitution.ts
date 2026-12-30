@@ -20,9 +20,11 @@ import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, type TagPart, type WordP
  *  of it, mapped to the word parts that stand for its output. */
 export type SubstitutionRendering = (body: string, context: SubstitutionContext) => readonly WordPart[];
 
-export interface SubstitutionScan {
-  /** Substitution bodies, outermost-first (one nesting level). */
-  readonly bodies: readonly string[];
+/** The substitutions of a rendered text: their bodies, outermost-first (one
+ *  nesting level), and where in that text what stands for each begins. */
+export type RenderedBodies = Readonly<{ bodies: readonly string[]; starts: readonly number[] }>;
+
+export interface SubstitutionScan extends RenderedBodies {
   /** Text with each substitution replaced by the parts `onBody(body)` returns,
    *  rendered (`renderWordParts`). When `unclosed`,
    *  this holds everything BEFORE the offending opener — the opener onward is
@@ -181,23 +183,34 @@ export function findSubstitutions(text: string): FoundSubstitutions {
 
 /** The text `found` was found in, with each substitution replaced by the parts
  *  `onBody` returns for it, rendered (`renderWordParts`) in order. */
-export const renderSubstitutions = (found: FoundSubstitutions, onBody: SubstitutionRendering): string =>
-  found.pieces.map((piece) =>
+export const renderSubstitutions = (found: FoundSubstitutions, onBody: SubstitutionRendering): string => rendered(found, onBody).rebuilt;
+
+/** `renderSubstitutions`, with where the rendering of each substitution starts in it. */
+function rendered(found: FoundSubstitutions, onBody: SubstitutionRendering): Pick<SubstitutionScan, "rebuilt" | "starts"> {
+  const texts = found.pieces.map((piece) =>
     match(piece)
       .with({ kind: "written" }, ({ text }) => text)
       .with({ kind: "substitution" }, ({ body, context }) => renderWordParts(onBody(body, context)))
-      .exhaustive()).join("");
+      .exhaustive());
+  const starts: number[] = [];
+  let at = 0;
+  texts.forEach((text, index) => {
+    if (found.pieces[index].kind === "substitution") starts.push(at);
+    at += text.length;
+  });
+  return { rebuilt: texts.join(""), starts };
+}
 
 /** The substitution bodies `found` holds, outermost-first. */
 const bodiesOf = (found: FoundSubstitutions): readonly string[] =>
   found.pieces.flatMap((piece) => (piece.kind === "substitution" ? [piece.body] : []));
 
 /** One walk of `text`, rendered once: its bodies, the text with each
- *  substitution replaced by the parts `onBody` returns, and whether an opener
- *  was left unclosed. */
+ *  substitution replaced by the parts `onBody` returns, where each of those
+ *  starts, and whether an opener was left unclosed. */
 export function scanSubstitutions(text: string, onBody: SubstitutionRendering): SubstitutionScan {
   const found = findSubstitutions(text);
-  return { bodies: bodiesOf(found), rebuilt: renderSubstitutions(found, onBody), unclosed: found.unclosed };
+  return { bodies: bodiesOf(found), ...rendered(found, onBody), unclosed: found.unclosed };
 }
 
 declare const substitutionViewsBrand: unique symbol;
@@ -221,11 +234,9 @@ declare const substitutionViewsBrand: unique symbol;
  * cuts a line, in bash or here. Only {@link substitutionViews} makes one, and
  * it refuses to make one whose views differ in length.
  */
-export type SubstitutionViews = Readonly<{
+export type SubstitutionViews = RenderedBodies & Readonly<{
   opaque: string;
   known: string;
-  /** Substitution bodies, outermost-first (one nesting level). */
-  bodies: readonly string[];
   /** An opener had no closer: both views end before it. */
   unclosed: boolean;
 }> & { readonly [substitutionViewsBrand]: true };
@@ -235,12 +246,12 @@ export type SubstitutionViews = Readonly<{
  *  making one is a defect, never a line: it throws. */
 export function substitutionViews(text: string): SubstitutionViews {
   const found = findSubstitutions(text);
-  const opaque = renderSubstitutions(found, opaqueRendering);
+  const { rebuilt: opaque, starts } = rendered(found, opaqueRendering);
   const known = renderSubstitutions(found, outputRendering);
   if (known.length !== opaque.length) {
     throw new Error(`the known view (${known.length} code units) is not aligned with the opaque view (${opaque.length}): a tag renders as more than one code unit`);
   }
-  const views = { opaque, known, bodies: bodiesOf(found), unclosed: found.unclosed };
+  const views = { opaque, known, bodies: bodiesOf(found), starts, unclosed: found.unclosed };
   return Object.freeze(views) as SubstitutionViews;
 }
 

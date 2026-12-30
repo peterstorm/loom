@@ -35,7 +35,8 @@ import { decodeAnsiC } from "./shell-ansi-c";
 import { plainReading } from "./shell-line-lexer";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 import { collapseVariants, hasRuntimePart, literalSpelling, PARSED_COST, spend, type ReadingBudget } from "./shell-match-views";
-import type { SubstitutionViews } from "./shell-substitution";
+import { namesLongOption } from "./option-words";
+import type { RenderedBodies, SubstitutionViews } from "./shell-substitution";
 import {
   splitCommandSegmentsWithOps,
   stripComment,
@@ -75,8 +76,12 @@ export const withoutQuotes = (word: string): string =>
     return literal ?? (escaped === "\n" ? "" : escaped ?? "");
   });
 
+/** The words `eval` runs of those it is given: a `--` before them ends its options. */
+export const evaluatedWords = (words: readonly string[]): readonly string[] =>
+  words.length > 0 && withoutQuotes(words[0]) === "--" ? words.slice(1) : words;
+
 /** `eval`'s program: its words, each without its quotes, joined. */
-export const evaluatedText = (words: readonly string[]): string => words.map(withoutQuotes).join(" ");
+export const evaluatedText = (words: readonly string[]): string => evaluatedWords(words).map(withoutQuotes).join(" ");
 
 /**
  * The command NAME one head word resolves to: one layer of surrounding quotes
@@ -290,7 +295,7 @@ function segmentRebinds(segment: string, depth: number, budget: ReadingBudget): 
   if (head !== "eval") return false;
   const words = analyzeCommandHead(segment, "as-bash-splits");
   const received = words === null ? "" : evaluatedText((resolvedCommand(words) ?? words).args);
-  return [...new Set([args.join(" "), received])].some((program) => hasRuntimePart(program) || reboundAt(program, depth + 1, budget));
+  return [...new Set([evaluatedWords(args).join(" "), received])].some((program) => hasRuntimePart(program) || reboundAt(program, depth + 1, budget));
 }
 
 /** A name word directly followed by `(` `)` (`cat()`, `cat ( )`), or the
@@ -419,6 +424,33 @@ export function placedPipeChains(command: string): readonly (readonly PlacedSegm
   return chains.map((chain) => chain.filter(({ text }) => text !== "")).filter((chain) => chain.length > 0);
 }
 
+/** A segment with the text of each substitution that stands in it, in order. */
+export type SegmentWithBodies = Readonly<{ text: string; bodies: readonly string[] }>;
+
+/**
+ * Each segment of `chains`, which are in the order of the text they were cut
+ * from, with its own of that text's substitutions. One that stands in no
+ * segment, in a comment, is `unplaced`.
+ */
+export function placeBodies<Segment extends Pick<PlacedSegment, "text" | "start">>(
+  chains: readonly (readonly Segment[])[],
+  { bodies, starts }: RenderedBodies,
+): Readonly<{ chains: readonly (readonly (Segment & SegmentWithBodies)[])[]; unplaced: readonly string[] }> {
+  const unplaced: string[] = [];
+  let next = 0;
+  /** The substitutions still to place that start before `end`. */
+  const takeUntil = (end: number): readonly string[] => {
+    const from = next;
+    while (next < starts.length && starts[next] < end) next++;
+    return bodies.slice(from, next);
+  };
+  const placed = chains.map((chain) => chain.map((segment) => {
+    unplaced.push(...takeUntil(segment.start));
+    return { ...segment, bodies: takeUntil(segment.start + segment.text.length) };
+  }));
+  return { chains: placed, unplaced: [...unplaced, ...takeUntil(Infinity)] };
+}
+
 /** Segment texts grouped into pipe-chains (`placedPipeChains` without the separators). */
 export function pipeChains(command: string): string[][] {
   return placedPipeChains(command).map((chain) => chain.map(({ text }) => text));
@@ -476,9 +508,20 @@ const WRAPPER_FLAG_ARGS: Readonly<Record<string, readonly string[]>> = {
 const LAUNCHER_DIRECTORY_OPTION: Readonly<Record<string, string>> = { env: "C", sudo: "D" };
 const LONG_DIRECTORY_OPTION = "--chdir";
 
-/** One wrapper unwrapped: the wrapped command's tokens, and the directories
- *  its own directory options name (`ResolvedCommand.directories`). */
-type Unwrapped = Readonly<{ tokens: readonly string[] }> & Pick<ResolvedCommand, "directories">;
+/** One wrapper unwrapped: the wrapped command's tokens, the directories its
+ *  own directory options name, and the text it splits into a command line. */
+type Unwrapped = Readonly<{ tokens: readonly string[] }> & Pick<ResolvedCommand, "directories" | "splitText">;
+
+/** A bundle of short `env` options that ends in `-S`; `-u` and `-C` take what is fused to them. */
+const SPLIT_BUNDLE = /^-[^-CuS]*S/;
+
+/** What is fused to the option with which `env` splits text into a command line (`-S`, `-iS…`, `--split-string=…` and
+ *  every abbreviation of it), empty when that text is the next word, or null when `word` is another word. */
+function splitOptionValue(word: string): string | null {
+  const bundle = SPLIT_BUNDLE.exec(word)?.[0];
+  if (bundle !== undefined) return word.slice(bundle.length);
+  return namesLongOption(word, ["split-string"]) ? word.slice(2).split("=").slice(1).join("=") : null;
+}
 
 /** The directory a launcher's option word names (`-C DIR`, `-CDIR`,
  *  `--chdir DIR`, `--chdir=DIR`), how many words it takes, or null when the
@@ -508,7 +551,8 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
     const written = tokens[i] as string;
     const t = unquote(written);
     if (t === "--") { i++; break; }
-    if (head === "env" && (t === "-S" || t === "--split-string")) {
+    const fused = head === "env" ? splitOptionValue(withoutQuotes(written)) : null;
+    if (fused !== null) {
       // `env -S 'bash -c …'` / `env --split-string '…'`: the option VALUE is
       // the whole command line, so it must be re-split. Split-string is an
       // ENV semantic — `sudo -S` (read password from stdin) is a BOOLEAN
@@ -516,7 +560,12 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
       // and the following token is the wrapped command, not its value. env,
       // not bash, splits that value, so it is split the same way whichever
       // cut (`WordCut`) the words it came from were read in.
-      return { tokens: tokens.slice(i + 1).map(unquote).join(" ").split(/\s+/).filter((w) => w !== ""), directories };
+      const after = tokens.slice(i + 1);
+      return {
+        tokens: [fused, ...after.map(unquote)].join(" ").split(/\s+/).filter((w) => w !== ""),
+        directories,
+        splitText: [fused, ...after.map(withoutQuotes)].join(" ").trim(),
+      };
     }
     const directory = directoryOption(head, t, tokens[i + 1]);
     if (directory !== null) {
@@ -535,7 +584,7 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
     if (head === "nice" && /^-?\d+$/.test(t)) { i++; continue; }
     break;
   }
-  return { tokens: tokens.slice(i), directories };
+  return { tokens: tokens.slice(i), directories, splitText: null };
 }
 
 /** A command resolved through its wrapper chain: the program it runs, and
@@ -548,6 +597,9 @@ export type ResolvedCommand = Readonly<{
    *  cluster such as `-iC`, an option with no value, a value fused into a
    *  quoted option word). */
   directories: readonly (string | null)[];
+  /** The command line that the first `env -S` of the chain splits, as env
+   *  receives it when the words are cut `as-bash-splits`; null without one. */
+  splitText: string | null;
 }>;
 
 /** Resolve a simple command's head through the wrapper chain to the
@@ -562,11 +614,13 @@ export type ResolvedCommand = Readonly<{
 export function resolvedInterpreter(head: string, args: readonly string[]): ResolvedCommand | null {
   let tokens: readonly string[] = [head, ...args];
   const directories: (string | null)[] = [];
+  let splitText: string | null = null;
   for (let guard = 0; guard < 8 && tokens.length > 0; guard++) {
     const unwrapped = unwrapWrapper(tokens);
     if (unwrapped === null || unwrapped.tokens.length === 0) break;
     tokens = unwrapped.tokens;
     directories.push(...unwrapped.directories);
+    splitText ??= unwrapped.splitText;
   }
   if (tokens.length === 0) return null;
   // The head may carry a fused redirect when it reached the wrapper chain as
@@ -577,7 +631,7 @@ export function resolvedInterpreter(head: string, args: readonly string[]): Reso
   // to `bash`, which only errs fail-closed: the body is judged as a script.)
   const rawHead = unquote(tokens[0]);
   const split = splitFusedRedirect(rawHead);
-  return { head: headBase(unescapeCommandWord(split?.head ?? rawHead)), args: tokens.slice(1), directories };
+  return { head: headBase(unescapeCommandWord(split?.head ?? rawHead)), args: tokens.slice(1), directories, splitText };
 }
 
 /**
@@ -613,7 +667,7 @@ export type AnalyzedCommand<Cut extends WordCut> = CutCommand<Cut> & Readonly<{ 
  * words still under its cut: the builtin behind `time` or `command -p` reads
  * the same words as the builtin alone. Null when the chain lands on no head.
  */
-export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): (CutCommand<Cut> & Pick<ResolvedCommand, "directories">) | null {
+export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): (CutCommand<Cut> & Pick<ResolvedCommand, "directories" | "splitText">) | null {
   const resolved = resolvedInterpreter(command.head, command.args);
   return resolved === null ? null : { cut: command.cut, ...resolved };
 }
@@ -656,6 +710,10 @@ export function shellWords(text: string): readonly string[] {
   }
   return words;
 }
+
+/** A segment's words as the shell splits them, its comment dropped: the ONE
+ *  tokenising every per-segment reading shares. */
+export const segmentWords = (segment: string): readonly string[] => shellWords(stripComment(segment).trim());
 
 /**
  * Quote-aware word split of one simple-command slice for HEAD resolution:

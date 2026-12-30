@@ -714,12 +714,18 @@ describe("securityAuditVerifyInvocations — the verify imports a line may make 
   it.each([
     ["a runtime --out", `loom helper security-audit verify --out "$OUT" --from run.verify-w1-a`],
     ["a substituted --from", `loom helper security-audit verify --out ${R} --from "$(cat f)"`],
-    ["a brace set", `loom helper security-audit verify --out ${R} --from run.verify-w1-{a,b}`],
     ["a glob", `loom helper security-audit verify --out ${R} --from run.verify-w1-*`],
     ["a runtime operation", `loom helper security-audit $OP --out ${R} --from run.verify-w1-a`],
     ["a runtime helper", `loom helper "$H" verify --out ${R} --from run.verify-w1-a`],
   ])("%s: unresolved", (_name, command) => {
     expect(invocations(command).map((invocation) => invocation.kind)).toEqual(["unresolved"]);
+  });
+
+  it("a brace set: unresolved as written, and with the words bash makes of it in its plain spelling", () => {
+    expect(invocations(`loom helper security-audit verify --out ${R} --from run.verify-w1-{a,b}`)).toEqual([
+      expect.objectContaining({ kind: "unresolved" }),
+      expect.objectContaining({ kind: "static", args: ["--out", R, "--from", "run.verify-w1-a", "run.verify-w1-b"] }),
+    ]);
   });
 
   it.each([
