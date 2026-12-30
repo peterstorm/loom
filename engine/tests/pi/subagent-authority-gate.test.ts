@@ -38,6 +38,8 @@ import {
 } from "../../../pi/subagent-process";
 import { attemptBashPorts, runGuardSubagentAuthority } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
 import { registerSecurityAuditRun } from "../../src/orchestration/security-audit-run-registry";
+import { TOO_MUCH_ADVICE } from "../../src/core/shell-match-views";
+import { SPENDING_COMMAND } from "../fixtures/spending-command";
 
 const AS_SUBAGENT: PiProcessRole = { kind: "subagent", parentSession: "parent-session" };
 const AS_PARENT: PiProcessRole = { kind: "parent" };
@@ -321,6 +323,16 @@ describe("piBashAuthorityDecision — the role matrix, one command per role", ()
 });
 
 
+describe("piBashAuthorityDecision — a command too much to read (ADR-0199)", () => {
+  it("is refused to a subagent for its size, and to a parent because it may import a verification run", async () => {
+    const child = await piBashAuthorityDecision(bash(SPENDING_COMMAND), SUBAGENT(), AS_SUBAGENT);
+    expect(child).toEqual({ block: true, reason: expect.stringContaining("Rule: too-much-to-read") });
+    const parent = await piBashAuthorityDecision(bash(SPENDING_COMMAND), ctx("tui", "/s.jsonl"), AS_PARENT);
+    expect(parent).toEqual({ block: true, reason: expect.stringContaining("so it may import a verification run") });
+    for (const refused of [child, parent]) expect(refused?.reason).toContain(TOO_MUCH_ADVICE);
+  });
+});
+
 describe("the Pi extension's tool_call chain", () => {
   type Handler = (event: unknown, context: unknown) => unknown;
   const extensionToolCall = async (): Promise<Handler> => {
@@ -424,8 +436,7 @@ describe("piAttemptBashDecision: an attempt's child changes no Git state, and an
     for (const command of [
       "git add package.json", "git commit -am x", "cd /repo/src && git stash", "git reset --hard", "git switch -c topic", "git merge topic", "git refs delete refs/heads/x", "git ci",
       "git -C /elsewhere commit -m x", "git status", "npm test",
-    ]) {
-      const pi = piAttemptBashDecision(bash(command), SUBAGENT(), working(caller), shared());
+    ]) {      const pi = piAttemptBashDecision(bash(command), SUBAGENT(), working(caller), shared());
       const claude = await runGuardSubagentAuthority(JSON.stringify({
         session_id: "s", tool_name: "Bash", tool_input: { command }, cwd: "/repo", agent_id: "a",
       }), () => [], () => ({ kind: "bound", caller: caller() }), shared());
@@ -434,6 +445,11 @@ describe("piAttemptBashDecision: an attempt's child changes no Git state, and an
       else expect(pi?.reason, command).toContain("is not for an implementation attempt to run (T3, ADR-0221)");
       expect(claude, command).toEqual(pi === undefined ? { kind: "passthrough" } : { kind: "block", message: pi.reason });
     }
+  });
+
+  it.each([["implementing", implementing], ["attesting", attesting]] as const)("refuses an %s child a command too much to read, saying to split it (ADR-0199)", (_mode, caller) => {
+    expect(piAttemptBashDecision(bash(SPENDING_COMMAND), SUBAGENT(), working(caller), ports()))
+      .toEqual({ block: true, reason: expect.stringContaining(TOO_MUCH_ADVICE) });
   });
 
   it("admits a read, an implementing child and a child with no implementation grant, asking the authority only for bash", () => {

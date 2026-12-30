@@ -75,6 +75,10 @@
  * text are the inner shell's, and only its own reading takes them off. What the
  * outer line's reading refuses stays refused.
  *
+ * One decision reads its command within one budget (`ReadingBudget`,
+ * core/shell-match-views, ADR-0199), and a command that costs more is blocked
+ * for that, whatever it names: what was not read may name guarded state.
+ *
  * ── Walker map ──────────────────────────────────────────────────────────────
  * The shell grammar this guard judges through lives in pure modules shared
  * with every other Bash guard (the subagent authority guard included):
@@ -188,7 +192,18 @@ import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import { plainReading } from "./shell-line-lexer";
 import { nestedShellTexts } from "./shell-nested-programs";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
-import { leadingDotPolicyOf, readingBudget, referencesPattern, staticSpelling, type LeadingDotPolicy, type ReadingBudget } from "./shell-match-views";
+import {
+  isSpent,
+  leadingDotPolicyOf,
+  PARSED_COST,
+  readingBudget,
+  referencesPattern,
+  spellingWithin,
+  spend,
+  TOO_MUCH_ADVICE,
+  type LeadingDotPolicy,
+  type ReadingBudget,
+} from "./shell-match-views";
 import { lexicalPath } from "./shell-path-pieces";
 import { CONTINUE, lexShellQuotes, type ShellQuoteToken } from "./shell-quoting";
 
@@ -220,6 +235,16 @@ const BLOCK: HookResult = {
     "BLOCKED: Command referencing loom-guarded state must be read-only.",
     "State is managed by hooks and helper scripts only.",
     ALLOWED_LINE,
+  ].join("\n"),
+};
+
+/** The block for a command whose reading spends the whole budget of its decision (ADR-0199). It may name nothing guarded,
+ *  so it is told what the guard could not do, not that it writes. */
+const TOO_MUCH_BLOCK: HookResult = {
+  kind: "block",
+  message: [
+    "BLOCKED: This command can expand in more ways than the guard reads, so the guard cannot tell whether it changes loom-guarded state.",
+    TOO_MUCH_ADVICE,
   ].join("\n"),
 };
 
@@ -363,6 +388,10 @@ export interface GuardScope {
    *  it prints and from both spellings of its line, so without this the work
    *  would multiply at every level and spend the budget. */
   readonly judged: Map<string, HookResult>;
+  /** What is left of this decision's reading: every reader it asks spends from here. */
+  readonly budget: ReadingBudget;
+  /** The one spelling bash gives a word (`spellingWithin` the budget), or null. */
+  readonly spell: (word: string) => string | null;
 }
 
 /**
@@ -413,6 +442,8 @@ export function guardScope(
     ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
     protectedPlaceholder: (output) => [...insideSubagentDir, output],
     judged: new Map(),
+    budget,
+    spell: spellingWithin(budget),
   };
 }
 
@@ -503,11 +534,14 @@ export function flattenSubstitutions(
  * this call. The shells (the `pre-tool-use/guard-state-file` hook, the Pi
  * extension) gate it on the task graph existing. The command line is read
  * through `literalText` first (loom#314, ADR-0125), so no character it holds
- * is a word tag: a typed `∗` or `≡` is judged exactly as `é` is.
+ * is a word tag: a typed `∗` or `≡` is judged exactly as `é` is. A command that
+ * spends the whole `budget` is blocked for that, whatever was made of the part
+ * that was read: a block found before then ends the reading, and stands.
  */
-export function guardStateFileDecision(command: string, configured: GuardedLocations): HookResult {
+export function guardStateFileDecision(command: string, configured: GuardedLocations, budget: ReadingBudget = readingBudget()): HookResult {
   const line = literalText(command);
-  return decide(line, guardScope(literalFields(configured), leadingDotPolicyOf(line)));
+  const decision = decide(line, guardScope(literalFields(configured), leadingDotPolicyOf(line), budget));
+  return isSpent(budget) ? TOO_MUCH_BLOCK : decision;
 }
 
 /** The decision for a command line read as outside text: the grammar's entry. */
@@ -537,6 +571,7 @@ function decideAt(command: string, depth: number, scope: GuardScope): HookResult
  *  it (ADR-0179); a text bash may not parse is refused for a guarded name
  *  anywhere in it. */
 function decideBothSpellings(command: string, depth: number, scope: GuardScope): HookResult {
+  if (!spend(scope.budget, command.length * PARSED_COST)) return TOO_MUCH_BLOCK;
   const plain = plainReading(command);
   if (plain.kind === "unreadable" && plain.spellings.some(scope.guardedState)) return BLOCK;
   const written = judgeReading(command, depth, scope);
@@ -641,9 +676,9 @@ interface LineFacts {
  * names where the shell is — the same reading the subagent authority guard
  * gives a line whose environment it does not know.
  */
-const moveBindingsOf = (command: string): MoveBindings => ({
+const moveBindingsOf = (command: string, { spell }: GuardScope): MoveBindings => ({
   home: null,
-  spell: staticSpelling,
+  spell,
   workingDirectoryKnown: !mayRebindWorkingDirectory(command),
 });
 
@@ -656,8 +691,8 @@ const moveBindingsOf = (command: string): MoveBindings => ({
  * same moves (`readAuthorityLine`); a property holds the two to the same
  * answer (tests/core/shell-directory-moves-agreement.property.test.ts).
  */
-export function stateGuardLineMoves(command: string, flattened: string): readonly (readonly SegmentMove[])[] {
-  const bindings = moveBindingsOf(command);
+export function stateGuardLineMoves(command: string, flattened: string, scope: GuardScope): readonly (readonly SegmentMove[])[] {
+  const bindings = moveBindingsOf(command, scope);
   return pipeChains(flattened).map((chain) => chain.map((segment) => ({ segment, move: directoryMove(segment, bindings) })));
 }
 
@@ -670,8 +705,8 @@ export function stateGuardLineMoves(command: string, flattened: string): readonl
  * `flattened` the same line with each substitution replaced.
  */
 function judgePipeChains(command: string, flattened: string, scope: GuardScope): HookResult {
-  if (commandNamesRebound(flattened)) return REBOUND_BLOCK;
-  const chains = stateGuardLineMoves(command, flattened);
+  if (commandNamesRebound(flattened, scope.budget)) return REBOUND_BLOCK;
+  const chains = stateGuardLineMoves(command, flattened, scope);
   // Which chains touch a guarded path, each segment read as the scope test
   // reads it: an engine helper's quoted literal argument is the literal it
   // spells (ADR-0142). Cut from the same line at the same spans, so it is chain
@@ -717,22 +752,22 @@ const BINDING_ADVICE =
  * with the variables empty, as a binding that did not run leaves them.
  */
 function headedForGuarded(chain: readonly string[], line: string, scope: GuardScope): boolean {
-  const values = writtenValues(line);
+  const values = writtenValues(line, scope);
   if (values === null) return true;
   const readings = [(name: string) => values.get(name), (name: string) => (values.has(name) ? "" : undefined)];
-  return chain.some((segment) => !(hasReadOnlyHead(segment) || touchesWhatItNames(segment)) || readings.some((valueOf) =>
+  return chain.some((segment) => !(hasReadOnlyHead(segment, scope.spell) || touchesWhatItNames(segment)) || readings.some((valueOf) =>
     shellWords(segment.replace(/\$(?:\{(\w+)\}|(\w+))/g, (read, braced?: string, bare?: string) => valueOf(braced ?? bare ?? "") ?? read))
       .some((word) => wordLeadsTowardGuarded(word, scope))));
 }
 
 /** The value written for each variable the line binds, or null when one may hold anything else. */
-function writtenValues(line: string): ReadonlyMap<string, string> | null {
+function writtenValues(line: string, scope: GuardScope): ReadonlyMap<string, string> | null {
   if (mayBindUnseenName(line)) return null;
   const words = pipeChains(line).flat().filter((segment) => bindingNames(segment) !== null).flatMap(shellWords);
   const values = new Map<string, string>();
   for (const word of words) {
     const [, name = "", value = ""] = /^(\w+)=(.*)$/s.exec(word) ?? [];
-    const spelled = staticSpelling(value);
+    const spelled = scope.spell(value);
     if (name === "" || values.has(name) || isSetByShell(name) || spelled === null) return null;
     values.set(name, spelled);
   }
@@ -753,7 +788,7 @@ function touchesWhatItNames(segment: string): boolean {
 
 /** May this word, or a path fused into it, lead toward guarded state? A word that could be code may. */
 function wordLeadsTowardGuarded(word: string, scope: GuardScope): boolean {
-  const spelled = staticSpelling(word);
+  const spelled = scope.spell(word);
   if (spelled === null || /[\s"'`()\\$~]/.test(spelled)) return true;
   return spelled.split(/[^\w./-]+/)
     .flatMap((piece) => [piece, piece.replace(/^-+[A-Za-z]*/, "")])
@@ -771,14 +806,14 @@ function segmentAdmitted({ segment, move }: SegmentMove, scope: GuardScope, fact
     if (!hasOutputRedirect(segment)) return true;
     if (scope.protectedDir(segment)) return false;
     return (!facts.everyChainInScope && facts.relativeTargetsKnown) ||
-      redirectsKnownAndUnguarded(segment, facts, scope.protectedDir);
+      redirectsKnownAndUnguarded(segment, facts, scope, scope.protectedDir);
   }
   const names = bindingNames(segment);
   if (names !== null) return names.every((name) => !SHELL_STATE_NAMES.has(name)) && !hasOutputRedirect(segment);
   const command = withoutReservedWords(segment);
   // A move writes nothing; where it leads was judged line-wide (`mayLeadTowardGuarded`).
-  const runs = command === "" || isRedirectsOnly(command) || hasReadOnlyHead(command) || changesDirectoryOnly(move);
-  return runs && (!hasOutputRedirect(command) || redirectsKnownAndUnguarded(command, facts, scope.guardedState));
+  const runs = command === "" || isRedirectsOnly(command) || hasReadOnlyHead(command, scope.spell) || changesDirectoryOnly(move);
+  return runs && (!hasOutputRedirect(command) || redirectsKnownAndUnguarded(command, facts, scope, scope.guardedState));
 }
 
 /**
@@ -815,12 +850,13 @@ function leadsTowardGuarded(target: string, scope: GuardScope): boolean {
 function redirectsKnownAndUnguarded(
   segment: string,
   facts: LineFacts,
+  { spell }: GuardScope,
   guarded: (text: string) => boolean,
 ): boolean {
   const targets = outputRedirectTargets(segment);
   if (targets === null) return false;
   return targets.every((word) => {
-    const spelled = staticSpelling(word);
+    const spelled = spell(word);
     if (spelled === null || spelled === "" || spelled.startsWith("~")) return false;
     if (!facts.relativeTargetsKnown && !spelled.startsWith("/")) return false;
     return !guarded(spelled) && !guarded(lexicalPath(spelled));

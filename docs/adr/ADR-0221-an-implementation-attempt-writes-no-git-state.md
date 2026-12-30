@@ -51,7 +51,9 @@ stash or the files of this project's repository, or when Loom cannot tell that i
   runs a command, or its words say which. What may write on a line that cannot be parsed is read from it, and so is what
   the next test must run.
 - **A line Loom cannot cut into commands** is refused when it names a subcommand that may write. The refusal says that it
-  cannot be parsed or is nested too deeply, and to split or simplify it.
+  cannot be parsed or is nested too deeply, and to split or simplify it. A command that is too much to read
+  ([ADR-0199](ADR-0199-the-guards-read-brace-expansion-one-word-at-a-time.md)) is refused whatever it names, since the
+  guard did not read all of it.
 - **The forms that are allowed are run.** `shared-tree-git-forms.test.ts` runs them in a scratch repository and compares
   the refs, `HEAD`, the index, the stash, the reflogs, the configuration and the files before and after. It also fails
   for a subcommand whose class lets some form through and that is neither run nor listed with a reason. A form that an

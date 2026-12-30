@@ -1790,7 +1790,7 @@ describe("no subagent runs a Contract Revision", () => {
 
   it("names no protected path when a protected-path judgment meets it", () => {
     const { protectedDirectories: _protected, runs: _runs, ...bare } = context();
-    expect(decideProtectedPathWrite(REVISE, bare, nonEmptyOf("/repo/src/ledger.ts"))).toEqual({ segment: REVISE, path: null });
+    expect(decideProtectedPathWrite(REVISE, bare, nonEmptyOf("/repo/src/ledger.ts"))).toEqual({ kind: "may-write", segment: REVISE, path: null });
   });
 });
 
@@ -1809,10 +1809,11 @@ describe("decideProtectedPathWrite: the protected-path judgment as its own entry
     ["redirecting into it", `echo x > ${FILE}`],
     ["deleting the directory above it", "rm -rf src"],
   ])("names the path %s may write", (_label, command) => {
-    const write = judge(command);
-    expect(write).not.toBeNull();
-    expect(write?.path).toMatch(/src/);
-    expect(write?.segment).toContain(command.split(" ")[0]);
+    expect(judge(command)).toEqual({
+      kind: "may-write",
+      path: expect.stringContaining("src"),
+      segment: expect.stringContaining(command.split(" ")[0] ?? ""),
+    });
   });
 
   it.each([
@@ -1830,7 +1831,7 @@ describe("decideProtectedPathWrite: the protected-path judgment as its own entry
   });
 
   it("fails closed on every other refusal the guard reaches, naming no path where the rule names none", () => {
-    expect(judge("claude -p 'restore it'")).toEqual({ segment: "claude -p 'restore it'", path: null });
+    expect(judge("claude -p 'restore it'")).toEqual({ kind: "may-write", segment: "claude -p 'restore it'", path: null });
   });
 });
 
@@ -1940,7 +1941,7 @@ describe("text the shell never globs, and code it never runs as shell (#378, #31
     const paths = nonEmptyOf("/repo/src/ledger.ts");
     expect(decideProtectedPathWrite(python("pi = 3.14\nprint('/** doc */')"), bare, paths)).toBeNull();
     expect(decideProtectedPathWrite(python("import os; os.remove('/repo/src/ledger.ts')"), bare, paths))
-      .toEqual({ segment: "python3 - <<'EOF'", path: "/repo/src/ledger.ts" });
+      .toEqual({ kind: "may-write", segment: "python3 - <<'EOF'", path: "/repo/src/ledger.ts" });
   });
 });
 

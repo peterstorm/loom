@@ -3,6 +3,7 @@
 ## Status
 Accepted (2026-12-26). Changes how the matching views of [ADR-0148](ADR-0148-the-state-guard-cuts-a-glob-at-a-metacharacter.md)
 expand braces, and with it one verdict of [ADR-0142](ADR-0142-a-file-list-entry-is-a-repository-path-never-a-glob.md).
+Amended 2026-12-30: both guards read a whole command within one budget.
 
 ## Context
 The state guard asks whether a line could name guarded state under any expansion bash may make of it
@@ -55,7 +56,7 @@ That was wrong in both directions.
 - **A range too long to count through is the glob `[-0-9]*`**, which matches every number in it.
 - **Two bounds fail closed.** The choices of groups in one part may multiply to 256. And one decision may spell out 128 million
   characters over all the texts it reads, a budget that every view spends from, so that neither brace groups nor optional
-  parameters can keep the guard reading until its hook is ended.
+  parameters can keep the guard reading without end. The amendment below makes that budget the whole decision's.
 - **A configured directory whose name holds a blank, a comma or a metacharacter** is matched against the text as one word.
 
 The backslash that a letter sequence passes is read now as well. And folding a path's parent segments takes one pass, where it
@@ -79,3 +80,44 @@ the `]`, and `{Y..a..2}` spells one without holding it, so such names were allow
   body or a group command. In 4 the authority guard names the first path of a group where it named the last.
 - `tests/core/guard-brace-words.test.ts` takes bash as the judge: every name in a word that bash makes of a random line is
   found, and one word with nested groups is read as exactly the words bash makes of it.
+
+## Amendment (2026-12-30): one budget for a whole decision, in both guards
+The State File guard spent one budget over all it spelled out. The subagent authority guard gave each word a budget of its
+own, and nothing bounded what the words of a line cost together. Other work multiplies there too: each `cd` that may fail
+doubles the directories a later word is placed in, and each of those paths is resolved in the filesystem.
+
+**Options**
+1. **A bound for each kind of work** (so many directories, so many paths, so many words).
+   - Cons: the kinds multiply with each other, so each bound must be low enough for the worst of the others, and then
+     refuses commands that are cheap to read.
+2. **A time limit.**
+   - Cons: the answer depends on the machine and its load. The same command is then allowed once and refused once, and no
+     test can hold it.
+3. **One budget of units that all work of a decision spends from (chosen).**
+   - Pros: the same command gets the same answer everywhere, and a test can assert what was spent.
+   - Cons: the price of each kind of work is an estimate, set by measuring.
+
+**Decision**
+- **One decision holds one budget of 128 million units**, a unit being one character spelled out (`ReadingBudget` in
+  `core/shell-match-views.ts`). Every reader takes the decision's budget as a parameter that it cannot leave out.
+- **Work is charged before it is done:** spelling out, matching, parsing, placing a path in a directory, resolving a path
+  (for each of its levels, since the filesystem is asked at each), and reading a script.
+- **A spent budget refuses.** A reader that cannot pay answers as if its text could name anything, and whoever asked stops
+  there. The refusal has a reason of its own, `too-much-to-read` in the authority guard. It does not say that the command
+  changes authority; it says to split the command, and to write long text with the Write tool.
+- **Every reading of the same walk answers for it:** the decision, the Git pass of an implementation attempt
+  ([ADR-0221](ADR-0221-an-implementation-attempt-writes-no-git-state.md)) and Pi's check of `verify --from`.
+- **A refusal found before the budget is spent stands**, with its own reason.
+- **What repeats is judged once:** the equal pieces of one word, a move that cannot be placed, a path that was resolved
+  before, and whether a line may concern authority at all. A property test holds that judging the distinct pieces finds the
+  same first piece as judging all of them.
+
+**Consequences**
+- On 335,223 real command lines the authority guard refuses 6 that it allowed, each for its size, and allows none that it
+  refused. Those 6 are between 919 and 6,521 characters long: what counts is how the parts multiply, not the length. 5 more
+  were refused before and now get this reason.
+- The State File guard changes no answer on those lines. One spends its whole budget, and it was blocked before.
+- Half of the lines cost the authority guard less than 68,000 units, and 999 of 1,000 less than 2.1 million.
+- The Git pass and the check of `verify --from` spend at most 4 million units on any of them.
+- Loops and long scripts that change directory many times are what meets the bound. Absolute paths, or one `cd` at the
+  start, keep a command far below it.
