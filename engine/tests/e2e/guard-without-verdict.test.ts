@@ -1,5 +1,5 @@
 /**
- * A guard that dies refuses the call it was asked about (ADR-0224). Claude Code
+ * A guard that dies refuses the call it was asked about (ADR-0226). Claude Code
  * lets a call through on every hook status but 2, so each blocking PreToolUse
  * script is run here for real, with a `bun` that dies in the ways an engine can.
  * One environment brings every script as far as its engine: a State File, a
@@ -20,10 +20,11 @@ const temp = canonicalTempDir("loom-dead-guard-");
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
 const hookSchema = z.object({ command: z.string(), timeout: z.number().optional(), onFailure: z.string().optional() });
-const hooksSchema = z.object({ hooks: z.object({ PreToolUse: z.array(z.object({ hooks: z.array(hookSchema) })) }) });
-const WIRED = hooksSchema.parse(JSON.parse(readFileSync(join(LOOM_PACKAGE_ROOT, "hooks/hooks.json"), "utf8")))
-  .hooks.PreToolUse.flatMap(({ hooks }) => hooks)
-  .map((hook) => ({ ...hook, script: basename(hook.command) }));
+const entriesSchema = z.array(z.object({ hooks: z.array(hookSchema) }));
+const hooksSchema = z.object({ hooks: z.object({ PreToolUse: entriesSchema, PostToolUse: entriesSchema }) });
+const EVENTS = hooksSchema.parse(JSON.parse(readFileSync(join(LOOM_PACKAGE_ROOT, "hooks/hooks.json"), "utf8"))).hooks;
+const wiredOn = (event: keyof typeof EVENTS) => EVENTS[event].flatMap(({ hooks }) => hooks).map((hook) => ({ ...hook, script: basename(hook.command) }));
+const WIRED = wiredOn("PreToolUse");
 
 /** Fails open by decision: stop judges the order it guards (ADR-0124). */
 const FAILS_OPEN = "guard-red-then-green.sh";
@@ -213,6 +214,53 @@ describe("the route that only adds an answer format (ADR-0214)", () => {
     const { status, stdout } = adding(body, env);
     expect(status).toBe(0);
     expect(JSON.parse(stdout)).toEqual({ systemMessage: expect.stringContaining("goes ahead without") });
+  });
+});
+
+describe("lint-file.sh, which runs once the edit is on disk", () => {
+  const LINT = "lint-file.sh";
+
+  it.each([...DEATHS, ["does not finish within its own limit", "sleep 9", "it did not finish within 5 seconds"] as const])(
+    "tells the model that nothing linted the edit when its engine %s", (_how, body, why) => {
+      const { status, stdout, stderr } = run(LINT, { bin: bunThat(body) });
+      expect({ status, stdout, stderr }).toEqual(refusal(LINT, why));
+      expect(stderr).toContain("The edit is on disk");
+      expect(stderr).not.toContain("Make the call again");
+    });
+
+  it("answers as its engine does", () => {
+    expect(run(LINT, { bin: bunThat("[ \"$2 $3\" = 'post-tool-use lint-file' ] && cat") })).toEqual({ status: 0, stdout: `${CALL}\n`, stderr: "" });
+    expect(run(LINT, { bin: bunThat("echo violation >&2; exit 2") })).toEqual({ status: 2, stdout: "", stderr: "violation\n" });
+  });
+
+  it("says so when there is no runtime, or no helper", () => {
+    expect(run(LINT, { env: { CLAUDE_PLUGIN_ROOT: "" } })).toMatchObject({ status: 2, stderr: expect.stringContaining("lint-file cannot run (CLAUDE_PLUGIN_ROOT unset)") });
+    const scripts = directory();
+    copyFileSync(join(SCRIPTS, LINT), join(scripts, LINT));
+    expect(run(LINT, { scripts, bin: bunThat("exit 0") })).toMatchObject({ status: 2 });
+  });
+
+  it("is wired so that Claude Code tells the model when the script itself fails", () => {
+    const wired = wiredOn("PostToolUse").filter(({ script }) => script === LINT);
+    expect(wired.map(({ onFailure, timeout }) => ({ onFailure, timeout }))).toEqual(Array.from({ length: 3 }, () => ({ onFailure: "block", timeout: 30 })));
+  });
+});
+
+describe("a plugin directory that is gone", () => {
+  const gone = join(temp, "gone");
+
+  // Which words the user then reads is Claude Code's to choose; that it refuses rests on this status.
+  it.each([...new Set(WIRED.filter(({ script }) => script !== FAILS_OPEN).map(({ command }) => command))])("fails %s in a way that onFailure counts", (command) => {
+    const { status, stderr } = spawnSync("bash", ["-c", command], { encoding: "utf8", input: CALL, env: { PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: gone } });
+    expect(status).toBe(127);
+    expect(stderr).toContain(gone);
+  });
+
+  it("is refused in the guard's own words while its script can still be read", () => {
+    const { status, stderr } = run("rules-gate.sh", { env: { CLAUDE_PLUGIN_ROOT: gone } });
+    expect(status).toBe(2);
+    expect(stderr).toContain(join(gone, "engine/src/cli.ts"));
+    expect(stderr).toContain("[loom] rules-gate reached no verdict: it ended with status 1");
   });
 });
 

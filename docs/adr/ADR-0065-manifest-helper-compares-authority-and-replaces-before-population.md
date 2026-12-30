@@ -1,7 +1,7 @@
 # ADR-0065: The manifest helper compares authority, not bytes, and replaces it only before population
 
 ## Status
-Accepted (2026-11-10). Found by a production run: the host-memory-spikes orchestration in fugue-dags, whose
+Accepted (2026-11-10). Amended by ADR-0224: the helper also installs where no TaskGraph exists. Found by a production run: the host-memory-spikes orchestration in fugue-dags, whose
 plan declared an owned, mutation-verified invariant and therefore needed its schema-1 Verification Manifest
 upgraded to schema 2 (an `affectedRunner`) before Task population. It changes `helper
 write-verification-manifest` only. Population, the freeze, and every later reader of the frozen manifest

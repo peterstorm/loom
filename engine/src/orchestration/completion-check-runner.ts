@@ -607,13 +607,13 @@ function settledProcessGroupRefusal(
 
 /** Shared closed-group classifier for the two no-signalling flows (the parent
  *  closed on its own; a trigger that arrived after the spawned leader's exit).
- *  Both observe once, wait for a provable ESRCH, and settle — only the subject
- *  wording and the surviving clause differ. The return separates an initial
- *  dissolution (nothing ever survived) from a dissolution reached only during
- *  the wait (descendants did survive for a while), because only the second is
- *  a process-tree-survived refusal; the first proceeds to normal observation. */
+ *  Both wait for a provable ESRCH, and settle — only the subject wording and
+ *  the surviving clause differ. A group gone within the grace left nothing
+ *  behind: a test runner closes while the workers it stopped are still exiting
+ *  (vitest: 14 of 37 runs, for up to 10 ms, ADR-0225). One gone only later did
+ *  outlive the command, and that is a process-tree-survived refusal. */
 type ClosedGroupSettlement =
-  | Readonly<{ kind: "initially-gone" }>
+  | Readonly<{ kind: "gone-within-grace" }>
   | Readonly<{ kind: "settled-after-survivors" }>
   | Readonly<{ kind: "unconfirmed"; message: string }>;
 
@@ -621,27 +621,15 @@ async function settleClosedProcessGroup(
   subject: string,
   survivingClause: string,
   processGroupId: number,
+  graceMs: number,
   hardKillWaitMs: number,
 ): Promise<ClosedGroupSettlement> {
-  const initialGroup = observeClosedProcessGroup(processGroupId);
-  if (initialGroup.kind === "error") {
-    return Object.freeze({
-      kind: "unconfirmed" as const,
-      message: `${subject} but process-tree identity could not be observed: ${initialGroup.message}`,
-    });
-  }
-  const settled = initialGroup.kind === "gone"
-    ? Object.freeze({ kind: "gone", reason: "absent" } as const)
-    : await waitForClosedProcessGroup(processGroupId, hardKillWaitMs);
-  if (settled.kind !== "gone") {
-    return Object.freeze({
-      kind: "unconfirmed" as const,
-      message: settledProcessGroupRefusal(subject, survivingClause, processGroupId, settled),
-    });
-  }
-  return initialGroup.kind === "gone"
-    ? Object.freeze({ kind: "initially-gone" as const })
-    : Object.freeze({ kind: "settled-after-survivors" as const });
+  const exiting = await waitForClosedProcessGroup(processGroupId, graceMs);
+  if (exiting.kind === "gone") return Object.freeze({ kind: "gone-within-grace" });
+  const settled = exiting.kind === "error" ? exiting : await waitForClosedProcessGroup(processGroupId, hardKillWaitMs);
+  return settled.kind === "gone"
+    ? Object.freeze({ kind: "settled-after-survivors" })
+    : Object.freeze({ kind: "unconfirmed", message: settledProcessGroupRefusal(subject, survivingClause, processGroupId, settled) });
 }
 
 /**
@@ -991,6 +979,7 @@ async function runProjectCommand(
       "completion parent closed",
       "post-close signalling was refused because the numeric group id is no longer identity-bound",
       processGroupId,
+      graceMs,
       hardKillWaitMs,
     );
     if (settledGroup.kind === "unconfirmed") {
@@ -1000,7 +989,7 @@ async function runProjectCommand(
         diagnostics: diagnostics(stdout, stderr),
       });
     }
-    if (settledGroup.kind === "initially-gone") {
+    if (settledGroup.kind === "gone-within-grace") {
       return observedExecution(
         repositoryRoot,
         check,
@@ -1047,6 +1036,7 @@ async function runProjectCommand(
       trigger.kind === "memory-exhausted" ? `${memoryTaken(trigger.heldBytes)}; ${subject}` : subject,
       "post-exit signalling was refused because the numeric group id is no longer identity-bound",
       processGroupId,
+      graceMs,
       hardKillWaitMs,
     );
     if (settledGroup.kind === "unconfirmed") {

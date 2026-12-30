@@ -33,7 +33,7 @@ export const KNOWN_HANDLERS: Readonly<Record<string, ReadonlySet<string>>> = {
     "reconcile-implementation-proof", "set-phase", "cleanup-state", "complete-orchestration", "lint-wave-gate", "validate-lint-rules",
     "panel-contract", "model-profiles", "review-packet", "reopen-completed-wave",
     "model-calibration", "panel-program", "orchestration", "family-sites",
-    "security-audit", "accept-plan-design-review", "mutation-check", "owner-check", "change-check", "branch-review", "lint-coverage", "run-tests", "report-problem", "suggest-affected-runner", "retro-facts", "record-retro", "review-backends",
+    "security-audit", "accept-plan-design-review", "mutation-check", "owner-check", "change-check", "branch-review", "lint-coverage", "run-tests", "report-problem", "suggest-affected-runner", "suggest-verification-manifest", "retro-facts", "record-retro", "review-backends",
   ]),
 };
 
@@ -149,6 +149,20 @@ const OPERATION_HELPERS: ReadonlyMap<string, OperationTraitsLookup> = new Map<st
 ]);
 
 /**
+ * The other helpers that take flags alone. One that is missing here waits for
+ * the end of a stdin it never uses, and hangs under a parent that keeps its
+ * stdin open (observed: `change-check` for ten minutes). The route test holds
+ * this list to the handlers' own source.
+ */
+const FLAGS_ONLY_HELPERS: ReadonlySet<string> = new Set([
+  "amend-spec", "revise-contract", "contract-status", "stop-check-plan", "red-then-green-status", "mark-tests-passed",
+  "suggest-spec-anchors", "reconcile-implementation-proof", "set-phase", "cleanup-state", "complete-orchestration",
+  "lint-wave-gate", "validate-lint-rules", "model-profiles", "review-packet", "family-sites", "accept-plan-design-review",
+  "mutation-check", "owner-check", "change-check", "branch-review", "lint-coverage", "run-tests", "report-problem",
+  "suggest-affected-runner", "suggest-verification-manifest", "retro-facts", "record-retro", "review-backends",
+]);
+
+/**
  * How a route's operation resolves: `whole-route` when the route is not an
  * operation helper (its traits are the route's own), otherwise the traits of
  * the named operation — `null` for an unknown one, which needs the runtime
@@ -181,13 +195,15 @@ export function piRuntimeHandshakeRequired(
 }
 
 /** Whether a route reads stdin to end-of-input. Hook routes always receive
- *  their event payload on stdin; a helper reads it only for an operation
- *  declared `stdin` (an unknown operation reads nothing and prints usage). */
+ *  their event payload on stdin; a flags-only helper never reads it, and an
+ *  operation helper only for an operation declared `stdin` (an unknown
+ *  operation reads nothing and prints usage). */
 export function routeConsumesStdin(
   hookType: string | undefined,
   handlerName: string | undefined,
   extraArgs: readonly string[] = [],
 ): boolean {
+  if (hookType === "helper" && handlerName !== undefined && FLAGS_ONLY_HELPERS.has(handlerName)) return false;
   const operation = routeOperation(hookType, handlerName, extraArgs);
   return operation.kind === "whole-route" || operation.traits?.input === "stdin";
 }

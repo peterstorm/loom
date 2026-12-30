@@ -1,7 +1,8 @@
 # shellcheck shell=bash
-# Sourced by the PreToolUse scripts that may refuse a call (ADR-0224). Claude Code
-# refuses on exit 2 and lets the call through on every other failure, so a guard
-# whose engine was killed, crashed or hung would let through what nobody judged.
+# Sourced by the PreToolUse scripts that may refuse a call, and by lint-file.sh
+# (ADR-0226). Claude Code heeds exit 2 and lets the call through on every other
+# failure, so a guard whose engine was killed, crashed or hung would let through
+# what nobody judged.
 #
 # guard_verdict <engine command> runs that command on this script's stdin and ends
 # the script: with the engine's own verdict when it reached one, and otherwise with
@@ -15,6 +16,11 @@
 LOOM_GUARD_LIMIT=300
 LOOM_GUARD_GRACE=2
 [[ "${LOOM_GUARD_LIMIT_SECONDS:-}" =~ ^[1-9][0-9]*$ ]] && LOOM_GUARD_LIMIT="$LOOM_GUARD_LIMIT_SECONDS"
+
+# What the refusal says of the call. A script sets its own after sourcing this file
+# when it runs once the tool is done.
+LOOM_GUARD_OUTCOME="The call is refused because nothing judged it, not because anything is wrong with it.
+Make the call again. If the guard dies again, make the call smaller, or wait until the machine has room."
 
 # Runs a command on this shell's stdin until the limit. Its status is the command's,
 # or 124 when the limit ended it. Call it in $(...): it turns job control on, which
@@ -54,7 +60,7 @@ guard_verdict() {
   fi
   if [ -n "$missing" ]; then
     cat &>/dev/null
-    echo "[loom] $guard cannot run ($missing) — blocking the call" >&2
+    echo "[loom] $guard cannot run ($missing) — nothing judged the call" >&2
     exit 2
   fi
 
@@ -80,8 +86,7 @@ guard_verdict() {
     *) why="it ended with status $status" ;;
   esac
   # The shell's own echo: a machine without memory may not start another command.
-  echo "[loom] $guard reached no verdict: $why. The call is refused because nothing judged it, not because anything is wrong with it.
-Make the call again. If the guard dies again, make the call smaller, or wait until the machine has room.
+  echo "[loom] $guard reached no verdict: $why. $LOOM_GUARD_OUTCOME
 If it dies every time, Loom cannot run here. Do not look for a way around it: tell the user, who can repair it from a terminal of their own (docs/reference/recovery.md, \"A guard reaches no verdict\")." >&2
   exit 2
 }

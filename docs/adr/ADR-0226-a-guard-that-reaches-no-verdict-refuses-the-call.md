@@ -1,4 +1,4 @@
-# ADR-0224: A guard that reaches no verdict refuses the call
+# ADR-0226: A guard that reaches no verdict refuses the call
 
 ## Status
 Accepted (2026-12-30). Extends [ADR-0003](ADR-0003-fail-closed-error-handling.md) to the process a guard runs in. Keeps the
@@ -54,6 +54,8 @@ output that does not parse then refuse the call.
   (`PREPARATION_LOCK_WAIT`), and the rest is for copying a large tree. `hooks.json` gives each guard 330 seconds, so the
   guard's own message is what is seen. The limit needs no `timeout` command, which macOS lacks.
 - **No runtime refuses, for all eleven.** Six had decided so. The spawn gates had decided nothing, and follow them.
+- **`lint-file.sh` uses the helper too.** It runs after the edit and was meant to fail closed, but its 5-second limit ended
+  it with a status Claude Code ignores. It keeps the limit, and now tells the model that the edit was not linted.
 - **Two exceptions stay open.** `guard-red-then-green` has neither the helper nor `onFailure`: stop judges what it guards.
   `state-answer-format` refuses nothing, so `validate-task-execution.sh` ends with 0 when it fails and says so in a
   `systemMessage`.

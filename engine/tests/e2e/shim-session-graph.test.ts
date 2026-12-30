@@ -294,7 +294,7 @@ const SOURCING_THE_HELPER = readdirSync(HOOK_SCRIPTS).filter((name) => readFileS
 it.each(SOURCING_THE_HELPER)("%s starts the engine when it cannot load its helper", (script) => {
   const alone = join(place.bare, script);
   copyFileSync(join(HOOK_SCRIPTS, script), alone);
-  // Without this one a guard refuses before it starts anything (ADR-0224).
+  // Without this one a guard refuses before it starts anything (ADR-0226).
   copyFileSync(join(HOOK_SCRIPTS, "guard-verdict.sh"), join(place.bare, "guard-verdict.sh"));
   write(place.bare, "bin/bun", "#!/bin/sh\ncat > /dev/null\necho '{\"engine\":\"started\"}'\n");
   chmodSync(join(place.bare, "bin/bun"), 0o755);

@@ -1,6 +1,6 @@
 ---
 name: review-and-fix
-version: "9.2.0"
+version: "9.3.0"
 description: "Review a PR, adjudicate critical findings, remediate, validate, and install an exact verified Git index."
 ---
 
@@ -183,6 +183,34 @@ such a round, and it cannot see the conversation, so never write an instruction
 the user did not give. List the deferred advisories in the plan, or in the report
 when no fix follows and no plan is written, and offer to file them as one
 issue. A first round keeps the default above (`triage-on-merit`).
+
+### A repair needs an enrolled check
+
+A `repaired` critical selects its check from `.loom/verification-manifest.json`.
+Look for that file as soon as one critical is `repaired`, not in Phase 4. When
+the repository has none, install one made from its own test runner, as part of
+this fix:
+
+```bash
+git check-ignore -q .loom/completion-reports/tests.xml || printf '\n.loom/completion-reports/\n' >> .gitignore
+bun ${LOOM_DIR}/engine/src/cli.ts helper suggest-verification-manifest > /tmp/loom-verification-manifest.json &&
+  bun ${LOOM_DIR}/engine/src/cli.ts helper write-verification-manifest < /tmp/loom-verification-manifest.json
+```
+
+- It enrols the whole suite as `project:tests`, the check to select, and the
+  `affectedRunner` the Change Gate needs: without one, the gate runs no test,
+  no mutant and no fix proof.
+- Name `.loom/verification-manifest.json`, and `.gitignore` when you changed
+  it, in `supportPaths` and in the plan. Tell the user in the report that their
+  project has one from now on, and which command it runs.
+- When no runner is detected, or the suite needs other arguments, write the
+  manifest by hand and install it with the same helper
+  ([verification: enrolling a critical-repair check](../../docs/verification.md#enrolling-a-critical-repair-check)).
+  Keep a manifest that exists; adding a check to it needs `--replace` and the
+  user's approval.
+- A missing manifest is never a reason to skip Phase 4. Only when the project
+  has no automated test to enrol, stop and ask the user whether to commit the
+  repair without the registered remediation.
 
 ### Publish the advisory decisions
 

@@ -50,7 +50,7 @@ describe("operation helpers route by their own operation tables", () => {
 
   it("judges every other route as a whole", () => {
     expect(routeConsumesStdin("pre-tool-use", "guard-state-file")).toBe(true);
-    expect(routeConsumesStdin("helper", "set-phase", ["anything"])).toBe(true);
+    expect(routeConsumesStdin("helper", "store-spec-check", ["anything"])).toBe(true);
     expect(piRuntimeHandshakeRequired("helper", "set-phase", ["anything"])).toBe(true);
     // A handler named like an operation helper under another hook type is not one.
     expect(routeConsumesStdin("pre-tool-use", "orchestration", ["status"])).toBe(true);

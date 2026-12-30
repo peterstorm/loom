@@ -61,7 +61,7 @@ It refuses outside execute, for a check the frozen manifest does not have, for a
 
 ## A guard reaches no verdict
 
-A Claude Code tool call is refused with `[loom] <guard> reached no verdict: <why>` when the guard's engine was killed, crashed, hung or printed something that is no answer ([ADR-0224](../adr/ADR-0224-a-guard-that-reaches-no-verdict-refuses-the-call.md)). `[loom] <guard> cannot run (…)` means that `bun` or the plugin directory was not found. When the guard's script itself fails, Claude Code 2.1.295 and later refuse the call in words of their own.
+A Claude Code tool call is refused with `[loom] <guard> reached no verdict: <why>` when the guard's engine was killed, crashed, hung or printed something that is no answer ([ADR-0226](../adr/ADR-0226-a-guard-that-reaches-no-verdict-refuses-the-call.md)). `[loom] <guard> cannot run (…)` means that `bun` or the plugin directory was not found. When the guard's script itself fails, Claude Code 2.1.295 and later refuse the call in words of their own.
 
 - **It happens now and then, with `killed (signal 9)`:** the machine runs out of memory. Free some, then have the agent make the call again.
 - **`it did not finish within 300 seconds`:** a guard that hangs, or a very slow disk. For the second, start Claude Code with a higher `LOOM_GUARD_LIMIT_SECONDS`, below the 330 seconds `hooks/hooks.json` gives the guard, or raise both.

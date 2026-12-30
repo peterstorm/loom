@@ -139,7 +139,7 @@ Fail-closed on crash.
   `FAIL_CLOSED_ROUTES` exit 2 (blocking) on any top-level crash — dynamic-import
   failure, stdin error — because exit 1 is *non-blocking* for PreToolUse hooks and
   would silently fail the gate open.
-- **An engine that cannot answer refuses too (ADR-0224).** A killed or hung process
+- **An engine that cannot answer refuses too (ADR-0226).** A killed or hung process
   derives no exit code, so on Claude Code each guard script starts its engine through
   `hooks/scripts/guard-verdict.sh`: anything but a verdict becomes exit 2, with the cause
   and what to do. `"onFailure": "block"` in `hooks/hooks.json` covers the script's own
@@ -1418,7 +1418,7 @@ per-mechanism *why it works* and *what remains*.
 | `guard-state-file` | bash | crash ⇒ block | State File, evidence/bindings, machine defs |
 | `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority; an attesting attempt's scope; an implementation attempt's Git writes in the project |
 | `record-evidence` | post | never blocks | ledger facts; the in-flight I6 notice (ADR-0124) |
-| `lint-file` | post | blocks on a violation or an engine error (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
+| `lint-file` | post | blocks on a violation, an engine error or a dead engine (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
 | `type-diagnostics` | post | advisory | type-check feedback in-loop |
 | `mark-subagent-active` | start | records | machine binding, attempt binding |
 | `record-orchestration-spawn` | post | records | correlator ↔ request authority |
@@ -2041,7 +2041,7 @@ rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revis
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 wave-suite-follower (writes a running suite's progress lines), complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,
-amend-spec, suggest-affected-runner, retro-facts, record-retro, review-backends,
+amend-spec, suggest-affected-runner, suggest-verification-manifest, retro-facts, record-retro, review-backends,
 phase-end-judgement (whether a phase may end, for both harnesses and set-phase, ADR-0202), phase-artifact-check (what an agent left, and the later parser's verdict on it),
 task-addition-operations, plan-edit-removals (the repository read a plan edit owes for its Removals), plan-edit-collection (the collection question it owes for the test files it adds), and the rest of the whitelisted-helper surface
 (handlers/ also gained attestation-mode.ts for the enforced-attestation read).

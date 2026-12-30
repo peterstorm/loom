@@ -55,7 +55,7 @@ These resources are shared source. Claude Code consumes them from the plugin. Pi
 bun engine/src/cli.ts <hook-type> <handler> [arguments]
 ```
 
-`engine/src/handler-routes.ts` is the closed routing table (`KNOWN_HANDLERS`). The spawn gates, the direct-edit block and the state guard act only while a State File exists. The routes marked *fail-closed* block when the handler itself crashes (`FAIL_CLOSED_ROUTES`), so a top-level import or stdin failure cannot allow a call by accident. Their shims refuse as well when the engine is killed, hangs or prints no answer (`hooks/scripts/guard-verdict.sh`, [ADR-0224](adr/ADR-0224-a-guard-that-reaches-no-verdict-refuses-the-call.md)).
+`engine/src/handler-routes.ts` is the closed routing table (`KNOWN_HANDLERS`). The spawn gates, the direct-edit block and the state guard act only while a State File exists. The routes marked *fail-closed* block when the handler itself crashes (`FAIL_CLOSED_ROUTES`), so a top-level import or stdin failure cannot allow a call by accident. Their shims refuse as well when the engine is killed, hangs or prints no answer (`hooks/scripts/guard-verdict.sh`, [ADR-0226](adr/ADR-0226-a-guard-that-reaches-no-verdict-refuses-the-call.md)).
 
 | Hook shim | Event and matcher | Purpose |
 |---|---|---|
