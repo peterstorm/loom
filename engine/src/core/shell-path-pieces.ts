@@ -14,7 +14,7 @@
  */
 
 import { ASSIGNMENT_WORD, splitFusedRedirect } from "./shell-command-head";
-import { wordViews } from "./shell-match-views";
+import { wordViews, type ReadingBudget } from "./shell-match-views";
 
 /**
  * How the shell takes one candidate piece of a word:
@@ -101,18 +101,27 @@ function pathPieces(view: string, origin: WordOrigin): readonly PathPiece[] {
 
 /** Every piece a spelled word may hide a path in: each part its unquoted
  *  metacharacters cut off, globbed, and the pieces of each view
- *  (`pathPieces`); null when a view is unbounded. A token of code
- *  (`origin: "code"`) is cut by no metacharacter and yields no globbed piece. */
-export function wordPieces(spelled: string, origin: WordOrigin): readonly PathPiece[] | null {
-  const views = wordViews(spelled);
+ *  (`pathPieces`), as often as each arises; null when a view is unbounded or
+ *  the `budget` is spent. A token of code (`origin: "code"`) is cut by no
+ *  metacharacter and yields no globbed piece. */
+export function everyWordPiece(spelled: string, origin: WordOrigin, budget: ReadingBudget): readonly PathPiece[] | null {
+  const views = wordViews(spelled, budget);
   if (views === null) return null;
   const cut: PathPiece[] = [];
   for (const part of origin === "globbed-word" ? wordsBetweenMetacharacters(spelled) : []) {
-    const partViews = wordViews(part);
+    const partViews = wordViews(part, budget);
     if (partViews === null) return null;
-    cut.push(...partViews.map((text): PathPiece => ({ text, expansion: "globbed" })));
+    for (const text of partViews) cut.push({ text, expansion: "globbed" });
   }
   return [...cut, ...views.flatMap((view) => pathPieces(view, origin))];
+}
+
+/** Each piece of a word (`everyWordPiece`) once, where it first arises: the
+ *  views of one word share most of their pieces, and a piece that repeats is
+ *  judged as it was the first time. */
+export function wordPieces(spelled: string, origin: WordOrigin, budget: ReadingBudget): readonly PathPiece[] | null {
+  const pieces = everyWordPiece(spelled, origin, budget);
+  return pieces && [...new Map(pieces.map((piece) => [`${piece.expansion}:${piece.text}`, piece])).values()];
 }
 
 /** The tokens of a program's code that may name a path: what its separators

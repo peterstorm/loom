@@ -379,6 +379,9 @@ function optionalForms(text: string, start: number): readonly number[] {
   return [...forms];
 }
 
+/** How many combinations `normalizeShellVariants` spells `text` out in, for a caller that pays for them first. */
+export const variantCount = (text: string): number => (text.includes("${") ? 2 ** optionalForms(text, 0).length : 1);
+
 /**
  * Every text bash may produce for `text` from `start` (matching-view): each
  * optional word form (see OptionalForm) is an independent reveal/empty
@@ -397,11 +400,11 @@ export function normalizeShellVariants(
   quoted: QuotedCharacter = AS_WRITTEN,
 ): readonly string[] | null {
   const forms = optionalForms(text, start);
-  const variantCount = 2 ** forms.length;
-  if (!Number.isSafeInteger(variantCount) || variantCount > maxVariants) return null;
+  const combinations = 2 ** forms.length;
+  if (!Number.isSafeInteger(combinations) || combinations > maxVariants) return null;
 
   const values = new Set<string>();
-  for (let view = 0; view < variantCount; view += 1) {
+  for (let view = 0; view < combinations; view += 1) {
     const revealed = new Set(forms.filter((_, bit) => Math.floor(view / 2 ** bit) % 2 === 1));
     values.add(normalizeShellSpanInternal(text, start, "matching-view", ({ at }) => revealed.has(at), quoted, 0).value);
   }

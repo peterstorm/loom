@@ -11,9 +11,18 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { execFileSync } from "node:child_process";
-import { foldedPaths, segmentGlobMatches } from "../../src/core/shell-match-views";
+import {
+  foldedPaths as foldedPathsWithin,
+  readingBudget,
+  segmentGlobMatches as segmentGlobMatchesWithin,
+  type LeadingDotPolicy,
+} from "../../src/core/shell-match-views";
 import { OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
 import { MODERN_BASH } from "../fixtures/modern-bash";
+
+const foldedPaths = (path: string) => foldedPathsWithin(path, readingBudget());
+const segmentGlobMatches = (glob: string, literal: string, policy: LeadingDotPolicy): boolean =>
+  segmentGlobMatchesWithin(glob, literal, policy, readingBudget());
 
 /** Characters a body and a literal are drawn from: none is a quote, `]`, `/` or `.`. */
 const MEMBER = fc.constantFrom("a", "b", "r", "s", "t", "-", ",", " ");

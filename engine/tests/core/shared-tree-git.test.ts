@@ -515,7 +515,7 @@ describe("decideSharedTreeGit: a repository or a command that cannot be told", (
 
   it("searches such a line both as written and in its plain spelling, each whole", () => {
     const unparseable = gitInvocations("echo \\\n$(git status", context()).flatMap((found) => found.kind === "unread-line" ? [found] : []);
-    expect(unparseable.map(({ segment, spellings }) => spellings.includes(segment))).toEqual([true, true]);
+    expect(unparseable.map((found) => found.cause !== "too-much" && found.spellings.includes(found.segment))).toEqual([true, true]);
   });
 });
 
