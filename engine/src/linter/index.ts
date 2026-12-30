@@ -38,8 +38,8 @@ export {
 } from "./lint-coverage";
 export type { CoverageCommands, CoverageReminder, FamilyCoverage, LintCoverage, ProjectCoverage } from "./lint-coverage";
 
-/** What the edit hook spends on one file (ms): an edit waits for it. */
-const HOOK_TIMEOUT_MS = 50;
+/** What the edit hook spends on one file (ms): an edit waits for it. Set from the largest source files, measured (ADR-0002). */
+const HOOK_TIMEOUT_MS = 100;
 
 /**
  * What a batch spends on one file (ms). A batch's answer decides something: a
@@ -136,7 +136,7 @@ function lintLoadedFile(
  * @param timeoutMs - Wall-clock budget for this file. Defaults to the hook
  *   budget (`HOOK_TIMEOUT_MS`); a test feeding a deliberately huge file passes
  *   its own. Without it, "does this rule find the violation" and "did the machine finish
- *   in 50ms" were the same assertion, so a slow or loaded host turned a
+ *   in time" were the same assertion, so a slow or loaded host turned a
  *   correctness test into a flaky one.
  * @returns LintResult: pass | violations | error
  */

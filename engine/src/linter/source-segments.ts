@@ -5,8 +5,8 @@
  * Three readers share it, so it lives beside none: `no-io-in-pure-modules`
  * reads the code with its strings emptied, the clone detector
  * (`clones/clone-detection.ts`) lexes the segments into tokens, and
- * `no-wire-cast` reads the finer `lexicalSpans`, where template text and regex
- * literals are not code either. What a clone
+ * `script-text.ts` reads the finer `lexicalSpans`, where template text and
+ * regex literals are not code either. What a clone
  * fingerprint means therefore depends on this module; the detector's
  * `fingerprintScheme` observes it through a probe, so a change here retires
  * every cached fingerprint without anyone remembering to.

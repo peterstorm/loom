@@ -405,7 +405,7 @@ describe("totality config: scope, baselines and the project root they are writte
     ["no path", "::x.kind"],
     ["no key", "src/domain/order.ts::"],
   ])("refuses a baseline entry with %s — it could never match a site, and has no path to read back", (_shape, entry) => {
-    for (const key of ["switchTotalityBaseline", "discriminantBranchingBaseline", "duplicateBlockBaseline", "wireCastBaseline", "docReferenceBaseline", "maxFunctionLinesBaseline"]) {
+    for (const key of ["switchTotalityBaseline", "discriminantBranchingBaseline", "duplicateBlockBaseline", "wireCastBaseline", "unreadFailureBaseline", "docReferenceBaseline", "maxFunctionLinesBaseline"]) {
       expect(parseProjectConfig({ [key]: ["src/a.ts::ok", entry] }, "config.json")).toEqual({
         ok: false,
         error: `config.json: ${key}[1] '${entry}' must be 'path::key' — a project-relative path, '::', then what the rule flagged there`,
@@ -469,6 +469,26 @@ describe("totality config: scope, baselines and the project root they are writte
   it("applies no-wire-cast to a target project with no config at all, in TypeScript only", () => {
     const rule = createProgrammaticRules(authoritativeLintContext(EMPTY_CONFIG, null)).find((candidate) => candidate.name === "no-wire-cast")!;
     expect(rule.handler("const order = JSON.parse(text) as Order;", "/work/shop/src/orders/load.ts")).toHaveLength(1);
+    expect(rule.tier).toBe("immediate");
+    expect(rule.extensions).toEqual([".ts", ".tsx", ".mts", ".cts"]);
+  });
+
+  it("parses the unread-failure baseline, and excuses a target project's baselined site through the production loader — only that one", () => {
+    const baseline = ["src/orders/load.ts::.catch()", "src/orders/load.ts::catch", "src/orders/load.ts::found.ok"];
+    const { root, rulesDir } = project({ unreadFailureBaseline: baseline });
+    expect(loadProjectConfig(rulesDir)).toEqual({ unreadFailureBaseline: baseline });
+    const rule = loadRules(LOOM_DEFAULT_RULES, rulesDir, "immediate")
+      .filter(isProgrammaticRule)
+      .find((candidate) => candidate.name === "no-unread-failure")!;
+    const source = "const found = lookUp(id);\nexport const order = found.ok ? found.value : null;\ntry { load(); } catch { skip(); }\nawait load().catch(() => null);";
+    expect(rule.handler(source, join(root, "src/orders/load.ts"))).toEqual([]);
+    expect(rule.handler(source, join(root, "src/orders/save.ts")).map(({ line }) => line)).toEqual([2, 3, 4]);
+    expect(rule.handler(`${source}\ntry { save(); } catch { skip(); }`, join(root, "src/orders/load.ts")).map(({ line }) => line)).toEqual([5]);
+  });
+
+  it("applies no-unread-failure to a target project with no config at all, in TypeScript only", () => {
+    const rule = createProgrammaticRules(authoritativeLintContext(EMPTY_CONFIG, null)).find((candidate) => candidate.name === "no-unread-failure")!;
+    expect(rule.handler("load().catch(() => null);", "/work/shop/src/orders/load.ts")).toHaveLength(1);
     expect(rule.tier).toBe("immediate");
     expect(rule.extensions).toEqual([".ts", ".tsx", ".mts", ".cts"]);
   });

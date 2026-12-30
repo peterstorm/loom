@@ -113,7 +113,7 @@ Every pattern is statically analysed for catastrophic backtracking when it loads
 
 Matching is line by line, so a pattern rarely needs `.*`; prefer `\b` and character classes.
 
-Static rejection is the primary defence. At run time the executor checks a per-file deadline (50ms in the edit hook; 10 seconds in a batch: a settlement, a gate, `lint-project`) every 100 lines and after each regex rule, and fails closed when it is exceeded. The deadline is cooperative: JavaScript cannot interrupt one `RegExp.test()` that is already backtracking, and a programmatic handler is checked before it is called, not while it runs. A programmatic rule whose first call does project-wide work declares it (`firstCallSetup`; `no-duplicate-block` builds its clone corpus) and runs after every other rule, so no rule is refused for time a setup spent.
+Static rejection is the primary defence. At run time the executor checks a per-file deadline (100ms in the edit hook; 10 seconds in a batch: a settlement, a gate, `lint-project`) every 100 lines and after each regex rule, and fails closed when it is exceeded. The deadline is cooperative: JavaScript cannot interrupt one `RegExp.test()` that is already backtracking, and a programmatic handler is checked before it is called, not while it runs. A programmatic rule whose first call does project-wide work declares it (`firstCallSetup`; `no-duplicate-block` builds its clone corpus) and runs after every other rule, so no rule is refused for time a setup spent.
 
 ## Project Configuration
 
@@ -175,6 +175,7 @@ The parse is strict: an unknown key (at the top level, in a boundary, an exempti
 | `duplicateBlockMinLines` | `number` | `8` | Lines a copy must span on both sides |
 | `duplicateBlockBaseline` | `string[]` | `[]` | Grandfathered `path::otherPath@digest` copies `no-duplicate-block` excuses, one entry per copy |
 | `wireCastBaseline` | `string[]` | `[]` | Grandfathered `path::as T` / `path::name: T` sites `no-wire-cast` excuses, one entry per site |
+| `unreadFailureBaseline` | `string[]` | `[]` | Grandfathered `path::name.ok` / `path::catch` / `path::.catch()` / `path::.then()` sites `no-unread-failure` excuses, one entry per site |
 | `docReferences` | `{ govern, plans?, exclude?, sourceRoots?, externalNames? }` | absent (reads nothing) | The documents and comments `no-dangling-doc-reference` holds to the project. `govern` is a non-empty `{ path, reason }[]`. `externalNames` is a `{ names, reason }[]`: words and dotted paths the documents may name though the source never spells them, each group non-empty and reasoned; see [`no-dangling-doc-reference`](#no-dangling-doc-reference) |
 | `docReferenceBaseline` | `string[]` | `[]` | Grandfathered `path::reference` mentions `no-dangling-doc-reference` excuses, one entry per reference |
 | `declined` | `{ key, reason }[]` | `[]` | The opt-in families (`boundaries`, `pureModules`, `requireGovernance`, `docReferences`) the project leaves off on purpose, each with why. A key both configured and declined, declined twice or without a reason is refused. A family neither configured nor declined fails the full tier as a coverage gap; an empty `boundaries` or `pureModules` list checks nothing, so it counts as not configured and may be declined |
@@ -199,13 +200,13 @@ The parse is strict: an unknown key (at the top level, in a boundary, an exempti
 
 ### Baselines
 
-`switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`, `no-wire-cast` and `max-function-lines` apply without configuration, and `no-dangling-doc-reference` applies as soon as `docReferences` is written, so the sites that predate them in an existing codebase would block the next edit to each file (or, for `max-function-lines`, the next Wave Gate that touches it). Record them once:
+`switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`, `no-wire-cast`, `no-unread-failure` and `max-function-lines` apply without configuration, and `no-dangling-doc-reference` applies as soon as `docReferences` is written, so the sites that predate them in an existing codebase would block the next edit to each file (or, for `max-function-lines`, the next Wave Gate that touches it). Record them once:
 
 ```bash
 bun <loom-plugin-dir>/scripts/lint-project.ts --write-baseline
 ```
 
-This writes the six `…Baseline` lists, keyed relative to the project root. A baselined site costs nothing until it is converted; a new site is held to the rule. A copy across two files has two entries, one per file, and an entry names the copied tokens, so editing one side of a baselined copy makes it a new copy that is reported again. A long function's entry names the function, not its line or length: it stays excused when it moves or grows, and is stale once it is renamed or brought under the limit.
+This writes the seven `…Baseline` lists, keyed relative to the project root. A baselined site costs nothing until it is converted; a new site is held to the rule. A copy across two files has two entries, one per file, and an entry names the copied tokens, so editing one side of a baselined copy makes it a new copy that is reported again. A long function's entry names the function, not its line or length: it stays excused when it moves or grows, and is stale once it is renamed or brought under the limit.
 
 The lists are debt and only shrink: the full tier fails on an entry no live site consumes. Re-running `--write-baseline` removes the entries of converted sites.
 
@@ -249,6 +250,7 @@ Each is a TypeScript handler, `(content, filePath) => Violation[]`, registered i
 | `switch-totality` | immediate + full | TS | A switch with 2+ arms proves totality in its `default` arm |
 | `no-duplicate-block` | immediate + full | TS, JS | No block of 100+ identical tokens over 8+ lines that another project file, or the same file, already holds |
 | `no-wire-cast` | immediate + full | TS | `JSON.parse` / `.json()` output is bound as `unknown` and parsed — never typed by `as T` or a `: T` annotation |
+| `no-unread-failure` | immediate + full | TS | A failed Result, a caught error or a rejection is read, or its drop is explained at the site |
 | `no-dangling-doc-reference` | immediate + full | Markdown; comments in TS, JS, Java, Kotlin, Scala | Every backticked path, file, symbol, link, spec id and ADR id in a governed document resolves against the project |
 | `max-function-lines` | full | TS, JS, Java | Function bodies ≤ `maxFunctionLines` (default 50), nested functions included; test files excluded by default |
 | `fugue-generated-integrity` | full | TS | Structural projection of Fugue-generated files matches the stamped SHA-256 |
@@ -316,6 +318,15 @@ gets disabled — which is worse than not having it.
   only the type checker can judge. A `.json()` call that takes arguments
   (`Response.json(body)`, Express `res.json(body)`) writes a body and is not a
   wire read. See [`no-wire-cast`](#no-wire-cast) below and ADR-0072.
+- `no-unread-failure` applies to **every non-test TypeScript file**. It reads
+  text, not types: a Result is a plain name whose `.ok` or `.success` is
+  tested. A name any method is called on (`response.json()`) is not one. It
+  says nothing where the failure stays a failure in the code's own words, where
+  a function returns the test itself, or where another callback over the same
+  list reads the failures. It does **not** see a destructured Result
+  (`const { ok, value } = …`), one tested without a name (`lookUp(id).ok`), a
+  union told by another tag, or an error that is read and then misjudged. See
+  [`no-unread-failure`](#no-unread-failure) below and ADR-0223.
 - `exhaustive-discriminant-branching` ignores one- and two-branch guard clauses.
   Guards are the *preferred* shape; only at three does an if-chain stop reading
   as a guard and start reading as a switch. It accepts either
@@ -400,6 +411,83 @@ that name whose block still encloses it; parameters are not declarations.
 
 `wireCastBaseline` grandfathers pre-existing sites, keyed `path::as T` (an
 assertion) or `path::name: T` (a binding), one entry per site.
+
+#### `no-unread-failure`
+
+Code that asks whether something failed, and goes on without looking at the
+failure, turns "could not tell" into an empty list, a default or a success.
+Nobody downstream can tell that from the real thing.
+
+**Refuses:**
+
+```typescript
+const found = lookUp(id);
+return found.ok ? found.value : [];
+if (!found.ok) return null;
+return found && found.ok ? found.value : [];    // asking whether it is there reads nothing
+try { load(); } catch { return null; }
+try { load(); } catch (error) { return null; }  // bound, never used
+await load().catch(() => null);
+load().then(show, () => null);
+try { save(); } catch { return logger.error("the order was not saved"); }  // told to a log, not to the caller
+```
+
+**Accepts:**
+
+```typescript
+if (!found.ok) return found;                                // passed on whole
+return found.ok ? found.value : report(found.error);        // read
+if (!found.ok) return err({ kind: "no-order", id });        // still a failure
+if (!found.ok) throw new Error(`order ${id} is not there`);
+return found.ok && found.value.open;                        // the caller asked whether
+rows.flatMap((row) => (row.ok ? [row.value] : []));         // beside a callback over `rows` that reads the failures
+```
+
+The whole value is "passed on" when it goes somewhere: returned, thrown, yielded,
+handed to a call, stored, spread, or put in an object, an array or a template. A
+question about it (`!found`, `found !== undefined`, `typeof found`, `"value" in found`)
+is not reading it.
+
+This is a text heuristic that errs to silence. No report does not mean no failure
+is dropped. ADR-0223 lists what it cannot tell, and
+`engine/tests/linter/programmatic/no-unread-failure.spellings.test.ts` holds the
+spellings it is known to tell.
+
+"Still a failure" is told by shape: a `throw`, a value tagged `ok: false` or
+`success: false`, a call named like a failure (`err(…)`, `failure(…)`,
+`rejectOrder(…)`, `new OrderError(…)`, `Promise.reject(…)`), or a string of more
+than one word. Every way out of the branch must be one: a branch that can fall
+off its end, `continue`, `break` or return something else is reported, and so is
+`return strict ? err(NO_ORDER) : []`. The string may be handed to the call that is
+returned (`return bad("no such order")`), unless that call writes a log: a method
+of `console`, `stdout`, `stderr` or a logger, or a function whose name begins with
+`log`, `warn`, `info`, `debug`, `trace`, `print`, `report`, `show`, `track`,
+`capture` or `notify`.
+
+A list's successes pass only beside a callback that reads the failures or asks
+for one (`!row.ok`, or `rows.every((row) => row.ok)`), not beside
+`rows.filter((row) => row.ok)`. The list must have a name declared in the file or
+taken as a plain parameter: a split of `this.rows` or of a destructured `rows` is
+reported, so name it first (`const rows = this.rows`) or give the reason. What is
+done with the answer to a test
+(`const good = found.ok`, a filter followed by a `map`) is not followed.
+
+An intended drop gives its reason where it happens, in a comment that opens
+with the marker:
+
+```typescript
+// unread-failure: a missing cache file only means a cold start
+const cached = await readCache().catch(() => null);
+```
+
+The comment stands on the line of the site, on its own line above it, or inside
+the branch that drops the failure. It speaks for that one place. A reason of fewer
+than three words of two or more letters is a violation, and so is a comment that
+excuses nothing.
+
+`unreadFailureBaseline` grandfathers pre-existing sites, keyed `path::name.ok`
+(or `.success`), `path::catch` for a clause, and `path::.catch()` or
+`path::.then()` for a promise, one entry per site.
 
 #### `no-dangling-doc-reference`
 

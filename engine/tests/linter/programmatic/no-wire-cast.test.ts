@@ -67,6 +67,7 @@ describe("no-wire-cast: refused shapes", () => {
     ["after an else", "let order: Order;\nif (cached) order = cached;\nelse order = JSON.parse(text);", 3],
     ["through a logical assignment", "let order: Order | undefined;\norder ??= JSON.parse(text);", 2],
     ["from an awaited .json()", "let order: Order;\norder = await response.json();", 2],
+    ["past two blocks that declared it otherwise and have closed", "let order: Order;\n{ let order: unknown; }\n{ let order: unknown; }\norder = JSON.parse(text);", 4],
     ["in a nested function that closes over the declaration", "let order: Order;\nconst load = () => {\n  order = JSON.parse(text);\n};", 3],
   ])("refuses an assignment to a name declared with a type, %s", (_where, source, line) => {
     expect(reported(source)).toEqual([[line, expect.stringContaining("output is assigned to `order`, declared `Order")]]);
