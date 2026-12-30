@@ -20,6 +20,7 @@ import {
   removeRunFileNoFollow,
   writeRunFileExclusiveNoFollow,
 } from "../../utils/no-follow-fs";
+import { describeCause } from "../../utils/describe-cause";
 import { resolveCanonicalGitRepositoryRoot } from "../../utils/workspace-digest";
 import { StateManager } from "../../state-manager";
 import type { HookHandler, HookResult } from "../../types";
@@ -61,7 +62,7 @@ function installableProjectRoot(): ProjectRootResult {
     if (manager === null) return { ok: false, error: `No task graph at ${statePath}` };
     tasks = manager.load().tasks.length;
   } catch (cause) {
-    return { ok: false, error: `Cannot read task graph at ${statePath}: ${cause instanceof Error ? cause.message : String(cause)}` };
+    return { ok: false, error: `Cannot read task graph at ${statePath}: ${describeCause(cause)}` };
   }
   return tasks === 0
     ? projectRootFromStatePath(statePath)

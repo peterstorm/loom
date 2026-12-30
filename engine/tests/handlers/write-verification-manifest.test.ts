@@ -229,7 +229,7 @@ describe("write-verification-manifest", () => {
       execFileSync("git", ["init", "-q"], { cwd: root });
       writeFileSync(statePath, "{broken");
 
-      expect(await writeVerificationManifest(source(), [])).toMatchObject({ kind: "error", message: expect.stringContaining("Cannot read task graph") });
+      expect(await writeVerificationManifest(source(), [])).toMatchObject({ kind: "error", message: expect.stringContaining(`Cannot read task graph at ${statePath}: Corrupt state file`) });
       expect(() => readFileSync(manifestPath(root))).toThrow();
     });
   });
