@@ -59,6 +59,32 @@ The blocked gate's message prints the command with the check filled in. The new 
 
 It refuses outside execute, for a check the frozen manifest does not have, for a limit below the one in force or above 86400000 ms, for a reason that is not one line of at most 500 characters, and while the active Wave's completion suite is accepted. Repeating the limit in force changes nothing. A suite that is running during the raise records no receipt and no passes in the State File. A result it publishes to the Run Directory lies under the old suite digest and is not replayed. Resume, and the suite runs under the new limit. The check's [recorded pass](../adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) no longer counts after a raise, so it runs once more.
 
+## A guard reaches no verdict
+
+A Claude Code tool call is refused with `[loom] <guard> reached no verdict: <why>` when the guard's engine was killed, crashed, hung or printed something that is no answer ([ADR-0226](../adr/ADR-0226-a-guard-that-reaches-no-verdict-refuses-the-call.md)). `[loom] <guard> cannot run (…)` means that `bun` is not on the `PATH` Claude Code was started with, or that `CLAUDE_PLUGIN_ROOT` is not set. When the guard's script itself fails, Claude Code 2.1.295 and later refuse the call in words of their own.
+
+- **It happens now and then, with `killed (signal 9)`:** the machine runs out of memory. Free some, then have the agent make the call again.
+- **`it did not finish within 300 seconds`:** a guard that hangs, or a very slow disk. For the second, start Claude Code with `LOOM_GUARD_LIMIT_SECONDS=320`, the most a guard takes.
+- **`lint-file reached no verdict: it did not finish within 5 seconds`:** the edit is on disk but was not linted. The lint has its own limit, which nothing raises. Once is a busy machine. Every time on one file is a lint rule that runs too long on it, or a file too large to lint.
+- **It happens on every call:** Loom is broken here, and inside the session nothing can repair it, because the repair is refused too. Repair it from a terminal of your own, where no guard applies.
+
+To see the guard's own error, run in that terminal, in the project's directory, with the name the refusal gives (for `lint-file`, `post-tool-use` in place of `pre-tool-use`):
+
+```bash
+echo '{"session_id":"check","tool_name":"Bash","tool_input":{"command":"true"}}' \
+  | bun "$LOOM_DIR/engine/src/cli.ts" pre-tool-use <guard>; echo "status $?"
+```
+
+Status 0, or status 2 with a reason that speaks of the call, is a working guard. A stack trace or any other status is the fault. Otherwise put the plugin directory back on a revision that works, run `bun install` there when a module is missing, or start Claude Code with `LOOM_ENGINE_STORE=off` when only the stored engine of a pinned graph is broken.
+
+When Claude itself should do the repair, start one session with every hook off:
+
+```bash
+claude --settings '{"disableAllHooks": true}'
+```
+
+No guard of any plugin applies in that session, so use it for the repair only and leave the orchestrated project alone. `LOOM_GATE=off` turns off the rules gate and no other guard.
+
 ## The engine changed under a live orchestration
 
 Population pins the TaskGraph to the Loom engine revision it ran on (`engine_revision`: the content-addressed runtime revision of the installed package; loom#198, Cause 4). The State File's one write boundary refuses to persist a graph pinned to any other revision, so hooks and helpers on a different engine never judge the run by different rules. Reads and the guards are unaffected. The refusal names both revisions and leaves the State File untouched.

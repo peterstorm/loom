@@ -5,7 +5,8 @@
 #
 # Failure policy: fail OPEN. Stop is the authority for I6; this guard only
 # moves its verdict earlier, so a runtime it cannot reach admits the call,
-# saying why. It must never deadlock a path stop would accept.
+# saying why. It must never deadlock a path stop would accept. So it does not use
+# guard-verdict.sh, and hooks.json sets no "onFailure" for it (ADR-0226).
 
 SUBAGENT_DIR="${LOOM_SUBAGENT_DIR:-/tmp/claude-subagents}"
 

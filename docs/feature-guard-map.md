@@ -138,8 +138,13 @@ Fail-closed on crash.
   (`failureExitCode(process.argv[2], process.argv[3])`). Routes in
   `FAIL_CLOSED_ROUTES` exit 2 (blocking) on any top-level crash — dynamic-import
   failure, stdin error — because exit 1 is *non-blocking* for PreToolUse hooks and
-  would silently fail the gate open. This one decision is why "fail-closed" is real
-  rather than aspirational: a crashing guard blocks.
+  would silently fail the gate open.
+- **An engine that cannot answer refuses too (ADR-0226).** A killed or hung process
+  derives no exit code, so on Claude Code each guard script starts its engine through
+  `hooks/scripts/guard-verdict.sh`: anything but a verdict becomes exit 2, with the cause
+  and what to do. `"onFailure": "block"` in `hooks/hooks.json` covers the script's own
+  death, from Claude Code 2.1.295 on. Pi's guards run in process, where a throw blocks.
+  *Why:* a machine short of memory killed guards, and their calls went through unjudged.
 - **Stdin is bounded**: 4 MiB per hook route, 16 MiB for orchestration
   submit/standalone captures, buffered eagerly before async work — an oversized or
   hostile payload fails fast instead of accumulating toward OOM.
@@ -1421,7 +1426,7 @@ per-mechanism *why it works* and *what remains*.
 | `guard-state-file` | bash | crash ⇒ block | State File, evidence/bindings, machine defs |
 | `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority; an attesting attempt's scope; an implementation attempt's Git writes in the project |
 | `record-evidence` | post | never blocks | ledger facts; the in-flight I6 notice (ADR-0124) |
-| `lint-file` | post | blocks on a violation or an engine error (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
+| `lint-file` | post | blocks on a violation, an engine error or a dead engine (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
 | `type-diagnostics` | post | advisory | type-check feedback in-loop |
 | `mark-subagent-active` | start | records | machine binding, attempt binding |
 | `record-orchestration-spawn` | post | records | correlator ↔ request authority |

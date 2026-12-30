@@ -6,27 +6,18 @@
 # disk-artifact report would be rejected (fail closed) for the rest of the
 # run. Otherwise drain stdin to avoid a pipe hang and skip the bun spawn.
 #
-# Failure policy: when the guard SHOULD run (graph or binding exists) but the
-# runtime is unavailable (CLAUDE_PLUGIN_ROOT unset, bun off PATH), fail
-# CLOSED like enforce-phase-tools.sh — a state-file guard that silently
-# disables itself on PATH drift is no guard.
+# Failure policy: when the guard SHOULD run (graph or binding exists), fail
+# CLOSED (guard-verdict.sh).
 # Keep SUBAGENT_DIR default in sync with config.ts.
+. "${BASH_SOURCE[0]%/*}/guard-verdict.sh"
 . "${BASH_SOURCE[0]%/*}/session-graph.sh"
 SUBAGENT_DIR="${LOOM_SUBAGENT_DIR:-/tmp/claude-subagents}"
-if no_session_graph && ! ls "${SUBAGENT_DIR}"/*.machine &>/dev/null; then
+# Asked of the shell: a killed `ls` would read as "no binding".
+bindings=("${SUBAGENT_DIR}"/*.machine)
+if no_session_graph && [[ ! -e "${bindings[0]}" && ! -L "${bindings[0]}" ]]; then
   cat > /dev/null
   exit 0
 fi
 
-if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ]; then
-  cat > /dev/null 2>/dev/null || true
-  echo "[loom] guard-state-file cannot run (CLAUDE_PLUGIN_ROOT unset) — blocking Bash call" >&2
-  exit 2
-fi
-if ! command -v bun &>/dev/null; then
-  cat > /dev/null 2>/dev/null || true
-  echo "[loom] guard-state-file cannot run (bun not found) — blocking Bash call" >&2
-  exit 2
-fi
-
-exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use guard-state-file
+guard_verdict pre-tool-use guard-state-file
+exit 2
