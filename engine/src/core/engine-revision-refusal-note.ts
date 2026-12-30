@@ -16,6 +16,9 @@
 
 import { match } from "ts-pattern";
 import { isEngineRevision, type EngineRevisionMismatch } from "./engine-revision-pin";
+import { ENGINE_LAUNCHER_ROOT_VARIABLE } from "./engine-store";
+import type { LoomPackageRootRefusal } from "./loom-cli-command";
+import type { DomainResult } from "./orchestration-contract/identity";
 import type { EngineRevision } from "../types";
 
 /** What the refusing hook knew of the pinned engine's materialized copy (ADR-0115). */
@@ -114,11 +117,28 @@ const pinnedEngineSentence = (observation: PinnedEngineObservation): string =>
       `The engine store could not be named (${reason}), so the hook ran the plugin checkout.`)
     .exhaustive();
 
+/** The adoption command of the package the invocation entered, or why that package cannot be named in one. */
+export type AdoptionCommand = DomainResult<string, LoomPackageRootRefusal>;
+
+/** The one recovery. An adoption moves the graph to the engine it is invoked from, so no other package's command stands in for one that cannot be spelled. */
+const recoveryLines = (adoption: AdoptionCommand): readonly string[] => adoption.ok
+  ? [
+    "Recover, with the user's approval: restore the pinned engine, or continue on the running one with",
+    `  ${adoption.value}`,
+    "which re-pins the graph and materializes the running engine for its hooks. Then re-read `helper orchestration status`.",
+  ]
+  : [
+    "Recover, with the user's approval: restore the pinned engine, or continue on the running one with " +
+      "`helper orchestration adopt-engine-revision` of the Loom package this session's hooks enter, " +
+      "which re-pins the graph and materializes that engine for its hooks. Then re-read `helper orchestration status`.",
+    `Loom cannot print that command: ${adoption.error.message} (it is read from ${ENGINE_LAUNCHER_ROOT_VARIABLE}).`,
+  ];
+
 /**
  * One block for the orchestrating model: the heading, each refusal, then the
- * one recovery, spelled with `adoptCommand`. Null when there is no note.
+ * one recovery, spelled with `adoption`. Null when there is no note.
  */
-export function renderEngineRevisionRefusals(notes: readonly EngineRevisionRefusalNote[], adoptCommand: string): string | null {
+export function renderEngineRevisionRefusals(notes: readonly EngineRevisionRefusalNote[], adoption: AdoptionCommand): string | null {
   if (notes.length === 0) return null;
   const items = notes.map(({ hook, agentId, statePath, mismatch, pinnedEngine }) =>
     `- ${hook}${agentId === null ? "" : ` (agent ${agentId})`}: ${statePath} is pinned to ${mismatch.pinned}; ` +
@@ -126,9 +146,7 @@ export function renderEngineRevisionRefusals(notes: readonly EngineRevisionRefus
   return [
     ENGINE_REVISION_REFUSAL_HEADING,
     ...items,
-    "Recover, with the user's approval: restore the pinned engine, or continue on the running one with",
-    `  ${adoptCommand}`,
-    "which re-pins the graph and materializes the running engine for its hooks. Then re-read `helper orchestration status`.",
+    ...recoveryLines(adoption),
     "A refused SubagentStop settled nothing: its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` " +
       "once its start window has passed and no implementation agent on the graph could still be serving it, " +
       "and the Task is dispatched again from its brief.",

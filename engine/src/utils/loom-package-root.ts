@@ -1,7 +1,14 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loomCommands, parseLoomPackageRoot, type LoomCommands, type LoomPackageRoot } from "../core/loom-cli-command";
+import {
+  loomCommands,
+  parseLoomPackageRoot,
+  type LoomCommands,
+  type LoomPackageRoot,
+  type LoomPackageRootRefusal,
+} from "../core/loom-cli-command";
 import { ENGINE_LAUNCHER_ROOT_VARIABLE } from "../core/engine-store";
+import { success, type DomainResult } from "../core/orchestration-contract/identity";
 
 /**
  * The installed package at `path` (resolved from a module's own URL) as a
@@ -31,10 +38,15 @@ export const LOOM_COMMANDS: LoomCommands = loomCommands(LOOM_PACKAGE_ROOT);
  * launcher published (`ENGINE_LAUNCHER_ROOT_VARIABLE`), which differs from
  * the running package when a pinned TaskGraph runs its materialized engine
  * (loom#245). An adoption must be invoked there, since it moves a graph to
- * the engine it runs on. Without a launcher root, the running package's.
+ * the engine it runs on. Without a launcher root, the running package's. A
+ * launcher root no command can be built on is refused with the reason: the
+ * running package's commands would name an engine the invocation did not enter.
  */
-export function enteredLoomCommands(env: Readonly<Record<string, string | undefined>> = process.env): LoomCommands {
+export function enteredLoomCommands(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): DomainResult<LoomCommands, LoomPackageRootRefusal> {
   const entered = env[ENGINE_LAUNCHER_ROOT_VARIABLE];
-  const parsed = entered === undefined ? null : parseLoomPackageRoot(entered);
-  return parsed?.ok === true ? loomCommands(parsed.value) : LOOM_COMMANDS;
+  if (entered === undefined) return success(LOOM_COMMANDS);
+  const root = parseLoomPackageRoot(entered);
+  return root.ok ? success(loomCommands(root.value)) : root;
 }

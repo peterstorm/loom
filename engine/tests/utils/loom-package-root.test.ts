@@ -26,15 +26,21 @@ describe("installedLoomPackageRoot", () => {
 
 describe("enteredLoomCommands (loom#245)", () => {
   it("names the package the launcher entered, so an adoption runs the engine it moves the graph to", () => {
-    expect(enteredLoomCommands({ [ENGINE_LAUNCHER_ROOT_VARIABLE]: "/plugins/loom-entered" }).adoptEngineRevision)
+    const entered = enteredLoomCommands({ [ENGINE_LAUNCHER_ROOT_VARIABLE]: "/plugins/loom-entered" });
+    expect(entered.ok && entered.value.adoptEngineRevision)
       .toContain("'/plugins/loom-entered/engine/src/cli.ts' helper orchestration adopt-engine-revision");
   });
 
+  it("names the running package when no launcher published a root", () => {
+    expect(enteredLoomCommands({})).toEqual({ ok: true, value: LOOM_COMMANDS });
+  });
+
   it.each([
-    ["no launcher root", {}],
-    ["a relative launcher root", { [ENGINE_LAUNCHER_ROOT_VARIABLE]: "plugins/loom" }],
-    ["a launcher root with a trailing separator", { [ENGINE_LAUNCHER_ROOT_VARIABLE]: "/plugins/loom/" }],
-  ])("falls back to the running package's commands for %s", (_label, env) => {
-    expect(enteredLoomCommands(env)).toBe(LOOM_COMMANDS);
+    ["a relative one", "plugins/loom", "relative"],
+    ["one with a trailing separator", "/plugins/loom/", "trailing-separator"],
+    ["an empty one", "", "relative"],
+  ])("never names the running package for a root it cannot use: %s is the refusal", (_label, root, kind) => {
+    expect(enteredLoomCommands({ [ENGINE_LAUNCHER_ROOT_VARIABLE]: root }))
+      .toMatchObject({ ok: false, error: { kind, message: expect.stringContaining(JSON.stringify(root)) } });
   });
 });

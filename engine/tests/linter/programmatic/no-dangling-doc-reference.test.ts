@@ -73,6 +73,7 @@ describe("describeDangling", () => {
     "absolute-path": { kind: "absolute-path", path: "/home/me/x.md" },
     "no-such-path": { kind: "no-such-path", tried: ["docs/docs/x.md", "docs/x.md"] },
     "no-such-heading": { kind: "no-such-heading", target: "docs/x.md", anchor: "setup" },
+    "target-unreadable": { kind: "target-unreadable", target: "docs/x.md", detail: "docs/x.md is not a readable file" },
     "not-in-source": { kind: "not-in-source", missing: ["voteReason"] },
     "spec-missing": { kind: "spec-missing", tried: [] },
     "spec-unreadable": { kind: "spec-unreadable", spec: "s.md", detail: "missing required section" },
@@ -126,6 +127,18 @@ describe("handler and baseline", () => {
     const violations = handler("intro\n```\n`gone.md`\n", "/repo/docs/guide.md", optionsFor(project));
     expect(violations).toEqual([expect.objectContaining({ line: 2, text: expect.stringContaining("never closed") })]);
     expect(detectedDocReferenceKeys("```\n", "docs/guide.md", optionsFor(project))).toEqual([baselineKey("docs/guide.md", "(unclosed fence)")]);
+  });
+
+  it("reports a target whose anchors cannot be read once, with the cause, however many references go into it", () => {
+    const citing = "# Citing\n\nSee `docs/broken.md#one`, [two](broken.md#two) and `docs/guide.md#none`.\n\nAnd `docs/torn.md#a`, `docs/broken.md#one`.\n";
+    const options = optionsFor({
+      ...project, "docs/citing.md": citing, "docs/broken.md": "# One\n\n```\n# Two\n", "docs/torn.md": "~~~\n",
+    });
+    expect(handler(citing, "/repo/docs/citing.md", options).map(({ line, text }) => [line, text])).toEqual([
+      [3, "`docs/broken.md#one`: its anchor cannot be checked: docs/broken.md: the code fence opened on line 3 is never closed"],
+      [3, "`docs/guide.md#none`: `docs/guide.md` has no heading or anchor `#none`"],
+      [5, "`docs/torn.md#a`: its anchor cannot be checked: docs/torn.md: the code fence opened on line 1 is never closed"],
+    ]);
   });
 
   it("reads nothing outside the scope, and nothing at all with no scope", () => {
@@ -201,6 +214,7 @@ describe("historical RED: the certified doc-dangling findings, replayed", () => 
       "absolute-path": /absolute path/,
       "no-such-path": /names (nothing in the project|no file in)/,
       "no-such-heading": /has no heading or anchor/,
+      "target-unreadable": /its anchor cannot be checked/,
       "not-in-source": /the source holds no/,
       "spec-missing": /does not exist/,
       "spec-unreadable": /does not parse/,

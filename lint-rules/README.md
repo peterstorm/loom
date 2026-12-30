@@ -537,7 +537,9 @@ reads nothing until `docReferences` names what it governs:
   There is no suffix matching, and an absolute path is refused because it names
   one machine's checkout.
 - **A link** resolves as GitHub resolves it. A Markdown target's anchor must be
-  one of its GitHub heading slugs or an HTML anchor (`<a id="…">`).
+  one of its GitHub heading slugs or an HTML anchor (`<a id="…">`). A target
+  with a fence that never closes has no anchors to check: that is reported once
+  for each document that names one, with the fence's line, so fix the target.
 - **A word** (a symbol, a config key, a command) resolves when the project's
   source text holds it as a whole word, or holds every segment of a dotted
   path. The corpus is the non-comment text of every source, JSON, shell, YAML

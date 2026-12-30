@@ -11,6 +11,8 @@ Amended by [ADR-0145](ADR-0145-a-dependency-that-already-ran-answers-no-removal.
 dependency's `file_list` answers a Removal only while that dependency is pending. One that already ran (implemented,
 completed, failed) cannot change its files, so it answers nothing; the walk still passes through it.
 
+Amended (2026-12-30): an import that a config Loom cannot read may resolve is told to the operator. See the end.
+
 ## Context
 reclaw-enterprise's phase 1a run, Wave 4 (the fork strip), had two Tasks, T8 and T9, that deleted about 120 files.
 Kept files that imported or named them were in no Task's `file_list`:
@@ -119,7 +121,8 @@ by hand, after every Task has settled.
   I chose this over only the suffix rule: the corpus already carries the configs' text, the resolver and the
   `extends` walk already existed, and a mapped alias then names exactly what TypeScript compiles. It does not
   resolve a config chain through a file the corpus does not hold (a package base such as `@tsconfig/strictest`
-  under node_modules, or an `extends` target with another name), which falls back to the suffix rule. It also does
+  under node_modules, or an `extends` target with another name), or one that does not parse. That falls back to the
+  suffix rule, and the operator is told (amendment 2026-12-30). It also does
   not resolve rootDirs, moduleSuffixes, a package.json's `exports`, `imports` or `main`, an alias to a binary
   file (only its spelled path reaches one), a JVM file outside a language-named source root or whose package its
   directories do not spell, a Kotlin or Scala top-level declaration other than the one the file's stem names, a
@@ -166,7 +169,7 @@ by hand, after every Task has settled.
 
   `add-dependency` only grows a scope and `amend-export-binding` touches no file list, so neither can orphan a
   reference, and neither is routed through the guard.
-- **A plan edit refuses only what it introduces** (`planEditRemovalRefusal`, `core/plan-edit-removals.ts`). It
+- **A plan edit refuses only what it introduces** (`judgePlanEditRemovals`, `core/plan-edit-removals.ts`). It
   judges the stored graph's Removals, which are its Declared Deletions (`removed_symbols` is not stored, per
   ADR-0133), before and after the edit, and refuses a reference out of scope after that was not before. A graph
   populated before this ADR still loads, and an edit is never refused for a reference the graph already left out:
@@ -203,3 +206,24 @@ unless T8's file is in T11's scope. Revisit once loom#248 isolates each Task's a
   spells a removed TypeScript name no longer has to be held.
 - Removals the agent does not declare are still not checked, and a file reference the detector does not resolve
   (above) is still missed. The completion suite at the Wave Gate stays the backstop for both.
+
+## Amendment (2026-12-30): an import a config could not resolve is said
+
+When the module config that governs a file cannot be read, an aliased import there falls to the suffix rule. One that
+rule finds no file for was dropped without a word, and a pin or a reference could be missed.
+
+- **It is a notice, not a refusal.** A config that extends a package is common and correct, and most imports it leaves
+  open are packages. Loom cannot tell those from an alias, so a refusal would block good plans.
+- **What is told** (`unreadImportNotices`, `core/file-reference.ts`): a line for each cause, with each import
+  once and the first file that has it, and that an alias among them was not counted as a reference. Only an import in a
+  TypeScript or JavaScript file (Vue and Svelte included) counts, never a relative one, an absolute one or a module of
+  the runtime (`fs`, `node:fs`).
+- **The likeliest alias comes first.** The line names twenty imports and counts the rest, so an order decides what it
+  only counts: first what no package can be called (`~/x`, `#x`, `@/x`), then what has a scope or a path, then a bare
+  name. The order reads the name alone. A `package.json` could say which are dependencies, but the pinning scan does not
+  read one, and an npm workspace declares its own packages there as if they came from outside.
+- **A plan edit's judgement carries it.** `judgePlanEditRemovals` refuses, or admits with these notices, in one value.
+- **Where.** With an admitted decomposition: at the decompose agent's stop, in `validate-task-graph` and in
+  `populate-task-graph`. Beside a committed `rescope-task`, `add-task` or `withdraw-task` that had to read the
+  repository. The pinning rule names the imports of the test files, the Removal rule those of every file it read once a
+  file is deleted, and an import both read is named once.

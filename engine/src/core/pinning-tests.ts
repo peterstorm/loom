@@ -22,7 +22,7 @@
  */
 
 import { match } from "ts-pattern";
-import { isModuleConfig, referenceCorpus, referencesFile, scanFile } from "./file-reference";
+import { isModuleConfig, referenceCorpus, referencesFile, scanFile, type UnreadImport } from "./file-reference";
 import { isTestFile, type TestFileRule } from "./test-file-classification";
 import { isRecord, isTrimmedText, surplusKeyOf } from "./plain-record";
 import { NOTHING_NEEDED, type RepositoryQuestion } from "./repository-view";
@@ -106,6 +106,12 @@ export type PinningObservation = Readonly<{
   pinningTests: ReadonlyMap<string, readonly string[]>;
   /** The declared paths that exist in the repository. */
   presentPaths: ReadonlySet<string>;
+  /**
+   * The imports of the test files that a config Loom could not read may resolve: a pin among them was not found.
+   * A chosen limit: every test file's are here, not only those of tests that could pin a declared file, because
+   * which file such an import names is what nobody can tell.
+   */
+  unread: readonly UnreadImport[];
 }>;
 
 export type PinningProblem =
@@ -130,6 +136,7 @@ export function pinningQuestion(declared: readonly string[], testFiles: TestFile
       return Object.freeze({
         pinningTests: new Map(declared.map((path) => [path, tests.filter((test) => referencesFile(test, path)).map((test) => test.path).sort()])),
         presentPaths: present,
+        unread: tests.flatMap(({ unread }) => unread),
       });
     },
   };

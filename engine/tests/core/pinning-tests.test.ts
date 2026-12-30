@@ -15,6 +15,7 @@ import { DEFAULT_TEST_FILE_RULE as testFiles } from "../fixtures/classified-file
 const observation = (pins: Readonly<Record<string, readonly string[]>>, present: readonly string[] = Object.keys(pins)): PinningObservation => ({
   pinningTests: new Map(Object.entries(pins)),
   presentPaths: new Set(present),
+  unread: [],
 });
 
 const task = (id: string, wave: number, fileList: readonly string[], waivers: PinningTaskView["waivers"] = []): PinningTaskView =>
@@ -137,7 +138,7 @@ describe("pinningQuestion", () => {
   it("needs nothing when no non-test file is declared, and finds no pin in that", () => {
     const { need, answer } = pinningQuestion([], testFiles);
     expect(need).toBe(NOTHING_NEEDED);
-    expect(answer(NOTHING_SEEN)).toEqual({ pinningTests: new Map(), presentPaths: new Set() });
+    expect(answer(NOTHING_SEEN)).toEqual({ pinningTests: new Map(), presentPaths: new Set(), unread: [] });
   });
 
   it("needs the module configs, the test files, and whether each declared file exists", () => {
@@ -160,7 +161,16 @@ describe("pinningQuestion", () => {
     expect(pinningQuestion(["scripts/verify.sh", "scripts/new.sh"], testFiles).answer(seen)).toEqual({
       pinningTests: new Map([["scripts/verify.sh", ["scripts/__tests__/verify-shell.test.ts", "scripts/z.test.ts"]], ["scripts/new.sh", []]]),
       presentPaths: new Set(["scripts/verify.sh"]),
+      unread: [],
     });
+  });
+
+  it("names the imports of a test it could not resolve, and no other file's: only a test pins", () => {
+    const seen = view({
+      "tsconfig.json": "{ \"extends\": \"@tsconfig/base/tsconfig.json\" }\n",
+      "src/a.test.ts": "import { a } from \"@app/a\";\n",
+    }, ["src/a.ts"], ["src/a.ts"]);
+    expect(pinningQuestion(["src/a.ts"], testFiles).answer(seen).unread).toMatchObject([{ path: "src/a.test.ts", specifier: "@app/a" }]);
   });
 
   it("pins only the one listed file an import resolves to, through the repository's tsconfig (loom#365)", () => {

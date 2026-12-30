@@ -515,13 +515,14 @@ type TestPairEvent =
 /**
  * The exit attribution reads and the output the verdict parses, from a
  * finished Bash call's outcome. A killed run is a failed one (exit 1, as Pi's
- * `isError` reports it), and its partial output is no evidence.
+ * `isError` reports it), and its partial output is no evidence. Pi backgrounds
+ * no command; one that were would be no pass either.
  */
 const testRunOf = (outcome: BashToolOutcome): Readonly<{ exit: number | null; text: string }> =>
   match(outcome)
     .with({ kind: "exited" }, ({ exit, stdout }) => ({ exit, text: stdout }))
     .with({ kind: "exit-unknown" }, ({ stdout }) => ({ exit: null, text: stdout }))
-    .with({ kind: "interrupted" }, () => ({ exit: 1, text: "" }))
+    .with({ kind: "interrupted" }, { kind: "backgrounded" }, () => ({ exit: 1, text: "" }))
     .exhaustive();
 
 /** Pair only parser-proven test commands with their exact Pi tool result.

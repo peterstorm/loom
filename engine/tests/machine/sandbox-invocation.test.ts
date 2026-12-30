@@ -30,7 +30,7 @@ const sandboxRuns = (command: string, stdout: string = receiptLine(NONCE)): read
     callId: null,
     cwd: ".",
   };
-  return extractEvidence(call, () => null).flatMap((event) => (event.kind === "SandboxRun" ? [event.receipt] : []));
+  return extractEvidence(call, () => null).events.flatMap((event) => (event.kind === "SandboxRun" ? [event.receipt] : []));
 };
 
 describe("SandboxRun — the receipt binds to the invocation that runs the script", () => {

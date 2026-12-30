@@ -28,6 +28,8 @@ const parsed = parseMachineJson(readFileSync(machinePath, "utf-8"));
 if (!parsed.ok) throw new Error(parsed.error);
 const machine = parsed.value;
 
+const mintedEvents = (...call: Parameters<typeof extractEvidence>) => extractEvidence(...call).events;
+
 // Transcript JSONL for a Bash call whose output the agent controls
 function bashTranscript(command: string, output: string): string {
   return [
@@ -50,7 +52,7 @@ describe("R2 — real exit status beats happy output text", () => {
   });
 
   it("NEW: a ledger failure fact (exit 1) overrides the text — trusted failure", () => {
-    const ledger = extractEvidence(claudeCall("Bash", { command: "mvn test" }, { exit_code: 1, stdout: lyingOutput }), () => null);
+    const ledger = mintedEvents(claudeCall("Bash", { command: "mvn test" }, { exit_code: 1, stdout: lyingOutput }), () => null);
     const resolved = resolveTestEvidence(ledger, AGENT_COMMAND_EVIDENCE, bashOutput, true);
     expect(resolved.result).toEqual({ verdict: "trusted-fail" }); // a real nonzero exit is trustworthy failure
     expect(resolved.evidence).toContain("ledger: exit 1");
@@ -59,7 +61,7 @@ describe("R2 — real exit status beats happy output text", () => {
 
 describe("R2 — reporter-confirmed pass carries explicit provenance in the verdict", () => {
   it("NEW: exit 0 + parsed report → trusted-pass verdict on the task", () => {
-    const ledger = extractEvidence(
+    const ledger = mintedEvents(
       claudeCall("Bash", { command: "npx vitest run --reporter=json --outputFile=out.json" }, { exit_code: 0, stdout: "" }),
       () => reportSummary(9, 0),
     );
@@ -69,10 +71,10 @@ describe("R2 — reporter-confirmed pass carries explicit provenance in the verd
   });
 
   it("NEW: report cross-check — failures or zero-tests never pass", () => {
-    const failing = extractEvidence(claudeCall("Bash", { command: "npm test" }, { exit_code: 0, stdout: "" }), () => reportSummary(9, 2));
+    const failing = mintedEvents(claudeCall("Bash", { command: "npm test" }, { exit_code: 0, stdout: "" }), () => reportSummary(9, 2));
     expect(resolveTestEvidence(failing, AGENT_COMMAND_EVIDENCE, "irrelevant", true).result).toEqual({ verdict: "trusted-fail" });
 
-    const empty = extractEvidence(claudeCall("Bash", { command: "npm test" }, { exit_code: 0, stdout: "" }), () => reportSummary(0, 0));
+    const empty = mintedEvents(claudeCall("Bash", { command: "npm test" }, { exit_code: 0, stdout: "" }), () => reportSummary(0, 0));
     expect(resolveTestEvidence(empty, AGENT_COMMAND_EVIDENCE, "", true).result).toEqual({ verdict: "trusted-fail" });
   });
 
@@ -96,14 +98,14 @@ describe("R2 — the spoofs the review found are dead", () => {
     // The review's end-to-end trusted-pass forgery:
     const cmd = `echo '{"numTotalTests":5,"numFailedTests":0}' # npm test --json`;
     expect(classifyTestCommand(cmd)).toBeNull();
-    expect(extractEvidence(claudeCall("Bash", { command: cmd }, { exit_code: 0, stdout: '{"numTotalTests":5,"numFailedTests":0}' }), () => {
+    expect(mintedEvents(claudeCall("Bash", { command: cmd }, { exit_code: 0, stdout: '{"numTotalTests":5,"numFailedTests":0}' }), () => {
       throw new Error("report discovery must not even run for unclassified commands");
     })).toEqual([]);
   });
 
   it("prose false-failures are dead: grep exiting 1 is not a trusted failure", () => {
     const cmd = 'git grep "cargo test" src/';
-    expect(extractEvidence(claudeCall("Bash", { command: cmd }, { exit_code: 1, stdout: "" }), () => null)).toEqual([]);
+    expect(mintedEvents(claudeCall("Bash", { command: cmd }, { exit_code: 1, stdout: "" }), () => null)).toEqual([]);
   });
 
   it("plain echo spoof: unanchored Node/Mocha prose mints no pass", () => {
@@ -112,7 +114,7 @@ describe("R2 — the spoofs the review found are dead", () => {
     const bashOutput = parseBashTestOutput(transcript, readPersistedOutput);
 
     expect(extractTestEvidence(bashOutput)).toEqual({ passed: false, evidence: "" });
-    const ledger = extractEvidence(claudeCall("Bash", { command: spoofCmd }, { exit_code: 0, stdout: "npm test: 5 passing" }), () => null);
+    const ledger = mintedEvents(claudeCall("Bash", { command: spoofCmd }, { exit_code: 0, stdout: "npm test: 5 passing" }), () => null);
     expect(ledger).toEqual([]);
     expect(resolveTestEvidence(ledger, AGENT_COMMAND_EVIDENCE, bashOutput, true).result).toEqual({
       verdict: "untrusted",
@@ -176,13 +178,13 @@ describe("R1 — write-before-read is structurally impossible for the bound agen
 describe("transcript text is never evidence (standing invariant)", () => {
   it("narrative text claiming success produces zero evidence events", () => {
     expect(
-      extractEvidence(claudeCall("Bash", { command: "ls -la" }, { exit_code: 0, stdout: "BUILD SUCCESS 99 passing" }), () => null),
+      mintedEvents(claudeCall("Bash", { command: "ls -la" }, { exit_code: 0, stdout: "BUILD SUCCESS 99 passing" }), () => null),
     ).toEqual([]);
   });
 
   it("unknown tool_response shapes yield exit: null → judged untrusted, never success", () => {
     expect(claudeBashOutcome({ kind: "succeeded", toolResponse: { weird: true }, input: {} })).toEqual({ kind: "exit-unknown", stdout: "" });
-    const ledger = extractEvidence(claudeCall("Bash", { command: "npm test" }, { weird: true, stdout: "5 passing" }), () => null);
+    const ledger = mintedEvents(claudeCall("Bash", { command: "npm test" }, { weird: true, stdout: "5 passing" }), () => null);
     const resolved = resolveTestEvidence(ledger, AGENT_COMMAND_EVIDENCE, "", true);
     expect(resolved.result.verdict).toBe("untrusted");
   });

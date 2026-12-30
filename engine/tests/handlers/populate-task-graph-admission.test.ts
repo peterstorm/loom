@@ -5,7 +5,7 @@
  * finds, the plan's decision obligations and the waiver classes.
  */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -354,6 +354,27 @@ describe("every plan obligation is answered (loom#328 B9)", () => {
     const result = await populate(decomposition, []);
     expect(result.kind, messageOf(result)).toBe("passthrough");
     expect(tasksOf(statePath).map(({ id }) => id)).toEqual(expect.arrayContaining(["T1", "T2"]));
+  });
+});
+
+describe("what an admitted decomposition leaves to the operator", () => {
+  it("names an import that a config it cannot read may resolve, on stderr and to the session", async () => {
+    const { plan } = repository({
+      "tsconfig.json": "{ \"extends\": \"@tsconfig/base/tsconfig.json\" }\n",
+      "src/t1.ts": "export const one = 1;\n",
+      "tests/one.test.ts": "import { one } from \"@app/t1\";\n",
+    });
+    const decomposition = payload(plan, [task("T1")]);
+    captureDecomposition(decomposition);
+    const stderr: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+    const result = await populate(decomposition, []).finally(() => spy.mockRestore());
+    const notice = "so Loom cannot tell which file `@app/t1` in tests/one.test.ts names.";
+    expect(result).toMatchObject({ kind: "passthrough", systemMessage: expect.stringContaining(notice) });
+    expect(stderr.filter((line) => line.includes(notice))).toEqual([expect.stringMatching(/^Imports not resolved: .*\n$/u)]);
   });
 });
 
