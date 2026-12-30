@@ -554,8 +554,8 @@ describe("lintFile", () => {
 
     it("a slow host makes the edit hook give up, but does not change a batch's verdict on a clean file", () => {
       const filePath = cleanFile();
-      hostTaking(100);
-      expect(lintFile(filePath, "immediate", defaultDir, null)).toEqual({ kind: "error", message: "Execution exceeded timeout of 50ms" });
+      hostTaking(200);
+      expect(lintFile(filePath, "immediate", defaultDir, null)).toEqual({ kind: "error", message: "Execution exceeded timeout of 100ms" });
       expect(lintFiles([filePath], "immediate", defaultDir, null).get(filePath)).toEqual({ kind: "pass" });
     });
 
@@ -620,7 +620,7 @@ describe("lintFile", () => {
       writeRule(defaultDir, "rule.json", makeValidRule());
 
       // A generous budget for a deliberately huge fixture. This asserts the
-      // rule FINDS the violation at line 5001; the 50ms hook budget is a
+      // rule FINDS the violation at line 5001; the hook's budget is a
       // separate concern, and folding the two made this test fail whenever the
       // host was loaded rather than whenever the linter was wrong.
       const result = lintFile(filePath, "full", defaultDir, projectDir, 5000);

@@ -14,7 +14,7 @@ describe("programmatic rules integration", () => {
     const rules = loadRules(realDefaultDir, null, "full");
     const programmatic = rules.filter((r: Rule) => r.kind === "programmatic");
 
-    expect(programmatic.length).toBe(11);
+    expect(programmatic.length).toBe(12);
     const names = programmatic.map((r) => r.name).sort();
     expect(names).toEqual([
       "exhaustive-discriminant-branching",
@@ -25,6 +25,7 @@ describe("programmatic rules integration", () => {
       "no-duplicate-block",
       "no-io-in-pure-modules",
       "no-nested-ternary",
+      "no-unread-failure",
       "no-wire-cast",
       "prefer-array-methods",
       "switch-totality",
@@ -39,6 +40,7 @@ describe("programmatic rules integration", () => {
       "no-dangling-doc-reference",
       "no-duplicate-block",
       "no-io-in-pure-modules",
+      "no-unread-failure",
       "no-wire-cast",
       "switch-totality",
     ]);

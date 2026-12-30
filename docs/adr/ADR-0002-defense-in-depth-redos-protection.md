@@ -47,6 +47,8 @@ During execution, the rule executor tracks elapsed time with an amortized deadli
 
 *(Amended 2026-12-24.)* The 50ms is the edit hook's budget, because an edit waits for it. A batch (`lintFiles`: a Task's settlement, the Wave Gate, the Change Gate, `lint-project`) gives each file 10 seconds, and no caller can lower it. The settlement and gate batches used to inherit the hook's budget (`lint-project` already passed its own 10 seconds), so a clean 4,700-line file could fail a gate on a loaded host, and did on a CI runner. A batch has no ceiling of its own: one would make a file's verdict depend on how many files came before it.
 
+*(Amended 2026-12-29.)* The edit hook's budget is 100ms, not 50. Several rules now read a whole source file at the edit, and on the largest files they no longer fit in 50ms on a machine doing other work, so the hook refused clean edits with a timeout. Measured in fresh processes under light load, over the ten largest source files (93 to 255 KB), those rules together took a median of 35 to 60ms before `no-unread-failure` (ADR-0223) and 42 to 80ms with it. The deadline guards against a rule that runs away, and one that does is still stopped.
+
 The checker is cooperative. It cannot preempt one synchronous JavaScript regex match already in progress, and programmatic handlers are checked before invocation but are not interrupted while running. The deadline therefore bounds ordinary iterative work, not the duration of arbitrary blocking regex or handler code.
 
 ### Invariants
