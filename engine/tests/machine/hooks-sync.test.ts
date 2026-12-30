@@ -152,7 +152,8 @@ describe("hooks.json shim routes ⊆ cli.ts KNOWN_HANDLERS", () => {
     let routesChecked = 0;
     for (const script of wiredScripts) {
       const content = readFileSync(join(scriptsDir, script), "utf-8");
-      for (const m of content.matchAll(/engine\/src\/cli\.ts"?\s+([a-z-]+)\s+([a-z-]+)/g)) {
+      // A guard names only its route: `guard-verdict.sh` holds the command.
+      for (const m of content.matchAll(/(?:engine\/src\/cli\.ts"?|guard_verdict|answer_or_pass)\s+([a-z-]+)\s+([a-z-]+)/g)) {
         routesChecked++;
         const [, hookType, handler] = m;
         const typeSet = KNOWN_HANDLERS[hookType];

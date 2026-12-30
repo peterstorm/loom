@@ -8,5 +8,5 @@ if no_session_graph; then
   exit 0
 fi
 
-guard_verdict bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use validate-agent-skill
+guard_verdict pre-tool-use validate-agent-skill
 exit 2

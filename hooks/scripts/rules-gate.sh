@@ -10,5 +10,5 @@ if [ "${LOOM_GATE:-}" = "off" ] || [ "${LOOM_GATE:-}" = "0" ]; then
   exit 0
 fi
 
-guard_verdict bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use rules-gate
+guard_verdict pre-tool-use rules-gate
 exit 2

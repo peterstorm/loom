@@ -5,15 +5,18 @@
  * One environment brings every script as far as its engine: a State File, a
  * machine binding, and a call of a subagent in a worktree of its own.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { FAIL_CLOSED_ROUTES } from "../../src/handler-routes";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 
+const commandPath = (name: string): string => spawnSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
+const BASH = commandPath("bash");
 const SCRIPTS = join(LOOM_PACKAGE_ROOT, "hooks/scripts");
 const HELPER = "guard-verdict.sh";
 const temp = canonicalTempDir("loom-dead-guard-");
@@ -28,7 +31,8 @@ const WIRED = wiredOn("PreToolUse");
 
 /** Fails open by decision: stop judges the order it guards (ADR-0124). */
 const FAILS_OPEN = "guard-red-then-green.sh";
-const GUARDS = [...new Set(WIRED.map(({ script }) => script))].filter((script) => script !== FAILS_OPEN);
+const GUARD_HOOKS = WIRED.filter(({ script }) => script !== FAILS_OPEN);
+const GUARDS = [...new Set(GUARD_HOOKS.map(({ script }) => script))];
 const nameOf = (script: string): string => basename(script, ".sh");
 
 let made = 0;
@@ -44,20 +48,18 @@ writeFileSync(join(subagents, "s.machine"), "");
 const graph = join(directory(), "graph.json");
 writeFileSync(graph, "{}");
 
-/** A directory whose `bun` is this shell text. */
-function bunThat(body: string): string {
-  const bin = directory();
-  writeFileSync(join(bin, "bun"), `#!/usr/bin/env bash\n${body}\n`);
-  chmodSync(join(bin, "bun"), 0o755);
+/** Put a command `name` in `bin` that is this shell text. */
+function executable(bin: string, name: string, body: string): string {
+  writeFileSync(join(bin, name), `#!${BASH}\n${body}\n`);
+  chmodSync(join(bin, name), 0o755);
   return bin;
 }
 
+/** A directory whose `bun` is this shell text. */
+const bunThat = (body: string): string => executable(directory(), "bun", body);
+
 /** An engine that refuses, beside a `cat` and an `ls` that are killed. */
-function withoutItsTools(): string {
-  const bin = bunThat("exit 2");
-  for (const tool of ["cat", "ls"]) copyFileSync(join(bunThat("exit 137"), "bun"), join(bin, tool));
-  return bin;
-}
+const withoutItsTools = (): string => executable(executable(bunThat("exit 2"), "cat", "exit 137"), "ls", "exit 137");
 const NO_GRAPH = { LOOM_STATE_PATH: join(temp, "none.json") };
 
 const CALL = JSON.stringify({
@@ -75,6 +77,22 @@ function run(script: string, { bin, input = CALL, scripts = SCRIPTS, env = {} }:
     },
   });
   return { status, stdout, stderr };
+}
+
+/** Signal the group a guard runs in once its engine, this shell text, has written `ready`. */
+async function signalled(signal: "SIGHUP" | "SIGINT" | "SIGTERM", ready: string, body: string) {
+  const child = spawn("bash", [join(SCRIPTS, "rules-gate.sh")], {
+    cwd: temp, detached: true, env: { PATH: `${bunThat(body)}:${process.env.PATH}`, CLAUDE_PLUGIN_ROOT: temp },
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (text: string) => { stderr += text; });
+  child.stdin.end(CALL);
+  const closed = once(child, "close");
+  await vi.waitFor(() => expect(readFileSync(ready, "utf8")).not.toBe(""), { timeout: 5_000 });
+  if (child.pid === undefined) throw new Error("the guard did not start");
+  process.kill(-child.pid, signal);
+  await closed;
+  return { status: child.exitCode, signal: child.signalCode, stderr };
 }
 
 const refusal = (script: string, why: string) => ({
@@ -116,9 +134,7 @@ describe.each(GUARDS)("%s", (script) => {
 
   it("refuses the call when there is no runtime to ask", () => {
     const bin = directory();
-    for (const tool of ["bash", "cat", "ls"]) {
-      symlinkSync(spawnSync("bash", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim(), join(bin, tool));
-    }
+    for (const tool of ["bash", "cat", "ls"]) symlinkSync(commandPath(tool), join(bin, tool));
     expect(run(script, { env: { PATH: bin } })).toMatchObject({ status: 2, stderr: expect.stringContaining(`${nameOf(script)} cannot run (bun not found)`) });
     expect(run(script, { env: { CLAUDE_PLUGIN_ROOT: "" } })).toMatchObject({ status: 2, stderr: expect.stringContaining(`${nameOf(script)} cannot run (CLAUDE_PLUGIN_ROOT unset)`) });
   });
@@ -178,8 +194,43 @@ describe("a guard whose engine does not finish", () => {
     expect(performance.now() - started).toBeLessThan(6_000);
   });
 
-  it.each(["", "0", "soon", "-1", "1.5"])("keeps the default limit when the configured one is %j", (limit) => {
-    expect(run("rules-gate.sh", { bin: bunThat("sleep 1.2"), env: within(limit) })).toEqual({ status: 0, stdout: "", stderr: "" });
+  it.each([
+    ["", "300"], ["0", "300"], ["010", "300"], ["soon", "300"], ["-1", "300"], ["1.5", "300"], ["7 8", "300"],
+    ["7", "7"], ["320", "320"], ["321", "320"], ["86400", "320"], ["99999999999999999999", "320"],
+  ])("given a configured limit of %j waits %s seconds", (configured, waited) => {
+    const asked = join(directory(), "asked");
+    const bin = executable(bunThat(`until [ -s '${asked}' ]; do :; done`), "sleep", `echo "$1" >> '${asked}'; exec '${commandPath("sleep")}' "$1"`);
+    expect(run("rules-gate.sh", { bin, env: within(configured) })).toEqual({ status: 0, stdout: "", stderr: "" });
+    expect(readFileSync(asked, "utf8")).toBe(`${waited}\n`);
+  });
+
+  it.each([["cannot start", "exit 127"], ["is killed", "kill -KILL $$"]])("counts the limit as reached when the command that measures it %s", (_how, body) => {
+    const started = performance.now();
+    const bin = executable(bunThat(`for _ in {1..80}; do '${commandPath("sleep")}' 0.1; done`), "sleep", body);
+    expect(run("rules-gate.sh", { bin })).toEqual(refusal("rules-gate.sh", "nothing could measure its time limit"));
+    expect(performance.now() - started).toBeLessThan(6_000);
+  });
+});
+
+describe("a guard that is told to end", () => {
+  it.each([["SIGHUP", "HUP", 1], ["SIGINT", "INT", 2], ["SIGTERM", "TERM", 15]] as const)("hands %s to its engine, which ends what it runs, and refuses", async (signal, name, number) => {
+    const at = directory();
+    const [ready, heard] = [join(at, "ready"), join(at, "heard")];
+    writeFileSync(ready, "");
+    const engine = `trap 'echo ${name} >> "${heard}"; exit 0' ${name}; echo up > '${ready}'; for _ in {1..80}; do sleep 0.1; done`;
+    const started = performance.now();
+    expect(await signalled(signal, ready, engine)).toEqual({ ...refusal("rules-gate.sh", `it was ended by signal ${number}`), stdout: undefined, signal: null });
+    expect(readFileSync(heard, "utf8")).toBe(`${name}\n`);
+    // An engine that ends at once is not waited for: the 2 seconds are for one that does not.
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("ends an engine that ignores it", async () => {
+    const ready = join(directory(), "ready");
+    writeFileSync(ready, "");
+    const started = performance.now();
+    expect(await signalled("SIGTERM", ready, `trap '' TERM; echo up > '${ready}'; for _ in {1..80}; do sleep 0.1; done`)).toMatchObject({ status: 2 });
+    expect(performance.now() - started).toBeLessThan(6_000);
   });
 });
 
@@ -210,10 +261,17 @@ describe("the route that only adds an answer format (ADR-0214)", () => {
     expect(adding("exit 0")).toEqual({ status: 0, stdout: "", stderr: "" });
   });
 
-  it.each([["dies", "exit 137", {}], ["does not finish", "sleep 5", { LOOM_GUARD_LIMIT_SECONDS: "1" }]])("lets the spawn go ahead and says so when its engine %s", (_how, body, env) => {
+  it.each([
+    ...DEATHS.map(([how, body, why]) => [how, body, why, {}] as const),
+    ["does not finish", "sleep 5", "it did not finish within 1 seconds", { LOOM_GUARD_LIMIT_SECONDS: "1" }],
+    ["refuses, which this route may not", "exit 2", "it ended with status 2", {}],
+    ["has no plugin directory", "exit 0", "CLAUDE_PLUGIN_ROOT unset", { CLAUDE_PLUGIN_ROOT: "" }],
+  ] as const)("lets the spawn go ahead and names the cause when its engine %s", (_how, body, why, env) => {
     const { status, stdout } = adding(body, env);
     expect(status).toBe(0);
-    expect(JSON.parse(stdout)).toEqual({ systemMessage: expect.stringContaining("goes ahead without") });
+    const { systemMessage } = z.strictObject({ systemMessage: z.string() }).parse(JSON.parse(stdout));
+    expect(systemMessage).toContain(`state-answer-format gave no answer: ${why}`);
+    expect(systemMessage).toContain("goes ahead without");
   });
 });
 
@@ -225,6 +283,7 @@ describe("lint-file.sh, which runs once the edit is on disk", () => {
       const { status, stdout, stderr } = run(LINT, { bin: bunThat(body) });
       expect({ status, stdout, stderr }).toEqual(refusal(LINT, why));
       expect(stderr).toContain("The edit is on disk");
+      expect(stderr).toContain("runs out of time on this file again");
       expect(stderr).not.toContain("Make the call again");
     });
 
@@ -250,7 +309,7 @@ describe("a plugin directory that is gone", () => {
   const gone = join(temp, "gone");
 
   // Which words the user then reads is Claude Code's to choose; that it refuses rests on this status.
-  it.each([...new Set(WIRED.filter(({ script }) => script !== FAILS_OPEN).map(({ command }) => command))])("fails %s in a way that onFailure counts", (command) => {
+  it.each([...new Set(GUARD_HOOKS.map(({ command }) => command))])("fails %s in a way that onFailure counts", (command) => {
     const { status, stderr } = spawnSync("bash", ["-c", command], { encoding: "utf8", input: CALL, env: { PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: gone } });
     expect(status).toBe(127);
     expect(stderr).toContain(gone);
@@ -265,21 +324,19 @@ describe("a plugin directory that is gone", () => {
 });
 
 describe("hooks.json", () => {
-  const guards = WIRED.filter(({ script }) => script !== FAILS_OPEN);
-
   it("names a guard for every route whose crash must block, and no other", () => {
     expect(GUARDS.map((script) => `pre-tool-use/${nameOf(script)}`).toSorted()).toEqual([...FAIL_CLOSED_ROUTES].toSorted());
   });
 
   it("has Claude Code refuse the call when a guard's script itself fails, but not when the fail-open guard's does", () => {
-    expect(guards.filter(({ onFailure }) => onFailure !== "block")).toEqual([]);
+    expect(GUARD_HOOKS.filter(({ onFailure }) => onFailure !== "block")).toEqual([]);
     expect(WIRED.filter(({ script }) => script === FAILS_OPEN).map(({ onFailure }) => onFailure)).toEqual([undefined]);
   });
 
-  it("gives every guard longer than the guard gives its engine, so the guard says what happened", () => {
+  it("gives every guard longer than any limit the guard may give its engine, so the guard says what happened", () => {
     const helper = readFileSync(join(SCRIPTS, HELPER), "utf8");
-    const [limit, grace] = [/^LOOM_GUARD_LIMIT=(\d+)$/mu, /^LOOM_GUARD_GRACE=(\d+)$/mu]
+    const [longest, grace] = [/^LOOM_GUARD_LONGEST_LIMIT=(\d+)$/mu, /^LOOM_GUARD_GRACE=(\d+)$/mu]
       .map((pattern) => Number(pattern.exec(helper)?.[1]));
-    expect(guards.filter(({ timeout }) => !(timeout !== undefined && timeout >= limit + grace + 10))).toEqual([]);
+    expect(GUARD_HOOKS.filter(({ timeout }) => !(timeout !== undefined && timeout >= longest + grace + 5))).toEqual([]);
   });
 });

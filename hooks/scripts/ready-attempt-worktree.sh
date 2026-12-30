@@ -20,5 +20,5 @@ case "$INPUT" in
   *) exit 0 ;;
 esac
 
-guard_verdict bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use ready-attempt-worktree < <(printf '%s' "$INPUT")
+guard_verdict pre-tool-use ready-attempt-worktree < <(printf '%s' "$INPUT")
 exit 2

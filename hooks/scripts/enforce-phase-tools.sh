@@ -24,5 +24,5 @@ if [[ ! -e "${bindings[0]}" && ! -L "${bindings[0]}" ]]; then
   exit 0
 fi
 
-guard_verdict bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use enforce-phase-tools
+guard_verdict pre-tool-use enforce-phase-tools
 exit 2

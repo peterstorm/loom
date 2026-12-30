@@ -32,19 +32,15 @@ if no_session_graph; then
   input="$(cat)" || { echo "[loom] validate-task-execution could not read the call — blocking it" >&2; exit 2; }
   case "$input" in
     *LOOM_IMPLEMENTATION_BRIEF*|*LOOM_REVIEW_REQUEST*)
-      guard_verdict bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use validate-task-execution < <(printf '%s' "$input")
+      guard_verdict pre-tool-use validate-task-execution < <(printf '%s' "$input")
       exit 2
       ;;
     *arch-interviewer-agent*|*decompose-agent*|*security-hunter-agent*|*security-critic-agent*)
-      if answer="$(loom_run_within_limit bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use state-answer-format < <(printf '%s' "$input"))"; then
-        [ -z "$answer" ] || printf '%s\n' "$answer"
-      else
-        echo '{"systemMessage":"Loom: state-answer-format failed, so this spawn goes ahead without the format of the answer Loom expects."}'
-      fi
+      answer_or_pass pre-tool-use state-answer-format "This spawn goes ahead without the format of the answer Loom expects." < <(printf '%s' "$input")
       ;;
   esac
   exit 0
 fi
 
-guard_verdict bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use validate-task-execution
+guard_verdict pre-tool-use validate-task-execution
 exit 2

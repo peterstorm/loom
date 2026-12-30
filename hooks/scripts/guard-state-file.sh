@@ -19,5 +19,5 @@ if no_session_graph && [[ ! -e "${bindings[0]}" && ! -L "${bindings[0]}" ]]; the
   exit 0
 fi
 
-guard_verdict bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use guard-state-file
+guard_verdict pre-tool-use guard-state-file
 exit 2

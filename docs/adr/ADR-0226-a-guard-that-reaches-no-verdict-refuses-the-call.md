@@ -47,18 +47,20 @@ output that does not parse then refuse the call.
    costs another process start on every call.
 
 ## Decision
-- **`hooks/scripts/guard-verdict.sh` is the one way a guard starts its engine.** `guard_verdict <command>` passes on exit 2,
-  and exit 0 with nothing or one JSON object printed. Everything else becomes exit 2 with a message.
+- **`hooks/scripts/guard-verdict.sh` is the one way a guard starts its engine.** `guard_verdict <hook type> <route>`
+  passes on exit 2, and exit 0 with nothing or one JSON object printed. Everything else becomes exit 2 with a message.
+- **A script told to end tells its engine.** The engine runs in a process group of its own, so SIGHUP, SIGINT and SIGTERM
+  are handed on. The engine ends what it runs (loom#544), and the script refuses.
 - **Each guard ends in `exit 2` after that call**, so a helper that does not load refuses as well.
-- **The engine has 300 seconds**, or `LOOM_GUARD_LIMIT_SECONDS`. The longest wait a guard makes on purpose is 50 seconds
+- **The engine has 300 seconds**, or `LOOM_GUARD_LIMIT_SECONDS` up to 320. A limit nothing can measure counts as reached. The longest wait a guard makes on purpose is 50 seconds
   (`PREPARATION_LOCK_WAIT`), and the rest is for copying a large tree. `hooks.json` gives each guard 330 seconds, so the
   guard's own message is what is seen. The limit needs no `timeout` command, which macOS lacks.
 - **No runtime refuses, for all eleven.** Six had decided so. The spawn gates had decided nothing, and follow them.
 - **`lint-file.sh` uses the helper too.** It runs after the edit and was meant to fail closed, but its 5-second limit ended
   it with a status Claude Code ignores. It keeps the limit, and now tells the model that the edit was not linted.
 - **Two exceptions stay open.** `guard-red-then-green` has neither the helper nor `onFailure`: stop judges what it guards.
-  `state-answer-format` refuses nothing, so `validate-task-execution.sh` ends with 0 when it fails and says so in a
-  `systemMessage`.
+  `state-answer-format` refuses nothing, so `validate-task-execution.sh` ends with 0 when it fails (`answer_or_pass`), and a
+  `systemMessage` names the cause.
 - **The way out belongs to the user.** Guards bind only tool calls inside a session. The user repairs Loom from a terminal of
   their own, or starts one session with hooks off ([Recovery](../reference/recovery.md#a-guard-reaches-no-verdict)). The
   message sends the agent to the user. There is no new switch to turn a guard off, because an agent that is refused would
