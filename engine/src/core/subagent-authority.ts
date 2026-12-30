@@ -1605,10 +1605,13 @@ function packageRunnerTarget(head: string, args: readonly string[]): string | nu
   return subcommandRunner ? args.slice(1).find((arg) => !arg.startsWith("-")) ?? null : null;
 }
 
-/** The hook route a Loom CLI invocation names, or null. */
+/** The functions of `hooks/scripts/guard-verdict.sh` that ask the engine: a guard's script names its hook route to one of them, not to the CLI. */
+const HOOK_SCRIPT_FUNCTIONS: ReadonlySet<string> = new Set(["guard_verdict", "answer_or_pass"]);
+
+/** The hook route a Loom CLI invocation or a guard's script names, or null. */
 function hookRouteOf(context: LiteralContext, head: string, args: readonly string[], { mode, budget }: WordReading): string | null {
-  const cliArgs = loomCliArguments(head, args, mode);
-  const route = cliArgs?.[0];
+  const routeArgs = HOOK_SCRIPT_FUNCTIONS.has(head) ? args : loomCliArguments(head, args, mode);
+  const route = routeArgs?.[0];
   if (route === undefined || hasRuntimePart(route)) return null;
   return wordViews(route, budget)?.find((view) => context.hookRoutes.has(view)) ?? null;
 }
