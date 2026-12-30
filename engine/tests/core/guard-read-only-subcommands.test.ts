@@ -7,7 +7,7 @@
  * state-file guard's, unchanged otherwise.
  */
 import { describe, expect, it } from "vitest";
-import { isReadOnlySubcommandInvocation } from "../../src/core/shell-command-head";
+import { isReadOnlySubcommandInvocation as isReadOnlySpelledBy } from "../../src/core/shell-command-head";
 import { literalSpelling, staticSpelling } from "../../src/core/shell-match-views";
 import { isReadOnlyGhInvocation } from "../../src/core/read-only-gh";
 import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, wordParts } from "../../src/core/shell-word-parts";
@@ -121,6 +121,8 @@ describe("isReadOnlyGhInvocation: options that run a program the environment nam
 });
 
 describe("isReadOnlySubcommandInvocation", () => {
+  const isReadOnlySubcommandInvocation = (segment: string): boolean => isReadOnlySpelledBy(segment, staticSpelling);
+
   it("admits exactly the listed invocations", () => {
     expect(isReadOnlySubcommandInvocation("git grep x")).toBe(true);
     expect(isReadOnlySubcommandInvocation("git --no-pager log")).toBe(true);

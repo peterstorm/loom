@@ -4,7 +4,9 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import fc from "fast-check";
 import { DEFAULT_SUBAGENT_DIR, machinesDir } from "../../../src/config";
 import { guardStateFileDecision, WHITELISTED_HELPERS } from "../../../src/core/guard-state-file";
+import { TOO_MUCH_ADVICE } from "../../../src/core/shell-match-views";
 import { guardStateFile, runGuardStateFile, stampCallStart } from "../../../src/handlers/pre-tool-use/guard-state-file";
+import { SPENDING_COMMAND } from "../../fixtures/spending-command";
 import { type SessionRegistry } from "../../../src/machine/evidence";
 import { inMemorySessionRegistry } from "../../machine/fake-session-registry";
 import type { HookResult } from "../../../src/types";
@@ -1394,6 +1396,15 @@ describe("guard-state-file handler — malformed stdin fails CLOSED (round-11)",
     });
     const result = await runGuardStateFile(stdin, inMemorySessionRegistry());
     expect(result.kind).toBe("allow");
+  });
+});
+
+describe("guard-state-file handler — a command too much to read (ADR-0199)", () => {
+  it("is blocked for its size where a task graph exists, and runs where none does", async () => {
+    const stdin = JSON.stringify({ session_id: "s-size", tool_name: "Bash", tool_input: { command: SPENDING_COMMAND }, tool_use_id: "toolu_size" });
+    const run = (graphExists: boolean) => runGuardStateFile(stdin, inMemorySessionRegistry(), (text) => guardStateFile(text, () => graphExists));
+    expect(await run(true)).toEqual({ kind: "block", message: expect.stringContaining(TOO_MUCH_ADVICE) });
+    expect((await run(false)).kind).toBe("allow");
   });
 });
 

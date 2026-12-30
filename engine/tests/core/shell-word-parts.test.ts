@@ -20,7 +20,8 @@ import {
   holdsGlob,
   isWildcardStandIn,
   literalSpelling,
-  segmentGlobMatches,
+  readingBudget,
+  segmentGlobMatches as segmentGlobMatchesWithin,
   staticSpelling,
   type LeadingDotPolicy,
 } from "../../src/core/shell-match-views";
@@ -414,6 +415,9 @@ describe("what the matching views read from each tag", () => {
  * not only as a moved golden verdict.
  */
 describe("segmentGlobMatches reads each tag by its arm", () => {
+  const segmentGlobMatches = (glob: string, literal: string, policy: LeadingDotPolicy): boolean =>
+    segmentGlobMatchesWithin(glob, literal, policy, readingBudget());
+
   const POLICIES: readonly LeadingDotPolicy[] = ["explicit-only", "wildcards-match"];
 
   it.each(POLICIES)("treats the known-word tag as a literal character (%s)", (policy) => {

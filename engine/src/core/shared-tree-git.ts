@@ -26,7 +26,7 @@
  *
  * A typed command is refused unless the guard can tell that it leaves this
  * project alone: a wrong refusal costs a retry, a wrong allowance a sibling's
- * work. A script FILE is refused only for a certain write, here or where the
+ * work. So is one that is too much to read (ADR-0199). A script FILE is refused only for a certain write, here or where the
  * guard failed to observe the repository, since a test harness makes its
  * repositories at runtime and has no other spelling. One the guard cannot read
  * is allowed for the same reason.
@@ -41,7 +41,8 @@
 import { match } from "ts-pattern";
 import { bundles, namesLongOption, splitAtEndOfOptions } from "./option-words";
 import { GIT_COMMAND_OPTIONS, type CommandOptionSubcommand } from "./read-only-git";
-import { gitInvocations, type GitInvocation, type ProtectedPathContext } from "./subagent-authority";
+import { TOO_MUCH_ADVICE } from "./shell-match-views";
+import { gitInvocations,type GitInvocation, type ProtectedPathContext } from "./subagent-authority";
 
 /** One word of an invocation: its one spelling, or null when the shell completes it. */
 type GitWord = string | null;
@@ -495,8 +496,9 @@ const NAMES_GIT_WRITE = new RegExp(`\\bgit\\b[\\s\\S]*\\b(?:${MAY_WRITE.join("|"
 
 function judgeInvocation(invocation: GitInvocation, repositoryAt: RepositoryProbe): SharedTreeGitWrite | null {
   if (invocation.kind === "unread-line") {
-    const { segment, cause, spellings } = invocation;
-    return spellings.some((spelling) => NAMES_GIT_WRITE.test(spelling)) ? { segment, effect: { kind: "unread-line", cause }, repository: null } : null;
+    const { segment, cause } = invocation;
+    const mayWrite = invocation.cause === "too-much" || invocation.spellings.some((spelling) => NAMES_GIT_WRITE.test(spelling));
+    return mayWrite ? { segment, effect: { kind: "unread-line", cause }, repository: null } : null;
   }
   const { globals, request } = readGit(invocation.words);
   const read = effectOf(request);
@@ -541,16 +543,17 @@ const plainCommandText = (subcommand: string): string => {
     : ` ${purpose}, use plain \`${subcommand}\`: the engine reads the result from the files on disk, and nothing needs it staged.`;
 };
 
+const NAMES_GIT_TEXT = "and it names a Git command that may change the repository. Split the line into simple commands, or simplify it.";
 const UNREAD_LINE_TEXT: Readonly<Record<UnreadLine["cause"], string>> = Object.freeze({
-  "unparseable": "the guard cannot parse this line",
-  "too-deep": "this line nests commands more deeply than the guard reads",
+  "unparseable": `the guard cannot parse this line, ${NAMES_GIT_TEXT}`,
+  "too-deep": `this line nests commands more deeply than the guard reads, ${NAMES_GIT_TEXT}`,
+  "too-much": `this command can expand in more ways than the guard reads, so it may run a Git command that changes the repository. ${TOO_MUCH_ADVICE}`,
 });
 
 /** Why the command is refused, by what the guard read of it. */
 const effectText = (effect: SharedTreeGitWrite["effect"]): string =>
   match(effect)
-    .with({ kind: "unread-line" }, ({ cause }) =>
-      `${UNREAD_LINE_TEXT[cause]}, and it names a Git command that may change the repository. Split the line into simple commands, or simplify it.`)
+    .with({ kind: "unread-line" }, ({ cause }) => UNREAD_LINE_TEXT[cause])
     .with({ kind: "writes" }, ({ subcommand }) =>
       `\`git ${subcommand}\`, as written here, changes the index, HEAD, a branch, the stash, the files or a shared record of a Git repository.` +
       plainCommandText(subcommand))

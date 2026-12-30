@@ -20,6 +20,8 @@ import { renderI6Brief } from "../fixtures/i6-brief";
 import { semanticAttemptReceipt } from "../fixtures/implementation-settlement";
 import { frozenDocument } from "../fixtures/manifest-documents";
 import { proofBaselineSource, restoreFrom } from "../fixtures/restore-source";
+import { SPENDING_COMMAND } from "../fixtures/spending-command";
+import { TOO_MUCH_ADVICE } from "../../src/core/shell-match-views";
 import { taskFixture } from "../fixtures/task-lifecycle";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { taskWriteMode } from "../../src/core/attestation-writes";
@@ -141,6 +143,18 @@ describe("attemptBashBlock", () => {
     const refused = attemptBashBlock("cat src/ledger.ts", repo(), { kind: "unbound", binding: { kind: "refused", reason: "no task graph" } }, ports());
     expect(refused).toContain("binding refused for this agent — no task graph");
     expect(refused).toContain("Commands stay blocked; report this to the orchestrator.");
+  });
+});
+
+describe("a command too much to read (ADR-0199)", () => {
+  it.each([
+    ["an implementing attempt, by the Git rule", implementing, "ADR-0221"],
+    ["an attesting one, by the rule of its scope", attesting, "T3 is in attestation mode"],
+  ])("is refused to %s, saying to split it", (_label, attempt, rule) => {
+    const block = attemptBashBlock(SPENDING_COMMAND, repo(), attempt(), ports());
+    expect(block).toContain(rule);
+    expect(block).toContain(TOO_MUCH_ADVICE);
+    expect(block).not.toContain("may write, move, delete or restore");
   });
 });
 

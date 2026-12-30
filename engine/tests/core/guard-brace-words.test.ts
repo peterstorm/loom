@@ -11,13 +11,23 @@ import { posix } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { guardScope, guardStateFileDecision } from "../../src/core/guard-state-file";
-import { expandBraces, readingBudget, referencesPattern, wordViews, type ReadingBudget } from "../../src/core/shell-match-views";
+import {
+  expandBraces as expandBracesWithin,
+  readingBudget,
+  referencesPattern,
+  wordViews as wordViewsWithin,
+  type ReadingBudget,
+} from "../../src/core/shell-match-views";
 import { normalizeShellSpan } from "../../src/core/shell-normalize";
 import { literalFields } from "../../src/core/shell-word-parts";
 import { LOCATIONS } from "../fixtures/guard-differential/verdicts";
 import { MODERN_BASH } from "../fixtures/modern-bash";
 
 const stateDecision = (command: string): string => guardStateFileDecision(command, LOCATIONS).kind;
+
+/** Each reading on a whole budget of its own: what spends one is `guard-work-budget.test.ts`'s. */
+const expandBraces = (text: string) => expandBracesWithin(text, readingBudget());
+const wordViews = (word: string) => wordViewsWithin(word, readingBudget());
 
 /** The words bash makes of each text, from one shell. */
 const bashWords = (texts: readonly string[]): readonly (readonly string[])[] =>

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { expandBraces } from "../../src/core/shell-match-views";
+import { expandBraces as expandBracesWithin, readingBudget } from "../../src/core/shell-match-views";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 import { MODERN_BASH } from "../fixtures/modern-bash";
+
+const expandBraces = (text: string) => expandBracesWithin(text, readingBudget());
 
 /**
  * `readApplet` — how the one interpreter table reads busybox.

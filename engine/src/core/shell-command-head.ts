@@ -34,7 +34,7 @@ import { isReadOnlyGitInvocation } from "./read-only-git";
 import { decodeAnsiC } from "./shell-ansi-c";
 import { plainReading } from "./shell-line-lexer";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
-import { collapseVariants, hasRuntimePart, literalSpelling, staticSpelling } from "./shell-match-views";
+import { collapseVariants, hasRuntimePart, literalSpelling, PARSED_COST, spend, type ReadingBudget } from "./shell-match-views";
 import type { SubstitutionViews } from "./shell-substitution";
 import {
   splitCommandSegmentsWithOps,
@@ -105,12 +105,12 @@ export const commandName = (word: string): string => unescapeCommandWord(unquote
  * is the write — as a `cat` read; skipping `(`/`{`/`!` would trust what the
  * compound wraps. Any such head is simply not read-only.
  */
-export function hasReadOnlyHead(segment: string): boolean {
+export function hasReadOnlyHead(segment: string, spell: WordSpelling): boolean {
   const head = shellWords(stripEnvPrefix(segment))[0];
-  return head !== undefined && (READ_ONLY_STATE_COMMANDS.has(commandName(head)) || isReadOnlySubcommandInvocation(segment));
+  return head !== undefined && (READ_ONLY_STATE_COMMANDS.has(commandName(head)) || isReadOnlySubcommandInvocation(segment, spell));
 }
 
-/** The caller's static spelling of one word, or null when it has none. */
+/** The caller's static spelling of one word, or null when it has none: a decision's own spends from its budget (`spellingWithin`). */
 type WordSpelling = (word: string) => string | null;
 
 /**
@@ -174,13 +174,10 @@ const assignmentNames = (words: readonly string[]): readonly string[] =>
  * classifier's: `isReadOnlyGitInvocation` (#177), `isReadOnlyGhInvocation`,
  * `isReadOnlyFilterInvocation` (#216) or `isReadOnlyAwkInvocation` (#282).
  * git, gh and the filters read each word under `spell`: the state guard spells
- * words as written (`staticSpelling`); the subagent authority guard first pins
+ * words as written (`spellingWithin`); the subagent authority guard first pins
  * the values its line binds. awk reads each word literally (`readsAwkLiterally`).
  */
-export function isReadOnlySubcommandInvocation(
-  segment: string,
-  spell: WordSpelling = staticSpelling,
-): boolean {
+export function isReadOnlySubcommandInvocation(segment: string, spell: WordSpelling): boolean {
   const line = stripComment(segment).trim();
   const raw = shellWords(line);
   const prefixLength = raw.length - shellWords(stripEnvPrefix(line)).length;
@@ -260,29 +257,31 @@ const RUNTIME_NAMED_BINDING =
  *   `LD_*`/`DYLD_*` variable.
  *
  * On such a line no guard trusts a head by its name: `cat(){ rm "$1"; }; cat
- * <state>` is not a read. The one rule both Bash guards apply.
+ * <state>` is not a read. The one rule both Bash guards apply. A line the
+ * `budget` does not hold may do so too.
  */
-export function commandNamesRebound(line: string): boolean {
-  return reboundAt(line, 0);
+export function commandNamesRebound(line: string, budget: ReadingBudget): boolean {
+  return reboundAt(line, 0, budget);
 }
 
 /** A line of its own, as written or in its plain spelling; one bash may not parse may do anything. */
-function reboundAt(line: string, depth: number): boolean {
+function reboundAt(line: string, depth: number, budget: ReadingBudget): boolean {
+  if (!spend(budget, line.length * PARSED_COST)) return true;
   const plain = plainReading(line);
-  return plain.kind === "unreadable" || readingRebinds(line, depth) || (plain.text !== line && readingRebinds(plain.text, depth));
+  return plain.kind === "unreadable" || readingRebinds(line, depth, budget) || (plain.text !== line && readingRebinds(plain.text, depth, budget));
 }
 
-function readingRebinds(line: string, depth: number): boolean {
+function readingRebinds(line: string, depth: number, budget: ReadingBudget): boolean {
   if (depth > MAX_EVAL_DEPTH) return true;
-  const views = collapseVariants(line);
+  const views = collapseVariants(line, budget);
   if (views === null) return true;
   const resolutionChanged = [line, ...views].some((text) =>
     RESOLUTION_VARIABLES.some((name) => mayRebind(text, name)) || LOADER_VARIABLE.test(text));
-  return resolutionChanged || pipeChains(line).flat().some((segment) => segmentRebinds(segment, depth));
+  return resolutionChanged || pipeChains(line).flat().some((segment) => segmentRebinds(segment, depth, budget));
 }
 
 /** Does this one simple command rebind a command name, or run text that may? */
-function segmentRebinds(segment: string, depth: number): boolean {
+function segmentRebinds(segment: string, depth: number, budget: ReadingBudget): boolean {
   if (definesFunction(commandWords(withoutReservedWords(segment)))) return true;
   const analyzed = analyzeCommandHead(segment, "head-judgment");
   if (analyzed === null) return false;
@@ -291,7 +290,7 @@ function segmentRebinds(segment: string, depth: number): boolean {
   if (head !== "eval") return false;
   const words = analyzeCommandHead(segment, "as-bash-splits");
   const received = words === null ? "" : evaluatedText((resolvedCommand(words) ?? words).args);
-  return [...new Set([args.join(" "), received])].some((program) => hasRuntimePart(program) || reboundAt(program, depth + 1));
+  return [...new Set([args.join(" "), received])].some((program) => hasRuntimePart(program) || reboundAt(program, depth + 1, budget));
 }
 
 /** A name word directly followed by `(` `)` (`cat()`, `cat ( )`), or the

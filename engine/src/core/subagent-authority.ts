@@ -112,6 +112,12 @@
  * closed); the same suffix rule covers words the shell completes at runtime on
  * a typed line.
  *
+ * One decision reads its command within one budget (`ReadingBudget`,
+ * core/shell-match-views, ADR-0199). What the walk spells out, matches, places,
+ * parses, resolves or reads from a script is charged before it is done, and a
+ * command that costs more is refused for that (`too-much-to-read`): what was not
+ * read may be anything.
+ *
  * Known gaps (pinned as allowed in tests/core/subagent-authority.test.ts): a
  * command or helper NAME the shell constructs from pieces (`eval "$a $b"`, a
  * command held in a variable), a variable whose value the guard cannot see —
@@ -209,14 +215,21 @@ import {
   hasRuntimePart,
   foldedPaths,
   holdsGlob,
+  commandShown,
   holdsStandInTag,
+  isSpent,
   isWildcardStandIn,
   leadingDotPolicyOf,
   literalSpelling,
+  PARSED_COST,
+  readingBudget,
   segmentGlobMatches,
-  staticSpelling,
+  spellingWithin,
+  spend,
+  TOO_MUCH_ADVICE,
   wordViews,
   type LeadingDotPolicy,
+  type ReadingBudget,
 } from "./shell-match-views";
 import {
   displayFields,
@@ -381,6 +394,8 @@ type JudgedRefusal =
   | Readonly<{ rule: "parent-only-helper"; segment: string; helper: ParentOnlyHelper }>
   | Readonly<{ rule: "authority-path-write"; segment: string; path: string }>
   | Readonly<{ rule: "unparseable-authority-command"; segment: string }>
+  /** Reading the command spends the whole budget of its decision (ADR-0199): `segment` is how the command begins. */
+  | Readonly<{ rule: "too-much-to-read"; segment: string }>
   | Readonly<{ rule: "composed-problem-report"; segment: string }>
   | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string }>
   | Readonly<{ rule: "nested-harness"; segment: string; harness: string }>
@@ -414,9 +429,9 @@ const verdictOf = (split: HelperOperationSplit, operation: string): OperationVer
 
 /** Does this word name `literal`, as far as static analysis can tell? A word
  *  with a runtime part may become anything, so it may name it. */
-function wordMayBe(word: string, literal: string): boolean {
+function wordMayBe(word: string, literal: string, budget: ReadingBudget): boolean {
   if (hasRuntimePart(word)) return true;
-  return wordViews(word)?.includes(literal) ?? true;
+  return wordViews(word, budget)?.includes(literal) ?? true;
 }
 
 /**
@@ -429,16 +444,22 @@ function wordMayBe(word: string, literal: string): boolean {
  */
 type ScopeMode = "typed" | "script";
 
-/** Does `word` name `literal` under `mode`: on a typed line whenever it MAY
+/** How the words of a command are read: in which mode, and what may still be spent on their views. */
+type WordReading = Readonly<{ mode: ScopeMode; budget: ReadingBudget }>;
+
+/** `reading` as a script FILE's words are read: by what they name literally. */
+const asScript = <Reading extends WordReading>(reading: Reading): Reading => ({ ...reading, mode: "script" });
+
+/** Does `word` name `literal` as it is read: on a typed line whenever it MAY
  *  (`wordMayBe`); in a script only when it literally does — no runtime part,
  *  and one of its spellings is the literal. */
-const namesLiteral = (word: string, literal: string, mode: ScopeMode): boolean =>
-  mode === "typed" ? wordMayBe(word, literal) : !hasRuntimePart(word) && (wordViews(word)?.includes(literal) ?? false);
+const namesLiteral = (word: string, literal: string, { mode, budget }: WordReading): boolean =>
+  mode === "typed" ? wordMayBe(word, literal, budget) : !hasRuntimePart(word) && (wordViews(word, budget)?.includes(literal) ?? false);
 
 /** The governed helper a word may name: one, any (runtime-built), or none. */
-function helperNamed(word: string): AuthorityHelper | "unresolved" | null {
+function helperNamed(word: string, budget: ReadingBudget): AuthorityHelper | "unresolved" | null {
   if (hasRuntimePart(word)) return "unresolved";
-  const views = wordViews(word);
+  const views = wordViews(word, budget);
   if (views === null) return "unresolved";
   return AUTHORITY_HELPERS.find((helper) => views.includes(helper)) ?? null;
 }
@@ -450,9 +471,10 @@ function operationVerdict(
   operations: AuthorityHelperOperations,
   helper: AuthorityHelper | "unresolved",
   word: string | undefined,
+  budget: ReadingBudget,
 ): OperationVerdict {
   if (word === undefined || hasRuntimePart(word)) return "unknown";
-  const views = wordViews(word);
+  const views = wordViews(word, budget);
   if (views === null || views.length === 0) return "unknown";
   const helpers = helper === "unresolved" ? AUTHORITY_HELPERS : [helper];
   const verdicts = views.flatMap((view) => helpers.map((h) => verdictOf(operations[h], view)));
@@ -488,10 +510,10 @@ type HelperInvocation = Readonly<{
 type HelperCall = Readonly<{ name: string; rest: readonly string[] }>;
 
 /** Every `helper <name> …` a simple command may give the Loom CLI, in order; none when it runs another program. */
-function helperCalls(head: string, args: readonly string[], mode: ScopeMode): readonly HelperCall[] {
-  const cliArgs = loomCliArguments(head, args, mode) ?? [];
+function helperCalls(head: string, args: readonly string[], reading: WordReading): readonly HelperCall[] {
+  const cliArgs = loomCliArguments(head, args, reading.mode) ?? [];
   return cliArgs.slice(0, -1).flatMap((word, index) =>
-    namesLiteral(word, "helper", mode) ? [{ name: cliArgs[index + 1], rest: cliArgs.slice(index + 2) }] : []);
+    namesLiteral(word, "helper", reading) ? [{ name: cliArgs[index + 1], rest: cliArgs.slice(index + 2) }] : []);
 }
 
 /** The governed helper invocation a simple command makes, or null. */
@@ -499,12 +521,12 @@ function helperInvocation(
   operations: AuthorityHelperOperations,
   head: string,
   args: readonly string[],
-  mode: ScopeMode,
+  reading: WordReading,
 ): HelperInvocation | null {
-  for (const { name, rest: [operation, ...rest] } of helperCalls(head, args, mode)) {
-    const helper = helperNamed(name);
-    if (helper === null || (mode === "script" && helper === "unresolved")) continue;
-    return { helper, operation: operation ?? null, verdict: operationVerdict(operations, helper, operation), rest };
+  for (const { name, rest: [operation, ...rest] } of helperCalls(head, args, reading)) {
+    const helper = helperNamed(name, reading.budget);
+    if (helper === null || (reading.mode === "script" && helper === "unresolved")) continue;
+    return { helper, operation: operation ?? null, verdict: operationVerdict(operations, helper, operation, reading.budget), rest };
   }
   return null;
 }
@@ -512,9 +534,9 @@ function helperInvocation(
 /** The parent-only helper a simple command may run, or null: one it names
  *  anywhere, or, on a typed line, one the shell may build at runtime where the
  *  helper's name goes. Later runtime words are a named helper's arguments. */
-function parentOnlyHelperOf(head: string, args: readonly string[], mode: ScopeMode): ParentOnlyHelper | null {
-  const calls = helperCalls(head, args, mode);
-  return PARENT_ONLY_HELPERS.find((helper) => calls.some(({ name }, index) => namesLiteral(name, helper, index === 0 ? mode : "script"))) ?? null;
+function parentOnlyHelperOf(head: string, args: readonly string[], reading: WordReading): ParentOnlyHelper | null {
+  const calls = helperCalls(head, args, reading);
+  return PARENT_ONLY_HELPERS.find((helper) => calls.some(({ name }, index) => namesLiteral(name, helper, index === 0 ? reading : asScript(reading)))) ?? null;
 }
 
 /** The helper that prints a Problem Report's receipt (ADR-0178). */
@@ -522,8 +544,8 @@ const PROBLEM_REPORT_HELPER = "report-problem";
 
 /** Does a simple command run `helper report-problem`? A name the shell builds
  *  at runtime is judged as a governed helper's instead (`helperNamed`). */
-const runsProblemReport = (head: string, args: readonly string[], mode: ScopeMode): boolean =>
-  helperCalls(head, args, mode).some(({ name }) => namesLiteral(name, PROBLEM_REPORT_HELPER, "script"));
+const runsProblemReport = (head: string, args: readonly string[], reading: WordReading): boolean =>
+  helperCalls(head, args, reading).some(({ name }) => namesLiteral(name, PROBLEM_REPORT_HELPER, asScript(reading)));
 
 // ── Paths ────────────────────────────────────────────────────────────────────
 
@@ -547,7 +569,9 @@ type PathScope = Readonly<{
   /** What the judged line, and the lines it is nested in, do to the shell (`withLineShell`). */
   shell: LineShell;
   policy: LeadingDotPolicy;
-  /** The filesystem port's canonical spelling of an absolute path, read as outside text. */
+  /** What is left of the decision's reading (ADR-0199). Every scope of one decision holds the same budget. */
+  budget: ReadingBudget;
+  /** The filesystem port's canonical spelling of an absolute path, read as outside text and asked for once in a decision. */
   canonicalize: (absolutePath: string) => LiteralText;
   /**
    * `typed`: every over-approximation applies (a word the shell completes at
@@ -560,6 +584,16 @@ type PathScope = Readonly<{
    */
   mode: ScopeMode;
 }>;
+
+/** What the work on one directory costs, as so many characters spelled out (`ReadingBudget`): keeping it as a place the
+ *  shell may be, placing a path in it, resolving each level of a path in the filesystem, and reading a file there. */
+const STATE_COST = 4;
+const PLACE_COST = 16;
+const RESOLVED_LEVEL_COST = 64;
+const SCRIPT_COST = 256;
+
+/** How many characters a search for one name passes for the cost of one spelled out. */
+const SEARCHED_PER_CHARACTER = 8;
 
 const segmentsOf = (path: string): readonly string[] => path.split("/").filter((s) => s !== "" && s !== ".");
 
@@ -577,11 +611,11 @@ const absoluteUnder = (base: string, path: string): string =>
 const namesSomething = (segment: string): boolean =>
   [...segment].some((character) => !isWildcardStandIn(character));
 
-const authorityShaped = (path: string, policy: LeadingDotPolicy): boolean =>
+const authorityShaped = (path: string, { policy, budget }: PathScope): boolean =>
   segmentsOf(path).some((segment) =>
     namesSomething(segment) &&
     SECURITY_AUDIT_AUTHORITY_ENTRIES.some((entry) =>
-      holdsGlob(segment) ? segmentGlobMatches(segment, entry, policy) : segment === entry));
+      holdsGlob(segment) ? segmentGlobMatches(segment, entry, policy, budget) : segment === entry));
 
 /** Literal absolute path vs one root: at/above the root (it reaches it), or
  *  inside one of its authority entries. `reach: false` skips the above-root
@@ -598,34 +632,35 @@ function literalTouches(path: string, root: AuthorityRoot, reach: boolean): bool
 /** Glob absolute path vs one root, segment by segment (a glob never crosses
  *  `/`): a glob no deeper than the root may name it or an ancestor; a deeper
  *  one must match the root and then an authority entry. */
-function globTouches(path: string, root: AuthorityRoot, reach: boolean, policy: LeadingDotPolicy): boolean {
+function globTouches(path: string, root: AuthorityRoot, reach: boolean, { policy, budget }: PathScope): boolean {
   const glob = segmentsOf(path);
   const target = segmentsOf(root.path);
   const prefix = Math.min(glob.length, target.length);
-  for (let k = 0; k < prefix; k++) if (!segmentGlobMatches(glob[k], target[k], policy)) return false;
+  for (let k = 0; k < prefix; k++) if (!segmentGlobMatches(glob[k], target[k], policy, budget)) return false;
   if (glob.length < target.length) return reach;
   if (glob.length === target.length) return true;
   if (root.entries === "all") return true;
   const next = glob[target.length];
-  return root.entries.some((entry) => segmentGlobMatches(next, entry, policy));
+  return root.entries.some((entry) => segmentGlobMatches(next, entry, policy, budget));
 }
 
 /** The authority path one candidate word piece may reach, or null: a
  *  `globbed` piece through every directory its pattern may match, an
- *  `embedded` one only at or inside a root (`PieceExpansion`). */
+ *  `embedded` one only at or inside a root (`PieceExpansion`). A piece the
+ *  budget does not hold may reach one. */
 function candidateTouches(piece: PathPiece, scope: PathScope, runtime: boolean, reach: boolean): string | null {
   if (piece.text === "") return null;
   let path = piece.text;
   if (path === "~" || path.startsWith("~/")) {
-    if (scope.home === null) return authorityShaped(path, scope.policy) ? piece.text : null;
+    if (scope.home === null) return authorityShaped(path, scope) ? piece.text : null;
     path = `${scope.home}${path.slice(1)}`;
   } else if (path.startsWith("~")) {
-    return authorityShaped(path, scope.policy) ? piece.text : null;
+    return authorityShaped(path, scope) ? piece.text : null;
   }
   const relative = !isAbsolute(path);
   const placeable = !runtime && !(relative && (scope.cwdUnresolved || scope.cwds.length === 0));
   if ((scope.mode === "typed" && !placeable) || scope.unknownRuns) {
-    if (authorityShaped(path, scope.policy)) return piece.text;
+    if (authorityShaped(path, scope)) return piece.text;
   }
   const glob = holdsGlob(path);
   if (scope.mode === "script" && (glob || !placeable)) return null;
@@ -636,8 +671,9 @@ function candidateTouches(piece: PathPiece, scope: PathScope, runtime: boolean, 
   const reachesThroughPattern = piece.expansion === "globbed" || holdsStandInTag(path);
   const reaches = reach && scope.mode === "typed" && (!glob || reachesThroughPattern);
   for (const base of relative ? scope.cwds : ["/"]) {
+    if (!spend(scope.budget, PLACE_COST + scope.roots.length)) return piece.text;
     // A pattern's path is folded in every way it may fold: a command may print `..` for one of its segments.
-    const folded = glob ? foldedPaths(isAbsolute(path) ? path : `${base}/${path}`) : null;
+    const folded = glob ? foldedPaths(isAbsolute(path) ? path : `${base}/${path}`, scope.budget) : null;
     if (glob && folded === null) return piece.text;
     // A literal path is judged in its spelling AND its canonical spelling, so
     // a symlinked alias of a run (an ancestor link, `/tmp` ↔ `/private/tmp`)
@@ -646,7 +682,7 @@ function candidateTouches(piece: PathPiece, scope: PathScope, runtime: boolean, 
     const spellings = folded?.map((one) => trimSlash(normalize(one))) ?? [...new Set([absolute, scope.canonicalize(absolute)])];
     for (const spelling of spellings) {
       for (const root of scope.roots) {
-        const touches = glob ? globTouches(spelling, root, reaches, scope.policy) : literalTouches(spelling, root, reaches);
+        const touches = glob ? globTouches(spelling, root, reaches, scope) : literalTouches(spelling, root, reaches);
         if (touches) return piece.text;
       }
     }
@@ -683,8 +719,8 @@ function wordTouches(word: string, scope: PathScope, role: WordRole, origin: Wor
   if (untrusted && scope.mode === "typed") return word;
   for (const spelled of untrusted ? [word] : bound) {
     const runtime = hasRuntimePart(spelled);
-    const pieces = wordPieces(spelled, origin);
-    if (pieces === null) return spelled; // unbounded expansion: fail closed
+    const pieces = wordPieces(spelled, origin, scope.budget);
+    if (pieces === null) return spelled; // unbounded expansion, or more than the budget holds: fail closed
     for (const piece of pieces) {
       if (role === "binds" && holdsGlob(piece.text)) continue;
       const touched = candidateTouches(piece, scope, runtime, role === "reaches");
@@ -826,10 +862,13 @@ function withPinnedValues(text: string, spliced: ReadonlySet<string>, pinnedValu
  * `word` as written, with each pinned value in place, and with every
  * combination of the values each other bound variable may hold spliced in
  * place of its plain reads — a spliced value's own reads in turn; null past
- * `MAX_BOUND_SPELLINGS`.
+ * `MAX_BOUND_SPELLINGS`, and past the budget.
  */
 function boundSpellings(word: string, scope: PathScope): readonly string[] | null {
   if (!word.includes("$")) return [word];
+  // The segment's bindings hold each directory it may run in, and each name the word reads is searched for in it.
+  const searched = (text: string): number => text.length + Math.ceil(text.length * referencedNames(text).length / SEARCHED_PER_CHARACTER);
+  if (!spend(scope.budget, scope.cwds.length * STATE_COST + scope.shell.variables.size + searched(word))) return null;
   const { bound, pinnedValue } = segmentBindings(scope);
   const first = withPinnedValues(word, new Set(), pinnedValue);
   const spellings = new Set([word, first.text]);
@@ -841,6 +880,7 @@ function boundSpellings(word: string, scope: PathScope): readonly string[] | nul
         const values = spliced.has(name) || pinnedValue(name) !== undefined ? undefined : bound.get(name);
         const reference = new RegExp(plainReference(name), "g");
         for (const value of values ?? []) {
+          if (!spend(scope.budget, searched(text))) return null;
           const spelled = withPinnedValues(text.replace(reference, () => value), new Set([...spliced, name]), pinnedValue);
           if (spellings.has(spelled.text)) continue;
           spellings.add(spelled.text);
@@ -970,15 +1010,17 @@ function moveOperandNames(line: ParsedLine): ReadonlySet<string> | null {
  * that value (`readsOnlyPlainly`): every write through it is then judged with
  * the value in place. Every other assignment reaches, so binding `/tmp` is
  * judged as a write over what `/tmp` holds — the only way the guard can judge
- * a variable it cannot follow.
+ * a variable it cannot follow. Each name is searched for in the whole line, so
+ * none is inert past the `budget`.
  */
-function inertNamesOf(line: ParsedText): ReadonlySet<string> {
+function inertNamesOf(line: ParsedText, budget: ReadingBudget): ReadonlySet<string> {
   const { text } = line;
   if (UNSEEN_VARIABLE_READS.test(text)) return NO_SHELL.inertNames;
   const moveNames = moveOperandNames(line);
   if (moveNames === null) return NO_SHELL.inertNames;
   const assignments = assignmentsAt(line.chains.flat());
   const candidates = new Set(assignments.filter((assignment) => assignment.form === "bare").map((assignment) => assignment.name));
+  if (!spend(budget, Math.ceil(candidates.size * text.length / SEARCHED_PER_CHARACTER))) return NO_SHELL.inertNames;
   return new Set([...candidates].filter((name) =>
     !SHELL_STATE_NAMES.has(name) &&
     !moveNames.has(name) &&
@@ -1013,10 +1055,12 @@ const stillPinned = (command: string, pinned: ReadonlySet<string>): ReadonlySet<
     ? NO_SHELL.pinned
     : new Set([...pinned].filter((name) => !command.includes(name) || !mayRebind(command, name)));
 
-/** `scope` with what the parsed line does to the shell. */
+/** `scope` with what the parsed line does to the shell. Where that is more than the budget holds, every judgment in the
+ *  scope is refused for its size. */
 function withLineShell(line: ParsedText, scope: PathScope): PathScope {
-  const { shell } = scope;
+  const { shell, budget } = scope;
   const { text: command } = line;
+  if (!spend(budget, command.length + Math.ceil(command.length * shell.pinned.size / SEARCHED_PER_CHARACTER))) return scope;
   const sites = line.chains.flat();
   return {
     ...scope,
@@ -1025,11 +1069,11 @@ function withLineShell(line: ParsedText, scope: PathScope): PathScope {
       variables: lineVariables(sites, shell.variables),
       pinned: stillPinned(command, shell.pinned),
       workingDirectoryRebound: shell.workingDirectoryRebound || mayRebindWorkingDirectory(command),
-      inertNames: inertNamesOf(line),
+      inertNames: inertNamesOf(line, budget),
       searchPathRebound: shell.searchPathRebound || mayRebind(command, CD_SEARCH_VARIABLE),
       splittingRebound: shell.splittingRebound || splittingRebound(command, sites),
       separatorsUnreliable: shell.separatorsUnreliable || SEPARATORS_UNRELIABLE.test(command),
-      commandsRebound: shell.commandsRebound || commandNamesRebound(command),
+      commandsRebound: shell.commandsRebound || commandNamesRebound(command, budget),
       gitRelocated: shell.gitRelocated || GIT_LOCATION_VARIABLES.some((name) => mayRebind(command, name)),
     },
   };
@@ -1093,7 +1137,7 @@ function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<s
     if (touched !== null) return touched;
   }
   const text = words.join(" ");
-  return textNamesRoot(collapseVariants(text)?.join("\n") ?? text, scope);
+  return textNamesRoot(collapseVariants(text, scope.budget)?.join("\n") ?? text, scope);
 }
 
 /** The authority path a program's code may reach, or null: each of its tokens
@@ -1143,7 +1187,7 @@ export const CD_SEARCH_VARIABLE = "CDPATH";
  */
 const authorityMoveBindings = (scope: PathScope): MoveBindings => ({
   home: scope.home,
-  spell: (word) => pinnedStaticSpelling(word, inheritedValue(scope.shell)),
+  spell: (word) => pinnedStaticSpelling(word, inheritedValue(scope.shell), scope.budget),
   workingDirectoryKnown: !scope.shell.workingDirectoryRebound,
 });
 
@@ -1161,7 +1205,7 @@ function landingsOf(operand: string | null, scope: PathScope): readonly string[]
   if (operand === null) return [];
   return [...new Set((boundSpellings(operand, scope) ?? [])
     .filter((spelled) => !hasRuntimePart(spelled))
-    .flatMap((spelled) => wordViews(spelled) ?? [])
+    .flatMap((spelled) => wordViews(spelled, scope.budget) ?? [])
     .flatMap((view) => {
       const target = landingOf(view, scope.home);
       return target === null ? [] : [target];
@@ -1252,13 +1296,16 @@ type LineDirectories = Readonly<{ everywhere: readonly string[]; cwdUnresolved: 
 
 /** Every directory a line's moves may reach, in any order — the starting set
  *  plus each destination resolved against every directory known so far — and
- *  whether a move the guard cannot place leaves the working directory unknown. */
+ *  whether a move the guard cannot place leaves the working directory unknown.
+ *  Each move may double them, so each is paid for before it is made; what is
+ *  left out past the budget is refused for its size. */
 function reachableDirectories(placed: readonly PlacedSite[], scope: PathScope): Readonly<{ everywhere: readonly string[]; cwdUnresolved: boolean }> {
   const known = new Set(scope.cwds);
   let cwdUnresolved = scope.cwdUnresolved;
   for (const { move } of placed) {
     if (unplaced(move, scope)) cwdUnresolved = true;
     for (const reached of reachedBy(move, scope)) {
+      if (!spend(scope.budget, known.size * (scope.cdSearchPath.length + 1) * (PLACE_COST + reached.target.length))) return { everywhere: scope.cwds, cwdUnresolved: true };
       for (const base of [...known]) for (const destination of destinationsOf(base, reached, scope.cdSearchPath)) known.add(destination);
       if (isAbsolute(reached.target)) known.add(absoluteUnder("/", reached.target));
     }
@@ -1301,19 +1348,25 @@ function lineDirectories(chains: readonly (readonly PlacedSite[])[], scope: Path
     const skipped = states.filter((state) => !runsAfter(state));
     const subshell = site.opBefore === "|" || site.opAfter === "|" || site.opAfter === "&";
     const move = subshell && movesShell(entry.move) ? STAYS : entry.move;
-    const ranFrom = (state: DirectoryState): readonly DirectoryState[] => {
+    // A move the guard cannot place lands everywhere, wherever the segment runs.
+    const landsAnywhere = movesShell(move) && unplaced(move, scope);
+    const kept = states.length + (landsAnywhere ? everywhere.length : 0);
+    const landings = landsAnywhere || move.kind === "stays" ? 0 : runs.length * (scope.cdSearchPath.length + 1);
+    if (!spend(scope.budget, kept * STATE_COST + landings * PLACE_COST)) return { ...entry, directories: everywhere };
+    const failedIn = (dir: string): DirectoryState => ({ dir, succeeded: false });
+    const landsIn = (dir: string): DirectoryState => ({ dir, succeeded: true });
+    const ranFrom = ({ dir }: DirectoryState): readonly DirectoryState[] => {
       const landed = match(move)
         .returnType<readonly string[]>()
-        .with({ kind: "stays" }, { kind: "launches" }, () => [state.dir])
-        .with({ kind: "unknown" }, () => everywhere)
-        .with({ kind: "moves" }, ({ via, target }) => {
-          if (unplaced(move, scope)) return everywhere;
-          return via === "stack" ? [state.dir] : destinationsOf(state.dir, { target, searched: searchedTarget(target) }, scope.cdSearchPath);
-        })
+        .with({ kind: "stays" }, { kind: "launches" }, { kind: "unknown" }, { kind: "moves", via: "stack" }, () => [dir])
+        .with({ kind: "moves" }, ({ target }) => destinationsOf(dir, { target, searched: searchedTarget(target) }, scope.cdSearchPath))
         .exhaustive();
-      return [...landed.map((dir) => ({ dir, succeeded: true })), { dir: state.dir, succeeded: false }];
+      return [...landed.map(landsIn), failedIn(dir)];
     };
-    states = uniqueStates([...skipped, ...runs.flatMap(ranFrom)]);
+    const ran = landsAnywhere && runs.length > 0
+      ? [...everywhere.map(landsIn), ...runs.map(({ dir }) => failedIn(dir))]
+      : runs.flatMap(ranFrom);
+    states = uniqueStates([...skipped, ...ran]);
     const shellDirectories = runs.map((state) => state.dir);
     const launchedDirectories = match(move)
       .returnType<readonly string[]>()
@@ -1363,6 +1416,8 @@ type Judged = JudgedRefusal | null;
 
 const refuseUnparseable = (segment: string): JudgedRefusal =>
   ({ rule: "unparseable-authority-command", segment });
+
+const refuseTooMuch = (command: string): JudgedRefusal => ({ rule: "too-much-to-read", segment: commandShown(command) });
 
 /** Shell text a segment executes as a program of its own — `bash -c '…'`,
  *  `eval …`, `xargs <command…>`, `find … -exec <command…> ;` — and the
@@ -1422,10 +1477,12 @@ function scriptLocations(word: string, scope: PathScope): readonly string[] | nu
   return scope.cwdUnresolved || scope.cwds.length === 0 ? null : scope.cwds.map((cwd) => absoluteUnder(cwd, word));
 }
 
-/** Read the script a word names, through the port, in every location it may be. */
+/** Read the script a word names, through the port, in every location it may be. None is read past the budget: the
+ *  command is then refused for its size. */
 function readScriptWord(word: string, scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] {
   const locations = scriptLocations(word, scope);
   if (locations === null) return [{ kind: "unreadable", path: word, reason: "the path is completed by the shell at runtime" }];
+  if (!spend(scope.budget, locations.length * SCRIPT_COST)) return [];
   return locations.map((location): FedProgram => {
     const read = filesystem.readScript(location);
     return read.kind === "text" ? { kind, text: read.text, source: location, from: "file" } : { kind: "unreadable", path: location, reason: read.reason };
@@ -1523,7 +1580,7 @@ function codeAuthorityReason(code: string, context: LiteralContext): string | nu
 const AUTHORITY_TEXT = /security-audit|orchestration|\bhelper\b|cli\.(?:ts|js|mjs)\b|hooks\/scripts|subagent-stop|pre-tool-use|post-tool-use|LOOM_/;
 
 function lineMayConcernAuthority(line: string, scope: PathScope): boolean {
-  if (AUTHORITY_TEXT.test(line)) return true;
+  if (AUTHORITY_TEXT.test(line) || !spend(scope.budget, line.length * PARSED_COST)) return true;
   return pipeChains(line).flat().some((segment) => segmentTouches(segment, scope) !== null);
 }
 
@@ -1549,11 +1606,11 @@ function packageRunnerTarget(head: string, args: readonly string[]): string | nu
 }
 
 /** The hook route a Loom CLI invocation names, or null. */
-function hookRouteOf(context: LiteralContext, head: string, args: readonly string[], mode: ScopeMode): string | null {
+function hookRouteOf(context: LiteralContext, head: string, args: readonly string[], { mode, budget }: WordReading): string | null {
   const cliArgs = loomCliArguments(head, args, mode);
   const route = cliArgs?.[0];
   if (route === undefined || hasRuntimePart(route)) return null;
-  return wordViews(route)?.find((view) => context.hookRoutes.has(view)) ?? null;
+  return wordViews(route, budget)?.find((view) => context.hookRoutes.has(view)) ?? null;
 }
 
 // ── The line walk both authority judgments fold ────────────────────────────
@@ -1624,7 +1681,8 @@ const lookedUpPrograms = (body: string): readonly string[] =>
  */
 type ParsedLine =
   | Readonly<{ kind: "blank"; text: string }>
-  /** Nested past MAX_SUBSTITUTION_DEPTH: nobody's legitimate command. */
+  /** Nested past MAX_SUBSTITUTION_DEPTH: nobody's legitimate command. A text the decision's budget does not hold is left
+   *  unread the same way, and the command then refused for its size. */
   | Readonly<{ kind: "too-deep"; text: string }>
   | Readonly<{
       kind: "parsed";
@@ -1675,16 +1733,17 @@ const NO_SPELLINGS: readonly string[] = Object.freeze([]);
  * The parser for one command's tree: the command line, read as outside text
  * (`LiteralText`), at depth 0, and each (text, depth) under it parsed once
  * (`parseLine`), every later ask for it getting that same parse. `parseLine`
- * is pure, so sharing a parse changes only the work. The memo is the one
- * mutable thing here; it lives exactly as long as the command's tree.
+ * asks nothing but the text, so sharing a parse changes only the work, which each
+ * text pays for once. The memo and the decision's `budget` are what is mutable
+ * here; the memo lives exactly as long as the command's tree.
  */
-function lineParser(): (line: LiteralText) => ParsedLine {
+function lineParser(budget: ReadingBudget): (line: LiteralText) => ParsedLine {
   const parsed = new Map<string, ParsedLine>();
   const parse: LineParser = (text, depth) => {
     const key = `${depth}:${text}`;
     const known = parsed.get(key);
     if (known !== undefined) return known;
-    const line = parseLine(text, depth, parse);
+    const line = parseLine(text, depth, parse, budget);
     parsed.set(key, line);
     return line;
   };
@@ -1692,13 +1751,15 @@ function lineParser(): (line: LiteralText) => ParsedLine {
 }
 
 /** One line at `depth` as written, with its plain spelling beside it. */
-function parseLine(text: string, depth: number, parse: LineParser): ParsedLine {
+function parseLine(text: string, depth: number, parse: LineParser, budget: ReadingBudget): ParsedLine {
   if (text.trim() === "") return { kind: "blank", text };
-  if (depth > MAX_SUBSTITUTION_DEPTH) return { kind: "too-deep", text };
+  if (depth > MAX_SUBSTITUTION_DEPTH || !spend(budget, text.length * PARSED_COST)) return { kind: "too-deep", text };
   const plain: PlainReading = plainReading(text);
+  const isPlain = plain.text === text;
+  if (!isPlain && !spend(budget, plain.text.length * PARSED_COST)) return { kind: "too-deep", text };
   return {
     ...parseSpelling(text, depth, parse),
-    plain: plain.text === text ? null : parseSpelling(plain.text, depth, parse),
+    plain: isPlain ? null : parseSpelling(plain.text, depth, parse),
     unreadable: plain.kind === "unreadable" ? plain.spellings : NO_SPELLINGS,
   };
 }
@@ -1838,14 +1899,17 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
  *  script by whether the LINE may concern authority at all. */
 function judgeFedPrograms(line: ParsedText, site: SegmentSite, context: LiteralContext, scope: PathScope): Judged {
   const { segment } = site;
+  // Asked once, however many places a script is looked for in.
+  let concerns: boolean | null = null;
+  const mayConcernAuthority = (): boolean => concerns ??= lineMayConcernAuthority(line.text, scope);
   for (const program of fedPrograms(site, scope, context.filesystem)) {
     const judged = match(program)
       .returnType<Judged>()
       .with({ kind: "shell" }, ({ text, from }) =>
-        judgeLine(line.fed(text), context, from === "file" ? { ...scope, mode: "script" } : scope))
+        judgeLine(line.fed(text), context, from === "file" ? asScript(scope) : scope))
       .with({ kind: "code" }, (code) => judgeCode(code, segment, context, scope))
       .with({ kind: "unreadable" }, ({ path, reason }) =>
-        lineMayConcernAuthority(line.text, scope) ? { rule: "unreadable-script", segment, path, reason } : null)
+        mayConcernAuthority() ? { rule: "unreadable-script", segment, path, reason } : null)
       .exhaustive();
     if (judged !== null) return judged;
   }
@@ -1875,7 +1939,7 @@ function judgeCode({ text, source, from }: InterpreterCode, segment: string, con
   const reason = codeAuthorityReason(text, context);
   if (reason !== null) return { rule: "interpreter-authority-code", segment, reason: `${source}: ${reason}` };
   if (codeRunsProblemReport(text)) return { rule: "composed-problem-report", segment };
-  const path = codeTouches(text, from === "file" ? { ...scope, mode: "script" } : scope);
+  const path = codeTouches(text, from === "file" ? asScript(scope) : scope);
   return path === null ? null : { rule: "authority-path-write", segment, path };
 }
 
@@ -1892,19 +1956,19 @@ function judgeSegment(
 
   const harness = nestedHarness(head, args);
   if (harness !== null) return { kind: "refused", refusal: { rule: "nested-harness", segment, harness } };
-  const route = hookRouteOf(context, head, args, scope.mode);
+  const route = hookRouteOf(context, head, args, scope);
   if (route !== null) return { kind: "refused", refusal: { rule: "harness-hook-entrypoint", segment, route } };
 
-  const invocation = helperInvocation(context.helperOperations, head, args, scope.mode);
+  const invocation = helperInvocation(context.helperOperations, head, args, scope);
   if (invocation !== null && invocation.verdict !== "read-only") {
     return {
       kind: "refused",
       refusal: { rule: "authority-helper-operation", segment, helper: invocation.helper, operation: invocation.operation },
     };
   }
-  const parentOnly = parentOnlyHelperOf(head, args, scope.mode);
+  const parentOnly = parentOnlyHelperOf(head, args, scope);
   if (parentOnly !== null) return { kind: "refused", refusal: { rule: "parent-only-helper", segment, helper: parentOnly } };
-  if (runsProblemReport(head, args, scope.mode)) return { kind: "refused", refusal: { rule: "composed-problem-report", segment } };
+  if (runsProblemReport(head, args, scope)) return { kind: "refused", refusal: { rule: "composed-problem-report", segment } };
 
   const redirectTouch = redirectTargets(segment)
     .map((target) => wordTouches(target, scope, "reaches", "globbed-word"))
@@ -1916,9 +1980,9 @@ function judgeSegment(
   const { pinnedValue } = segmentBindings(scope);
   // Judged as the command after any reserved word (`do bun <reader> …`, `then cat …`).
   const command = withoutReservedWords(known);
-  const readOnly = headsTrusted && (invocation !== null || hasReadOnlyHead(command) || changesDirectoryOnly(move) ||
+  const readOnly = headsTrusted && (invocation !== null || hasReadOnlyHead(command, spellingWithin(scope.budget)) || changesDirectoryOnly(move) ||
     runsReadOnlyScript(command, scope, pinnedValue, context.readOnlyScripts) ||
-    isReadOnlySubcommandInvocation(command, (word) => pinnedStaticSpelling(word, pinnedValue)));
+    isReadOnlySubcommandInvocation(command, (word) => pinnedStaticSpelling(word, pinnedValue, scope.budget)));
   return {
     kind: "judged",
     // A program the segment executes or hands an interpreter is judged as
@@ -1929,9 +1993,9 @@ function judgeSegment(
 
 /** A word's one static spelling, each pinned variable it reads in place — no
  *  other runtime part, no glob, exactly one view — or null. */
-function pinnedStaticSpelling(word: string | undefined, pinnedValue: SegmentBindings["pinnedValue"]): string | null {
+function pinnedStaticSpelling(word: string | undefined, pinnedValue: SegmentBindings["pinnedValue"], budget: ReadingBudget): string | null {
   if (word === undefined) return null;
-  return staticSpelling(withPinnedValues(word, new Set(), pinnedValue).text);
+  return spellingWithin(budget)(withPinnedValues(word, new Set(), pinnedValue).text);
 }
 
 /**
@@ -1952,7 +2016,7 @@ function runsReadOnlyScript(
 ): boolean {
   if (scope.shell.commandsRebound) return false;
   const words = segmentWords(segment);
-  const spelled = (word: string | undefined): string | null => pinnedStaticSpelling(word, pinnedValue);
+  const spelled = (word: string | undefined): string | null => pinnedStaticSpelling(word, pinnedValue, scope.budget);
   const first = spelled(words[0]);
   if (first === null) return false;
   const second = spelled(words[1]);
@@ -1975,9 +2039,12 @@ export type ProtectedPathContext = Omit<SubagentAuthorityContext, "protectedDire
 
 /**
  * A command that may write a protected path, as the subagent is shown it: the
- * offending segment, and the path the guard judged when its rule names one.
+ * offending segment, and the path the guard judged when its rule names one. One
+ * that is too much to read (ADR-0199) may do so too, and names no path.
  */
-export type ProtectedPathWrite = Readonly<{ segment: DisplayText; path: DisplayText | null }>;
+export type ProtectedPathWrite =
+  | Readonly<{ kind: "may-write"; segment: DisplayText; path: DisplayText | null }>
+  | Readonly<{ kind: "too-much"; segment: DisplayText }>;
 
 const NO_AUDIT_RUNS: RegisteredRuns = Object.freeze({ kind: "known", directories: Object.freeze([]) });
 
@@ -1996,20 +2063,33 @@ const NO_AUDIT_RUNS: RegisteredRuns = Object.freeze({ kind: "known", directories
 export function decideProtectedPathWrite(command: string, context: ProtectedPathContext, paths: NonEmpty<string>): ProtectedPathWrite | null {
   const decision = decideSubagentAuthority(command, { ...context, protectedDirectories: paths, runs: NO_AUDIT_RUNS });
   if (decision.kind === "allow") return null;
-  const path = match(decision.refusal)
-    .with({ rule: P.union("authority-path-write", "unreadable-script") }, (refusal) => refusal.path)
+  const mayWrite = (segment: DisplayText, path: DisplayText | null): ProtectedPathWrite => Object.freeze({ kind: "may-write", segment, path });
+  return match(decision.refusal)
+    .returnType<ProtectedPathWrite>()
+    .with({ rule: P.union("authority-path-write", "unreadable-script") }, ({ segment, path }) => mayWrite(segment, path))
+    .with({ rule: "too-much-to-read" }, ({ segment }) => Object.freeze({ kind: "too-much", segment }))
     .with(
       { rule: P.union("authority-helper-operation", "parent-only-helper", "unparseable-authority-command", "composed-problem-report", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code") },
-      () => null,
+      ({ segment }) => mayWrite(segment, null),
     )
     .exhaustive();
-  return Object.freeze({ segment: decision.refusal.segment, path });
 }
 
 /** The path scope a command is judged in: protected directories (everything
  *  beneath them), registered runs (their authority entries), and the inherited
- *  environment, every variable of it pinned until a line rebinds it. */
-function pathScope(command: LiteralText, context: LiteralContext): PathScope {
+ *  environment, every variable of it pinned until a line rebinds it. What the
+ *  filesystem says of a path it says once: the memo is this decision's own. */
+function pathScope(command: LiteralText, context: LiteralContext, budget: ReadingBudget): PathScope {
+  const resolved = new Map<string, LiteralText>();
+  const canonicalize = (path: string): LiteralText => {
+    const known = resolved.get(path);
+    if (known !== undefined) return known;
+    // One more path is resolved than the budget holds: whoever places the next one stops.
+    spend(budget, path.split("/").length * RESOLVED_LEVEL_COST);
+    const canonical = context.filesystem.canonicalize(path);
+    resolved.set(path, canonical);
+    return canonical;
+  };
   const roots: AuthorityRoot[] = [
     ...context.protectedDirectories.map((path) => ({ path: trimSlash(normalize(path)), entries: "all" as const })),
     ...(context.runs.kind === "known"
@@ -2030,7 +2110,8 @@ function pathScope(command: LiteralText, context: LiteralContext): PathScope {
       gitRelocated: GIT_LOCATION_VARIABLES.some((name) => context.environment.has(name)),
     },
     policy: leadingDotPolicyOf(command),
-    canonicalize: context.filesystem.canonicalize,
+    budget,
+    canonicalize,
     mode: "typed",
   };
 }
@@ -2069,26 +2150,30 @@ const decided = (refusal: Judged): SubagentAuthorityDecision =>
  * ADR-0125), each once, so every tag in the guard text is one the substitution
  * scan wrote, and a `∗` or `≡` typed on the line is the literal character it
  * is. The decisions are shown (`displayFields`); `moves` stay guard text.
+ *
+ * Everything asked of the line spends from its one `budget` (ADR-0199). Where
+ * that is spent, no answer stands: the decision is a refusal, and each
+ * collector finds the one thing that says the line was not read. A refusal
+ * found before then ends the walk, so it stands.
  */
-export function readAuthorityLine(raw: string, observed: SubagentAuthorityContext): AuthorityLine {
+export function readAuthorityLine(raw: string, observed: SubagentAuthorityContext, budget: ReadingBudget = readingBudget()): AuthorityLine {
   const command = literalText(raw);
   const context = literalFields(observed);
-  const line = lineParser()(command);
-  const scope = pathScope(command, context);
-  if (line.kind !== "parsed") {
-    return {
-      moves: [],
-      decision: () => decided(judgeLine(line, context, scope)),
-      verifyInvocations: () => displayFields(collectFromLine(line, context, scope, verifyReader(context))),
-      gitInvocations: () => displayFields(collectFromLine(line, context, scope, GIT_READER)),
-    };
-  }
-  const scoped = scopedLine(line, scope);
+  const line = lineParser(budget)(command);
+  const scope = pathScope(command, context, budget);
+  const scoped = line.kind === "parsed" ? scopedLine(line, scope) : null;
+  const collected = <Found extends Readonly<{ segment: string }>>(reader: LineReader<Found>): readonly Found[] => {
+    const found = scoped === null ? collectFromLine(line, context, scope, reader) : collectReadings(scoped, context, scope, reader);
+    return isSpent(budget) ? [reader.tooMuch(commandShown(command))] : found;
+  };
   return {
-    moves: scoped.chains.map((chain) => chain.map(({ site, move }) => ({ segment: site.segment, move }))),
-    decision: () => decided(judgeReadings(scoped, context, scope)),
-    verifyInvocations: () => displayFields(collectReadings(scoped, context, scope, verifyReader(context))),
-    gitInvocations: () => displayFields(collectReadings(scoped, context, scope, GIT_READER)),
+    moves: scoped?.chains.map((chain) => chain.map(({ site, move }) => ({ segment: site.segment, move }))) ?? [],
+    decision: () => {
+      const judged = scoped === null ? judgeLine(line, context, scope) : judgeReadings(scoped, context, scope);
+      return decided(isSpent(budget) ? refuseTooMuch(command) : judged);
+    },
+    verifyInvocations: () => displayFields(collected(verifyReader(context, budget))),
+    gitInvocations: () => displayFields(collected(GIT_READER)),
   };
 }
 
@@ -2118,20 +2203,20 @@ type FoundVerifyInvocation =
   | Readonly<{ kind: "unresolved"; segment: string; reason: string }>;
 
 /** A helper invocation that may be `security-audit verify`, or null. */
-function verifyInvocationOf(segment: string, invocation: HelperInvocation | null): FoundVerifyInvocation | null {
+function verifyInvocationOf(segment: string, invocation: HelperInvocation | null, budget: ReadingBudget): FoundVerifyInvocation | null {
   if (invocation === null || invocation.helper === "orchestration" || invocation.operation === null) return null;
-  if (!namesLiteral(invocation.operation, "verify", "typed")) return null;
+  if (!wordMayBe(invocation.operation, "verify", budget)) return null;
   const args: string[] = [];
   for (const word of invocation.rest) {
     // Brace and glob words are expanded by the shell into words the head
     // tokenizer does not reproduce; they are never read as static.
-    const views = hasRuntimePart(word) || /[{}]/.test(word) || holdsGlob(word) ? null : wordViews(word);
+    const views = hasRuntimePart(word) || /[{}]/.test(word) || holdsGlob(word) ? null : wordViews(word, budget);
     if (views === null || views.length !== 1) {
       return { kind: "unresolved", segment, reason: `argument ${JSON.stringify(word)} is completed by the shell at runtime` };
     }
     args.push(views[0]);
   }
-  const operation = hasRuntimePart(invocation.operation) ? null : wordViews(invocation.operation);
+  const operation = hasRuntimePart(invocation.operation) ? null : wordViews(invocation.operation, budget);
   const staticVerify = invocation.helper === "security-audit" && operation?.length === 1 && operation[0] === "verify";
   return staticVerify
     ? { kind: "static", segment, args }
@@ -2149,13 +2234,15 @@ type UnreadText =
   | Readonly<{ kind: "script"; line: string; segment: string; path: string }>;
 
 /** What a collector reads at each place of a line: what it finds in one simple
- *  command, in interpreter code, and in text the walk cannot follow, and how
- *  it marks what it found in a program the shell is FED. */
+ *  command, in interpreter code, and in text the walk cannot follow, how
+ *  it marks what it found in a program the shell is FED, and what it answers
+ *  for a command too much to read. */
 type LineReader<Found> = Readonly<{
   segment: (site: SegmentSite, scope: PathScope) => readonly Found[];
   code: (code: InterpreterCode, segment: string) => readonly Found[];
   unread: (unread: UnreadText, scope: PathScope) => readonly Found[];
   fed: (found: readonly Found[], source: string) => readonly Found[];
+  tooMuch: (command: string) => Found;
 }>;
 
 /** Everything `reader` finds in one parsed line (parseLine — the same
@@ -2169,7 +2256,7 @@ function collectFromLine<Found extends Readonly<{ segment: string }>>(
   scope: PathScope,
   reader: LineReader<Found>,
 ): readonly Found[] {
-  if (line.kind === "blank") return [];
+  if (line.kind === "blank" || isSpent(scope.budget)) return [];
   if (line.kind === "too-deep") return reader.unread({ kind: "too-deep", text: line.text }, scope);
   // The line's segments run where its `cd`s lead, exactly as `judgeLine` reads them.
   return collectReadings(scopedLine(line, scope), context, scope, reader);
@@ -2206,7 +2293,7 @@ function collectScoped<Found extends Readonly<{ segment: string }>>(
       found.push(...match(program)
         .returnType<readonly Found[]>()
         .with({ kind: "shell" }, ({ text, source, from }) =>
-          reader.fed(collectFromLine(line.fed(text), context, from === "file" ? { ...scope, mode: "script" } : scope, reader), source))
+          reader.fed(collectFromLine(line.fed(text), context, from === "file" ? asScript(scope) : scope, reader), source))
         .with({ kind: "code" }, (code) => reader.code(code, site.segment))
         .with({ kind: "unreadable" }, ({ path }) =>
           reader.unread({ kind: "script", line: line.text, segment: site.segment, path }, scope))
@@ -2241,15 +2328,20 @@ const unreadVerifyInvocations = (unread: UnreadText): readonly FoundVerifyInvoca
 
 /** The collector of verify invocations. Every one found inside FED text is
  *  unresolved: the shell reads that text at runtime, after the gate. */
-const verifyReader = (context: LiteralContext): LineReader<FoundVerifyInvocation> => ({
+const verifyReader = (context: LiteralContext, budget: ReadingBudget): LineReader<FoundVerifyInvocation> => ({
   segment: ({ segment, command: { head, args } }) => {
-    const invocation = verifyInvocationOf(segment, helperInvocation(context.helperOperations, head, args, "typed"));
+    const invocation = verifyInvocationOf(segment, helperInvocation(context.helperOperations, head, args, { mode: "typed", budget }), budget);
     return invocation === null ? [] : [invocation];
   },
   code: codeVerifyInvocations,
   unread: unreadVerifyInvocations,
   fed: (found, source) => found.map(({ segment }) =>
     ({ kind: "unresolved", segment, reason: `the invocation is fed to the shell from ${source} at runtime` })),
+  tooMuch: (segment) => ({
+    kind: "unresolved",
+    segment,
+    reason: `the command can expand in more ways than the guard reads, so it may import a verification run. ${TOO_MUCH_ADVICE}`,
+  }),
 });
 
 /** Every `helper security-audit verify` invocation `command` may make. */
@@ -2271,7 +2363,8 @@ export const securityAuditVerifyInvocations = (
  *
  * `unread-line` is typed text the walk does not cut into commands, whole, with
  * every text to search for a command in its place: it cannot be parsed, or it
- * is nested past the depth the walk reads.
+ * is nested past the depth the walk reads. One whose cause is `too-much` was not
+ * read to its end (ADR-0199), so there is no text to search in its place.
  */
 export type GitInvocation = DisplayFields<FoundGitInvocation>;
 
@@ -2294,7 +2387,8 @@ type FoundGitInvocation =
       start: GitStart;
       origin: ScopeMode;
     }>
-  | Readonly<{ kind: "unread-line"; cause: "unparseable" | "too-deep"; segment: string; spellings: NonEmpty<string> }>;
+  | Readonly<{ kind: "unread-line"; cause: "unparseable" | "too-deep"; segment: string; spellings: NonEmpty<string> }>
+  | Readonly<{ kind: "unread-line"; cause: "too-much"; segment: string }>;
 
 /** Is this word one substitution's output and nothing else, quoted or not? */
 function isOneOutput(word: string): boolean {
@@ -2312,7 +2406,7 @@ function isOneOutput(word: string): boolean {
 function gitProgram(head: string, lookedUp: readonly string[], scope: PathScope): "git" | "unread" | null {
   const isTyped = scope.mode === "typed";
   const spellings = boundSpellings(head, scope);
-  const views = (spellings ?? []).map(wordViews);
+  const views = (spellings ?? []).map((spelled) => wordViews(spelled, scope.budget));
   if (views.some((spelled) => spelled?.some((view) => headBase(view) === "git"))) return "git";
   if (!isTyped) return null;
   if (lookedUp.includes("git") && spellings?.some(isOneOutput)) return "git";
@@ -2328,7 +2422,7 @@ const quotedGlob = (word: string): string | null => (hasRuntimePart(word) ? null
 
 /** A word's one spelling with an unquoted leading `~/` at home, or null when the shell completes it. */
 function spelledAtHome(word: string, scope: PathScope): string | null {
-  const spelled = pinnedStaticSpelling(word, segmentBindings(scope).pinnedValue) ?? quotedGlob(word);
+  const spelled = pinnedStaticSpelling(word, segmentBindings(scope).pinnedValue, scope.budget) ?? quotedGlob(word);
   if (spelled === null || !word.startsWith("~")) return spelled;
   const isHome = spelled === "~" || spelled.startsWith("~/");
   return isHome && scope.home !== null ? `${scope.home}${spelled.slice(1)}` : null;
@@ -2372,6 +2466,7 @@ const GIT_READER: LineReader<FoundGitInvocation> = {
     return [{ kind: "unread-line", cause: unread.kind, segment: unread.text, spellings: unread.kind === "too-deep" ? nonEmptyOf(unread.text) : unread.spellings }];
   },
   fed: (found) => found,
+  tooMuch: (segment) => ({ kind: "unread-line", cause: "too-much", segment }),
 };
 
 /** Every `git` invocation `command` may make, read by the walk every judgment of this guard folds. */
@@ -2390,6 +2485,14 @@ const composedProblemReport = (segment: DisplayText): string => [
     "(write an apostrophe as '\\''). No `cd`, no environment prefix, no pipe, redirect, `;`, `&&`, comment, second line or substitution, and no wrapper, script or other interpreter.",
 ].join("\n");
 
+/** The refusal of a command that is too much to read: what the guard could not do, and how to have the command read. */
+const tooMuchToRead = (segment: DisplayText): string => [
+  "BLOCKED by loom guard-subagent-authority (ADR-0199): this command can expand in more ways than the guard reads, so the guard cannot tell what it writes.",
+  "Rule: too-much-to-read",
+  `Command: ${JSON.stringify(segment)}`,
+  TOO_MUCH_ADVICE,
+].join("\n");
+
 /** The refusal text both harnesses show the subagent: the rule that matched
  *  (by its name), why — with the exact path, helper, route or harness it
  *  judged — the segment, and what to do instead. */
@@ -2397,12 +2500,13 @@ export function renderSubagentAuthorityRefusal(
   refusal: SubagentAuthorityRefusal,
   context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
 ): string {
-  return refusal.rule === "composed-problem-report" ? composedProblemReport(refusal.segment) : renderAuthorityChange(refusal, context);
+  if (refusal.rule === "composed-problem-report") return composedProblemReport(refusal.segment);
+  return refusal.rule === "too-much-to-read" ? tooMuchToRead(refusal.segment) : renderAuthorityChange(refusal, context);
 }
 
 /** The refusal of a command that may change audit or orchestration authority. */
 function renderAuthorityChange(
-  refusal: Exclude<SubagentAuthorityRefusal, { rule: "composed-problem-report" }>,
+  refusal: Exclude<SubagentAuthorityRefusal, { rule: "composed-problem-report" | "too-much-to-read" }>,
   context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
 ): string {
   const reason = match(refusal)

@@ -26,6 +26,7 @@ import type { Task } from "../types";
 import { attemptScope } from "./attempt-bytes";
 import { restorableFilesOf, type RestorableFiles } from "./i6-restore-scope";
 import { failure, nonEmpty, success, type DomainResult, type NonEmpty } from "./orchestration-contract/identity";
+import { TOO_MUCH_ADVICE } from "./shell-match-views";
 import { decideProtectedPathWrite, type ProtectedPathContext } from "./subagent-authority";
 
 /** What the rule reads of a Task: its mode, the paths its attempt is judged on, and what its brief's restore may name. */
@@ -165,6 +166,10 @@ export function attestedBashRefusal(
   }
   const write = decideProtectedPathWrite(command.text, context, scope.paths);
   if (write === null) return null;
+  if (write.kind === "too-much") {
+    return `BLOCKED: ${taskId} is in attestation mode, and \`${write.segment}\` can expand in more ways than the guard reads, ` +
+      `so the guard cannot tell whether it leaves the files of its scope alone. ${TOO_MUCH_ADVICE}`;
+  }
   const named = write.path === null ? "" : ` (${write.path})`;
   return `BLOCKED: ${taskId} is in attestation mode, and \`${write.segment}\` may write, move, delete or restore ` +
     `a file of its scope${named}. An attesting attempt changes nothing, through Bash as through Edit and Write, not even ` +

@@ -13,6 +13,8 @@ import { withEnvOverlay } from "../fixtures/env-overlay";
 import { piProcess } from "../fixtures/fake-pi";
 import { committedRepository, write } from "../fixtures/git-repository";
 import { OWED_ERA, i6Graph, requiredTask } from "../fixtures/red-then-green-status-fixtures";
+import { SPENDING_COMMAND } from "../fixtures/spending-command";
+import { TOO_MUCH_ADVICE } from "../../src/core/shell-match-views";
 
 const temp = canonicalTempDir("loom-pi-attempt-bash-");
 const root = join(temp, "project");
@@ -64,6 +66,14 @@ describe("the Pi extension's tool_call, for a child's bash", () => {
     expect(child.told).not.toContainEqual(GRANT_REJECTED);
     expect(await child.bash("git commit -am x")).toEqual({ block: true, reason: expect.stringContaining("ADR-0221") });
     expect(await child.bash("git status")).toBeUndefined();
+    await child.end();
+  }));
+
+  it("blocks a command too much to read, by the State File guard, which Pi asks first", () => inProject(async () => {
+    const child = await startedChild("019fca39-f989-7510-8e62-50dadbcae025", grantedPrompt());
+    const answer = await child.bash(SPENDING_COMMAND);
+    expect(answer).toEqual(expect.objectContaining({ block: true, reason: expect.stringContaining(TOO_MUCH_ADVICE) }));
+    expect(answer).toEqual(expect.objectContaining({ reason: expect.stringContaining("loom-guarded state") }));
     await child.end();
   }));
 

@@ -7,7 +7,10 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { codeTokens, lexicalPath, wordPieces, type PathPiece } from "../../src/core/shell-path-pieces";
+import { readingBudget } from "../../src/core/shell-match-views";
+import { codeTokens, lexicalPath, wordPieces as wordPiecesWithin, type PathPiece } from "../../src/core/shell-path-pieces";
+
+const wordPieces = (word: string, origin: Parameters<typeof wordPiecesWithin>[1]) => wordPiecesWithin(word, origin, readingBudget());
 
 const globbed = (text: string): PathPiece => ({ text, expansion: "globbed" });
 const embedded = (text: string): PathPiece => ({ text, expansion: "embedded" });

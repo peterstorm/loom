@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { SPENDING_COMMAND } from "../../fixtures/spending-command";
 import { observeSubagentAuthorityContext, runGuardSubagentAuthority } from "../../../src/handlers/pre-tool-use/guard-subagent-authority";
 import { LOOM_COMMANDS } from "../../../src/utils/loom-package-root";
 import { registerSecurityAuditRun } from "../../../src/orchestration/security-audit-run-registry";
@@ -153,6 +154,14 @@ describe("fail-closed input handling", () => {
   });
 });
 
+describe("a command too much to read (ADR-0199)", () => {
+  it("is refused to a subagent for its size, and a parent's passes unread", async () => {
+    expect(await runGuardSubagentAuthority(subagent(SPENDING_COMMAND)))
+      .toEqual({ kind: "block", message: expect.stringContaining("Rule: too-much-to-read") });
+    expect(await runGuardSubagentAuthority(payload(SPENDING_COMMAND))).toEqual({ kind: "passthrough" });
+  });
+});
+
 describe("wiring", () => {
   it("is a routed, fail-closed pre-tool-use handler", () => {
     expect(KNOWN_HANDLERS["pre-tool-use"]!.has("guard-subagent-authority")).toBe(true);
@@ -209,6 +218,9 @@ describe("wiring", () => {
     const refused = runShim(subagent(`loom helper security-audit submit --out ${run}`), env);
     expect(refused.status).toBe(2);
     expect(refused.stderr).toContain("guard-subagent-authority");
+    const unread = runShim(subagent(SPENDING_COMMAND), env);
+    expect(unread.status).toBe(2);
+    expect(unread.stderr).toContain("Rule: too-much-to-read");
     const allowed = runShim(subagent(`loom helper security-audit status --out ${run}`), env);
     expect(allowed.status).toBe(0);
   });
