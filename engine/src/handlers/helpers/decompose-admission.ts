@@ -52,7 +52,7 @@ import { untracedWaveErrors } from "../../core/requirement-coverage";
 import { parseSpecTraceContract, specTraceDiagnosticMessages } from "../../core/spec-trace";
 import { taskDependencyErrors } from "../../state-manager";
 import { observeRepository, repositoryDisk, type RepositoryDisk } from "../../utils/repository-files";
-import { collectingRunnerOf, declaredTests, judgeCollection } from "../../core/test-collection";
+import { collectingRunnerOf, declaredTests, judgeCollection, renderCollectionNotice } from "../../core/test-collection";
 import { testFileRuleOf, type TestFileRule } from "../../core/test-file-classification";
 import type { ProbeCollection } from "../../orchestration/test-collection-probe";
 import type { I6EraVerificationManifest } from "../../core/verification-manifest";
@@ -67,8 +67,9 @@ import {
   type PlanBindingDeps,
 } from "./validate-model-bindings";
 
+/** `notices` say what the operator must still see to, each a whole sentence as every caller prints it. */
 export type DecompositionAdmission =
-  | Readonly<{ kind: "admitted"; reply: DecomposeReply; decompose: DecomposeInput; plan: ParsedPlan }>
+  | Readonly<{ kind: "admitted"; reply: DecomposeReply; decompose: DecomposeInput; plan: ParsedPlan; notices: readonly string[] }>
   | Readonly<{ kind: "refused"; defects: NonEmpty<string> }>
   | Readonly<{ kind: "unavailable"; cause: string }>;
 
@@ -213,14 +214,10 @@ export function admitDecomposition(
   const decided = observeRepository(authority.projectRoot, decision, disk);
   if (!decided.ok) return { kind: "unavailable", cause: `the repository cannot be read for the files that reference what the plan changes: ${decided.error}` };
   const verdict = decided.value;
-  return verdict.ok ? { kind: "admitted", reply, decompose, plan } : { kind: "refused", defects: verdict.defects };
+  return verdict.ok ? { kind: "admitted", reply, decompose, plan, notices: verdict.notices } : { kind: "refused", defects: verdict.defects };
 }
 
-type Admitted = Extract<DecompositionAdmission, { kind: "admitted" }>;
 type NotAdmitted = Exclude<DecompositionAdmission, { kind: "admitted" }>;
-
-/** An admission whose declared test files were asked about; `notices` say what the operator must still see to. */
-export type CollectedAdmission = NotAdmitted | (Admitted & Readonly<{ notices: readonly string[] }>);
 
 /** What the callers observed before a reply is admitted. */
 export type CollectedAdmissionAuthority = GraphPlan & Readonly<{ manifest: I6EraVerificationManifest }>;
@@ -230,7 +227,7 @@ export async function admitCollectedDecomposition(
   reply: DecomposeReply,
   { project, plan, manifest, bindingDeps }: CollectedAdmissionAuthority,
   probe: ProbeCollection,
-): Promise<CollectedAdmission> {
+): Promise<DecompositionAdmission> {
   const admission = admitDecomposition(reply, {
     plan, testFiles: testFileRuleOf(manifest.testFiles), projectRoot: project.root, bindingDeps,
   });
@@ -238,11 +235,13 @@ export async function admitCollectedDecomposition(
   const { tasks } = admission.decompose;
   const collecting = collectingRunnerOf(manifest, plannedContractTasks(admission.plan.models, tasks));
   const tests = collecting === null ? null : nonEmpty(declaredTests(tasks, collecting));
-  if (collecting === null || tests === null) return { ...admission, notices: [] };
+  if (collecting === null || tests === null) return admission;
   const observation = await probe(project.root, collecting, tests.map(({ file }) => file));
   const { refusals, notices } = judgeCollection(tests, observation);
   const defects = nonEmpty(refusals);
-  return defects === null ? { ...admission, notices } : { kind: "refused", defects };
+  return defects === null
+    ? { ...admission, notices: [...admission.notices, ...notices.map(renderCollectionNotice)] }
+    : { kind: "refused", defects };
 }
 
 /** The operator-facing text of a refusal or an unavailable admission. */

@@ -132,8 +132,7 @@ export async function captureDecomposeStop(args: DecomposeStopArgs): Promise<Dec
     .with({ kind: "admitted" }, ({ record }): DecomposeStopOutcome => ({
       kind: "admitted",
       message: `decompose-agent's decomposition is admitted and captured (digest ${record.payloadSha256}). ` +
-        "Pipe its reply, unchanged, to populate-task-graph; any other payload is refused" +
-        notices.map((notice) => `. Note: ${notice}`).join(""),
+        ["Pipe its reply, unchanged, to populate-task-graph; any other payload is refused.", ...notices].join(" "),
     }))
     .with({ kind: "hold-open" }, ({ message }): DecomposeStopOutcome => ({ kind: "hold-open", message }))
     .with({ kind: "refused" }, ({ message }): DecomposeStopOutcome => ({ kind: "refused", message }))

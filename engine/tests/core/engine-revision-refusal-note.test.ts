@@ -14,10 +14,12 @@ import {
   type PinnedEngineObservation,
 } from "../../src/core/engine-revision-refusal-note";
 import { engineRevisionOf } from "../../src/core/engine-revision-pin";
+import { parseLoomPackageRoot } from "../../src/core/loom-cli-command";
 
 const REV_A = engineRevisionOf(`sha256:${"a".repeat(64)}`);
 const REV_B = engineRevisionOf(`sha256:${"b".repeat(64)}`);
-const ADOPT = `bun '/plugins/loom/engine/src/cli.ts' helper orchestration adopt-engine-revision --reason "<why this engine>"`;
+const ADOPT_COMMAND = `bun '/plugins/loom/engine/src/cli.ts' helper orchestration adopt-engine-revision --reason "<why this engine>"`;
+const ADOPT = { ok: true, value: ADOPT_COMMAND } as const;
 
 const note = (overrides: Partial<EngineRevisionRefusalNote> = {}): EngineRevisionRefusalNote => ({
   kind: "engine-revision-refused",
@@ -83,7 +85,7 @@ describe("renderEngineRevisionRefusals", () => {
       `/work/repo/.claude/state/active_task_graph.json is pinned to ${REV_A}`,
       `the hook ran ${REV_B}`,
       "No materialized copy of the pinned engine exists",
-      `  ${ADOPT}`,
+      `  ${ADOPT_COMMAND}`,
       "its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` once its start window has passed " +
         "and no implementation agent on the graph could still be serving it",
       "dispatched again from its brief",
@@ -98,7 +100,21 @@ describe("renderEngineRevisionRefusals", () => {
       .toContain("- pre-tool-use/validate-task-execution: ");
   });
 
+  it("still tells the refusal, and why it cannot spell the adoption, when the entered package has no usable root", () => {
+    const rendered = renderEngineRevisionRefusals([note()], parseLoomPackageRoot("plugins/loom"));
+    for (const fragment of [
+      ENGINE_REVISION_REFUSAL_HEADING,
+      `the hook ran ${REV_B}`,
+      "restore the pinned engine, or continue on the running one with `helper orchestration adopt-engine-revision`",
+      'Loom cannot print that command: the Loom package root "plugins/loom" must be an absolute path',
+      "LOOM_ENGINE_LAUNCHER_ROOT",
+      "dispatched again from its brief",
+    ]) expect(rendered).toContain(fragment);
+    expect(rendered).not.toContain("cli.ts");
+  });
+
   it("renders nothing for no notes", () => {
     expect(renderEngineRevisionRefusals([], ADOPT)).toBeNull();
+    expect(renderEngineRevisionRefusals([], parseLoomPackageRoot("plugins/loom"))).toBeNull();
   });
 });

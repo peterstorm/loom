@@ -72,7 +72,7 @@ const RUN_TESTS = `bun ${ENGINE_CLI} helper run-tests --files ${TEST_A}`;
 
 /** The events one Claude Code Bash call mints, with the engine CLI recognized. */
 const mint = (command: string, stdout: string, exit = 0): readonly Evidence[] =>
-  extractEvidence(claudeCall("Bash", { command }, { exit_code: exit, stdout }), () => null, isEngineCli);
+  extractEvidence(claudeCall("Bash", { command }, { exit_code: exit, stdout }), () => null, isEngineCli).events;
 
 const engineRuns = (events: readonly Evidence[]) =>
   events.filter((event) => event.kind === "TestRun" && event.origin.kind === "engine-run");

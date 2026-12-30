@@ -38,6 +38,7 @@
 
 import { match, P } from "ts-pattern";
 import { declaredDeletions } from "./declared-deletions";
+import { unreadImportNotices } from "./file-reference";
 import { nonEmpty } from "./orchestration-contract/identity";
 import {
   fileRemovals,
@@ -48,6 +49,7 @@ import {
   removalReadScope,
   renderRemovalProblem,
   sameRemoval,
+  unreadRemovalImports,
   type JudgedRemoval,
   type RemovalProblem,
   type RemovalReadScope,
@@ -118,24 +120,36 @@ function introduced(problem: RemovalProblem, prior: readonly RemovalProblem[]): 
 }
 
 /**
- * Refuse a plan edit from `before` to `after` that leaves a reference of a
- * Removal out of scope which `before` did not, judged over `sources`; or one
- * whose read does not cover what the edit owes (the graph changed between the
- * read and the lock). Null admits the edit.
+ * What a plan edit's Removals come to: a refusal, or an admission with what
+ * the operator is told beside it, the imports its read could not resolve
+ * (`unreadImportNotices`). One value, so no caller admits and stays silent.
  */
-export function planEditRemovalRefusal(before: TaskGraph, after: TaskGraph, sources: RemovalSources): PlanEditRemovalRefusal | null {
+export type PlanEditRemovalJudgement =
+  | Readonly<{ kind: "refused"; refusal: PlanEditRemovalRefusal }>
+  | Readonly<{ kind: "admitted"; notices: readonly string[] }>;
+
+const refused = (kind: PlanEditRemovalRefusal["kind"], message: string): PlanEditRemovalJudgement =>
+  ({ kind: "refused", refusal: { kind, message } });
+
+/**
+ * Judge a plan edit from `before` to `after` over `sources`. Refused: one that
+ * leaves a reference of a Removal out of scope which `before` did not, or one
+ * whose read does not cover what the edit owes (the graph changed between the
+ * read and the lock). An edit that owes no read is admitted without a notice.
+ */
+export function judgePlanEditRemovals(before: TaskGraph, after: TaskGraph, sources: RemovalSources): PlanEditRemovalJudgement {
   const needed = planEditReadScope(before, after);
-  if (readsNothing(needed)) return null;
+  if (readsNothing(needed)) return { kind: "admitted", notices: [] };
   if (!readScopeCovers(sources.scope, needed)) {
-    return {
-      kind: "removal-read-stale",
-      message: "the TaskGraph gained a Declared Deletion while the repository was read for it, so the read does not cover the edit; retry",
-    };
+    return refused(
+      "removal-read-stale",
+      "the TaskGraph gained a Declared Deletion while the repository was read for it, so the read does not cover the edit; retry",
+    );
   }
+  const roster = storedRoster(after);
   const prior = removalProblems(storedRoster(before), sources);
-  const problems = nonEmpty(removalProblems(storedRoster(after), sources).flatMap((problem) => introduced(problem, prior)));
-  return problems === null ? null : {
-    kind: "references-out-of-scope",
-    message: `the edit would leave a Removal's references out of scope: ${problems.map(renderRemovalProblem).join("; ")}`,
-  };
+  const problems = nonEmpty(removalProblems(roster, sources).flatMap((problem) => introduced(problem, prior)));
+  return problems === null
+    ? { kind: "admitted", notices: unreadImportNotices(unreadRemovalImports(roster, sources)) }
+    : refused("references-out-of-scope", `the edit would leave a Removal's references out of scope: ${problems.map(renderRemovalProblem).join("; ")}`);
 }

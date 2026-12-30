@@ -6,7 +6,7 @@
  * and reads what that edit owes (`planEditReadScope`): nothing for an edit
  * that cannot leave a reference out of scope, every repository text file
  * otherwise. Under the lock it decides again and hands the locked graph, the
- * graph it would write and this read to the pure `planEditRemovalRefusal`,
+ * graph it would write and this read to the pure `judgePlanEditRemovals`,
  * which also refuses a read the locked edit outgrew.
  *
  * A repository that cannot be read is the engine's failure: the command fails

@@ -50,9 +50,11 @@
  *
  * Not resolved: a config chain through a file the corpus does not read (a
  * package base under node_modules, an `extends` target not named
- * `tsconfig*.json` or `jsconfig*.json`), which falls back to the suffix rule;
- * rootDirs, moduleSuffixes, a package.json's exports, imports or main;
- * a binary file as an import's target, which only its spelled path reaches; a
+ * `tsconfig*.json` or `jsconfig*.json`) or one that does not parse, which falls
+ * back to the suffix rule, and an import that rule finds no file for is told to
+ * the operator (`unreadImportNotices`); rootDirs, moduleSuffixes, a
+ * package.json's exports, imports or main; a
+ * binary file as an import's target, which only its spelled path reaches; a
  * JVM file outside a language-named source root, or whose package its
  * directories do not spell; a Kotlin or Scala top-level declaration other
  * than the one the file's stem names; and any other language's module system.
@@ -63,26 +65,41 @@
  */
 
 import { posix } from "node:path";
+import { match } from "ts-pattern";
 import { parseJsoncText } from "./jsonc-text";
 import { directoryOf, normalizeRepoPath } from "./owner-verification/repo-path";
 import { aliasMatches, extensionLadder, isRelativeSpecifier, resolveSpecifier } from "./owner-verification/specifier-resolution";
-import { moduleMappingOf, type ModuleMapping } from "./owner-verification/tsconfig-paths";
+import { moduleMappingOf, type AliasConfigError, type ModuleMapping } from "./owner-verification/tsconfig-paths";
 import type { ModuleRead, ReadModule } from "./owner-verification/types";
+import { isRuntimeModule } from "./outside-packages";
+
+/**
+ * What a specifier names: one repository file; none (or more than one it could
+ * mean); or not to be told, because no file was found for it and the config
+ * that governs the importing file could not be read, for `reason`.
+ */
+export type ResolvedImport =
+  | Readonly<{ kind: "file"; path: string }>
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "unread"; reason: string }>;
 
 /**
  * The repository as an import resolves against it: the files a specifier can
- * name, and the configs that map its non-relative specifiers. `resolve` is the
- * one file a specifier written in `from` names, or null when it names none, or
- * when the files leave more than one it could mean.
+ * name, and the configs that map its non-relative specifiers. `resolve` is what
+ * a specifier written in `from` names.
  */
-export type ReferenceCorpus = Readonly<{ resolve: (from: string, specifier: string) => string | null }>;
+export type ReferenceCorpus = Readonly<{ resolve: (from: string, specifier: string) => ResolvedImport }>;
+
+/** An import that names no file Loom could find, in a file whose governing config could not be read: it may be an alias of one. */
+export type UnreadImport = Readonly<{ reason: string; path: string; specifier: string }>;
 
 /**
  * One repository file as a scan reads it: its repository path, its text, and
  * the repository files its imports resolve to, resolved once by `scanFile` so
- * a file is not re-read for every target it is judged against.
+ * a file is not re-read for every target it is judged against. `unread` holds
+ * the imports that a config Loom could not read may have resolved.
  */
-export type ScannedFile = Readonly<{ path: string; text: string; imports: ReadonlySet<string> }>;
+export type ScannedFile = Readonly<{ path: string; text: string; imports: ReadonlySet<string>; unread: readonly UnreadImport[] }>;
 
 const ABSENT: ModuleRead = Object.freeze({ kind: "absent" });
 
@@ -105,6 +122,22 @@ function memo<V>(cache: Map<string, V>, key: string, compute: () => V): V {
   return value;
 }
 
+/** What governs a directory's non-relative imports: no config, the module mapping of one, or one that could not be read. */
+type GoverningMapping =
+  | Readonly<{ kind: "none" }>
+  | Readonly<{ kind: "mapping"; mapping: ModuleMapping }>
+  | Readonly<{ kind: "unread"; reason: string }>;
+
+const NO_FILE: ResolvedImport = Object.freeze({ kind: "none" });
+
+const fileOrNone = (path: string | null): ResolvedImport => path === null ? NO_FILE : { kind: "file", path };
+
+const aliasConfigReason =(error: AliasConfigError): string =>
+  match(error)
+    .with({ kind: "unresolvable" }, ({ reason }) => reason)
+    .with({ kind: "unreadable" }, ({ failure }) => failure.detail)
+    .exhaustive();
+
 /**
  * The corpus of the repository `files`, with the module configs among `texts`
  * (`isModuleConfig`; any other text is ignored, so a caller may hand it every
@@ -119,13 +152,13 @@ export function referenceCorpus(files: Iterable<string>, texts: ReadonlyMap<stri
     return text === undefined ? ABSENT : { kind: "text", text };
   };
   // Mutable only as caches: each directory's mapping and each suffix's resolution are computed once per corpus.
-  const mappings = new Map<string, ModuleMapping | null>();
+  const mappings = new Map<string, GoverningMapping>();
   const suffixes = new Map<string, string | null>();
 
-  /** The clean module mapping governing `from`'s directory; null when no config governs it or its chain does not resolve. */
-  const mappingOf = (from: string): ModuleMapping | null => memo(mappings, directoryOf(from), () => {
+  const governing = (from: string): GoverningMapping => memo(mappings, directoryOf(from), () => {
     const mapping = moduleMappingOf(from, read, parseJsoncText);
-    return mapping.ok ? mapping.value : null;
+    if (!mapping.ok) return { kind: "unread", reason: aliasConfigReason(mapping.error) };
+    return mapping.value === null ? { kind: "none" } : { kind: "mapping", mapping: mapping.value };
   });
 
   /** TypeScript's order: the best `paths` alias, then `baseUrl`. */
@@ -145,15 +178,16 @@ export function referenceCorpus(files: Iterable<string>, texts: ReadonlyMap<stri
     return only === undefined || others.length > 0 ? null : ladder.map((candidate) => `${only}${candidate}`).find((path) => known.has(path)) ?? null;
   });
 
-  const resolve = (from: string, specifier: string): string | null => {
-    if (isRelativeSpecifier(specifier)) return resolveSpecifier(from, specifier, [], known);
-    if (specifier.startsWith("/")) return null;
-    const mapping = mappingOf(from);
-    if (mapping !== null && (mapping.baseUrl !== null || aliasMatches(specifier, mapping.aliases))) {
-      return throughMapping(mapping, from, specifier);
+  const resolve = (from: string, specifier: string): ResolvedImport => {
+    if (isRelativeSpecifier(specifier)) return fileOrNone(resolveSpecifier(from, specifier, [], known));
+    if (specifier.startsWith("/")) return NO_FILE;
+    const found = governing(from);
+    if (found.kind === "mapping" && (found.mapping.baseUrl !== null || aliasMatches(specifier, found.mapping.aliases))) {
+      return fileOrNone(throughMapping(found.mapping, from, specifier));
     }
     const suffix = suffixOf(specifier);
-    return suffix === null ? null : bySuffix(suffix);
+    const path = suffix === null ? null : bySuffix(suffix);
+    return path === null && found.kind === "unread" && !isRuntimeModule(specifier) ? found : fileOrNone(path);
   };
   return Object.freeze({ resolve });
 }
@@ -196,14 +230,66 @@ const SPECIFIER_PATTERNS: readonly RegExp[] = [
   /\b(?:vi|jest)\.(?:mock|doMock|unmock|importActual|requireActual)\s*\(\s*["']([^"'\n]+)["']/g,
 ];
 
+/**
+ * A file whose unread imports are told: one a `tsconfig.json` or `jsconfig.json`
+ * can govern. A chosen limit: a document or a fixture in another language quotes
+ * imports, and to tell of each would bury the real ones. So an alias in a file
+ * of any other extension (`.mdx`, `.astro`) is not told, though one that
+ * resolves still counts as a reference.
+ */
+const GOVERNED_FILE = /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte)$/;
+
 /** A repository file as `referencesFile` reads it: its imports resolved against `corpus` once. */
 export function scanFile(corpus: ReferenceCorpus, path: string, text: string): ScannedFile {
-  const specifiers = SPECIFIER_PATTERNS.flatMap((pattern) => [...text.matchAll(pattern)].map((match) => match[1]));
-  const imports = new Set(specifiers.flatMap((specifier) => {
-    const resolved = corpus.resolve(path, specifier);
-    return resolved === null ? [] : [resolved];
-  }));
-  return Object.freeze({ path, text, imports });
+  const specifiers = [...new Set(SPECIFIER_PATTERNS.flatMap((pattern) => [...text.matchAll(pattern)].map((found) => found[1])))];
+  const targets = specifiers.map((specifier) => ({ specifier, named: corpus.resolve(path, specifier) }));
+  const imports = new Set(targets.flatMap(({ named }) => named.kind === "file" ? [named.path] : []));
+  const unread = GOVERNED_FILE.test(path)
+    ? targets.flatMap(({ specifier, named }) => named.kind === "unread" ? [Object.freeze({ reason: named.reason, path, specifier })] : [])
+    : [];
+  return Object.freeze({ path, text, imports, unread: Object.freeze(unread) });
+}
+
+/** How many imports a notice names before it only counts the rest. */
+const NAMED_IMPORTS = 20;
+
+/** A name npm would accept, a scope before it or not, and whatever path follows. */
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/|$)/;
+
+/**
+ * How likely an import is a package rather than an alias, read from its name
+ * alone: 0 when no package can have the name (`~/x`, `#x`, `@/x`), 1 when it has
+ * a scope or a path, which both have, 2 for a bare name.
+ */
+const packageLikelihood = (specifier: string): 0 | 1 | 2 => {
+  if (!PACKAGE_NAME.test(specifier)) return 0;
+  return specifier.includes("/") ? 1 : 2;
+};
+
+/** One import as a notice names it: with the first file that has it, and the count of the others. */
+function namedImport(specifier: string, unread: readonly UnreadImport[]): string {
+  const [first, ...others] = new Set(unread.filter((one) => one.specifier === specifier).map(({ path }) => path));
+  const more = others.length === 0 ? "" : ` (and ${others.length} more file${others.length === 1 ? "" : "s"})`;
+  return `\`${specifier}\` in ${first}${more}`;
+}
+
+/**
+ * What the operator is told of imports no config could be read for: a line for
+ * each cause, each import once, the likeliest alias first, so what a long line
+ * only counts is the least likely. The scan refuses nothing for them. A config
+ * that extends a package gives this too, and most such imports are packages;
+ * but one that is an alias was not counted, and nothing else would say so.
+ */
+export function unreadImportNotices(unread: readonly UnreadImport[]): readonly string[] {
+  return [...new Set(unread.map(({ reason }) => reason))].map((reason) => {
+    const ofCause = unread.filter((one) => one.reason === reason);
+    const specifiers = [...new Set(ofCause.map(({ specifier }) => specifier))].sort((left, right) => packageLikelihood(left) - packageLikelihood(right));
+    const named = specifiers.slice(0, NAMED_IMPORTS).map((specifier) => namedImport(specifier, ofCause));
+    const more = specifiers.length - named.length;
+    return `Imports not resolved: ${reason}, so Loom cannot tell which file ${named.join(", ")}` +
+      `${more > 0 ? ` and ${more} more` : ""} ${specifiers.length === 1 ? "names" : "name"}. If one is an alias of a file this plan changes or ` +
+      "deletes, Loom did not count it as a reference: check that yourself.";
+  });
 }
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

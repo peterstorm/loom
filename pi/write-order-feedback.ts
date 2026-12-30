@@ -14,9 +14,9 @@
  * - `guardToolCall` (`tool_call`): the shared shell's `guardCallOrder`,
  *   translated to Pi's block, or to a stderr note when it stands down.
  * - `watch` (`tool_result`, before the recorder appends) and
- *   `withOrderNotice` (after it): the shared `watchCallOrder`,
+ *   `withRecorderNotices` (after it): the shared `watchCallOrder`,
  *   its notice appended to the result the model reads, its stand-downs noted
- *   on stderr.
+ *   on stderr. A receipt the recorder could not read is told there too.
  *
  * The sequence and the fail-open rule are the shell's
  * (`engine/src/handlers/write-order-feedback.ts`), so a Pi child and a
@@ -38,7 +38,9 @@ import {
   type OrderWatch,
   type StandDownNote,
 } from "../engine/src/handlers/write-order-feedback";
+import { unreadReceiptNotice } from "../engine/src/core/unread-receipt";
 import { epochOf } from "../engine/src/machine";
+import type { MintedEvidence } from "../engine/src/machine/harness-tool-call-types";
 import type { Evidence } from "../engine/src/machine/types";
 import { childSessionKey, type ActiveChildWriteGrant, type PiChildWriteGrants } from "./child-write-grant";
 
@@ -68,7 +70,7 @@ type PiBlock = Readonly<{ block: true; reason: string }>;
 export type PiOrderFeedback = Readonly<{
   /** The `tool_call` decision: a block with the refusal text, or undefined to admit (noting a stand-down). */
   guardToolCall: (event: PiToolEvent, ctx: PiSessionContext) => PiBlock | undefined;
-  /** Read before the recorder appends; handed to `withOrderNotice` after it. */
+  /** Read before the recorder appends; handed to `withRecorderNotices` after it. */
   watch: (event: PiToolEvent, ctx: PiSessionContext) => OrderWatch;
 }>;
 
@@ -101,25 +103,32 @@ export function createPiOrderFeedback(
   });
 }
 
-/**
- * The result content with the notice the recorded facts owe appended, or
- * null when they owe none. A watch or a notice that stood down is noted on
- * stderr, and the result stays the tool's own.
- */
-export function withOrderNotice<Block>(
-  content: readonly Block[],
-  watch: OrderWatch,
-  minted: readonly Evidence[],
-  note: StandDownNote = stderrNote,
-): Array<Block | PiTextBlock> | null {
+/** The order notice the recorded facts owe, or null. A watch or a notice that stood down is noted on stderr. */
+function orderNotice(watch: OrderWatch, minted: readonly Evidence[], note: StandDownNote): string | null {
   const outcome = watch.kind === "watching" ? watch.noticeAfter(minted) : watch;
   return match(outcome)
-    .returnType<Array<Block | PiTextBlock> | null>()
-    .with({ kind: "notice" }, ({ text }) => [...content, Object.freeze({ type: "text" as const, text: `\n\n${text}` })])
+    .returnType<string | null>()
+    .with({ kind: "notice" }, ({ text }) => text)
     .with({ kind: "none" }, () => null)
     .with({ kind: "stand-down" }, ({ reason }) => {
       note(`loom(pi): red-then-green feedback not judged (evidence recorded): ${reason}`);
       return null;
     })
     .exhaustive();
+}
+
+/**
+ * The result content with what the recorder has to tell the model appended, or
+ * null when that is nothing, and the result stays the tool's own: the order
+ * notice the recorded facts owe, and each receipt it could not read.
+ */
+export function withRecorderNotices<Block>(
+  content: readonly Block[],
+  watch: OrderWatch,
+  minted: MintedEvidence,
+  note: StandDownNote = stderrNote,
+): Array<Block | PiTextBlock> | null {
+  const notices = [orderNotice(watch, minted.events, note), unreadReceiptNotice(minted.unreadReceipts)]
+    .flatMap((text) => text === null ? [] : [Object.freeze({ type: "text" as const, text: `\n\n${text}` })]);
+  return notices.length === 0 ? null : [...content, ...notices];
 }

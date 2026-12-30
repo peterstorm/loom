@@ -54,8 +54,11 @@ function wholeOutput(): string {
   return `--- runner stdout ---\n${"[ERROR] cannot find symbol: class JobName\n".repeat(1_000)}${receipt}\n`;
 }
 
-/** Deliver one spilled PostToolUse payload; returns the engine-run TestRuns the epoch holds. */
-async function deliverSpilled(whole: string, spilledFile: string, read?: ReadPersistedOutput) {
+/** The engine-run TestRuns the epoch holds once one spilled PostToolUse payload was delivered. */
+const deliverSpilled = async (whole: string, spilledFile: string) => (await delivered(whole, spilledFile)).runs;
+
+/** Deliver one spilled PostToolUse payload; returns the handler's answer and the engine-run TestRuns the epoch holds. */
+async function delivered(whole: string, spilledFile: string, read?: ReadPersistedOutput) {
   const registry = inMemorySessionRegistry();
   await registry.markActive(session, agent);
   await registry.bind(session, IMPLEMENTER_TYPE, agent);
@@ -68,9 +71,10 @@ async function deliverSpilled(whole: string, spilledFile: string, read?: ReadPer
     tool_response: spilledBashResponse(whole, spilledFile),
   };
   // An undefined reader takes the handler's default: the real file read.
-  await runRecordEvidence(JSON.stringify(payload), registry, read);
-  return eventsForEpoch(registry.readEvidence(session), epochOf(agent, IMPLEMENTER_TYPE))
+  const result = await runRecordEvidence(JSON.stringify(payload), registry, read, () => ({ kind: "none" }));
+  const runs = eventsForEpoch(registry.readEvidence(session), epochOf(agent, IMPLEMENTER_TYPE))
     .filter((event) => event.kind === "TestRun" && event.origin.kind === "engine-run");
+  return { result, runs };
 }
 
 /** Run `body` with stderr captured; returns what was written to it. */
@@ -122,6 +126,30 @@ describe("record-evidence restores Claude Code's spilled Bash output", () => {
       expect(await deliverSpilled(wholeOutput(), join(temp, "missing.txt"))).toEqual([]);
     });
     expect(note).toContain("the file is unreadable:");
+  });
+
+  it.each<[string, ReturnType<ReadPersistedOutput>]>([
+    ["it is over the 67108864-byte read-back cap", { kind: "over-cap" }],
+    ["the file now holds 7 bytes", { kind: "size-mismatch", actualBytes: 7 }],
+    ["the file is unreadable: gone", { kind: "unreadable", error: "gone" }],
+    ["the file does not begin with the output the harness kept", { kind: "read", text: "another output" }],
+  ])("tells the agent that %s, and never to repeat the call unchanged", async (cause, found) => {
+    await capturingStderr(async () => {
+      expect((await delivered(wholeOutput(), "/spill", () => found)).result).toEqual({
+        kind: "post-tool-use-context",
+        context: expect.stringContaining(
+          `call: Claude Code moved its long output to a file, which could not be read back whole (${cause}). The run proves nothing for your Task, ` +
+            "although the command succeeded. The same command would print as much again, so do not repeat it unchanged: name fewer test files in each call.",
+        ),
+      });
+    });
+  });
+
+  it("keeps the parser's own reason for an output that was restored whole and ends in no receipt", async () => {
+    const whole = "x".repeat(SPILL_HEAD_CHARACTERS + 1);
+    expect((await delivered(whole, "/spill", () => ({ kind: "read", text: whole }))).result).toEqual({
+      kind: "post-tool-use-context", context: expect.stringContaining("call: the last output line is not an engine test-run receipt."),
+    });
   });
 
   it("refuses a spill over the read-back cap without touching the file", () => {

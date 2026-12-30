@@ -118,7 +118,7 @@ async function engineRun({ root }: Attempt, files: readonly string[]): Promise<r
     acquireRunner: () => ({ kind: "acquired", release: () => null }),
   })("", files.flatMap((file) => ["--files", file]));
   const command = `bun /loom/engine/src/cli.ts helper run-tests ${files.map((file) => `--files ${file}`).join(" ")}`;
-  const facts = extractEvidence(claudeCall("Bash", { command }, { exit_code: 0, stdout: printed.join("") }), () => null, () => true);
+  const { events: facts } = extractEvidence(claudeCall("Bash", { command }, { exit_code: 0, stdout: printed.join("") }), () => null, () => true);
   if (facts.length === 0) throw new Error(`no engine run was minted: ${JSON.stringify(result)}\n${printed.join("")}`);
   return facts;
 }

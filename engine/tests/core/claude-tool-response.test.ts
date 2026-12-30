@@ -59,8 +59,9 @@ describe("claudeBashOutcome — a successful call", () => {
   });
 
   it("a backgrounded call never finished within the call", () => {
-    expect(succeeded(SUCCESS_SHAPE, { command: "npx vitest run", run_in_background: true })).toEqual({ kind: "interrupted" });
-    expect(succeeded({ ...SUCCESS_SHAPE, backgroundTaskId: "bash_1" })).toEqual({ kind: "interrupted" });
+    expect(succeeded(SUCCESS_SHAPE, { command: "npx vitest run", run_in_background: true })).toEqual({ kind: "backgrounded" });
+    expect(succeeded({ ...SUCCESS_SHAPE, backgroundTaskId: "bash_1" })).toEqual({ kind: "backgrounded" });
+    expect(succeeded({ ...SUCCESS_SHAPE, interrupted: true, backgroundTaskId: "bash_1" })).toEqual({ kind: "interrupted" });
   });
 
   it("reads known exit-code field names", () => {

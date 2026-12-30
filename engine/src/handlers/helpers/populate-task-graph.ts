@@ -28,7 +28,6 @@ import {
   type FrozenVerificationManifest,
   type I6EraVerificationManifest,
 } from "../../core/verification-manifest";
-import { renderCollectionNotice } from "../../core/test-collection";
 import { probeCollection, type ProbeCollection } from "../../orchestration/test-collection-probe";
 import { observeSpecIndex } from "../../orchestration/spec-index-observation";
 import { specIndexUnavailableMessage } from "../../core/requirement-coverage";
@@ -400,7 +399,7 @@ async function applyPopulation(
 }
 
 /** What population reports: the summary and notices on stderr, the frozen verification coverage to the session. */
-function populatedResult(populated: PopulatedGraph, manifest: FrozenVerificationManifest, collectionNotices: readonly string[]): HookResult {
+function populatedResult(populated: PopulatedGraph, manifest: FrozenVerificationManifest, admissionNotices: readonly string[]): HookResult {
   process.stderr.write(`${populationSummary(populated)}\n`);
   // Rendered from the persisted observation, the one record later readers see.
   const observation = populated.state.proof_boundary_observation;
@@ -413,8 +412,7 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
   const evidenceNotice = testEvidenceModeNotice(populated.state.test_evidence, manifest);
   process.stderr.write(`${evidenceNotice}\n`);
   const unjudgedNotice = unjudgedWavesNotice(populated.state).map((line) => `${line}.`);
-  const collectionNotice = collectionNotices.map(renderCollectionNotice);
-  for (const line of [...unjudgedNotice, ...collectionNotice]) process.stderr.write(`${line}\n`);
+  for (const line of [...unjudgedNotice, ...admissionNotices]) process.stderr.write(`${line}\n`);
 
   return {
     kind: "passthrough",
@@ -423,7 +421,7 @@ function populatedResult(populated: PopulatedGraph, manifest: FrozenVerification
       "later source edits do not change this TaskGraph's frozen authority." +
       (boundaryNotice === null ? "" : ` ${boundaryNotice}`) +
       (distillNote === null ? "" : ` ${distillNote}`) +
-      ` ${[evidenceNotice, ...unjudgedNotice, ...collectionNotice].join(" ")}`,
+      ` ${[evidenceNotice, ...unjudgedNotice, ...admissionNotices].join(" ")}`,
   };
 }
 

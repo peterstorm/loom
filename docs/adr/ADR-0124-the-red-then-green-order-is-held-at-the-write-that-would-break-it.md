@@ -92,7 +92,9 @@ implementation write is noticed as soon as it is recorded, on both harnesses, th
   - a call the recorder would credit to no binding gives the recorder's own reason;
   - an unparseable session id names the id;
   - a binding attempt that does not land names its reason;
-  - a rejected Pi grant says so.
+  - a rejected Pi grant says so;
+  - under Claude Code, a launcher root no command can be built on says so, since a refusal and a notice name the
+    run-tests command of the package the hook entered (amended 2026-12-30).
 
   Only an ungated session (nothing ever bound) and a caller that owes no I6 pass without a word.
   - **Claude Code:** the guard, and a notice that fails after the call's facts are recorded, say why as a hook

@@ -200,6 +200,14 @@ describe("a fresh start issues a changed Task only the roles its change needs", 
       .toMatchObject([{ kind: "full", reason: { kind: "basis-mismatch" } }]);
   });
 
+  it("a workspace that was not observed and one whose observation was refused each issue the full roster, told apart", () => {
+    expect(plan(implemented(), COMMENT_EDIT, { workspaces: [] })).toMatchObject([{ kind: "full", reason: { kind: "workspace-unobserved" } }]);
+    const elsewhere = observe(implemented({ file_list: ["src/other.ts"], files_modified: ["src/other.ts"] }), {});
+    expect(plan(implemented(), COMMENT_EDIT, { workspaces: [elsewhere] })).toMatchObject([{ kind: "full", reason: {
+      kind: "workspace-rejected", error: "Task T1 workspace observation differs from its exact review scope",
+    } }]);
+  });
+
   it("reads the bytes a basis froze only once the read is proven to be that basis (ADR-0149)", () => {
     const reopened: Task = { ...implemented(), review_basis: basisAcceptance(implemented()) };
     const basis = reviewBasisOf(reopened)!;

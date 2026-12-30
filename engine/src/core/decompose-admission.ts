@@ -15,6 +15,7 @@
 
 import { lateContractProblems, renderLateContractProblem, type PlanContract } from "./acceptance-contract";
 import type { DecomposeInput, DecomposeTask } from "./decompose-payload";
+import { unreadImportNotices } from "./file-reference";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
 import { planObligationProblems, renderPlanObligationProblem, type IssuedPlanObligations } from "./plan-obligations";
 import {
@@ -31,6 +32,7 @@ import {
   removalQuestion,
   removalReadScope,
   renderRemovalProblem,
+  unreadRemovalImports,
   type RemovalTaskView,
 } from "./removals";
 import { askedTogether, type RepositoryQuestion } from "./repository-view";
@@ -49,8 +51,9 @@ export type AdmissionEvidence = Readonly<{
   testFiles: TestFileRule;
 }>;
 
+/** An admitted decomposition's `notices` say what the operator must still see to. */
 export type DecompositionVerdict =
-  | Readonly<{ ok: true }>
+  | Readonly<{ ok: true; notices: readonly string[] }>
   | Readonly<{ ok: false; defects: NonEmpty<string> }>;
 
 const pinningView = (task: DecomposeTask): PinningTaskView =>
@@ -105,7 +108,9 @@ export function decideDecomposition(
         ...removalProblems(removing, sources).map(renderRemovalProblem),
         ...reshapeProblems(reshaping, sources).map(renderReshapeProblem),
       ]);
-      return defects === null ? { ok: true } : { ok: false, defects };
+      return defects === null
+        ? { ok: true, notices: unreadImportNotices([...pins.unread, ...unreadRemovalImports(removing, sources)]) }
+        : { ok: false, defects };
     },
   };
 }

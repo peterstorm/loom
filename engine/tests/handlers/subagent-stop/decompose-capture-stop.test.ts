@@ -109,7 +109,7 @@ describe("captureDecomposeStop", () => {
     expect(outcome).toEqual({
       kind: "admitted",
       message: `decompose-agent's decomposition is admitted and captured (digest ${digest}). Pipe its reply, unchanged, ` +
-        "to populate-task-graph; any other payload is refused",
+        "to populate-task-graph; any other payload is refused.",
     });
     expect(current().decompose_capture).toEqual({ kind: "admitted", payloadSha256: digest, agentId: "a1", attempt: 1 });
     expect(current().tasks).toEqual([]);
@@ -305,10 +305,21 @@ describe("captureDecomposeStop asks whether the affected runner collects the dec
     const answer = singleTaskPayload(made.plan, NEW_TESTS);
     const collected = await capture(made, collectingAllBut().probe, answer);
     expect(collected.outcome.kind).toBe("admitted");
-    expect(messageOf(collected.outcome)).not.toContain("Note:");
+    expect(messageOf(collected.outcome)).not.toContain("Test collection:");
     const untold = await capture(made, collectionUndetermined("the runner wrote no report").probe, answer);
     expect(untold.outcome.kind).toBe("admitted");
-    expect(messageOf(untold.outcome)).toContain(`. Note: Loom could not tell whether the affectedRunner collects \`${TEST}\`: the runner wrote no report`);
+    expect(messageOf(untold.outcome)).toContain(`. Test collection: Loom could not tell whether the affectedRunner collects \`${TEST}\`: the runner wrote no report`);
+  });
+
+  it("carries that notice beside the one of the imports it could not resolve", async () => {
+    const made = runnerProject();
+    const root = dirname(made.plan);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "tsconfig.json"), "{ broken");
+    writeFileSync(join(root, "src", "other.test.ts"), "import { x } from \"@app/x\";\n");
+    const { outcome } = await capture(made, collectionUndetermined("the runner wrote no report").probe, singleTaskPayload(made.plan, NEW_TESTS));
+    expect(outcome.kind).toBe("admitted");
+    expect(messageOf(outcome)).toMatch(/Imports not resolved: .*`@app\/x` in src\/other\.test\.ts names\..*Test collection: Loom could not tell/su);
   });
 
   it("asks nothing of a refused answer, of one with no test file, or without an affected runner", async () => {

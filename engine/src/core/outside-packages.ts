@@ -27,6 +27,9 @@ const RUNTIME_MODULES: ReadonlySet<string> = new Set([
   "timers", "timers/promises", "tls", "trace_events", "tty", "url", "util", "util/types", "v8", "vm", "wasi", "worker_threads", "zlib",
 ]);
 
+/** Whether `specifier` is a module the runtime itself brings: with Node's or Bun's scheme, or one Node knows without it. */
+export const isRuntimeModule = (specifier: string): boolean => /^(?:node|bun):/.test(specifier) || RUNTIME_MODULES.has(specifier);
+
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
 const VERSION_IN_REPOSITORY = /^(?:workspace|file|link|portal):/;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
@@ -66,5 +69,5 @@ const typesOf = (name: string): string => `@types/${name.replace(/^@(.+)\//, "$1
 /** Whether the non-relative `specifier` is shown to name something outside the repository. */
 export function namesOutside(specifier: string, { names }: OutsidePackages): boolean {
   const name = packageOf(specifier);
-  return SCHEME.test(specifier) || RUNTIME_MODULES.has(specifier) || names.has(name) || names.has(typesOf(name));
+  return SCHEME.test(specifier) || isRuntimeModule(specifier) || names.has(name) || names.has(typesOf(name));
 }

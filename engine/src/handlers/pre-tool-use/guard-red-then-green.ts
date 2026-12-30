@@ -29,18 +29,18 @@ import { enteredLoomCommands } from "../../utils/loom-package-root";
 import { ensureReadyImplementationBinding } from "../implementation-binding";
 import {
   claudeCallerOrderAttempt,
+  claudeOrderFeedbackPorts,
   guardCallOrder,
-  productionOrderFeedbackPorts,
   orderStandDown,
   type OrderAttemptResolution,
-  type OrderFeedbackPorts,
+  type OrderFeedbackSource,
 } from "../write-order-feedback";
 import { parsePreToolUseInput } from "./pre-tool-use-input";
 
 export type GuardRedThenGreenDeps = Readonly<{
   /** The caller's attempt from the payload's raw session and agent ids, and the directory it runs in. */
   attemptOf: (rawSessionId: unknown, rawAgentId: unknown, directory: string) => OrderAttemptResolution;
-  ports: () => OrderFeedbackPorts;
+  ports: OrderFeedbackSource["ports"];
 }>;
 
 /**
@@ -61,7 +61,7 @@ const readyAttemptOf: GuardRedThenGreenDeps["attemptOf"] = (rawSessionId, rawAge
 
 const PRODUCTION: GuardRedThenGreenDeps = Object.freeze({
   attemptOf: readyAttemptOf,
-  ports: () => productionOrderFeedbackPorts(enteredLoomCommands(), fsSessionRegistry),
+  ports: () => claudeOrderFeedbackPorts(enteredLoomCommands(), fsSessionRegistry),
 });
 
 const standDown = (reason: string): HookResult =>
