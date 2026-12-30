@@ -11,9 +11,11 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { extractEvidence } from "../../src/machine/extract-evidence";
 import { extractShellWriteTargets, isDeviceStreamPath } from "../../src/core/shell-write-targets";
+import { extractEvidence } from "../../src/machine/extract-evidence";
 import type { HarnessToolCall } from "../../src/machine/harness-tool-call-types";
+
+const mintedEvents = (...call: Parameters<typeof extractEvidence>) => extractEvidence(...call).events;
 
 const bash = (command: string): HarnessToolCall => ({
   tool: "Bash",
@@ -35,7 +37,7 @@ describe("extractShellWriteTargets — literal mv, git mv and cp destinations (F
 
   it("AS-041: a renamed file mints a via-shell FileWrite under its new path through extractEvidence", () => {
     for (const command of ["mv a.ts b.ts", "git mv a.ts b.ts", "cp a.ts b.ts"]) {
-      expect(extractEvidence(bash(command), () => null)).toEqual([
+      expect(mintedEvents(bash(command), () => null)).toEqual([
         { kind: "FileWrite", path: "b.ts", via: "shell" },
       ]);
     }
@@ -153,9 +155,9 @@ describe("extractShellWriteTargets — device streams are never write targets", 
   });
 
   it("extractEvidence mints no FileWrite for a device write, and hands report discovery only real targets", () => {
-    expect(extractEvidence(bash("ls .loom 2>/dev/null"), () => null)).toEqual([]);
+    expect(mintedEvents(bash("ls .loom 2>/dev/null"), () => null)).toEqual([]);
     const seen: (readonly string[])[] = [];
-    const events = extractEvidence(bash("npx vitest run 2>/dev/null | tee out.log"), (_segment, _stdout, writes) => {
+    const events = mintedEvents(bash("npx vitest run 2>/dev/null | tee out.log"), (_segment, _stdout, writes) => {
       seen.push(writes);
       return null;
     });

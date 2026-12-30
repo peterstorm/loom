@@ -103,7 +103,7 @@ describe("the Task mutation check's command in the ledger", () => {
     for (const command of COMMANDS) {
       for (const stdout of OUTPUTS) {
         for (const exit of [0, 1]) {
-          const minted = extractEvidence(bash(command, stdout, exit), () => { throw new Error("no report is looked up for a command that is no test run"); });
+          const { events: minted } = extractEvidence(bash(command, stdout, exit), () => { throw new Error("no report is looked up for a command that is no test run"); });
           expect(minted.filter(({ kind }) => kind === "TestRun" || kind === "FileWrite")).toEqual([]);
         }
       }
@@ -140,7 +140,7 @@ describe("the Task owner check's command (ADR-0092), under the same guards and l
     for (const command of OWNER_COMMANDS) {
       expect(classifyTestCommand(command)).toBeNull();
       for (const exit of [0, 1]) {
-        const minted = extractEvidence(bash(command, "Task owner check for T1: clean.", exit), () => { throw new Error("no report is looked up"); });
+        const { events: minted } = extractEvidence(bash(command, "Task owner check for T1: clean.", exit), () => { throw new Error("no report is looked up"); });
         expect(minted.filter(({ kind }) => kind === "TestRun" || kind === "FileWrite")).toEqual([]);
       }
     }

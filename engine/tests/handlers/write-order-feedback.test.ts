@@ -12,11 +12,14 @@ import { attemptRootAt } from "../fixtures/attempt-code-root";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { claudePendingToolCall } from "../../src/core/harness-tool-call";
+import { ENGINE_LAUNCHER_ROOT_VARIABLE } from "../../src/core/engine-store";
 import type { ImplementationBinding } from "../../src/core/implementation-binding";
+import { enteredLoomCommands } from "../../src/utils/loom-package-root";
 import {
   NO_ORDER_ATTEMPT,
   claudeCallerOrderAttempt,
   claudeOrderAttempt,
+  claudeOrderFeedbackPorts,
   guardCallOrder,
   observeOwedOrder,
   orderStandDown,
@@ -130,6 +133,22 @@ describe("guardCallOrder: pending writes, then the attempt, then the decision", 
     for (const [readSource, reason] of cases) {
       expect(guardCallOrder(WRITE_IMPL, readSource)).toEqual({ kind: "stand-down", reason: expect.stringContaining(reason) });
     }
+  });
+
+  it("stands down when the launcher named no usable package: a refusal would print another package's run-tests command", () => {
+    const unusable = enteredLoomCommands({ [ENGINE_LAUNCHER_ROOT_VARIABLE]: "plugins/loom" });
+    const entered: OrderFeedbackSource = {
+      attempt: () => ({ kind: "attempt", attempt: ATTEMPT }),
+      ports: () => claudeOrderFeedbackPorts(unusable, inMemorySessionRegistry()),
+    };
+    const reason = 'no Loom command can be named to the Agent: the Loom package root "plugins/loom" must be an absolute path';
+    expect(guardCallOrder(WRITE_IMPL, entered)).toEqual({ kind: "stand-down", reason });
+    expect(watchCallOrder("Bash", entered)).toEqual({ kind: "stand-down", reason });
+  });
+
+  it("reads through the entered package's commands when the launcher named one", () => {
+    const read = claudeOrderFeedbackPorts({ ok: true, value: COMMANDS }, inMemorySessionRegistry());
+    expect("kind" in read ? read : read.commands).toBe(COMMANDS);
   });
 });
 

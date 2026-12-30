@@ -22,7 +22,13 @@
 
 import { CLAUDE_SPAWN_TOOLS } from "../../core/tool-vocabulary";
 import { renderStopCheckNotes } from "../../core/stop-check-note";
-import { heldEngineRevisionRefusals, renderEngineRevisionRefusals, type PinAtDrain } from "../../core/engine-revision-refusal-note";
+import {
+  heldEngineRevisionRefusals,
+  renderEngineRevisionRefusals,
+  type AdoptionCommand,
+  type PinAtDrain,
+} from "../../core/engine-revision-refusal-note";
+import { success } from "../../core/orchestration-contract/identity";
 import { renderPhaseRefusals } from "../../core/phase-end-refusal";
 import { drainStopCheckNotes } from "../../stop-check-note-sidecar";
 import { StateManager } from "../../state-manager";
@@ -51,11 +57,14 @@ export function graphPinAt(statePath: string): PinAtDrain {
 }
 
 /** What the refusal half reads beyond the sidecars: the graphs' pins now, and the adoption to print. */
-export type RefusalPorts = Readonly<{ pinAt: (statePath: string) => PinAtDrain; adoptCommand: () => string }>;
+export type RefusalPorts = Readonly<{ pinAt: (statePath: string) => PinAtDrain; adoption: () => AdoptionCommand }>;
 
-const PRODUCTION_REFUSAL_PORTS: RefusalPorts = Object.freeze({
+export const PRODUCTION_REFUSAL_PORTS: RefusalPorts = Object.freeze({
   pinAt: graphPinAt,
-  adoptCommand: () => enteredLoomCommands().adoptEngineRevision,
+  adoption: () => {
+    const entered = enteredLoomCommands();
+    return entered.ok ? success(entered.value.adoptEngineRevision) : entered;
+  },
 });
 
 /** The notes for one PostToolUse input, drained from `directory`. Total. */
@@ -69,7 +78,7 @@ export function surfaceStopCheckNotes(raw: unknown, directory?: string, ports: R
   const { notes, refusals, phaseRefusals, faults } = drainStopCheckNotes(sessionId, directory);
   const unread = faults.length === 0 ? null : `Loom could not read ${faults.length} stop-check note(s): ${faults.join("; ")}`;
   const parts = [
-    renderEngineRevisionRefusals(heldEngineRevisionRefusals(refusals, ports.pinAt), ports.adoptCommand()),
+    renderEngineRevisionRefusals(heldEngineRevisionRefusals(refusals, ports.pinAt), ports.adoption()),
     renderPhaseRefusals(phaseRefusals),
     renderStopCheckNotes(notes),
     unread,

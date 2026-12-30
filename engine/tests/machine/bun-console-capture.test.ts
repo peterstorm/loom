@@ -144,7 +144,7 @@ describe.each(RECORDED_BUN_RELEASES)("findReport — Bun %s console collection e
 describe.each(RECORDED_BUN_RELEASES)("a red Bun %s run that never loads, through each harness's recorder path", (release) => {
   const { LOAD_FAILURE_CONSOLE } = recordingsOf(release);
   const finder = (segment: string, run: { output: string; exit: number | null }) => findReport(segment, dir, run, times());
-  const testRunOf = (call: HarnessToolCall) => extractEvidence(call, finder).find((event) => event.kind === "TestRun");
+  const testRunOf = (call: HarnessToolCall) => extractEvidence(call, finder).events.find((event) => event.kind === "TestRun");
 
   it("Claude Code: a PostToolUseFailure carrying Bun's console records the collection error", () => {
     const call = claudeToolCall({

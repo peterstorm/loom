@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   createPiOrderFeedback,
   piOrderAttempt,
-  withOrderNotice,
+  withRecorderNotices,
 } from "../../../pi/write-order-feedback";
 import { createPiChildWriteGrants, type ActiveChildWriteGrant, type PiChildWriteGrants } from "../../../pi/child-write-grant";
 import { createPiEvidenceRecorder } from "../../../pi/evidence-recorder";
@@ -19,6 +19,7 @@ import { loomCommandsAt } from "../fixtures/loom-package-root";
 import type { OrderFeedbackPorts, OrderWatch } from "../../src/handlers/write-order-feedback";
 import { productionOrderFeedbackPorts } from "../../src/handlers/write-order-feedback";
 import { epochOf, type SessionRegistry, type SessionTaskGraphPointerBinding } from "../../src/machine";
+import { NOTHING_MINTED } from "../../src/machine/extract-evidence";
 import type { PiEvidenceLedgerAddress } from "../../src/machine/harness-tool-call-types";
 import { IMPLEMENTER_TYPE, agentIdOf, sessionIdOf } from "../fixtures/machine-identities";
 import { OWED_ERA, i6Graph, requiredTask } from "../fixtures/red-then-green-status-fixtures";
@@ -132,11 +133,11 @@ describe("the tool_result notice", () => {
     const watch = feedback.watch(event, ctx);
     const minted = recorder.recordToolResult(event, ctx);
     // A test-file write after the red owes nothing.
-    expect(withOrderNotice(event.content, watch, minted)).toBeNull();
+    expect(withRecorderNotices(event.content, watch, minted)).toBeNull();
 
     // A green after the red with no implementation write is told at once.
     const greenWatch = feedback.watch({ toolName: "bash", input: {} }, ctx);
-    const green = withOrderNotice([{ type: "text", text: "ok" }], greenWatch, [render("green", 2)]);
+    const green = withRecorderNotices([{ type: "text", text: "ok" }], greenWatch, { events: [render("green", 2)], unreadReceipts: [] });
     expect(green?.[0]).toEqual({ type: "text", text: "ok" });
     expect(green?.[1]).toMatchObject({ type: "text", text: expect.stringContaining("proof:red-then-green-unproven:implementation-write-missing") });
   });
@@ -146,8 +147,8 @@ describe("the tool_result notice", () => {
     expect(feedback.watch({ toolName: "read", input: { path: IMPL } }, ctx)).toEqual({ kind: "none" });
     const notes: string[] = [];
     const noticeFails: OrderWatch = { kind: "watching", noticeAfter: () => ({ kind: "stand-down", reason: "notice broke" }) };
-    expect(withOrderNotice([], noticeFails, [], (line) => notes.push(line))).toBeNull();
-    expect(withOrderNotice([], { kind: "stand-down", reason: "ledger torn" }, [], (line) => notes.push(line))).toBeNull();
+    expect(withRecorderNotices([], noticeFails, NOTHING_MINTED, (line) => notes.push(line))).toBeNull();
+    expect(withRecorderNotices([], { kind: "stand-down", reason: "ledger torn" }, NOTHING_MINTED, (line) => notes.push(line))).toBeNull();
     expect(notes.join("")).toContain("notice broke");
     expect(notes.join("")).toContain("ledger torn");
   });

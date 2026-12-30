@@ -92,6 +92,8 @@ export function describeDangling(reference: DocReference, reason: DanglingReason
         : `${quoted} names nothing in the project (${triedIn(reason.tried)})`;
     case "no-such-heading":
       return `${quoted}: \`${reason.target}\` has no heading or anchor \`#${reason.anchor}\``;
+    case "target-unreadable":
+      return `${quoted}: its anchor cannot be checked: ${reason.detail}`;
     case "not-in-source":
       return `${quoted}: the source holds no ${list(reason.missing)}`;
     case "spec-missing":
@@ -120,12 +122,16 @@ function findings(content: string, path: string, { scope, index }: DocReferenceO
     return [{ line, key: "(unclosed fence)", message: unclosedFence(line) }];
   }
   const frame = { from: path, sourceRoots: scope.sourceRoots, externalNames: scope.externalNames };
-  return extraction.value.flatMap((reference) => {
+  const dangling = extraction.value.flatMap((reference) => {
     const resolution = resolveReference(reference, frame, index);
-    return resolution.ok
-      ? []
-      : [{ line: reference.line, key: reference.text, message: describeDangling(reference, resolution.error) }];
+    return resolution.ok ? [] : [{ reference, reason: resolution.error }];
   });
+  // One defect of the target, however many of its anchors this file names: reported at the first.
+  const firstInto = (target: string): number =>
+    dangling.findIndex(({ reason }) => reason.kind === "target-unreadable" && reason.target === target);
+  return dangling
+    .filter(({ reason }, at) => reason.kind !== "target-unreadable" || firstInto(reason.target) === at)
+    .map(({ reference, reason }) => ({ line: reference.line, key: reference.text, message: describeDangling(reference, reason) }));
 }
 
 /**

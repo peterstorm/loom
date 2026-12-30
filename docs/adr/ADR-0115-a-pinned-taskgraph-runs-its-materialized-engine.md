@@ -51,7 +51,8 @@ into refusals, and loom#245 showed the two problems that remain:
   refusal notes and renders them under the heading that begins "Loom refused to write the TaskGraph", with:
   - each refusal, naming both revisions;
   - the exact `adopt-engine-revision` command for the package the invocation entered (`LOOM_ENGINE_LAUNCHER_ROOT`;
-    see below);
+    see below). When no command can be built on that root, the block says so and why, and never prints the running
+    package's command in its place: an adoption moves the graph to the engine it is run from (amended 2026-12-30);
   - what a refused SubagentStop leaves behind.
 - A note whose graph is no longer pinned at the refused revision is dropped when it is drained, because the
   recovery has already been made.

@@ -137,6 +137,8 @@ export type FullRosterReason =
   | Readonly<{ kind: "no-basis" }>
   | Readonly<{ kind: "review-unsettled" }>
   | Readonly<{ kind: "workspace-unobserved" }>
+  /** The observation was refused by the reviewed-workspace core, with its refusal. */
+  | Readonly<{ kind: "workspace-rejected"; error: string }>
   | Readonly<{ kind: "basis-unreadable"; error: string }>
   | Readonly<{ kind: "basis-mismatch"; detail: string }>
   /** The basis does not rest on the plan as it stands (loom#237): the plan, not the Task's own context, is why. */
@@ -325,8 +327,9 @@ function consultedChoice(
   const mismatch = basisMismatch(task, basis, read.value);
   if (mismatch !== null) return full(task, derived, { kind: "basis-mismatch", detail: mismatch });
   const observation = input.workspaces.find(({ taskId }) => taskId === task.id);
-  const workspace = observation === undefined ? null : admitReviewedWorkspace(task.id, taskReviewScope(task), observation);
-  if (workspace === null || !workspace.ok) return full(task, derived, { kind: "workspace-unobserved" });
+  if (observation === undefined) return full(task, derived, { kind: "workspace-unobserved" });
+  const workspace = admitReviewedWorkspace(task.id, taskReviewScope(task), observation);
+  if (!workspace.ok) return full(task, derived, { kind: "workspace-rejected", error: workspace.error });
   // Asked apart from the packets: they show only the plan's path.
   const planChange = planChangeSince(basis, input.plan);
   if (planChange !== null) return full(task, derived, { kind: "plan", change: planChange });

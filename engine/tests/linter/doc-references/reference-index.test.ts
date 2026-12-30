@@ -188,12 +188,14 @@ describe("referenceIndex — anchors, specs and ADR ids", () => {
   );
 
   it("holds a document's heading slugs, numbered repeats and HTML anchors — never a fenced heading", () => {
-    expect([...index.anchorsOf("docs/guide.md")].sort()).toEqual(["guide", "pinned", "setup", "setup-1"]);
+    expect(index.anchorsOf("docs/guide.md")).toEqual({ kind: "read", anchors: new Set(["guide", "pinned", "setup", "setup-1"]) });
   });
 
-  it("holds no anchor for a missing file or one with an unclosed fence", () => {
-    expect(index.anchorsOf("docs/missing.md").size).toBe(0);
-    expect(index.anchorsOf("docs/broken.md").size).toBe(0);
+  it("reports a document it cannot read as unreadable with the cause, never as one without anchors", () => {
+    expect(index.anchorsOf("docs/missing.md")).toEqual({ kind: "unreadable", detail: "docs/missing.md is not a readable file" });
+    expect(index.anchorsOf("docs/broken.md")).toEqual({
+      kind: "unreadable", detail: "docs/broken.md: the code fence opened on line 3 is never closed",
+    });
   });
 
   it("reads a spec's ids through the engine's spec parser", () => {

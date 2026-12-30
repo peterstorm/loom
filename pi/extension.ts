@@ -123,7 +123,7 @@ import {
 import { createPiChildHold } from "./child-hold";
 import { shutdownPiSession } from "./session-shutdown";
 import { createPiEvidenceRecorder } from "./evidence-recorder";
-import { createPiOrderFeedback, withOrderNotice } from "./write-order-feedback";
+import { createPiOrderFeedback, withRecorderNotices } from "./write-order-feedback";
 import { loomCommands } from "../engine/src/core/loom-cli-command";
 import { productionOrderFeedbackPorts } from "../engine/src/handlers/write-order-feedback";
 import {
@@ -304,11 +304,12 @@ export default function (
   // handler rewrites of `content`/`isError`, and the facts must come from the
   // tool's own result (FR-033). Its one rewrite appends the order notice the
   // appended facts owe (ADR-0124): the attempt is read before the append, so
-  // the notice compares the epoch before and after this call.
+  // the notice compares the epoch before and after this call. A helper receipt
+  // the recorder could not read is told in the same place.
   pi.on("tool_result", async (event, ctx) => {
     const watch = orderFeedback.watch(event, ctx);
     const minted = evidenceRecorder.recordToolResult(event, ctx);
-    const content = withOrderNotice(event.content, watch, minted);
+    const content = withRecorderNotices(event.content, watch, minted);
     return content === null ? undefined : { content };
   });
   const reviewWitnesses = createTrustedReviewWitnesses();

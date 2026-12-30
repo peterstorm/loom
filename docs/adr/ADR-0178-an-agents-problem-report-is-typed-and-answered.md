@@ -9,6 +9,7 @@ Accepted (2026-12-24). Part of loom#331 (row C5). Amends three decisions:
   and refuses every other form of it.
 
 Amended (2026-12-29): a failing test the Task may not change is named, at the stop and at settlement. See the end.
+Amended (2026-12-30): a receipt the recorder cannot read is told to the agent. See the end.
 
 ## Context
 Implementation agents are told to stop and report what they may not repair: a bug in code that is not theirs, a file
@@ -154,3 +155,32 @@ plan is admitted. A check there would guess.
 
 Limit: the affected run selects tests by what they import. A test that reads the source tree without importing the
 changed file is not selected, so only the regression run finds it, and the settlement is the first to name it.
+
+## Amendment (2026-12-30): a receipt the recorder cannot read is told to the agent
+
+`helper report-problem` and `helper run-tests` print a receipt last, and the recorder makes a fact from it. When the
+helper succeeded and its last line was no receipt the recorder could parse, the call recorded nothing and nobody was
+told. The report never reached the operator, or the Task was refused later for a run it had made.
+
+- **The recorder returns what it could not read** beside the facts it appended (`MintedEvidence`). An unread receipt
+  is stored nowhere: it is a word to the agent, not evidence, so no State File or ledger gains a new shape.
+- **Only a helper that did not fail can lose a receipt unseen.** One that refused, failed or was killed is seen to have
+  done so. A command that is not the sole bare helper call mints nothing by design, and gets no notice, whatever it
+  prints.
+- **One text** (`unreadReceiptNotice`, `core/unread-receipt.ts`): which helper, why, what the missing fact means, and what
+  to do. Each cause (`LostReceiptCause`) has advice that is true for it:
+  - *The last line is no receipt,* or *the recorder failed to store the fact:* run the same command again. Loom admits
+    it, and it is safe because a repeated report adds nothing. If it is lost again, the agent says so in its final
+    message.
+  - *Claude Code moved a long output to a file that could not be read back:* the same command would print as much again,
+    so name fewer test files in each call.
+  - *The call went to the background* (Claude Code's `run_in_background`, or a call it moved there): the recorder sees
+    only the launch, so the agent is told then. It stops the command or lets it end, and runs it in the foreground.
+- **Every route tells the agent.** Claude Code gives it as the call's `additionalContext`. Pi puts it in the tool result,
+  and a `claude` or `agy` that runs in the place of a Pi child gets that result in its own form (ADR-0184, ADR-0186).
+- **A `claude` child's receipt stays last.** Claude Code reports a command's output and its errors apart. They are now
+  joined errors first, so what a helper wrote to stderr no longer follows the receipt and hides it.
+
+Limit: a `claude` child's recorder is Pi's, which gets the text of a result and not why it is short. A long output that
+could not be read back, and a call Claude Code moved to the background by itself, are not told apart there: the first
+reads as a last line that is no receipt, the second as a killed command. Such a child may start none in the background.

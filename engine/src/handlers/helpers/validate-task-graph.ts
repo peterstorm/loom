@@ -58,7 +58,6 @@ import { taskGraphPath } from "../../config";
 import { StateManager } from "../../state-manager";
 import { admitCollectedDecomposition, observeGraphPlan, renderAdmissionFailure } from "./decompose-admission";
 import { observePopulationManifest } from "./population-authority";
-import { renderCollectionNotice } from "../../core/test-collection";
 import { probeCollection } from "../../orchestration/test-collection-probe";
 export type { ValidationResult } from "./validation-result";
 
@@ -684,7 +683,7 @@ async function admitDecomposePayload(raw: unknown): Promise<HookResult> {
   process.stderr.write(
     `Decompose payload admitted: ${admission.decompose.tasks.length} tasks; its decompose stop captures digest ${admission.reply.digest}\n`,
   );
-  for (const notice of admission.notices) process.stderr.write(`${renderCollectionNotice(notice)}\n`);
+  for (const notice of admission.notices) process.stderr.write(`${notice}\n`);
   return { kind: "passthrough" };
 }
 

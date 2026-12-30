@@ -40,7 +40,8 @@ import { renderGreenBaselineNotice, renderRefactorWriteRefusal } from "../core/g
 import type { PendingToolCall } from "../core/harness-tool-call";
 import { redThenGreenDuty } from "../core/implementation-application";
 import type { ImplementationBinding } from "../core/implementation-binding";
-import type { LoomCommands } from "../core/loom-cli-command";
+import type { LoomCommands, LoomPackageRootRefusal } from "../core/loom-cli-command";
+import type { DomainResult } from "../core/orchestration-contract/identity";
 import { refactorScopeOfProof, type RefactorProofScope } from "../core/proof-obligations";
 import type { FrozenTestFiles } from "../core/test-file-classification";
 import {
@@ -134,8 +135,22 @@ export const NO_ORDER_ATTEMPT: OrderAttemptResolution = NONE;
 /** Where a harness's feedback reads a call's attempt and inputs; each is read only when the call needs it. */
 export type OrderFeedbackSource = Readonly<{
   attempt: () => OrderAttemptResolution;
-  ports: () => OrderFeedbackPorts;
+  ports: () => OrderFeedbackPorts | OrderStandDown;
 }>;
+
+/**
+ * Claude Code's production ports over the package its launcher entered, or a
+ * stand-down when that package cannot be named: both the refusal and the
+ * notice print its run-tests command, and another package's would run an
+ * engine the TaskGraph is not on.
+ */
+export const claudeOrderFeedbackPorts = (
+  entered: DomainResult<LoomCommands, LoomPackageRootRefusal>,
+  ledgers: Pick<SessionRegistry, "readEvidence">,
+): OrderFeedbackPorts | OrderStandDown =>
+  entered.ok
+    ? productionOrderFeedbackPorts(entered.value, ledgers)
+    : orderStandDown(`no Loom command can be named to the Agent: ${entered.error.message}`);
 
 /** Before a call: admit it, refuse it with the text the Agent reads, or stand down. */
 export type OrderGuardVerdict =
@@ -278,6 +293,7 @@ function observeOwed(source: OrderFeedbackSource): OwedAttempt | Readonly<{ kind
   const resolved = source.attempt();
   if (resolved.kind !== "attempt") return resolved;
   const ports = source.ports();
+  if ("kind" in ports) return ports;
   const observed = observeOwedOrder(resolved.attempt, ports);
   if (observed.kind === "not-owed") return NONE;
   if (observed.kind === "stand-down") return observed;
