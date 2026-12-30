@@ -75,6 +75,9 @@ export interface ProgrammaticConfig {
   /** Grandfathered `path::as T` / `path::name: T` keys the no-wire-cast rule
    *  excuses, one site each. */
   readonly wireCastBaseline?: Baseline;
+  /** Grandfathered `path::name.ok` / `path::catch` / `path::.catch()` /
+   *  `path::.then()` keys the no-unread-failure rule excuses, one site each. */
+  readonly unreadFailureBaseline?: Baseline;
   /** The documents, plans and source comments whose references must resolve
    *  (for no-dangling-doc-reference). Absent means the rule governs nothing. */
   readonly docReferences?: DocReferenceScope;
@@ -134,6 +137,7 @@ export const PROGRAMMATIC_CONFIG_KEYS: readonly (keyof ProgrammaticConfig)[] = O
   "duplicateBlockMinLines",
   "duplicateBlockBaseline",
   "wireCastBaseline",
+  "unreadFailureBaseline",
   "docReferences",
   "docReferenceBaseline",
   "declined",
@@ -355,6 +359,7 @@ function parseConfigObject(json: unknown, filePath: string): ProgrammaticConfig 
     ...parseTotalityConfig(obj, filePath),
     ...parseDuplicateBlockConfig(obj, filePath),
     wireCastBaseline: parseOptionalBaseline(obj.wireCastBaseline, filePath, "wireCastBaseline"),
+    unreadFailureBaseline: parseOptionalBaseline(obj.unreadFailureBaseline, filePath, "unreadFailureBaseline"),
     docReferences: parseOptionalDocReferences(obj.docReferences, filePath),
     docReferenceBaseline: parseOptionalBaseline(obj.docReferenceBaseline, filePath, "docReferenceBaseline"),
   };

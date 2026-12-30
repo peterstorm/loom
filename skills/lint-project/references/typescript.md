@@ -133,6 +133,7 @@ These fire in every TypeScript project; the README says what each one does and d
 - Regex rules: `no-any-type`, `no-unsafe-as-any`, `no-non-null-assertion`, `no-catch-ignore`, `no-console-log`, `no-todo-fixme`, `no-alias-export`.
 - `switch-totality`: a switch with two or more arms is `match(x)…exhaustive()` or ends with `default: return assertNever(x)`. Narrow it to the modules that own your unions with `switchTotalityModules`.
 - `no-wire-cast`: `JSON.parse` / `.json()` output is bound as `unknown` and parsed, never given a type by `as T` or an annotation.
+- `no-unread-failure`: a failed Result, a caught error or a rejection is read, or the reason it is dropped is written at the site: `// unread-failure: <reason>`.
 - `no-duplicate-block`, and at the Wave Gate `exhaustive-discriminant-branching`, `max-function-lines`, `no-nested-ternary`, `prefer-array-methods`.
 
 On an existing codebase, run `lint-project --write-baseline` once so the sites that predate these rules do not block the next edit to their files.

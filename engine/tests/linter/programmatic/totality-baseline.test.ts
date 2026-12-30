@@ -1,6 +1,7 @@
 /**
- * Every baselined rule — both totality rules, the copied block, the wire cast
- * and the dangling doc reference — keeps a grandfathered list, and a
+ * Every baselined rule — both totality rules, the copied block, the wire cast,
+ * the unread failure, the dangling doc reference and the long function — keeps
+ * a grandfathered list, and a
  * grandfathered list is only honest while it still describes the tree. `scripts/lint-project.ts`
  * reports stale entries, but a script nobody runs is how the lists decayed to
  * begin with — so the assertion lives here, against the live repository.
@@ -72,6 +73,7 @@ describe("loom's own totality baselines", () => {
       ["exhaustive-discriminant-branching", "discriminantBranchingBaseline"],
       ["no-duplicate-block", "duplicateBlockBaseline"],
       ["no-wire-cast", "wireCastBaseline"],
+      ["no-unread-failure", "unreadFailureBaseline"],
       ["no-dangling-doc-reference", "docReferenceBaseline"],
       ["max-function-lines", "maxFunctionLinesBaseline"],
     ]);
@@ -81,6 +83,7 @@ describe("loom's own totality baselines", () => {
       "unproven if-chain",
       "copied block",
       "unparsed wire value",
+      "unread failure",
       "dangling doc reference",
       "function past the length limit",
     ]);
@@ -166,6 +169,24 @@ describe("loom's own totality baselines", () => {
     const sources: Readonly<Record<string, string>> = {
       [path]: "export const order = parseOrder(JSON.parse(text));",
       "engine/src/core/unparsed.ts": "export const order = JSON.parse(text) as Order;",
+    };
+    expect(staleBaselineEntries(owner, (file) => sources[file] ?? null)).toEqual(stale);
+  });
+
+  it("reports an unread-failure entry whose error is now read, whose reason is now given, or whose file is gone, as stale", () => {
+    const unreadOwner = LOOM_OWNERS.find((candidate) => candidate.rule === "no-unread-failure");
+    if (unreadOwner === undefined) throw new Error("no-unread-failure keeps a baseline");
+    const live = baselineKey("engine/src/core/dropped.ts", "catch");
+    const stale = [
+      baselineKey("engine/src/core/read.ts", "found.ok"),
+      baselineKey("engine/src/core/reasoned.ts", "catch"),
+      baselineKey("engine/src/core/deleted.ts", ".catch()"),
+    ];
+    const owner = { ...unreadOwner, baseline: [live, ...stale] };
+    const sources: Readonly<Record<string, string>> = {
+      "engine/src/core/dropped.ts": "try { run(); } catch { skip(); }",
+      "engine/src/core/read.ts": "const found = lookUp();\nexport const order = found.ok ? found.value : report(found.error);",
+      "engine/src/core/reasoned.ts": "try { run(); } catch {\n  // unread-failure: a missing cache is a cold start\n}",
     };
     expect(staleBaselineEntries(owner, (file) => sources[file] ?? null)).toEqual(stale);
   });

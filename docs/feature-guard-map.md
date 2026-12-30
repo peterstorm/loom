@@ -1210,7 +1210,7 @@ engine's own governance: `no-cross-boundary-imports` (every `engine/src` directo
 be named by a boundary — an ungoverned file is a violation), `no-io-in-pure-modules`
 (with `machine-purity.test.ts` walking the whole declared core's import closure),
 `switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`,
-`no-wire-cast`, `no-dangling-doc-reference` (every reference in a governed doc/code
+`no-wire-cast`, `no-unread-failure`, `no-dangling-doc-reference` (every reference in a governed doc/code
 resolves), `fugue-generated-integrity`, `max-function-lines`, `prefer-array-methods`,
 `no-nested-ternary`. Grandfathered violations live in **baselines** that decay-check
 on every full run.
@@ -2003,11 +2003,11 @@ contract-{conformance-observation,stub-materialization}, remediation-candidate.
 
 **linter/** — exclude-pattern, executor, formatter, index, lint-coverage, loader,
 markdown, positive-int, project-{root,scope,walk}, rule-sources, safety (ReDoS),
-source-segments, starter-config, types; **programmatic/** — baseline{,-config},
+script-bindings, script-flow, script-text, source-segments, starter-config, types; **programmatic/** — baseline{,-config},
 config, exhaustive-discriminant-branching, fugue-generated-integrity,
 max-function-lines, no-cross-boundary-imports, no-dangling-doc-reference,
-no-duplicate-block, no-io-in-pure-modules, no-nested-ternary, no-wire-cast,
-prefer-array-methods, switch-totality.
+no-duplicate-block, no-io-in-pure-modules, no-nested-ternary, no-unread-failure,
+no-wire-cast, own-failure, prefer-array-methods, result-tag, switch-totality, unread-results, value-use.
 
 **utils/** — no-follow-fs (anchored fs primitives, lowest shell layer), lock, path-presence
 (ENOENT-only absence), git* (command scope, execution policy, leaves, probe, spawn

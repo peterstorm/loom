@@ -1,11 +1,11 @@
 /**
  * Programmatic rule registry — provides built-in programmatic rules. Every
  * rule runs in the "full" tier; the import-boundary rules, `switch-totality`,
- * `no-duplicate-block`, `no-wire-cast` AND `no-dangling-doc-reference` also
- * run in the "immediate" tier, so a forbidden import, an unproven switch, a
- * copied block, a wire value typed without being parsed or a doc reference
- * that names nothing is refused when it is written rather than when the Wave
- * Gate starts.
+ * `no-duplicate-block`, `no-wire-cast`, `no-unread-failure` AND
+ * `no-dangling-doc-reference` also run in the "immediate" tier, so a forbidden
+ * import, an unproven switch, a copied block, a wire value typed without being
+ * parsed, a failure nobody reads or a doc reference that names nothing is
+ * refused when it is written rather than when the Wave Gate starts.
  *
  * Rules are configured via project-local config (`config.json` inside the
  * project rules directory: `.claude/linter/rules/` or `.pi/linter/rules/`).
@@ -54,6 +54,13 @@ import {
   type WireCastOptions,
 } from "./no-wire-cast";
 import {
+  handler as unreadFailureHandler,
+  detectedUnreadFailureKeys,
+  FIX_HINT as UNREAD_FAILURE_FIX_HINT,
+  RULE_NAME as UNREAD_FAILURE_RULE,
+  type UnreadFailureOptions,
+} from "./no-unread-failure";
+import {
   CLONE_EXTENSIONS,
   DEFAULT_CLONE_OPTIONS,
   type AuthoritativeCorpus,
@@ -88,6 +95,9 @@ const TOTALITY_EXTENSIONS: readonly string[] = TYPESCRIPT_EXTENSIONS;
 /** The files no-wire-cast reads: an assertion and an annotation exist only in
  *  TypeScript. Owned once for the rule and its baseline owner. */
 const WIRE_CAST_EXTENSIONS: readonly string[] = TYPESCRIPT_EXTENSIONS;
+
+/** The files no-unread-failure reads, owned once for the rule and its baseline owner. */
+const UNREAD_FAILURE_EXTENSIONS: readonly string[] = TYPESCRIPT_EXTENSIONS;
 
 /** The files max-function-lines measures, owned once for the rule and its
  *  baseline owner. */
@@ -139,6 +149,12 @@ export function discriminantBranchingOptions(
  *  staleness detector, like the totality rules' above. */
 function wireCastOptions(config: ProgrammaticConfig, projectRoot: string | null): WireCastOptions {
   return Object.freeze({ baseline: config.wireCastBaseline ?? [], projectRoot });
+}
+
+/** no-unread-failure's options for one project — shared by the live rule and
+ *  its staleness detector, like the totality rules' above. */
+function unreadFailureOptions(config: ProgrammaticConfig, projectRoot: string | null): UnreadFailureOptions {
+  return Object.freeze({ baseline: config.unreadFailureBaseline ?? [], projectRoot });
 }
 
 /** no-dangling-doc-reference's options for one project — shared by the live
@@ -253,6 +269,7 @@ export function baselineOwners(context: ProjectLintContext<AuthoritativeCorpus>)
       site: "unparsed wire value",
       detect: (content: string, filePath: string) => detectedWireCastKeys(content, filePath, castOptions),
     },
+    unreadFailureOwner(config, projectRoot),
     {
       rule: DOC_REFERENCE_RULE,
       configKey: "docReferenceBaseline",
@@ -466,6 +483,39 @@ function wireCastRule(config: ProgrammaticConfig, projectRoot: string | null): P
   };
 }
 
+/** no-unread-failure's grandfathered list, detected with the live rule's options. */
+function unreadFailureOwner(config: ProgrammaticConfig, projectRoot: string | null): BaselineOwner {
+  const options = unreadFailureOptions(config, projectRoot);
+  return {
+    rule: UNREAD_FAILURE_RULE,
+    configKey: "unreadFailureBaseline",
+    extensions: UNREAD_FAILURE_EXTENSIONS,
+    baseline: options.baseline,
+    site: "unread failure",
+    detect: (content: string, filePath: string) => detectedUnreadFailureKeys(content, filePath, options),
+  };
+}
+
+/**
+ * The dropped-failure rule. IMMEDIATE: whether dropping a failure is right is
+ * known to its author while writing it, and the project's baseline keeps every
+ * pre-existing site from blocking an unrelated edit to its file.
+ */
+function unreadFailureRule(config: ProgrammaticConfig, projectRoot: string | null): ProgrammaticRule {
+  const options = unreadFailureOptions(config, projectRoot);
+  return {
+    kind: "programmatic",
+    name: UNREAD_FAILURE_RULE,
+    description: "A failed Result, a caught error or a rejection that is dropped without being read or explained",
+    extensions: UNREAD_FAILURE_EXTENSIONS,
+    handler: (content, filePath) => unreadFailureHandler(content, filePath, options),
+    tier: "immediate",
+    fixHint: UNREAD_FAILURE_FIX_HINT,
+    enabled: true,
+    source: "default",
+  };
+}
+
 /**
  * The doc-reference rule. IMMEDIATE: a reference is cheapest to correct while
  * its author is writing it, and `lint-project` reads every governed file
@@ -510,6 +560,7 @@ export function createProgrammaticRules(context: ProjectLintContext): readonly P
     ...totalityRules(config, projectRoot),
     ...expressionShapeRules(),
     wireCastRule(config, projectRoot),
+    unreadFailureRule(config, projectRoot),
     duplicateBlockRule(context),
     docReferenceRule(context),
   ];

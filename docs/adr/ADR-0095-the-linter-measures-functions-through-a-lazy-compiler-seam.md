@@ -21,7 +21,7 @@ the parse may run:
 - Every Edit and Write spawns the lint hook, which loads the whole rule registry. `max-function-lines` is a
   full-tier rule and never runs there, yet a static `import ts from "typescript"` in anything the registry
   reaches would make each edit load the compiler: about 150 ms, against a registry that loads in about
-  20 ms and a 50 ms per-file budget.
+  20 ms and a 50 ms per-file budget (100 ms since 2026-12-29, ADR-0002; the compiler still does not fit).
 
 ## Options Considered
 
