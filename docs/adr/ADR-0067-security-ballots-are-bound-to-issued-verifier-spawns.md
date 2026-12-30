@@ -467,6 +467,9 @@ defence in depth. Where a bullet below contradicts one above, this one wins.
   runtime-built interpreter code, names in `printf` escapes, a runtime-built script then run, a
   same-line symlink with a runtime-built target, and an interpreter's own script file.
   *Narrowed by note K: a variable the line binds to a static value is judged with that value.*
+  *Widened with [ADR-0226](ADR-0226-a-guard-that-reaches-no-verdict-refuses-the-call.md), whose guards name their route to a
+  shell function: a hook type followed by one of its routes is refused in any command that does more than read, and so is a
+  first word for the CLI that only the running command knows. A helper operation is judged whatever command carries it.*
 - **G — Pi subagent detection.** `pi/subagent-process.ts` decides from an explicit environment
   marker, never launch flags: every Loom Pi session publishes `LOOM_PI_PARENT_PID` (+
   `LOOM_PI_PARENT_SESSION`) into its own environment at load and session start, which every

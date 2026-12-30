@@ -584,14 +584,103 @@ describe("fence normalisations (F)", () => {
     expect(verdict("bin/native --help")).toBe("allow");
   });
 
-  it("a script that names its hook route to a function of guard-verdict.sh is a hook entrypoint, and one that only mentions it is not", () => {
-    const running = (line: string) => decide("bash s.sh", context({ filesystem: scriptReading(`${line}\nexit 2\n`) }));
-    for (const line of ["guard_verdict pre-tool-use rules-gate", "answer_or_pass pre-tool-use state-answer-format 'the format'"]) {
-      expect(running(line), line).toMatchObject({ kind: "refuse", refusal: { rule: "harness-hook-entrypoint", route: "pre-tool-use" } });
-    }
-    for (const line of ["echo guard_verdict pre-tool-use rules-gate", "# guard_verdict pre-tool-use rules-gate", "grep answer_or_pass notes.md", "guard_verdict"]) {
-      expect(running(line), line).toEqual({ kind: "allow" });
-    }
+  describe("a hook route is refused by its name, whatever command carries it", () => {
+    const CLI = `${LOOM}/engine/src/cli.ts`;
+    /** What `line` decides, typed and as the text of a script the line runs. */
+    const bothWays = (line: string) => [decide(line), decide("bash s.sh", context({ filesystem: scriptReading(`${line}\nexit 2\n`) }))] as const;
+    const refusedAs = (route: string | null) => ({ kind: "refuse", refusal: { rule: "harness-hook-entrypoint", route } });
+
+    it("every hook type followed by a route of its own, and by no other word", () => {
+      expect([...HARNESS_HOOK_ROUTES.keys()].sort()).toEqual(["post-tool-use", "pre-tool-use", "session-start", "subagent-start", "subagent-stop"]);
+      for (const [type, routes] of HARNESS_HOOK_ROUTES) {
+        for (const route of routes) {
+          for (const decided of bothWays(`any_function ${type} ${route}`)) expect(decided, `${type} ${route}`).toMatchObject(refusedAs(type));
+        }
+        for (const decided of bothWays(`any_function ${type} notes.md`)) expect(decided, type).toEqual({ kind: "allow" });
+      }
+    });
+
+    it.each([
+      ["a function that asks the engine", "loom_ask_engine subagent-stop dispatch"],
+      ["a function that runs its arguments", `within_limit bun ${CLI} subagent-stop dispatch`],
+      ["the CLI", `bun ${CLI} subagent-stop dispatch`],
+      ["a type alone, its route known only at runtime", `within_limit bun ${CLI} subagent-stop "$ROUTE"`],
+      ["a quoted and an escaped word", "ask 'subagent-stop' dis\\patch"],
+      ["one word the shell expands to both", "ask {subagent-stop,dispatch}"],
+      ["a variable the line binds", "T=subagent-stop; ask $T dispatch"],
+      ["the positional words of the shell", "set -- subagent-stop dispatch"],
+      ["a further argument", "ask 300 subagent-stop dispatch 'why'"],
+      ["the CLI named by a variable the line binds", `CLI=${CLI}; bun "$CLI" subagent-stop "$ROUTE"`],
+    ])("%s", (_name, line) => {
+      for (const decided of bothWays(line)) expect(decided).toMatchObject(refusedAs("subagent-stop"));
+    });
+
+    it.each([
+      ["the first word the CLI gets", `bun ${CLI} "$1" "$2"`],
+      ["all the words the CLI gets", `bun ${CLI} "$@"`],
+      ["the CLI behind a function that runs it", `within_limit bun "$ROOT/engine/src/cli.ts" "$1" "$2"`],
+      ["the CLI named by a variable the line binds", `CLI=${CLI}; bun "$CLI" "$1" "$2"`],
+      ["a glob", `bun ${CLI} subagent-sto? dispatch`],
+      ["the words xargs reads", `printf 'x y' | xargs bun ${CLI}`],
+      ["the word xargs puts in its place", `cat routes | xargs -I{} bun ${CLI} {}`],
+    ])("%s, known only at runtime, may be a hook route", (_name, line) => {
+      for (const decided of bothWays(line)) expect(decided).toMatchObject(refusedAs(null));
+    });
+
+    it("a script that hands its own words to the CLI, whatever words it is given", () => {
+      const filesystem = scriptReading(`bun "$ROOT/engine/src/cli.ts" "$1" "$2"\n`);
+      for (const command of ["bash s.sh subagent-stop dispatch", ". s.sh", "bash s.sh \"$X\" \"$Y\"", "echo x | bash s.sh"])
+        expect(verdict(command, context({ filesystem })), command).toBe("harness-hook-entrypoint");
+    });
+
+    it("a script whose every word is its caller's, when the caller names the route", () => {
+      const filesystem = scriptReading("\"$@\"\n");
+      expect(verdict(`bash s.sh bun ${CLI} subagent-stop dispatch`, context({ filesystem }))).toBe("harness-hook-entrypoint");
+      expect(verdict("bash s.sh npm test", context({ filesystem }))).toBe("allow");
+    });
+
+    it.each([
+      ["echo", "echo guard_verdict subagent-stop dispatch"],
+      ["printf", "printf '%s %s' subagent-stop dispatch"],
+      ["grep over two paths", "grep -rn subagent-stop dispatch"],
+      ["a pattern", "grep -rn 'subagent-stop dispatch' docs"],
+      ["cat of the CLI and another file", `cat ${CLI} "$OTHER"`],
+      ["sed over the CLI and another file", `sed -n 1,5p ${CLI} "$OTHER"`],
+      ["git over the CLI and another file", `git diff ${CLI} "$OTHER"`],
+      ["the command line as text", `echo bun ${CLI} subagent-stop dispatch`],
+      ["a commit message", "git commit -m 'run subagent-stop dispatch'"],
+      ["a test filter", "npx vitest run tests/handlers/subagent-stop dispatch"],
+      ["a test title", "npx vitest run -t 'subagent-stop dispatch'"],
+      ["a comment", "true # guard_verdict subagent-stop dispatch"],
+      ["the words the other way round", "ask dispatch subagent-stop"],
+      ["a route of another type", "ask subagent-stop rules-gate"],
+      ["a path that ends in a hook type", "ls hooks/subagent-stop dispatch.sh"],
+      ["the function alone", "guard_verdict"],
+      ["a helper of the CLI", `bun ${CLI} helper contract-status "$X"`],
+      ["a helper of the CLI that xargs gives its words", `cat specs | xargs bun ${CLI} helper contract-status`],
+      ["a runtime word given to another program", "node build.js \"$X\" dispatch"],
+      ["a runtime command", "\"$TOOL\" \"$X\""],
+      ["the CLI without words", `bun ${CLI}`],
+    ])("allows what only mentions it: %s", (_name, line) => {
+      for (const decided of bothWays(line)) expect(decided).toEqual({ kind: "allow" });
+    });
+
+    it("says how to repair a command whose first word it could not know", () => {
+      const refusal = refusalOf(`bun ${CLI} "$1"`);
+      expect(renderSubagentAuthorityRefusal(refusal, context())).toContain("write that word out");
+    });
+  });
+
+  it("refuses a parent-only helper operation whatever command carries it, and allows its mention", () => {
+    const CLI = `${LOOM}/engine/src/cli.ts`;
+    expect(verdict(`within_limit bun ${CLI} helper security-audit submit --out /x`)).toBe("authority-helper-operation");
+    expect(verdict("within_limit loom helper orchestration submit --run r")).toBe("authority-helper-operation");
+    expect(verdict(`within_limit bun ${CLI} helper revise-contract`)).toBe("parent-only-helper");
+    expect(verdict(`within_limit bun ${CLI} helper report-problem`)).toBe("composed-problem-report");
+    for (const line of [
+      `within_limit bun ${CLI} helper security-audit status --out /x`, "echo loom helper orchestration submit",
+      "grep -rn loom helper orchestration submit", "cp loom \"$A\" \"$B\" \"$C\"",
+    ]) expect(verdict(line), line).toBe("allow");
   });
 
   it("refuses an unreadable script only when the line concerns authority", () => {

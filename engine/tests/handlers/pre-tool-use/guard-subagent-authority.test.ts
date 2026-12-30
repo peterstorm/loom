@@ -252,10 +252,10 @@ describe("the real filesystem port (ADR-0067, amended)", () => {
 
   it("refuses running Loom's own hook shims, which forge harness events", async () => {
     const scripts = join(PLUGIN_ROOT, "hooks", "scripts");
-    // A guard asks its engine through guard-verdict.sh, which by itself only defines how; every other shim starts it itself.
+    // A guard asks its engine through guard-verdict.sh, which takes the route from its caller; every other shim starts it itself.
     const shims = readdirSync(scripts).filter((name) =>
-      name !== "guard-verdict.sh" && /engine\/src\/cli\.ts|\/guard-verdict\.sh"/u.test(readFileSync(join(scripts, name), "utf8")));
-    expect(shims).toEqual(expect.arrayContaining(["dispatch.sh", "record-orchestration-spawn.sh", "mark-subagent-active.sh", "guard-state-file.sh"]));
+      /engine\/src\/cli\.ts|\/guard-verdict\.sh"/u.test(readFileSync(join(scripts, name), "utf8")));
+    expect(shims).toEqual(expect.arrayContaining(["dispatch.sh", "record-orchestration-spawn.sh", "mark-subagent-active.sh", "guard-state-file.sh", "guard-verdict.sh"]));
     // Those that load the helper no reader can follow are refused for what they are, too.
     expect(shims.filter((name) => readFileSync(join(scripts, name), "utf8").includes('/session-graph.sh"'))).toHaveLength(10);
     for (const shim of shims) {

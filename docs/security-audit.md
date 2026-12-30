@@ -256,9 +256,15 @@ notice naming why and which policy applies.
   operation the guard cannot name statically. `helper revise-contract` is
   refused whole, as `parent-only-helper`: it changes what every Task is measured
   against ([ADR-0215](adr/ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md)).
-- **Harness entrypoints.** A Loom CLI hook route (`subagent-stop`,
-  `post-tool-use`, …, including running `hooks/scripts/*.sh`) and a nested
-  harness (`claude`, `pi`, `npx`/`bunx`/`pnpm dlx` of either) are refused.
+- **Harness entrypoints.** A Loom hook route and a nested harness (`claude`,
+  `pi`, `npx`/`bunx`/`pnpm dlx` of either) are refused. The route is judged, not
+  the command that carries it: a hook type followed by one of its routes
+  (`subagent-stop dispatch`, from `KNOWN_HANDLERS`) is refused in any command
+  that does more than read, and so is a first word for the Loom CLI that is
+  known only at runtime (`bun …/cli.ts "$1"`), in a script as on a typed line.
+  That covers `hooks/scripts/*.sh`, run or sourced. `echo`, `grep`, a commit
+  message or a test filter that mentions a route stays allowed. A parent-only
+  helper operation is refused the same way, whatever command carries it.
 - **Authority paths.** A write or redirection onto a registered run's authority
   entries, onto the run directory itself or an ancestor of it, or into a
   protected directory (the subagent directory, which holds the run registry and
