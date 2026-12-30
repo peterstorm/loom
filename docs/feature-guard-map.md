@@ -350,6 +350,10 @@ the State File through the old contract). Design, verified in source:
   when either is: the scanners below know quotes and little else, and a comment's apostrophe, a continued
   line or a quoted newline beside a here-document hid the command after it. Text bash may not parse is searched
   whole for a guarded name.
+- **A text handed to a shell of its own is judged as a typed line** (`core/shell-nested-programs.ts`, ADR-0179): the
+  program of a `bash -c`, `eval`, `xargs`, `find -exec` or `env -S`, a trap's action, a here-string, and literal text
+  piped or printed to a shell. It is judged at every depth, and whether or not the outer line names guarded state, since
+  the quotes inside the text are the inner shell's.
 - **Brace expansion** is read one word at a time, as bash does it (`braceWords`), so a script full of object
   literals is not refused for its size, and a group inside a function body or a group command is expanded:
   `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199).
@@ -399,6 +403,7 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
 | `shell-inline-program.ts` | THE one table of interpreters and the one reading of an invocation (`readInterpreter`): every program it may run (`ProgramSource`: inline, file, module, stdin), by its own option grammar (`InlineGrammar`; ADR-0150, ADR-0209); where shells or versions differ, each way is followed | `perl -lne`, `python3 -Sc`, `bash -ec`, `perl -e a -e b` read as no program: friction on a brace regex, and code never judged (#315); three lists of interpreters and a second flag scan for stdin (#388) |
+| `shell-nested-programs.ts` | THE one answer to which texts a command hands to a shell of its own (`nestedShellTexts`), each as that shell receives it, and which of them run later (`deferredShellTexts`: a trap, a function's body) (ADR-0179) | a path split by quotes refused when typed and allowed inside `bash -c '…'`: one guard descended, the other read the text as words |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory | guards missing brace/class/parameter spellings of a path |
 | `shell-path-pieces.ts` | where a path may hide in a word or a token of code, and whether the shell globs it there (`PieceExpansion`: a whole word is `globbed`, text inside one or code is `embedded`); the one text for every spelling of a path (`lexicalPath`) | a Javadoc `/**` inside a quoted script read as a glob reaching `/tmp` (#378) |
 | `shell-write-targets.ts` | the ledger-side reader: redirect targets (`redirectTargetsOf`: by kind, valued by the normalizer), `tee`, `mv`/`git mv`/`cp` destinations (device streams never targets) | evidence missing writes the guard would see |
@@ -466,21 +471,26 @@ Run Scope (§4.6).
 `HEAD`, so one attempt's `git add`, `commit` or `stash` takes in or moves another's
 half-written files. For every attempt, implementing or attesting, each Git command on
 the line, found by the authority module's own walk (`gitInvocations`), is refused when it
-writes the index, `HEAD`, a branch, the stash or the files of the project's repository, or
-when the guard cannot tell. An attesting attempt is asked this after its own rule. One map
+writes the index, `HEAD`, a branch, the stash, the files or a shared record of the
+project's repository (an existing tag or note, a reflog, a worktree's record, the
+configuration, objects nothing refers to), or when the guard cannot tell. Plain `git apply`
+and `git merge-file` are let through: they name the files they edit, as an Edit does. An
+attesting attempt is asked this after its own rule. One map
 (`GIT_SUBCOMMAND_JUDGMENTS`) says of each subcommand whether every form leaves that state
 alone, writes it or runs a command, or that its words say which, since many have a form
-that reads and a form that writes; `shared-tree-git-forms.test.ts` runs the allowed ones.
+that reads and a form that writes; `shared-tree-git-forms.test.ts` runs the allowed forms,
+except those of the subcommands it lists as not run, each with its reason.
 The options that run a command are one table (`GIT_COMMAND_OPTIONS` in
 `core/read-only-git.ts`), shared with the classifier of read-only Git. A name the map
 does not hold may be an alias and is refused. Another repository is free, judged by the
 resolved directory (`isInRepositoryOf`); a linked worktree and a submodule are the
 project's. A script file is refused only for a certain write, here or where the
 repository could not be observed; one that cannot be read is allowed. The one exception
-is the restore call an implementing attempt's brief prints (`issuedRestoreRoot`): any call of that shape over the Task's own
-files and start commit, run from the attempt's own root. *Why:* no attempt needs a commit,
-since the engine reads its files from disk. The wall is the attempt's own worktree
-(ADR-0167): Git inside a program is not on the command line.
+is a restore call of the brief's shape by an implementing attempt (`issuedRestoreRoot`):
+over files its Task alone lists, from the Task's start commit or, where none was recorded,
+from any full commit id, run from the attempt's own root. *Why:* no attempt needs a commit,
+since the engine reads its files from disk. Git inside a program is not on the command
+line; the wall against that is a worktree per attempt (ADR-0167), which is not the default.
 
 ### 4.5 Guarded Skill Machines and the evidence ledger
 
@@ -1382,7 +1392,7 @@ per-mechanism *why it works* and *what remains*.
 | 46 | A behaviour-preserving fix cannot show I6's red, so it fakes one or is attested (loom#380) | Reopen scope `refactor`: a green baseline before the first implementation write, held in flight; `rescope-reopening --needs refactor` recovers a stuck full reopening (ADR-0151) | I6's own epoch reading, green rule and byte binding, inverted; a red suite turned green fails as no baseline | A Task with no test file of its own cannot be scoped; a retry's green runs over the previous attempt's bytes |
 | 47 | A bug or a scope need is reported only in a final message, and lost (loom#331) | Problem Reports: a typed receipt, a ledger fact, a protected record, one operator answer (ADR-0178) | The Wave Gate cannot start while an open report holds its Wave, and status names each with its command | An agent that says it only in prose is not heard |
 | 48 | A reviewer's cited place does not exist, or its dissent is dropped unread (loom#331) | Reviewer Protocol v6: typed citations checked at admission (ADR-0182) | A citation the frozen bytes refute refuses the payload and reaches the retry; retirement reads the type, not the prose | A place outside the scope, an `unanchored` source and a requirement ID without an issued list are checked by form only; successor reviews (v3) keep free text |
-| 49 | An implementer commits, stages or stashes in the tree its siblings share (loom#590) | The shared-tree Git pass on every Bash call of an attempt, implementing or attesting (ADR-0221) | A Git write in the project's repository, or one the guard cannot tell from it, is refused; only the brief's own restore call passes | Git started by a program is not seen; the attempt's own worktree (ADR-0167) is the wall |
+| 49 | An implementer commits, stages or stashes in the tree its siblings share (loom#590) | The shared-tree Git pass on every Bash call of an attempt, implementing or attesting (ADR-0221) | A Git write in the project's repository, or one the guard cannot tell from it, is refused, in a script file only a certain write; a restore call of the brief's shape passes | Git started by a program is not seen; the wall is a worktree per attempt (ADR-0167), which is not the default |
 
 ---
 
@@ -1401,7 +1411,7 @@ per-mechanism *why it works* and *what remains*.
 | `guard-red-then-green` | edit+bash | fails open (stop judges I6) | red-then-green order: the first implementation write waits for a red (ADR-0124) |
 | `ready-attempt-worktree` | read (isolated agents) | crash ⇒ block | an attempt reads its own worktree only once it holds the main tree's uncommitted work (ADR-0167) |
 | `guard-state-file` | bash | crash ⇒ block | State File, evidence/bindings, machine defs |
-| `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority; an attesting attempt's scope; the project's Git state while attempts run |
+| `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority; an attesting attempt's scope; an implementation attempt's Git writes in the project |
 | `record-evidence` | post | never blocks | ledger facts; the in-flight I6 notice (ADR-0124) |
 | `lint-file` | post | blocks on a violation or an engine error (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
 | `type-diagnostics` | post | advisory | type-check feedback in-loop |
