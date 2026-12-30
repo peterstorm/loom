@@ -10,9 +10,9 @@
  */
 
 import { match } from "ts-pattern";
-import { nonEmptyOf } from "../orchestration-contract";
+import type { NonEmpty } from "../orchestration-contract";
 import { isRecord, isTrimmedText, surplusKeyOf } from "../plain-record";
-import { nonEmpty, type NonEmpty } from "./kernel";
+import { nonEmpty, nonEmptyOf } from "./kernel";
 import { CONTRACT_ID, type AcceptanceContract, type LateContractReason, type PlanContract } from "./model";
 import { acceptanceContractsFromPlan } from "./tasks";
 import { renderUnjudgedWaves, unjudgedWaves, type AcceptanceWindowTask, type UnjudgedWaves } from "./trend";
