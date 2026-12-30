@@ -51,11 +51,18 @@ describe("current reviewer runbooks preserve protocol and decision boundaries", 
 
   it("keeps the remediation obligations a parent acts on", () => {
     const text = prose("skills/review-and-fix/SKILL.md");
-    expect(text).toContain('version: "9.2.0"');
+    expect(text).toContain('version: "9.3.0"');
     expect(text).toContain("helper orchestration start standalone-disposition");
     expect(text).toContain("unfinished schema-v1 remediation run");
     expect(text).toContain("more than zero executed tests, zero failures");
     expect(text).toContain("Never force-push");
+  });
+
+  it("installs the manifest a repair needs while planning, before the remediation that selects from it (ADR-0224)", () => {
+    const text = prose("skills/review-and-fix/SKILL.md");
+    expect(text).toContain("helper suggest-verification-manifest");
+    expect(text.indexOf("helper write-verification-manifest")).toBeLessThan(text.indexOf("helper orchestration start remediation"));
+    expect(text).toContain("A missing manifest is never a reason to skip Phase 4");
   });
 
   it("reads the engine's convergence report in a later Fix Round and applies its advisory default (loom#412)", () => {

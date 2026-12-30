@@ -79,7 +79,7 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0062](ADR-0062-pure-core-domainresult-end-to-end-simplicity-axis.md) | Pure core, DomainResult end to end, simplicity axis | Accepted (2026-11-07) | — |
 | [ADR-0063](ADR-0063-owner-verification-follows-the-family-schedule.md) | Owner verification follows the family schedule | Accepted (2026-11-03) | amends ADR-0034, ADR-0035 |
 | [ADR-0064](ADR-0064-bun-reports-file-identity-and-console-collection-errors.md) | Bun reports — file identity from the `file` attribute, collection errors from the console | Accepted (2026-11-09) | — |
-| [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | — |
+| [ADR-0065](ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md) | The manifest helper compares authority, not bytes, and replaces it only before population | Accepted (2026-11-10) | amended by ADR-0224 |
 | [ADR-0066](ADR-0066-security-audit-is-a-registered-program.md) | Security audit is a registered program, not a skill-side workflow | Accepted (2026-11-07) | — |
 | [ADR-0067](ADR-0067-security-ballots-are-bound-to-issued-verifier-spawns.md) | Security ballots are bound to issued verifier spawns | Accepted (2026-11-09) | amends ADR-0066; amended by ADR-0113, ADR-0117, ADR-0120, ADR-0147, ADR-0178, ADR-0215, ADR-0218 |
 | [ADR-0068](ADR-0068-the-distill-pass-is-an-engine-added-task-per-wave.md) | The distill pass is an engine-added Task per Wave | Accepted (2026-11-11) | amended by ADR-0130, ADR-0177, ADR-0178 |
@@ -236,3 +236,5 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0221](ADR-0221-an-implementation-attempt-writes-no-git-state.md) | An implementation attempt writes no Git state | Accepted (2026-12-29) | closes loom#590; extends ADR-0127; amends ADR-0027; completes ADR-0167 |
 | [ADR-0222](ADR-0222-a-contract-review-compares-the-types-with-the-plans-lifecycles.md) | A contract review compares the types with the plan's lifecycles | Accepted (2026-12-29) | closes loom#250; amends ADR-0170, ADR-0197 |
 | [ADR-0223](ADR-0223-a-failure-nobody-reads-is-refused-at-the-edit.md) | A failure nobody reads is refused at the edit | Accepted (2026-12-29) | implements loom#598; follows ADR-0072, ADR-0095 |
+| [ADR-0224](ADR-0224-a-manifest-can-be-installed-where-no-taskgraph-is.md) | A manifest can be installed where no TaskGraph is | Accepted (2026-12-30) | amends ADR-0065; serves ADR-0163 |
+| [ADR-0225](ADR-0225-a-process-still-exiting-was-not-left-behind.md) | A process still exiting was not left behind | Accepted (2026-12-30) | serves ADR-0163 |

@@ -129,6 +129,8 @@ A manifest is frozen at population, so a corrected one takes effect with the nex
 
 At its time limit a command's whole process group gets `SIGTERM`, a short grace, then `SIGKILL`. The command itself often ends on the first while a process it started does not (a test runner's workers, Maven's forked JVM). The group's number alone could then name another program's group, so the engine lists the group before the first signal. If the command itself has ended by the end of the grace, the second signal is sent only when a process seen then is still in the group, with the same id and start time; otherwise the check says that it could not confirm the end, and why. While the command itself is still running, the second signal is sent regardless.
 
+A command that ends by itself must leave no process behind. A test runner often closes while the workers it stopped are still exiting, so its group gets the same short grace to be gone ([ADR-0225](adr/ADR-0225-a-process-still-exiting-was-not-left-behind.md)). A process that is still there after it makes the check `process-tree-survived`: nothing the command reported counts, because that process could still have written the report. A check with a report is read only once the whole group is gone.
+
 A Wave check stopped this way decided nothing ([ADR-0200](adr/ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md)). The gate blocks and names the check and its limit, whatever its report says. Free the machine of other work, then `resume` the same run: the suite runs again, except for the checks a [recorded pass](adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) answers. A failure another check decided is given in full in the same message, which is the only place it is kept, and is judged again too. When the stopped check had a report to write, the acceptance tests are not judged, and a check whose report may be behind an acceptance failure is run again as well. A check that never finishes within its limit blocks every resume: when it is stopped again on a free machine, it hangs or its limit is too short. The manifest stays frozen, but the operator can [raise the limit of that check](reference/recovery.md#raising-the-time-limit-of-a-wave-check) for the rest of the run.
 
 ### Following a running suite
@@ -276,7 +278,7 @@ Shells and generic dispatchers are not allowlisted. Traversal, duplicate/reserve
 
 ### Installing the manifest
 
-Direct writes to `.loom/verification-manifest.json` are blocked. Write the JSON to an unguarded temporary file and pass it through the helper, before Task population:
+While a TaskGraph exists, direct writes to `.loom/verification-manifest.json` are blocked. Write the JSON to an unguarded temporary file and pass it through the helper, before Task population:
 
 ```bash
 bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
@@ -284,9 +286,16 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom
 bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest --replace < /tmp/loom-verification-manifest.json
 ```
 
-The `helper write-verification-manifest` operation requires an existing loadable TaskGraph whose Task roster is empty. It compares authority, not bytes: a manifest that parses to the installed authority is an unchanged replay, however it is formatted. It refuses a different (or invalid) existing manifest unless called with `--replace`, which stages and atomically renames the new manifest into place, and it refuses every change after Task population, with or without the flag ([ADR-0065](adr/ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md)). It also warns, without refusing, about any check or runner whose executable does not resolve here (a path from its cwd that does not exist, or a bare name not on `PATH`), so a missing dependency or a typo surfaces at install and not when the first Task runs it. Standalone remediation has no TaskGraph requirement; the helper's empty-TaskGraph requirement is a separate configuration-installation constraint.
+`helper write-verification-manifest` writes to the project of the governing TaskGraph, whose Task roster must be empty. Where no TaskGraph exists, it writes to the root of the Git repository the command runs in ([ADR-0224](adr/ADR-0224-a-manifest-can-be-installed-where-no-taskgraph-is.md)); a TaskGraph it cannot read is an error, not an absence. It compares authority, not bytes: a manifest that parses to the installed authority is an unchanged replay, however it is formatted. It refuses a different (or invalid) existing manifest unless called with `--replace`, which stages and atomically renames the new manifest into place, and it refuses every change after Task population, with or without the flag ([ADR-0065](adr/ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md)). It also warns, without refusing, about any check or runner whose executable does not resolve here (a path from its cwd that does not exist, or a bare name not on `PATH`), so a missing dependency or a typo surfaces at install and not when the first Task runs it.
 
-**A manifest-only bootstrap.** The helper needs the empty TaskGraph that `init-state` creates; it is not a writer for arbitrary paths. An operator who only wants to install or inspect a manifest runs `init-state`, then the helper, then the sanctioned `cleanup-state`. Never manufacture Tasks or Waves, or hand-write state, to satisfy it. Do not tear down an unrelated active graph. This metadata bootstrap installs source configuration only; it creates no Task/Wave verification authority.
+**A project's first manifest.** `helper suggest-verification-manifest [--preset <id>]` prints a whole manifest made from the project's own test runner, found as for [the affected runner](#declaring-the-affected-runner): the whole suite as the check `project:tests`, with a report a critical repair can select, and the `affectedRunner`. Its stdout is the manifest alone, ready for the helper:
+
+```bash
+bun "$LOOM_DIR/engine/src/cli.ts" helper suggest-verification-manifest > /tmp/loom-verification-manifest.json
+bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
+```
+
+An undetected runner is an error, never a guess. [`/review-and-fix`](../skills/review-and-fix/SKILL.md) does this when it repairs a critical in a project without a manifest.
 
 ### Declaring the affected runner
 

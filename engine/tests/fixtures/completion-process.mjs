@@ -6,9 +6,12 @@ import { fileURLToPath } from "node:url";
 const [mode, reportPath] = process.argv.slice(2);
 const fixturePath = fileURLToPath(import.meta.url);
 
-function spawnSentinelDescendant(path, parentAction) {
+/** Outlives the grace a command's processes get after it ended (250 ms), also on a loaded machine. */
+const LEFT_BEHIND_MS = 1_000;
+
+function spawnSentinelDescendant(path, sentinelAfterMs, parentAction) {
   if (path === undefined) throw new Error(`${mode} requires a sentinel path`);
-  const descendant = spawn(process.execPath, [fixturePath, "delayed-sentinel", path], {
+  const descendant = spawn(process.execPath, [fixturePath, "delayed-sentinel", path, String(sentinelAfterMs)], {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   descendant.once("message", () => {
@@ -45,16 +48,16 @@ switch (mode) {
     symlinkSync("report-storage", dirname(reportPath));
     break;
   case "parent-exits-with-descendant":
-    spawnSentinelDescendant(reportPath, () => process.exit(0));
+    spawnSentinelDescendant(reportPath, LEFT_BEHIND_MS, () => process.exit(0));
     break;
   case "parent-crashes-with-descendant":
-    spawnSentinelDescendant(reportPath, () => {
+    spawnSentinelDescendant(reportPath, LEFT_BEHIND_MS, () => {
       process.stderr.write(process.argv[4] ?? "");
       process.exit(7);
     });
     break;
   case "timeout-with-descendant":
-    spawnSentinelDescendant(reportPath, () => setInterval(() => undefined, 1_000));
+    spawnSentinelDescendant(reportPath, 250, () => setInterval(() => undefined, 1_000));
     break;
   case "exit-before-close": {
     // argv: [fixture, mode, sentinelPath, holdMs]. Spawns a grandchild that
@@ -87,7 +90,7 @@ switch (mode) {
   case "delayed-sentinel":
     process.send?.("ready");
     process.once("disconnect", () => {
-      setTimeout(() => writeFileSync(reportPath, "descendant survived\n"), 250);
+      setTimeout(() => writeFileSync(reportPath, "descendant survived\n"), Number(process.argv[4]));
     });
     break;
   case "diagnostic-tail":

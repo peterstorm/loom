@@ -269,6 +269,25 @@ describe("completion check process shell", () => {
     expect(existsSync(sentinel)).toBe(true);
   });
 
+  it("observes a run whose processes are gone within the grace: they were exiting, not left behind (ADR-0225)", async () => {
+    // The kernel still lists the group on the first two probes after the close, as it lists a stopped worker.
+    const actualKill = process.kill.bind(process);
+    let probes = 0;
+    vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: number | NodeJS.Signals) => {
+      if (signal !== 0 || pid >= 0) return actualKill(pid, signal);
+      probes += 1;
+      if (probes > 2) throw probeError("ESRCH");
+      return true;
+    }) as typeof process.kill);
+    const result = execution(await runCompletionCheck(
+      check("fresh-report", { reportPath: ".loom/completion-reports/completion.bin" }),
+      fixtureRoot(),
+    ));
+
+    expect(probes).toBe(3);
+    expect(result.checkResult.outcome).toMatchObject({ kind: "observed", exitCode: 0, timedOut: false, report: { kind: "produced" } });
+  });
+
   it("sends no signal after the leader's exit even when a timeout trigger wins the race first", async () => {
     // type-design-analyzer-1: the timeout/cancellation trigger can settle
     // after the spawned leader was already reaped ('exit' precedes 'close'

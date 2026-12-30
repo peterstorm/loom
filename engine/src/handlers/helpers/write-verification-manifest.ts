@@ -2,7 +2,7 @@ import { CANONICAL_TASK_GRAPH_LOCATIONS_TEXT, projectRootOfCanonicalStatePath } 
 import { existsSync } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { match } from "ts-pattern";
-import { taskGraphPath } from "../../config";
+import { governingTaskGraph } from "../../config";
 import { VERIFICATION_MANIFEST_SOURCE_PATH } from "../../core/verification-manifest";
 import {
   canonicalizeManifestSource,
@@ -20,6 +20,8 @@ import {
   removeRunFileNoFollow,
   writeRunFileExclusiveNoFollow,
 } from "../../utils/no-follow-fs";
+import { describeCause } from "../../utils/describe-cause";
+import { resolveCanonicalGitRepositoryRoot } from "../../utils/workspace-digest";
 import { StateManager } from "../../state-manager";
 import type { HookHandler, HookResult } from "../../types";
 
@@ -37,6 +39,34 @@ function projectRootFromStatePath(statePath: string): ProjectRootResult {
           `cannot derive verification manifest target from non-canonical State File path ${statePath}; ` +
           `expected ${CANONICAL_TASK_GRAPH_LOCATIONS_TEXT}`,
       };
+}
+
+/**
+ * The project the manifest belongs to, or why none may be written. A governing
+ * TaskGraph names its own project and refuses once Tasks have frozen the
+ * manifest. Without one nothing has frozen anything, and the project is the Git
+ * repository the command runs in: that is how a project that is only reviewed
+ * gets the check its critical repairs need (ADR-0224).
+ */
+function installableProjectRoot(): ProjectRootResult {
+  const statePath = governingTaskGraph();
+  if (statePath === null) {
+    const root = resolveCanonicalGitRepositoryRoot(process.cwd());
+    return root.ok
+      ? { ok: true, value: root.value }
+      : { ok: false, error: "write-verification-manifest: no TaskGraph governs this directory, and it is not inside a Git repository" };
+  }
+  let tasks: number;
+  try {
+    const manager = StateManager.fromPath(statePath);
+    if (manager === null) return { ok: false, error: `No task graph at ${statePath}` };
+    tasks = manager.load().tasks.length;
+  } catch (cause) {
+    return { ok: false, error: `Cannot read task graph at ${statePath}: ${describeCause(cause)}` };
+  }
+  return tasks === 0
+    ? projectRootFromStatePath(statePath)
+    : { ok: false, error: "Verification manifest authority is already frozen by task population; refusing mutation" };
 }
 
 /** The installed manifest's text, or null when none exists. Never follows a link. */
@@ -74,30 +104,10 @@ const handler: HookHandler = async (stdin, args): Promise<HookResult> => {
   const mode = parseManifestInstallArgs(args);
   if (!mode.ok) return { kind: "error", message: `write-verification-manifest: ${mode.error}` };
 
-  const statePath = taskGraphPath();
-  const manager = StateManager.fromPath(statePath);
-  if (manager === null) return { kind: "error", message: `No task graph at ${statePath}` };
-
-  let state;
-  try {
-    state = manager.load();
-  } catch (cause) {
-    return {
-      kind: "error",
-      message: `Cannot read task graph at ${statePath}: ${cause instanceof Error ? cause.message : String(cause)}`,
-    };
-  }
-  if (state.tasks.length !== 0) {
-    return {
-      kind: "error",
-      message: "Verification manifest authority is already frozen by task population; refusing mutation",
-    };
-  }
-
+  const projectRoot = installableProjectRoot();
+  if (!projectRoot.ok) return { kind: "error", message: projectRoot.error };
   const candidate = canonicalizeManifestSource(stdin);
   if (!candidate.ok) return { kind: "error", message: `Invalid verification manifest: ${candidate.error}` };
-  const projectRoot = projectRootFromStatePath(statePath);
-  if (!projectRoot.ok) return { kind: "error", message: projectRoot.error };
 
   const refusal = reportPathsRefusal(projectRoot.value, manifestReportPaths(candidate.value));
   if (refusal !== null) return { kind: "error", message: `write-verification-manifest: ${refusal}` };
