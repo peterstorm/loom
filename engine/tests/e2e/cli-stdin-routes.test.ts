@@ -1,7 +1,8 @@
 /**
- * Which CLI routes wait for stdin. Hook routes and the orchestration
- * operations that take input (start/submit/decide) read stdin to EOF; every
- * flags-only orchestration operation must not, or an inherited stdin that is
+ * Which CLI routes wait for stdin. Hook routes, the helpers that take a
+ * payload and the orchestration operations that take input
+ * (start/submit/decide) read stdin to EOF; every flags-only helper and
+ * orchestration operation must not, or an inherited stdin that is
  * never closed hangs the command (observed: `orchestration abandon` blocked
  * for ten minutes under a parent shell whose stdin stayed open).
  *
@@ -14,10 +15,11 @@
 
 import { afterAll, describe, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { KNOWN_HANDLERS, routeConsumesStdin } from "../../src/handler-routes";
 import { parseOrchestrationOperation } from "../../src/handlers/helpers/orchestration-operations";
+import ts from "typescript";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { aSeed, aSignals } from "../security/fixtures";
 
@@ -58,6 +60,14 @@ const collectOutput = (child: ChildProcess, streams: readonly ("stdout" | "stder
   return () => printed;
 };
 
+/** Whether a helper's handler uses the payload it is handed: an unused one is `_stdin`, or not taken. */
+const namesStdin = (helper: string): boolean => {
+  const path = join(__dirname, `../../src/handlers/helpers/${helper}.ts`);
+  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+  const visit = (node: ts.Node): boolean => (ts.isIdentifier(node) && node.text === "stdin") || (ts.forEachChild(node, visit) ?? false);
+  return visit(source);
+};
+
 describe("routeConsumesStdin", () => {
   it("reads stdin only for the orchestration operations that take input", () => {
     for (const operation of ["start", "submit", "decide"]) {
@@ -77,14 +87,19 @@ describe("routeConsumesStdin", () => {
       .toBe(routeConsumesStdin("helper", "orchestration", ["no-such-operation"]));
   });
 
-  it("keeps every other known route on stdin", () => {
+  it("keeps every hook route on stdin", () => {
     for (const [hookType, handlers] of Object.entries(KNOWN_HANDLERS)) {
-      for (const handler of handlers) {
-        // Both helpers are operation-dependent: stdin and skew follow a traits
-        // table, pinned row by row at the handler-routes seam.
-        if (hookType === "helper" && (handler === "orchestration" || handler === "security-audit")) continue;
-        expect(routeConsumesStdin(hookType, handler, []), `${hookType}/${handler}`).toBe(true);
-      }
+      if (hookType === "helper") continue;
+      for (const handler of handlers) expect(routeConsumesStdin(hookType, handler, []), `${hookType}/${handler}`).toBe(true);
+    }
+  });
+
+  it("waits for stdin in exactly the helpers whose handler names it", () => {
+    for (const helper of KNOWN_HANDLERS.helper) {
+      // Both are operation-dependent: stdin and skew follow a traits table,
+      // pinned row by row at the handler-routes seam.
+      if (helper === "orchestration" || helper === "security-audit") continue;
+      expect(routeConsumesStdin("helper", helper, []), helper).toBe(namesStdin(helper));
     }
   });
 });
@@ -93,6 +108,17 @@ describe("a flags-only operation with an inherited open stdin", () => {
   it("completes an orchestration status without waiting for an end of input that never arrives", async () => {
     const child = spawnCli(["helper", "orchestration", "status", "--json"], "open");
     expect(await waitForExit(child, 20_000)).toBe("exited");
+  }, 30_000);
+
+  it.each([
+    ["change-check", ["--no-such-flag"], "unknown or unconsumed argument(s): --no-such-flag"],
+    ["branch-review", ["--no-such-flag"], "--no-such-flag"],
+    ["suggest-verification-manifest", ["--preset", "vitest"], '"id": "project:tests"'],
+  ])("answers %s", async (helper, args, answer) => {
+    const child = spawnCli(["helper", helper, ...args], "open");
+    const printed = collectOutput(child, ["stdout", "stderr"]);
+    expect(await waitForExit(child, 20_000)).toBe("exited");
+    expect(printed()).toContain(answer);
   }, 30_000);
 
   it("completes a security-audit status against a real run directory", async () => {

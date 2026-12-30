@@ -19,9 +19,10 @@
 
 import { COMPLETION_REPORT_ROOT } from "./engine-owned-paths";
 
-/** The report path every preset writes, beneath the protected completion-report root. */
-export const PRESET_JUNIT_REPORT = `${COMPLETION_REPORT_ROOT}/affected.junit.xml` as const;
-export const PRESET_JSON_REPORT = `${COMPLETION_REPORT_ROOT}/affected.json` as const;
+type ReportFormat = "junit.xml" | "json";
+
+/** Where a preset's command writes, beneath the protected completion-report root. No two commands share a path. */
+const reportPath = (command: "affected" | "suite", format: ReportFormat): string => `${COMPLETION_REPORT_ROOT}/${command}.${format}`;
 
 export const RUNNER_PRESET_IDS = ["vitest", "jest", "mocha", "mocha-ts-node", "bun", "node-test"] as const;
 export type RunnerPresetId = (typeof RUNNER_PRESET_IDS)[number];
@@ -36,27 +37,84 @@ export type AffectedRunnerDeclaration = Readonly<{
 }>;
 
 const TIMEOUT_MS = 120_000;
+/** A whole suite outlasts a run over a few files. */
+const SUITE_TIMEOUT_MS = 600_000;
 
-const preset = (executable: string, args: readonly string[], reportPath: string = PRESET_JUNIT_REPORT): AffectedRunnerDeclaration => Object.freeze({
-  executable,
-  args: Object.freeze([...args]),
-  cwd: ".",
-  timeoutMs: TIMEOUT_MS,
-  report: Object.freeze({ kind: "required-file", path: reportPath }),
-});
+/** How a runner is called. Without files it runs the project's whole suite. */
+type RunnerCall = Readonly<{
+  executable: string;
+  args: (report: string) => readonly string[];
+  /** What the runner needs before a list of files, and refuses without one. */
+  beforeFiles?: readonly string[];
+  format: ReportFormat;
+}>;
 
-/** Each preset's declaration. Keyed by every preset id, so a new id does not compile without one. */
+/** Keyed by every preset id, so a new id does not compile without one. */
+const RUNNER_CALLS: Readonly<Record<RunnerPresetId, RunnerCall>> = {
+  vitest: { executable: "node_modules/.bin/vitest", args: (report) => ["run", "--reporter=junit", `--outputFile=${report}`], format: "junit.xml" },
+  jest: { executable: "node_modules/.bin/jest", args: (report) => ["--ci", "--json", `--outputFile=${report}`], beforeFiles: ["--runTestsByPath"], format: "json" },
+  mocha: { executable: "node", args: (report) => ["node_modules/mocha/bin/mocha.js", "--reporter", "xunit", "--reporter-option", `output=${report}`], format: "junit.xml" },
+  "mocha-ts-node": {
+    executable: "node",
+    args: (report) => [
+      "node_modules/mocha/bin/mocha.js", "--extension", "ts", "-r", "ts-node/register",
+      "--reporter", "xunit", "--reporter-option", `output=${report}`,
+    ],
+    format: "junit.xml",
+  },
+  bun: { executable: "bun", args: (report) => ["test", "--reporter=junit", `--reporter-outfile=${report}`], format: "junit.xml" },
+  "node-test": { executable: "node", args: (report) => ["--test", "--test-reporter=junit", `--test-reporter-destination=${report}`], format: "junit.xml" },
+};
+
+const affectedRunnerOf = ({ executable, args, beforeFiles = [], format }: RunnerCall): AffectedRunnerDeclaration => {
+  const path = reportPath("affected", format);
+  return Object.freeze({
+    executable,
+    args: Object.freeze([...args(path), ...beforeFiles, "{files}"]),
+    cwd: ".",
+    timeoutMs: TIMEOUT_MS,
+    report: Object.freeze({ kind: "required-file", path }),
+  });
+};
+
+/** Each preset's `affectedRunner`. */
 export const RUNNER_PRESETS: Readonly<Record<RunnerPresetId, AffectedRunnerDeclaration>> = Object.freeze({
-  vitest: preset("node_modules/.bin/vitest", ["run", "--reporter=junit", `--outputFile=${PRESET_JUNIT_REPORT}`, "{files}"]),
-  jest: preset("node_modules/.bin/jest", ["--ci", "--json", `--outputFile=${PRESET_JSON_REPORT}`, "--runTestsByPath", "{files}"], PRESET_JSON_REPORT),
-  mocha: preset("node", ["node_modules/mocha/bin/mocha.js", "--reporter", "xunit", "--reporter-option", `output=${PRESET_JUNIT_REPORT}`, "{files}"]),
-  "mocha-ts-node": preset("node", [
-    "node_modules/mocha/bin/mocha.js", "--extension", "ts", "-r", "ts-node/register",
-    "--reporter", "xunit", "--reporter-option", `output=${PRESET_JUNIT_REPORT}`, "{files}",
-  ]),
-  bun: preset("bun", ["test", "--reporter=junit", `--reporter-outfile=${PRESET_JUNIT_REPORT}`, "{files}"]),
-  "node-test": preset("node", ["--test", "--test-reporter=junit", `--test-reporter-destination=${PRESET_JUNIT_REPORT}`, "{files}"]),
+  vitest: affectedRunnerOf(RUNNER_CALLS.vitest),
+  jest: affectedRunnerOf(RUNNER_CALLS.jest),
+  mocha: affectedRunnerOf(RUNNER_CALLS.mocha),
+  "mocha-ts-node": affectedRunnerOf(RUNNER_CALLS["mocha-ts-node"]),
+  bun: affectedRunnerOf(RUNNER_CALLS.bun),
+  "node-test": affectedRunnerOf(RUNNER_CALLS["node-test"]),
 });
+
+export const parseRunnerPresetId = (raw: string): RunnerPresetId | null => RUNNER_PRESET_IDS.find((id) => id === raw) ?? null;
+
+/** The check id a starter manifest enrols: what a critical repair selects. */
+export const SUITE_CHECK_ID = "project:tests" as const;
+
+/**
+ * A whole Verification Manifest for a project that has none: its test suite as
+ * one check, which a critical repair can select, and its `affectedRunner`.
+ * Both run only the project's own test runner.
+ */
+export function starterManifest(preset: RunnerPresetId) {
+  const { executable, args, format } = RUNNER_CALLS[preset];
+  const path = reportPath("suite", format);
+  return {
+    schemaVersion: 2,
+    kind: "loom-verification-manifest",
+    checks: [{
+      id: SUITE_CHECK_ID,
+      scope: "wave",
+      executable,
+      args: args(path),
+      cwd: ".",
+      timeoutMs: SUITE_TIMEOUT_MS,
+      report: { kind: "required-file", path },
+    }],
+    affectedRunner: RUNNER_PRESETS[preset],
+  } as const;
+}
 
 /** What the shell observed of a repository, for the detection rule. */
 export type PackageRunnerFacts = Readonly<{
@@ -122,7 +180,7 @@ export function affectedRunnerHint(suggestion: RunnerSuggestion | null, manifest
   if (suggestion === null) {
     const unread = packageJsonProblem === null ? "" : ` (${packageJsonProblem}; fix it to get a suggestion)`;
     return `No known test runner was detected${unread}. Declare one in this shape:\n` +
-      JSON.stringify({ affectedRunner: { executable: "<runner>", args: ["<reporter flags>", "{files}"], cwd: ".", timeoutMs: TIMEOUT_MS, report: { kind: "required-file", path: PRESET_JUNIT_REPORT } } }, null, 2) +
+      JSON.stringify({ affectedRunner: { executable: "<runner>", args: ["<reporter flags>", "{files}"], cwd: ".", timeoutMs: TIMEOUT_MS, report: { kind: "required-file", path: reportPath("affected", "junit.xml") } } }, null, 2) +
       `\n${where}`;
   }
   return `Suggested runner: ${suggestion.preset} (${suggestion.because}):\n${renderAffectedRunner(suggestion.preset)}\n${where}`;
