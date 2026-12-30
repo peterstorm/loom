@@ -2,7 +2,7 @@
  * Pure decision core of `helper write-verification-manifest`.
  *
  * The helper installs the operator's Verification Manifest before Task
- * population. Two questions decide what it may do, and both are answered
+ * population, or where no TaskGraph exists. Two questions decide what it may do, and both are answered
  * here without I/O:
  *
  * - **Is the candidate the same authority as what is installed?** Authority is
