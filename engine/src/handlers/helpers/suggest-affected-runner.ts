@@ -11,14 +11,12 @@
 
 import type { HookHandler } from "../../types";
 import { VERIFICATION_MANIFEST_SOURCE_PATH } from "../../core/verification-manifest";
-import { affectedRunnerHint, affectedRunnerHintFor, RUNNER_PRESET_IDS, type RunnerPresetId } from "../../core/runner-presets";
+import { affectedRunnerHint, affectedRunnerHintFor, parseRunnerPresetId, RUNNER_PRESET_IDS } from "../../core/runner-presets";
 import { observeRunnerFacts } from "../../utils/repository-runner-facts";
 import { resolveCanonicalGitRepositoryRoot } from "../../utils/workspace-digest";
 import { argumentValue, unconsumedValueArguments } from "./cli-args";
 
 const FLAGS: ReadonlySet<string> = new Set(["--preset"]);
-
-const isPresetId = (raw: string): raw is RunnerPresetId => (RUNNER_PRESET_IDS as readonly string[]).includes(raw);
 
 export function createSuggestAffectedRunnerHandler(
   write: (text: string) => void = (text) => { process.stdout.write(text); },
@@ -27,9 +25,10 @@ export function createSuggestAffectedRunnerHandler(
   return async (_stdin, args) => {
     const unconsumed = unconsumedValueArguments(args, FLAGS);
     if (unconsumed.length > 0) return { kind: "error", message: `suggest-affected-runner: unknown or unconsumed argument(s): ${unconsumed.join(" ")}` };
-    const preset = argumentValue(args, "--preset");
-    if (preset !== null) {
-      if (!isPresetId(preset)) return { kind: "error", message: `suggest-affected-runner: unknown preset ${preset}; one of ${RUNNER_PRESET_IDS.join(", ")}` };
+    const named = argumentValue(args, "--preset");
+    if (named !== null) {
+      const preset = parseRunnerPresetId(named);
+      if (preset === null) return { kind: "error", message: `suggest-affected-runner: unknown preset ${named}; one of ${RUNNER_PRESET_IDS.join(", ")}` };
       write(`${affectedRunnerHint({ preset, because: "--preset" }, VERIFICATION_MANIFEST_SOURCE_PATH)}\n`);
       return { kind: "passthrough" };
     }

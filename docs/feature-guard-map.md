@@ -2026,7 +2026,7 @@ rescope-task, amend-export-binding, relocate-phase-artifacts, adopt-engine-revis
 per-program drivers), security-audit, populate-task-graph, wave-gate-observers,
 wave-suite-follower (writes a running suite's progress lines), complete-orchestration, accept-plan-design-review, mutation-check,
 store-*-findings, validate-task-graph, decompose-admission, population-authority, write-verification-manifest, run-tests, report-problem,
-amend-spec, suggest-affected-runner, retro-facts, record-retro, review-backends,
+amend-spec, suggest-affected-runner, suggest-verification-manifest, retro-facts, record-retro, review-backends,
 phase-end-judgement (whether a phase may end, for both harnesses and set-phase, ADR-0202), phase-artifact-check (what an agent left, and the later parser's verdict on it),
 task-addition-operations, plan-edit-removals (the repository read a plan edit owes for its Removals), plan-edit-collection (the collection question it owes for the test files it adds), and the rest of the whitelisted-helper surface
 (handlers/ also gained attestation-mode.ts for the enforced-attestation read).

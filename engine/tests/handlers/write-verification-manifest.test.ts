@@ -188,6 +188,52 @@ describe("write-verification-manifest", () => {
     }
   });
 
+  describe("without a TaskGraph (ADR-0224)", () => {
+    /** A repository only reviewed: `LOOM_STATE_PATH` names a graph that does not exist. */
+    function reviewedOnly(): string {
+      const { root, statePath } = project();
+      rmSync(statePath);
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      return root;
+    }
+
+    it("installs at the root of the Git repository the command runs in", async () => {
+      const root = reviewedOnly();
+      mkdirSync(join(root, "packages", "one"), { recursive: true });
+      process.chdir(join(root, "packages", "one"));
+
+      expect((await writeVerificationManifest(source(), [])).kind).toBe("passthrough");
+      expect(installedCheckIds(root)).toEqual(["project:test"]);
+    });
+
+    it("still replaces different authority only with --replace", async () => {
+      const root = reviewedOnly();
+      await writeVerificationManifest(source(), []);
+
+      expect(await writeVerificationManifest(source("project:other"), [])).toMatchObject({ kind: "error" });
+      expect(installedCheckIds(root)).toEqual(["project:test"]);
+      expect((await writeVerificationManifest(source("project:other"), ["--replace"])).kind).toBe("passthrough");
+      expect(installedCheckIds(root)).toEqual(["project:other"]);
+    });
+
+    it("refuses outside a Git repository", async () => {
+      const { root, statePath } = project();
+      rmSync(statePath);
+
+      expect(await writeVerificationManifest(source(), [])).toMatchObject({ kind: "error", message: expect.stringContaining("no TaskGraph governs this directory") });
+      expect(() => readFileSync(manifestPath(root))).toThrow();
+    });
+
+    it("does not take a TaskGraph it cannot read for none", async () => {
+      const { root, statePath } = project();
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      writeFileSync(statePath, "{broken");
+
+      expect(await writeVerificationManifest(source(), [])).toMatchObject({ kind: "error", message: expect.stringContaining("Cannot read task graph") });
+      expect(() => readFileSync(manifestPath(root))).toThrow();
+    });
+  });
+
   describe("report paths", () => {
     const report = ".loom/completion-reports/unit.junit.xml";
     const reportingSource = JSON.stringify({

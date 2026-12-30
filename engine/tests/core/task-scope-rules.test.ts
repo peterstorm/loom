@@ -8,6 +8,7 @@
  * - population refuses each, with the fix in the message.
  */
 
+import { realpathSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { frozenNonTestFiles, rosterScopeProblems, renderTaskScopeProblem, taskTestFileProblem, type ScopeAuthority, type ScopedTask } from "../../src/core/task-scope-rules";
@@ -17,12 +18,16 @@ import {
   affectedRunnerHintFor,
   RUNNER_PRESET_IDS,
   RUNNER_PRESETS,
+  starterManifest,
   suggestRunnerPreset,
   type RepositoryRunnerFacts,
 } from "../../src/core/runner-presets";
 import { defaultVerificationManifest, freezeVerificationManifest, preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 import { parseAuthoredTaskRoster, populateTaskGraph, type AuthoredTask } from "../../src/core/task-graph-population";
+import { parseCanonicalRepositoryRoot } from "../../src/utils/workspace-digest";
+import { authorizedRemediationCheck } from "../fixtures/authorized-remediation-check";
 import { i6RunnerManifest } from "../fixtures/i6-runner-manifest";
+import { value } from "../fixtures/parse-result";
 import { mixedManifest } from "../fixtures/second-toolchain";
 import { indexedSpec } from "../fixtures/spec-index-fixture";
 
@@ -134,6 +139,23 @@ describe("runner presets", () => {
       schemaVersion: 2, kind: "loom-verification-manifest", checks: [], affectedRunner: RUNNER_PRESETS[preset],
     })));
     expect(frozen.ok, frozen.ok ? "" : frozen.error.errors.join("; ")).toBe(true);
+  });
+
+  it.each(RUNNER_PRESET_IDS)("the %s starter manifest is admitted, and its suite check can carry a critical repair", (preset) => {
+    const manifest = starterManifest(preset);
+    const frozen = freezeVerificationManifest(new TextEncoder().encode(JSON.stringify(manifest)));
+    expect(frozen.ok, frozen.ok ? "" : frozen.error.errors.join("; ")).toBe(true);
+    const [suite] = manifest.checks;
+    const { executable, args, timeoutMs, report } = suite;
+    expect(suite.id).toBe("project:tests");
+    expect(authorizedRemediationCheck(value(parseCanonicalRepositoryRoot(realpathSync(process.cwd()))), {
+      name: "tests", runIdPrefix: "run.starter", executable, args, timeoutMs, reportPath: report.path,
+    }).command).toMatchObject({ checkId: suite.id, reportPolicy: report });
+    expect(args.join(" ")).toContain(report.path);
+    // The whole suite: no file slot, and nothing that demands a list of files.
+    expect(args.join(" ")).not.toMatch(/\{files\}|ByPath/);
+    expect(manifest.affectedRunner).toEqual(RUNNER_PRESETS[preset]);
+    expect(manifest.affectedRunner.report.path).not.toBe(suite.report.path);
   });
 
   const facts = (overrides: Partial<RepositoryRunnerFacts> = {}): RepositoryRunnerFacts =>
