@@ -13,6 +13,7 @@ import {
   removalSources,
   renderRemovalProblem,
   spellsSymbol,
+  unreadRemovalImports,
   type NamedRemoval,
   type ReferenceWaiver,
   type Removal,
@@ -439,7 +440,31 @@ describe("removalQuestion", () => {
 
   it("answers with its scope and the files in it, never one that only another rule needed", () => {
     const view = { files: PATHS, texts: new Map(PATHS.map((path) => [path, "a"])), present: new Set<string>() };
-    expect(removalQuestion(scope).answer(view)).toEqual({ scope, texts: new Map([["src/a.ts", "a"]]) });
+    const sources = removalQuestion(scope).answer(view);
+    expect(sources).toEqual({ scope, texts: new Map([["src/a.ts", "a"]]), scanned: expect.any(Function) });
+    expect(sources.scanned().map(({ path }) => path)).toEqual(["src/a.ts"]);
+  });
+});
+
+describe("unreadRemovalImports", () => {
+  const sources = read(new Map([
+    ["tsconfig.json", "{ \"extends\": \"@tsconfig/base/tsconfig.json\" }\n"],
+    ["src/gone.ts", "export const gone = 1;\n"],
+    ["src/user.ts", "import { gone } from \"@app/gone\";\n"],
+  ]));
+
+  it("names the imports a config it could not read may resolve, for a deletion and never for a named removal", () => {
+    expect(unreadRemovalImports([task("T1", ["src/gone.ts"], [deletion("src/gone.ts")])], sources)).toEqual([
+      { reason: expect.stringContaining("@tsconfig/base/tsconfig.json"), path: "src/user.ts", specifier: "@app/gone" },
+    ]);
+    expect(unreadRemovalImports([task("T1", ["src/gone.ts"], [removal("gone", "src/gone.ts")])], sources)).toEqual([]);
+  });
+
+  it("scans one read of the repository once, whatever roster is judged against it", () => {
+    const [first] = unreadRemovalImports([task("T1", ["src/gone.ts"], [deletion("src/gone.ts")])], sources);
+    const [again] = unreadRemovalImports([task("T2", ["src/user.ts"], [deletion("src/user.ts")])], sources);
+    expect(first).toBeDefined();
+    expect(again).toBe(first);
   });
 });
 

@@ -59,7 +59,7 @@ export const recordToolEvidence: RecordToolEvidenceFn = (target, call, { registr
     const callStartMs = call.callId === null ? null : registry.callStartFor(target.stamps, call.callId);
     return findReport(segment, call.cwd, run, { nowMs: nowMs(), callStartMs }, (path) => vetoed.has(path));
   }, (scriptWord) => isEngineCli(call.cwd, scriptWord));
-  const events: readonly Evidence[] = minted.map(resolvedAt(call.cwd));
+  const events: readonly Evidence[] = minted.events.map(resolvedAt(call.cwd));
   registry.appendEvidence(target.ledger, target.epoch, events, call.callId ?? undefined);
-  return events;
+  return { events, unreadReceipts: minted.unreadReceipts };
 };

@@ -62,6 +62,8 @@ export type DanglingReason =
   | Readonly<{ kind: "absolute-path"; path: string }>
   | Readonly<{ kind: "no-such-path"; tried: readonly string[] }>
   | Readonly<{ kind: "no-such-heading"; target: string; anchor: string }>
+  /** The target exists and its anchors cannot be read, so whether it has the one named is not known; `detail` names the target and the cause. */
+  | Readonly<{ kind: "target-unreadable"; target: string; detail: string }>
   | Readonly<{ kind: "not-in-source"; missing: readonly string[] }>
   | Readonly<{ kind: "spec-missing"; tried: readonly string[] }>
   | Readonly<{ kind: "spec-unreadable"; spec: string; detail: string }>
@@ -99,6 +101,11 @@ export type ProjectSnapshot = Readonly<{
   read: (path: string) => string | null;
 }>;
 
+/** The anchors a Markdown file defines (its heading slugs and its HTML `id`/`name` anchors), or why they cannot be read. */
+export type MarkdownAnchors =
+  | Readonly<{ kind: "unreadable"; detail: string }>
+  | Readonly<{ kind: "read"; anchors: ReadonlySet<string> }>;
+
 /** A plan's spec, as the index read it. */
 export type SpecIds =
   | Readonly<{ kind: "missing" }>
@@ -112,8 +119,7 @@ export type SpecIds =
  */
 export type ReferenceIndex = Readonly<{
   entryAt: (path: string) => EntryKind | null;
-  /** The anchors a Markdown file defines: its heading slugs and its HTML `id`/`name` anchors. Empty when it is not a file. */
-  anchorsOf: (path: string) => ReadonlySet<string>;
+  anchorsOf: (path: string) => MarkdownAnchors;
   /** Does the source text hold this word? */
   inSource: (word: string) => boolean;
   specOf: (path: string) => SpecIds;

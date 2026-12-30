@@ -6,8 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { planEditReadScope, planEditRemovalRefusal } from "../../src/core/plan-edit-removals";
-import { removalSources } from "../../src/core/removals";
+import { judgePlanEditRemovals, planEditReadScope, type PlanEditRemovalRefusal } from "../../src/core/plan-edit-removals";
+import { removalSources, type RemovalSources } from "../../src/core/removals";
 import { newWaveGate } from "../../src/core/wave-gate-model";
 import type { Task, TaskGraph } from "../../src/types";
 import { i6PlanTask } from "../fixtures/i6-plan-task";
@@ -54,10 +54,30 @@ const ADMITTED = graph([
   task("T9", ["src/legacy/old.ts", "src/legacy/user.ts"]),
 ]);
 
-describe("planEditRemovalRefusal", () => {
+/** Why the edit is refused, or null when it is admitted. */
+const refusalOf = (before: TaskGraph, after: TaskGraph, sources: RemovalSources): PlanEditRemovalRefusal | null => {
+  const judged = judgePlanEditRemovals(before, after, sources);
+  return judged.kind === "refused" ? judged.refusal : null;
+};
+
+describe("judgePlanEditRemovals", () => {
+  it("admits with the imports its read could not resolve, and with none for an edit that owed no read", () => {
+    const aliased = removalSources({ kind: "every-text-file" }, new Map([
+      ...SOURCES.texts,
+      ["tsconfig.json", "{ broken"],
+      ["src/app.ts", "import { old } from '@app/old';\n"],
+    ]));
+    const declaring = graph([ADMITTED.tasks[0]!, task("T9", ["src/legacy/old.ts", "src/legacy/user.ts"], ["src/legacy/old.ts"])]);
+    expect(judgePlanEditRemovals(ADMITTED, declaring, aliased)).toEqual({
+      kind: "admitted", notices: [expect.stringContaining("which file `@app/old` in src/app.ts names.")],
+    });
+    expect(judgePlanEditRemovals(ADMITTED, declaring, SOURCES)).toEqual({ kind: "admitted", notices: [] });
+    expect(judgePlanEditRemovals(ADMITTED, ADMITTED, aliased)).toEqual({ kind: "admitted", notices: [] });
+  });
+
   it("refuses a re-scope that takes a referencer off the deleting Task, naming it", () => {
     const after = graph([task("T8", ["src/core/a.ts", "src/infra/c.ts", "docs/architecture.md"], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
-    expect(planEditRemovalRefusal(ADMITTED, after, SOURCES)).toEqual({
+    expect(refusalOf(ADMITTED, after, SOURCES)).toEqual({
       kind: "references-out-of-scope",
       message: "the edit would leave a Removal's references out of scope: Task T8 deletes 'src/core/a.ts', but src/infra/b.ts " +
         "references it and is in no file_list of T8 or a pending Task it depends on, and deleted by no Task of Wave 1 or earlier: the " +
@@ -71,10 +91,10 @@ describe("planEditRemovalRefusal", () => {
     const deleter = (wave: number): Task => i6PlanTask("T9", wave, ["src/infra/b.ts", "src/infra/c.ts"], { deleted_files: ["src/infra/b.ts", "src/infra/c.ts"] });
     const holder = task("T8", ["src/core/a.ts", "docs/architecture.md"], ["src/core/a.ts"]);
     const before = graph([holder, deleter(1)]);
-    expect(planEditRemovalRefusal(before, before, SOURCES)).toBeNull();
+    expect(refusalOf(before, before, SOURCES)).toBeNull();
     const after = graph([holder, deleter(2)]);
     expect(planEditReadScope(before, after)).toEqual({ kind: "every-text-file" });
-    expect(planEditRemovalRefusal(before, after, SOURCES)).toEqual({
+    expect(refusalOf(before, after, SOURCES)).toEqual({
       kind: "references-out-of-scope",
       message: "the edit would leave a Removal's references out of scope: Task T8 deletes 'src/core/a.ts', but src/infra/b.ts, " +
         "src/infra/c.ts reference it and are in no file_list of T8 or a pending Task it depends on, and deleted by no Task of Wave 1 or " +
@@ -82,17 +102,17 @@ describe("planEditRemovalRefusal", () => {
         "on), or, when it goes too, declare it deleted in the deleted_files of a Task of Wave 1 or earlier that lists it",
     });
     // Moved the other way, the deletion lands earlier still: nothing to refuse.
-    expect(planEditRemovalRefusal(after, before, SOURCES)).toBeNull();
+    expect(refusalOf(after, before, SOURCES)).toBeNull();
   });
 
   it("refuses a re-scope that declares a deletion whose referencer no Task owns, and admits it once the referencer goes too", () => {
     const declaring = graph([ADMITTED.tasks[0]!, task("T9", ["src/legacy/old.ts"], ["src/legacy/old.ts"])]);
-    expect(planEditRemovalRefusal(ADMITTED, declaring, SOURCES)).toMatchObject({
+    expect(refusalOf(ADMITTED, declaring, SOURCES)).toMatchObject({
       kind: "references-out-of-scope",
       message: expect.stringContaining("Task T9 deletes 'src/legacy/old.ts', but src/legacy/user.ts references it"),
     });
     const both = graph([ADMITTED.tasks[0]!, task("T9", ["src/legacy/old.ts", "src/legacy/user.ts"], ["src/legacy/old.ts", "src/legacy/user.ts"])]);
-    expect(planEditRemovalRefusal(ADMITTED, both, SOURCES)).toBeNull();
+    expect(refusalOf(ADMITTED, both, SOURCES)).toBeNull();
   });
 
   it("refuses withdrawing the Task that held a referencer for its dependent", () => {
@@ -101,7 +121,7 @@ describe("planEditRemovalRefusal", () => {
       task("T8", ["src/core/a.ts"], ["src/core/a.ts"], ["T7"]),
     ]);
     const withdrawn = graph([task("T8", ["src/core/a.ts"], ["src/core/a.ts"])]);
-    expect(planEditRemovalRefusal(before, withdrawn, SOURCES)).toMatchObject({
+    expect(refusalOf(before, withdrawn, SOURCES)).toMatchObject({
       kind: "references-out-of-scope",
       message: expect.stringContaining("but docs/architecture.md, src/infra/b.ts, src/infra/c.ts reference it"),
     });
@@ -113,7 +133,7 @@ describe("planEditRemovalRefusal", () => {
     const dependency = graph([task("T8", ["src/core/a.ts", "src/infra/b.ts", "src/infra/c.ts", "docs/architecture.md"], ["src/core/a.ts"], ["T9"]), ADMITTED.tasks[1]!]);
     for (const after of [added, addedFile, dependency]) {
       expect(planEditReadScope(ADMITTED, after)).toEqual({ kind: "families", families: new Set() });
-      expect(planEditRemovalRefusal(ADMITTED, after, UNREAD)).toBeNull();
+      expect(refusalOf(ADMITTED, after, UNREAD)).toBeNull();
     }
   });
 
@@ -121,17 +141,17 @@ describe("planEditRemovalRefusal", () => {
     const legacy = graph([task("T8", ["src/core/a.ts", "docs/architecture.md"], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
     // An unrelated deletion with its referencer, and a removed path that references nothing, change nothing the rule judges.
     const unrelated = graph([legacy.tasks[0]!, task("T9", ["src/legacy/old.ts", "src/legacy/user.ts"], ["src/legacy/old.ts", "src/legacy/user.ts"])]);
-    expect(planEditRemovalRefusal(legacy, unrelated, SOURCES)).toBeNull();
+    expect(refusalOf(legacy, unrelated, SOURCES)).toBeNull();
     // Taking one more referencer off T8 names only that one, not the two it already missed.
     const worse = graph([task("T8", ["src/core/a.ts"], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
-    expect(planEditRemovalRefusal(legacy, worse, SOURCES)).toMatchObject({
+    expect(refusalOf(legacy, worse, SOURCES)).toMatchObject({
       message: expect.stringContaining("Task T8 deletes 'src/core/a.ts', but docs/architecture.md references it"),
     });
   });
 
   it("refuses an edit whose read no longer covers the locked graph, never judging it on files it did not read", () => {
     const after = graph([task("T8", ["src/core/a.ts", "src/infra/c.ts", "docs/architecture.md"], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
-    expect(planEditRemovalRefusal(ADMITTED, after, UNREAD)).toEqual({
+    expect(refusalOf(ADMITTED, after, UNREAD)).toEqual({
       kind: "removal-read-stale",
       message: "the TaskGraph gained a Declared Deletion while the repository was read for it, so the read does not cover the edit; retry",
     });
@@ -161,7 +181,7 @@ describe("planEditRemovalRefusal", () => {
       const before = wave6("completed", []);
       const after = wave6("completed", ["src/core/agent-failure.ts"]);
       expect(planEditReadScope(before, after)).toEqual({ kind: "every-text-file" });
-      expect(planEditRemovalRefusal(before, after, MOVE)).toEqual({
+      expect(refusalOf(before, after, MOVE)).toEqual({
         kind: "references-out-of-scope",
         message: "the edit would leave a Removal's references out of scope: Task T24 deletes 'src/core/agent-failure.ts', but " +
           "README.md references it and is in no file_list of T24 or a pending Task it depends on, and deleted by no Task of Wave 6 " +
@@ -171,15 +191,15 @@ describe("planEditRemovalRefusal", () => {
     });
 
     it("admits the same edit while the dependency that lists the README is still pending, through the one that ran", () => {
-      expect(planEditRemovalRefusal(wave6("pending", []), wave6("pending", ["src/core/agent-failure.ts"]), MOVE)).toBeNull();
+      expect(refusalOf(wave6("pending", []), wave6("pending", ["src/core/agent-failure.ts"]), MOVE)).toBeNull();
     });
 
     it("never refuses an unrelated edit for a reference a dependency that ran already left out", () => {
       const stored = wave6("completed", ["src/core/agent-failure.ts"]);
-      expect(planEditRemovalRefusal(stored, stored, MOVE)).toBeNull();
+      expect(refusalOf(stored, stored, MOVE)).toBeNull();
       const unrelated = wave6("completed", ["src/core/agent-failure.ts"], legacy);
       expect(planEditReadScope(stored, unrelated)).toEqual({ kind: "every-text-file" });
-      expect(planEditRemovalRefusal(stored, unrelated, MOVE)).toBeNull();
+      expect(refusalOf(stored, unrelated, MOVE)).toBeNull();
     });
   });
 
@@ -188,9 +208,9 @@ describe("planEditRemovalRefusal", () => {
     fc.assert(fc.property(fc.subarray([...paths]), fc.subarray([...paths]), (kept, keptAfter) => {
       const holder = (held: readonly string[]) => graph([task("T8", ["src/core/a.ts", ...held], ["src/core/a.ts"]), ADMITTED.tasks[1]!]);
       const before = holder(kept);
-      expect(planEditRemovalRefusal(before, before, SOURCES)).toBeNull();
+      expect(refusalOf(before, before, SOURCES)).toBeNull();
       const lost = kept.filter((path) => !keptAfter.includes(path)).sort();
-      const refusal = planEditRemovalRefusal(before, holder(keptAfter), SOURCES);
+      const refusal = refusalOf(before, holder(keptAfter), SOURCES);
       if (lost.length === 0) expect(refusal).toBeNull();
       else expect(refusal?.message).toContain(`but ${lost.join(", ")} ${lost.length === 1 ? "references" : "reference"} it`);
     }));

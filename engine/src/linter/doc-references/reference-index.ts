@@ -3,7 +3,8 @@
  * `ProjectSnapshot` and remembered.
  *
  * - **Entries:** whatever is at a path, straight from the snapshot.
- * - **Anchors:** a Markdown file's heading slugs (`slug.ts`) and HTML anchors.
+ * - **Anchors:** a Markdown file's heading slugs (`slug.ts`) and HTML anchors;
+ *   one with a fence that never closes is unreadable, with the line.
  * - **The source text:** the words of the project's source, so a backticked
  *   symbol, string constant or wire field resolves by one check. The corpus
  *   is the non-comment text of every script, JVM, JSON, shell, YAML and TOML
@@ -32,11 +33,11 @@
 import { extname, posix } from "node:path";
 import { DEFAULT_TEST_FILE_SUFFIXES, isTestFileBySuffixes } from "../../core/test-file-classification";
 import { parseSpec, specParseErrorMessage } from "../../core/parse-spec";
-import { headingsOf, markdown, scanMarkdown } from "../markdown";
+import { describeMarkdownError, headingsOf, markdown, scanMarkdown } from "../markdown";
 import { sourceSegments } from "../source-segments";
 import { once, remembered } from "./memo";
 import { headingAnchors, htmlAnchors } from "./slug";
-import { ADR_DIRECTORY, type ProjectSnapshot, type ReferenceIndex, type SpecIds } from "./types";
+import { ADR_DIRECTORY, type MarkdownAnchors, type ProjectSnapshot, type ReferenceIndex, type SpecIds } from "./types";
 
 /** Source the C-family segmenter reads: its comments are dropped from the corpus, and are what a governed source file is read for. */
 export const C_FAMILY_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -189,16 +190,16 @@ export function referenceIndex(snapshot: ProjectSnapshot): ReferenceIndex {
     return corpus;
   });
 
-  const anchorsOf = remembered((path): ReadonlySet<string> => {
+  const anchorsOf = remembered((path): MarkdownAnchors => {
     const content = snapshot.read(path);
-    if (content === null) return new Set();
+    if (content === null) return { kind: "unreadable", detail: `${path} is not a readable file` };
     const scanned = scanMarkdown(markdown(path, content));
-    if (!scanned.ok) return new Set();
+    if (!scanned.ok) return { kind: "unreadable", detail: describeMarkdownError(scanned.error) };
     const { prose } = scanned.value;
-    return new Set([
+    return { kind: "read", anchors: new Set([
       ...headingAnchors(headingsOf(prose).map(({ text }) => text)),
       ...prose.flatMap(({ text }) => htmlAnchors(text)),
-    ]);
+    ]) };
   });
 
   const specOf = remembered((path): SpecIds => {

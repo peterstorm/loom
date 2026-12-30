@@ -14,6 +14,7 @@ const INDEX = fakeIndex(
   {
     "README.md": "# Loom\n\n## Scope\n",
     "docs/guide.md": "# Guide\n\n## Setup\n",
+    "docs/broken.md": "# Broken\n\n```\nnever closed\n",
     "docs/adr/ADR-0042-two-seams.md": "# ADR-0042",
     "engine/src/core/parse-spec.ts": "export function parseSpec() {}",
     "engine/src/linter/clones/clone-detection.ts": "export const detectClones = 1;",
@@ -100,6 +101,16 @@ describe("a path resolves in named frames, nearest first", () => {
       error: { kind: "no-such-heading", target: "docs/guide.md", anchor: "teardown" },
     });
     expect(resolve(path("core/parse-spec.ts", "L12"), DOC_FRAME)).toMatchObject({ ok: true });
+  });
+
+  it("says a Markdown target cannot be read rather than that it lacks the heading, by path or by link", () => {
+    const error = {
+      kind: "target-unreadable", target: "docs/broken.md", detail: "docs/broken.md: the code fence opened on line 3 is never closed",
+    };
+    expect(resolve(path("docs/broken.md", "broken"))).toEqual({ ok: false, error });
+    expect(resolve(link("broken.md", "broken"), DOC_FRAME)).toEqual({ ok: false, error });
+    // Without an anchor nothing of the target is read: the file is there.
+    expect(resolve(path("docs/broken.md"))).toEqual({ ok: true, value: { via: "entry", path: "docs/broken.md" } });
   });
 });
 

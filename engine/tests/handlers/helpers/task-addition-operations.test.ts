@@ -329,6 +329,18 @@ describe("add-task and withdraw-task keep a Declared Deletion's references in sc
     expect(readFileSync(statePath, "utf8")).toBe(before);
   });
 
+  it("says beside a committed withdrawal which imports it could not resolve", async () => {
+    installDeletion({ "tsconfig.json": "{ \"extends\": \"@tsconfig/base/tsconfig.json\" }\n", "src/serve.ts": "import { legacy } from \"@app/legacy\";\n" });
+    expect(await createAddTaskOperation(quiescentActivity)([...ADD_BEFORE_T4])).toEqual({ kind: "allow" });
+    const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      expect(await createWithdrawTaskOperation(quiescentActivity)([...WITHDRAW_T5])).toEqual({ kind: "allow" });
+      expect(said.mock.calls.at(-1)?.[0]).toMatch(/\nImports not resolved: .* `@app\/legacy` in src\/serve\.ts names\. .*\n$/u);
+    } finally {
+      said.mockRestore();
+    }
+  });
+
   it("fails closed without writing when the repository cannot be read for the withdrawal", async () => {
     const statePath = installDeletion({});
     expect(await createAddTaskOperation(quiescentActivity)([...ADD_BEFORE_T4])).toEqual({ kind: "allow" });

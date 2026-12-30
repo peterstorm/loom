@@ -60,6 +60,7 @@ describe("readRemovalSources", () => {
           ["src/alerts/router.tsx", "hysteresis();\n"],
           ["src/catalogue/hysteresis.ts", "export function hysteresis() {}\n"],
         ]),
+        scanned: expect.any(Function),
       },
     });
     expect(pathsOf(readRemovalSources(root, families("ecmascript", "jvm")))).toEqual(["src/Legacy.java", "src/alerts/router.tsx", "src/catalogue/hysteresis.ts"]);
@@ -85,7 +86,7 @@ describe("readRemovalSources", () => {
 
   it("reads nothing, not even the root, when no removal names a family", () => {
     const scope = families();
-    const nothing = { ok: true, value: { scope, texts: new Map() } };
+    const nothing = { ok: true, value: { scope, texts: new Map(), scanned: expect.any(Function) } };
     expect(readRemovalSources("/nonexistent-root", scope)).toEqual(nothing);
     expect(nothingRead(scope)).toEqual(nothing);
   });

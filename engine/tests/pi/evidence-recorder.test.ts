@@ -217,8 +217,21 @@ describe("createPiEvidenceRecorder — the Pi child's tool_result recorder", () 
     };
     const recorder = createPiEvidenceRecorder(grants, broken);
 
-    expect(recorder.recordToolResult(readEvent("/repo/README.md"), ctx(child))).toEqual([]);
+    expect(recorder.recordToolResult(readEvent("/repo/README.md"), ctx(child))).toEqual({ events: [], unreadReceipts: [] });
     expect(stderr.join("")).toContain("disk full");
+
+    // A helper that succeeded told its agent so: what was lost is named, for the agent.
+    const helper = { ...readEvent("/repo/README.md"), toolName: "bash", input: { command: "bun /loom/cli.ts helper run-tests --files a.test.ts" } };
+    const ours = createPiEvidenceRecorder(grants, { ...broken, isEngineCli: (_cwd, word) => word === "/loom/cli.ts" });
+    expect(ours.recordToolResult(helper, ctx(child))).toEqual({
+      events: [], unreadReceipts: [{ helper: "run-tests", cause: { kind: "not-stored", error: "disk full" } }],
+    });
+
+    // Not even when it fails to say which receipt was lost.
+    const blind = createPiEvidenceRecorder(grants, { ...broken, isEngineCli: () => { throw new Error("no CLI to compare"); } });
+    stderr.length = 0;
+    expect(blind.recordToolResult(helper, ctx(child))).toEqual({ events: [], unreadReceipts: [] });
+    expect(stderr).toEqual([expect.stringContaining("no CLI to compare"), expect.stringContaining("no CLI to compare")]);
   });
 });
 

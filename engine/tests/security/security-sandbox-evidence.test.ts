@@ -32,7 +32,7 @@ const sandboxed = (stdout: string, command = `scripts/security-sandbox.sh --nonc
   bash(command, stdout);
 
 const sandboxRuns = (call: HarnessToolCall): readonly SandboxReceipt[] =>
-  extractEvidence(call, noReport).flatMap((event) => (event.kind === "SandboxRun" ? [event.receipt] : []));
+  extractEvidence(call, noReport).events.flatMap((event) => (event.kind === "SandboxRun" ? [event.receipt] : []));
 
 describe("SandboxRun evidence", () => {
   it("mints a fact from the script's receipt, whatever exit the run had", () => {

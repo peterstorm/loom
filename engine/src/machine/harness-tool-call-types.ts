@@ -24,6 +24,7 @@
  * (AS-039).
  */
 
+import type { UnreadReceipt } from "../core/unread-receipt";
 import type { AgentType, SessionId, SessionRegistry } from "./evidence";
 import type { Epoch, Evidence } from "./types";
 
@@ -68,10 +69,13 @@ export type FileToolOutcome =
  *   harness reinterpreted from a non-zero exit). A TestRun gets
  *   `exit: null`, which never counts as success on its own. A report may
  *   still pair with it, because the run finished.
- * - `interrupted`: the harness killed the call (timeout or abort), or ran it
- *   in the background, so the command never finished within the call. A TestRun gets `exit: null` and `report: null`:
+ * - `interrupted`: the harness killed the call (timeout or abort), so the
+ *   command never finished. A TestRun gets `exit: null` and `report: null`:
  *   a killed runner leaves a partial report that can read green, so only a
  *   finished run may vouch. No stdout is carried, because none is trusted.
+ * - `backgrounded`: the call returned while its command still ran (Claude Code
+ *   only), and no later call reports its end. It mints what `interrupted` does;
+ *   apart from that one, because the agent can run it in the foreground.
  *
  * `stdout` is the call's captured standard output, which report discovery
  * reads for a JSON reporter on stdout.
@@ -79,7 +83,8 @@ export type FileToolOutcome =
 export type BashToolOutcome =
   | Readonly<{ kind: "exited"; exit: number; stdout: string }>
   | Readonly<{ kind: "exit-unknown"; stdout: string }>
-  | Readonly<{ kind: "interrupted" }>;
+  | Readonly<{ kind: "interrupted" }>
+  | Readonly<{ kind: "backgrounded" }>;
 
 /** Every outcome a harness can report for a call that mints facts. */
 export type ToolOutcome = FileToolOutcome | BashToolOutcome;
@@ -179,15 +184,23 @@ export type ToolEvidencePorts = Readonly<{
 }>;
 
 /**
+ * What one tool call minted: its facts, and each helper call that did not fail
+ * and of which no fact was recorded. The second is for the agent that made the
+ * call (`unreadReceiptNotice`), never for the ledger.
+ */
+export type MintedEvidence = Readonly<{ events: readonly Evidence[]; unreadReceipts: readonly UnreadReceipt[] }>;
+
+/**
  * The shared minting shell. It mints the call's facts with `extractEvidence`,
  * wires report discovery with the agent-authored-artifact veto (the target
  * epoch's FileWrites plus this call's own write targets) and the call-start
  * stamp read from `target.stamps`, resolves FileWrite paths against
  * `call.cwd`, appends the facts to `target.ledger` under `target.epoch`, and
- * returns exactly the facts it appended.
+ * returns exactly the facts it appended, beside the receipts it could not
+ * read, which each harness tells the agent of.
  */
 export type RecordToolEvidenceFn = (
   target: EvidenceTarget,
   call: HarnessToolCall,
   ports: ToolEvidencePorts,
-) => readonly Evidence[];
+) => MintedEvidence;

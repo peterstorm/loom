@@ -115,7 +115,7 @@ describe("the receipt", () => {
 
 /** The ProblemReport facts one Bash call minted. */
 const minted = (command: string, response: Readonly<Record<string, unknown>>, engineCli = isEngineCli): readonly Evidence[] =>
-  extractEvidence(claudeCall("Bash", { command }, response), () => null, engineCli).filter(({ kind }) => kind === "ProblemReport");
+  extractEvidence(claudeCall("Bash", { command }, response), () => null, engineCli).events.filter(({ kind }) => kind === "ProblemReport");
 const printed = { exit_code: 0, stdout: `report-problem: T1 reports a bug\n${receiptLine(ATTEMPT, BUG)}\n` };
 
 describe("the recorder mints a ProblemReport from the helper's receipt", () => {

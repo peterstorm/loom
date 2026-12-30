@@ -61,7 +61,9 @@ would go unread.
   - There is no suffix matching.
   - An absolute path is refused as such, because it names one machine's checkout.
 - **Links** resolve as GitHub resolves them. A Markdown target's anchor must be one of its GitHub heading
-  slugs (`slug.ts`) or HTML anchors.
+  slugs (`slug.ts`) or HTML anchors. A target whose anchors cannot be read, because a fence in it never closes, is
+  `target-unreadable` with the line, never a missing heading. A document reports such a target once, at its first
+  anchor into it (amended 2026-12-30).
 - **Tokens** resolve when the source text holds the whole word, or every dotted segment of it.
 - **Spec ids** go through the engine's one spec parser (`core/parse-spec.ts`). A spec it refuses is
   `spec-unreadable`, with the parser's reason.

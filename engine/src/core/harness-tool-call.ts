@@ -185,9 +185,9 @@ function failedBashOutcome(error: string, interrupted: boolean): BashToolOutcome
 /**
  * A successful Claude Code Bash call, read defensively from its
  * `tool_response`.
- * - `interrupted: true` is a kill. A backgrounded call (`run_in_background`,
- *   or a `backgroundTaskId` in the response) returned before its command
- *   finished, so it reads as unfinished too.
+ * - `interrupted: true` is a kill. A call with `run_in_background`, or with a
+ *   `backgroundTaskId` in the response, is backgrounded: it returned before its
+ *   command finished.
  * - An integer `exit_code` (or the `exitCode`, `returnCode`, `code`
  *   spellings of other harness versions) is the exit.
  * - Claude Code's Bash success shape (`stdout` and a boolean `interrupted`)
@@ -201,7 +201,7 @@ function succeededBashOutcome(toolResponse: unknown, input: Readonly<Record<stri
   if (typeof toolResponse === "string") return { kind: "exit-unknown", stdout: toolResponse };
   if (!isRecord(toolResponse)) return { kind: "exit-unknown", stdout: "" };
   if (toolResponse.interrupted === true) return { kind: "interrupted" };
-  if (input.run_in_background === true || typeof toolResponse.backgroundTaskId === "string") return { kind: "interrupted" };
+  if (input.run_in_background === true || typeof toolResponse.backgroundTaskId === "string") return { kind: "backgrounded" };
   const stdoutRaw = toolResponse.stdout ?? toolResponse.output;
   const stdout = typeof stdoutRaw === "string" ? stdoutRaw : "";
   const exit = toolResponse.exit_code ?? toolResponse.exitCode ?? toolResponse.returnCode ?? toolResponse.code;
