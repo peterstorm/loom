@@ -7,23 +7,33 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-phase-order.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-phase-order.sh",
+            "timeout": 330,
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-task-execution.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-task-execution.sh",
+            "timeout": 330,
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-template-substitution.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-template-substitution.sh",
+            "timeout": 330,
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-agent-model.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-agent-model.sh",
+            "timeout": 330,
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-agent-skill.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-agent-skill.sh",
+            "timeout": 330,
+            "onFailure": "block"
           }
         ]
       },
@@ -32,11 +42,15 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-direct-edits.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-direct-edits.sh",
+            "timeout": 330,
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/enforce-phase-tools.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/enforce-phase-tools.sh",
+            "timeout": 330,
+            "onFailure": "block"
           }
         ]
       },
@@ -45,11 +59,15 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-direct-edits.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-direct-edits.sh",
+            "timeout": 330,
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/enforce-phase-tools.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/enforce-phase-tools.sh",
+            "timeout": 330,
+            "onFailure": "block"
           }
         ]
       },
@@ -58,11 +76,15 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-direct-edits.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/block-direct-edits.sh",
+            "timeout": 330,
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/enforce-phase-tools.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/enforce-phase-tools.sh",
+            "timeout": 330,
+            "onFailure": "block"
           }
         ]
       },
@@ -71,11 +93,15 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-state-file.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-state-file.sh",
+            "timeout": 330,
+            "onFailure": "block"
           },
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-subagent-authority.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-subagent-authority.sh",
+            "timeout": 330,
+            "onFailure": "block"
           }
         ]
       },
@@ -84,7 +110,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/rules-gate.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/rules-gate.sh",
+            "timeout": 330,
+            "onFailure": "block"
           },
           {
             "type": "command",
@@ -97,7 +125,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/ready-attempt-worktree.sh"
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/ready-attempt-worktree.sh",
+            "timeout": 330,
+            "onFailure": "block"
           }
         ]
       }

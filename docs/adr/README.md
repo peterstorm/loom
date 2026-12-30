@@ -236,3 +236,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0221](ADR-0221-an-implementation-attempt-writes-no-git-state.md) | An implementation attempt writes no Git state | Accepted (2026-12-29) | closes loom#590; extends ADR-0127; amends ADR-0027; completes ADR-0167 |
 | [ADR-0222](ADR-0222-a-contract-review-compares-the-types-with-the-plans-lifecycles.md) | A contract review compares the types with the plan's lifecycles | Accepted (2026-12-29) | closes loom#250; amends ADR-0170, ADR-0197 |
 | [ADR-0223](ADR-0223-a-failure-nobody-reads-is-refused-at-the-edit.md) | A failure nobody reads is refused at the edit | Accepted (2026-12-29) | implements loom#598; follows ADR-0072, ADR-0095 |
+| [ADR-0224](ADR-0224-a-guard-that-reaches-no-verdict-refuses-the-call.md) | A guard that reaches no verdict refuses the call | Accepted (2026-12-30) | extends ADR-0003; follows ADR-0124, ADR-0214 |

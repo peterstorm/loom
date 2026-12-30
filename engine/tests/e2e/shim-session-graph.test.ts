@@ -294,13 +294,15 @@ const SOURCING_THE_HELPER = readdirSync(HOOK_SCRIPTS).filter((name) => readFileS
 it.each(SOURCING_THE_HELPER)("%s starts the engine when it cannot load its helper", (script) => {
   const alone = join(place.bare, script);
   copyFileSync(join(HOOK_SCRIPTS, script), alone);
-  write(place.bare, "bin/bun", "#!/bin/sh\ncat > /dev/null\necho engine started\n");
+  // Without this one a guard refuses before it starts anything (ADR-0224).
+  copyFileSync(join(HOOK_SCRIPTS, "guard-verdict.sh"), join(place.bare, "guard-verdict.sh"));
+  write(place.bare, "bin/bun", "#!/bin/sh\ncat > /dev/null\necho '{\"engine\":\"started\"}'\n");
   chmodSync(join(place.bare, "bin/bun"), 0o755);
   const { status, stdout } = spawnSync("bash", [alone], {
     cwd: place.bare, encoding: "utf8", input: "{}",
     env: { PATH: `${join(place.bare, "bin")}:${process.env.PATH}`, CLAUDE_PLUGIN_ROOT: place.bare, LOOM_SUBAGENT_DIR: place.subagents },
   });
-  expect({ status, stdout }).toEqual({ status: 0, stdout: "engine started\n" });
+  expect({ status, stdout }).toEqual({ status: 0, stdout: "{\"engine\":\"started\"}\n" });
 });
 
 // Bash 3.2, which macOS has, ends a script under `set -e` at a file it cannot source, whatever follows on the line.

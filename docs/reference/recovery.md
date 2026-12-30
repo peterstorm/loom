@@ -59,6 +59,31 @@ The blocked gate's message prints the command with the check filled in. The new 
 
 It refuses outside execute, for a check the frozen manifest does not have, for a limit below the one in force or above 86400000 ms, for a reason that is not one line of at most 500 characters, and while the active Wave's completion suite is accepted. Repeating the limit in force changes nothing. A suite that is running during the raise records no receipt and no passes in the State File. A result it publishes to the Run Directory lies under the old suite digest and is not replayed. Resume, and the suite runs under the new limit. The check's [recorded pass](../adr/ADR-0194-a-completion-check-is-not-repeated-for-paths-that-cannot-affect-it.md) no longer counts after a raise, so it runs once more.
 
+## A guard reaches no verdict
+
+A Claude Code tool call is refused with `[loom] <guard> reached no verdict: <why>` when the guard's engine was killed, crashed, hung or printed something that is no answer ([ADR-0224](../adr/ADR-0224-a-guard-that-reaches-no-verdict-refuses-the-call.md)). `[loom] <guard> cannot run (…)` means that `bun` or the plugin directory was not found. When the guard's script itself fails, Claude Code 2.1.295 and later refuse the call in words of their own.
+
+- **It happens now and then, with `killed (signal 9)`:** the machine runs out of memory. Free some, then have the agent make the call again.
+- **`it did not finish within 300 seconds`:** a guard that hangs, or a very slow disk. For the second, start Claude Code with a higher `LOOM_GUARD_LIMIT_SECONDS`, below the 330 seconds `hooks/hooks.json` gives the guard, or raise both.
+- **It happens on every call:** Loom is broken here, and inside the session nothing can repair it, because the repair is refused too. Repair it from a terminal of your own, where no guard applies.
+
+To see the guard's own error, run in that terminal, in the project's directory:
+
+```bash
+echo '{"session_id":"check","tool_name":"Bash","tool_input":{"command":"true"}}' \
+  | bun "$LOOM_DIR/engine/src/cli.ts" pre-tool-use guard-state-file; echo "status $?"
+```
+
+Status 0 with no error is a working guard. Otherwise put the plugin directory back on a revision that works, run `bun install` there when a module is missing, or start Claude Code with `LOOM_ENGINE_STORE=off` when only the stored engine of a pinned graph is broken.
+
+When Claude itself should do the repair, start one session with every hook off:
+
+```bash
+claude --settings '{"disableAllHooks": true}'
+```
+
+No guard of any plugin applies in that session, so use it for the repair only and leave the orchestrated project alone. `LOOM_GATE=off` turns off the rules gate and no other guard.
+
 ## The engine changed under a live orchestration
 
 Population pins the TaskGraph to the Loom engine revision it ran on (`engine_revision`: the content-addressed runtime revision of the installed package; loom#198, Cause 4). The State File's one write boundary refuses to persist a graph pinned to any other revision, so hooks and helpers on a different engine never judge the run by different rules. Reads and the guards are unaffected. The refusal names both revisions and leaves the State File untouched.

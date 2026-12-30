@@ -21,18 +21,30 @@
 # Where a graph may govern, the engine's route checks whether one does. When none
 # does, it runs the gate only for a payload that mentions a marker, and otherwise
 # `state-answer-format` (ADR-0220).
+#
+# Failure policy: the gate fails CLOSED (guard-verdict.sh). `state-answer-format`
+# fails OPEN, since it refuses nothing: the spawn goes ahead, and a systemMessage
+# says what it lacks. It ends with status 0 even then, because hooks.json has
+# Claude Code refuse the call when this script fails.
+. "${BASH_SOURCE[0]%/*}/guard-verdict.sh"
 . "${BASH_SOURCE[0]%/*}/session-graph.sh"
 if no_session_graph; then
-  input=$(cat)
+  input="$(cat)" || { echo "[loom] validate-task-execution could not read the call — blocking it" >&2; exit 2; }
   case "$input" in
     *LOOM_IMPLEMENTATION_BRIEF*|*LOOM_REVIEW_REQUEST*)
-      exec bun ${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts pre-tool-use validate-task-execution <<<"$input"
+      guard_verdict bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use validate-task-execution < <(printf '%s' "$input")
+      exit 2
       ;;
     *arch-interviewer-agent*|*decompose-agent*|*security-hunter-agent*|*security-critic-agent*)
-      exec bun ${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts pre-tool-use state-answer-format <<<"$input"
+      if answer="$(loom_run_within_limit bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use state-answer-format < <(printf '%s' "$input"))"; then
+        [ -z "$answer" ] || printf '%s\n' "$answer"
+      else
+        echo '{"systemMessage":"Loom: state-answer-format failed, so this spawn goes ahead without the format of the answer Loom expects."}'
+      fi
       ;;
   esac
   exit 0
 fi
 
-exec bun ${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts pre-tool-use validate-task-execution
+guard_verdict bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use validate-task-execution
+exit 2
