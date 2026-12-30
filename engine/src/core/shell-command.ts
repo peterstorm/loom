@@ -70,46 +70,46 @@ export type OperatorRead = Readonly<{ operator: ShellOperator | null; walk: Oper
  * call returned; the walkers differ only in which spans they skip unread.
  *
  * The walk owns the one rule its callers used to copy: a `&` or `|` binds to a
- * redirect only right after a `>` the walk itself read unquoted (never one
- * inside quotes or escaped as `\>`). Reading it off the raw text let an
- * escaped `\>` bind the `&` after it, so `echo \>& rm <state>` read as one
- * `echo` segment while bash ran the `rm`.
+ * redirect only right after a `>`, or a `&` after a `<`, the walk itself read
+ * unquoted (never one inside quotes or escaped as `\>`). Reading it off the raw
+ * text let an escaped `\>` bind the `&` after it, so `echo \>& rm <state>` read
+ * as one `echo` segment while bash ran the `rm`.
  */
 export function readShellOperator(text: string, index: number, walk: OperatorWalk): OperatorRead {
-  const afterRedirect = walk.lastUnquoted === index - 1 && text[walk.lastUnquoted] === ">";
-  const operator = shellOperatorAt(text, index, afterRedirect);
+  const before = walk.lastUnquoted === index - 1 ? text[walk.lastUnquoted] : undefined;
+  const operator = shellOperatorAt(text, index, before === ">" || before === "<" ? before : null);
   return { operator, walk: operatorWalk(operator === null ? index : index + operator.width - 1) };
 }
 
 /**
  * The ONE classification of the unquoted operators that cut a command line.
  * Null when the character at `index` starts no operator. `afterRedirect` is
- * the walk's verdict (`readShellOperator`): the character before `index` is a
- * `>` the walk read unquoted.
+ * the walk's verdict (`readShellOperator`): the `>` or `<` before `index`, when
+ * the walk read it unquoted.
  *
  *  - `&&` / `||` — two-character separators;
  *  - `&>` / `&>>` — a redirect: binds, spanning the `&>`;
- *  - `>&` — an fd dup: its `&` binds;
+ *  - `>&` / `<&` — an fd dup: its `&` binds;
  *  - `>|` — a clobbering output redirect: its `|` binds;
  *  - `&` — background: separates;
  *  - `|&` — pipes stderr too: separates as `|` spanning two characters;
  *  - `|` — a pipe: separates as `|` (a group walk keeps pipe members together);
  *  - `;` and newline — separate as `;`, one character each (`;;` is two).
  */
-function shellOperatorAt(text: string, index: number, afterRedirect: boolean): ShellOperator | null {
+function shellOperatorAt(text: string, index: number, afterRedirect: ">" | "<" | null): ShellOperator | null {
   const char = text[index];
   const next = text[index + 1];
   if (char === "&") {
     if (next === "&") return { separator: "&&", width: 2 };
     if (next === ">") return { separator: null, width: 2 };
-    if (afterRedirect) return { separator: null, width: 1 };
+    if (afterRedirect !== null) return { separator: null, width: 1 };
     return { separator: "&", width: 1 };
   }
   if (char === "|") {
     if (next === "|") return { separator: "||", width: 2 };
     // Only the `>` of a plain `>`/`n>` takes a `|`: `>>|`, `<>|` and `&>|` are
     // syntax errors bash runs nothing for, and keep their old (pipe) reading.
-    if (afterRedirect && !/[<>&]/.test(text[index - 2] ?? "")) return { separator: null, width: 1 };
+    if (afterRedirect === ">" && !/[<>&]/.test(text[index - 2] ?? "")) return { separator: null, width: 1 };
     return { separator: "|", width: next === "&" ? 2 : 1 };
   }
   if (char === ";" || char === "\n") return { separator: ";", width: 1 };

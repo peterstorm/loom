@@ -20,7 +20,7 @@
 import { describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
 import { placedPipeChains, viewedPipeChains } from "../../src/core/shell-command-head";
-import { outputRendering, scanSubstitutions, substitutionViews } from "../../src/core/shell-substitution";
+import { outputRendering, renderedOffsets, scanSubstitutions, substitutionViews } from "../../src/core/shell-substitution";
 import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, wordParts, type WordPart } from "../../src/core/shell-word-parts";
 import { heredocWord } from "../fixtures/guard-decision";
 import { shellText } from "../fixtures/shell-text-arbitrary";
@@ -238,6 +238,16 @@ describe("properties: one walk gives both views the same cut", () => {
     }), { numRuns: 1000 });
     // Not vacuous: most generated lines hold a known word whose body holds separators.
     expect(linesWithKnownWords).toBeGreaterThan(300);
+  });
+
+  it("a character outside every substitution is found again where the rendering put it", () => {
+    fc.assert(fc.property(fc.array(fc.oneof(fc.constantFrom("$(x y)", "`z`", "<(w)", "$()"), fc.constant(null)), { maxLength: 12 }), (parts) => {
+      // Each written character is one of its kind, so finding it is finding its place.
+      const line = parts.map((part, at) => part ?? String.fromCharCode(0x4e00 + at)).join("");
+      const written = [...line].flatMap((character, at) => (character >= "\u4e00" ? [{ character, at }] : []));
+      const views = substitutionViews(line);
+      expect(renderedOffsets(views, written.map(({ at }) => at)).map((at) => views.opaque[at])).toEqual(written.map(({ character }) => character));
+    }), { numRuns: 500 });
   });
 
   it("a placed segment's text is the span of the line it starts at", () => {

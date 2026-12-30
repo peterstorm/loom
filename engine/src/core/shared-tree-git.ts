@@ -491,13 +491,19 @@ type UnreadLine = Readonly<{ kind: "unread-line"; cause: Extract<GitInvocation, 
 
 /** The subcommands of which some form may write. */
 const MAY_WRITE: readonly string[] = [...GIT_SUBCOMMAND_JUDGMENTS].filter(([, { kind }]) => kind !== "leaves").map(([name]) => name);
-/** One of them, anywhere in text the guard cannot cut into commands. */
-const NAMES_GIT_WRITE = new RegExp(`\\bgit\\b[\\s\\S]*\\b(?:${MAY_WRITE.join("|")})\\b`);
+const WRITING_NAME = new RegExp(`\\b(?:${MAY_WRITE.join("|")})\\b`);
+
+/** Does text the guard cannot cut into commands name one of them behind the first `git` in it? In one pattern, each `git`
+ *  after that would have the rest of the text searched again. */
+function namesGitWrite(text: string): boolean {
+  const first = /\bgit\b/.exec(text);
+  return first !== null && WRITING_NAME.test(text.slice(first.index + first[0].length));
+}
 
 function judgeInvocation(invocation: GitInvocation, repositoryAt: RepositoryProbe): SharedTreeGitWrite | null {
   if (invocation.kind === "unread-line") {
     const { segment, cause } = invocation;
-    const mayWrite = invocation.cause === "too-much" || invocation.spellings.some((spelling) => NAMES_GIT_WRITE.test(spelling));
+    const mayWrite = !("spellings" in invocation) || invocation.spellings.some(namesGitWrite);
     return mayWrite ? { segment, effect: { kind: "unread-line", cause }, repository: null } : null;
   }
   const { globals, request } = readGit(invocation.words);
@@ -547,6 +553,7 @@ const NAMES_GIT_TEXT = "and it names a Git command that may change the repositor
 const UNREAD_LINE_TEXT: Readonly<Record<UnreadLine["cause"], string>> = Object.freeze({
   "unparseable": `the guard cannot parse this line, ${NAMES_GIT_TEXT}`,
   "too-deep": `this line nests commands more deeply than the guard reads, ${NAMES_GIT_TEXT}`,
+  "unread-program": "this command gives a shell a text the guard cannot read, which may be a Git command that changes the repository. Write the commands out on the line.",
   "too-much": `this command can expand in more ways than the guard reads, so it may run a Git command that changes the repository. ${TOO_MUCH_ADVICE}`,
 });
 

@@ -20,6 +20,7 @@
  */
 
 import { match } from "ts-pattern";
+import { append } from "./append";
 import { findClosingBacktick, findClosingParen, scanSubstitutions } from "./shell-substitution";
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
 import { analyzeCommandHead, headBase, resolvedCommand, withoutDefinition, withoutQuotes } from "./shell-command-head";
@@ -447,10 +448,13 @@ const NO_FUNCTIONS: Functions = Object.freeze({ names: new Set<string>(), run: (
 /** The name of a function where its definition opens, in one of two groups. */
 const DEFINED = /\bfunction[ \t]+([^\s(){}]+)|(?<![^\s;&|(){}'"])([^\s;&|(){}<>'"$`]+)[ \t]*\([ \t]*\)/g;
 
+/** The name of every function a text defines. */
+export const functionNames = (text: string): ReadonlySet<string> =>
+  new Set([...text.matchAll(DEFINED)].map((found) => found[1] ?? found[2] ?? ""));
+
 function functionsOf(text: string): Functions {
-  const names = new Set([...text.matchAll(DEFINED)].map((found) => found[1] ?? found[2] ?? ""));
   let known: StdinRun | null = null;
-  return { names, run: () => (known ??= commandsExecuteStdin(splitCalling(text, NO_FUNCTIONS).stripped, 0)) };
+  return { names: functionNames(text), run: () => (known ??= commandsExecuteStdin(splitCalling(text, NO_FUNCTIONS).stripped, 0)) };
 }
 
 /** What the functions that `reader` may call run of its stdin: a shell, if one is among the words they are given
@@ -531,10 +535,23 @@ export function heredocsForFunctions(text: string, bodies: readonly string[]): r
  */
 export const splitHeredocs = (text: string): HeredocSplit => splitCalling(text, functionsOf(text));
 
-/** The same for a text whose commands may call `functions`. */
+/** The here-documents of one line, `texts` being the bodies its `openers` got. An opener stands `lineAt` from where it did,
+ *  less the constructs that were cut before it on its line. */
+function documentsOf(openers: readonly HeredocOpener[], texts: readonly string[], lineAt: number): readonly HeredocDocument[] {
+  let cut = 0;
+  return texts.map((body, index) => {
+    const { start, end, quoted, feed } = openers[index];
+    const at = lineAt + start - cut;
+    cut += end - start;
+    return { at, text: feed.kind === "data" ? body : null, substitutions: liveSubstitutions(body, quoted).bodies };
+  });
+}
+
+/** `splitHeredocs` for a text whose commands may call `functions`. */
 function splitCalling(text: string, functions: Functions): HeredocSplit {
   const n = text.length;
   const bodies: HeredocBody[] = [];
+  const documents: HeredocDocument[] = [];
   let stripped = "";
   let unparseable = false;
   let pos = 0;
@@ -563,23 +580,25 @@ function splitCalling(text: string, functions: Functions): HeredocSplit {
     }
 
     // The opener line stays in the judged text, minus the heredoc constructs.
+    const lineAt = stripped.length - pos;
     stripped += openerLineWithoutHeredocs(text, pos, openerPos, collected.openers, lineEndAt);
     if (lineEndAt < n) stripped += "\n";
 
     if (collected.dangling) {
       const harvest = danglingHeredocRemainder(text, bodyStart, feedAt(collected.cursor));
       if (harvest.unclosed) unparseable = true;
-      bodies.push(...harvest.bodies);
+      append(bodies, harvest.bodies);
       break;
     }
 
     const consumed = consumeHeredocBodies(text, collected.openers, bodyStart);
     if (consumed.unparseable) unparseable = true;
-    bodies.push(...consumed.bodies);
+    append(bodies, consumed.bodies);
+    append(documents, documentsOf(collected.openers, consumed.texts, lineAt));
     pos = consumed.next;
   }
 
-  return Object.freeze({ stripped, bodies: Object.freeze(bodies), unparseable });
+  return Object.freeze({ stripped, bodies: Object.freeze(bodies), documents: Object.freeze(documents), unparseable });
 }
 
 /**
@@ -635,9 +654,20 @@ interface HeredocSplit {
   /** The bodies still judged as programs: shell and code script bodies, and
    *  the live substitutions of unquoted data bodies. */
   readonly bodies: readonly HeredocBody[];
+  /** Every here-document, in the order of its opener. */
+  readonly documents: readonly HeredocDocument[];
   /** An unclosed span was met — the caller fails closed. */
   readonly unparseable: boolean;
 }
+
+/**
+ * A here-document as the redirect it is: where its opener stood in `stripped`,
+ * its text, and the substitutions whose output its reader gets in it. `text` is
+ * null where `bodies` holds it as a program: the commands on its opener line say
+ * so. Who else its text reaches, through a compound over several lines or a
+ * function, is core/shell-nested-programs's answer.
+ */
+export type HeredocDocument = Readonly<{ at: number; text: string | null; substitutions: readonly string[] }>;
 
 /** `<<` with no delimiter word on its line: bash would read the delimiter
  *  from the next line; we cannot know it, so fail closed — judge the
@@ -772,26 +802,30 @@ function findHeredocTerminator(
 }
 
 /** Consume bodies in opener order, one terminator line each. Unterminated
- *  heredocs consume to end of input. */
+ *  heredocs consume to end of input. `texts` are the bodies as written, one
+ *  for each opener up to there. */
 function consumeHeredocBodies(
   text: string,
   openers: readonly HeredocOpener[],
   from: number,
-): Readonly<{ bodies: readonly HeredocBody[]; unparseable: boolean; next: number }> {
+): Readonly<{ bodies: readonly HeredocBody[]; texts: readonly string[]; unparseable: boolean; next: number }> {
   const n = text.length;
   const bodies: HeredocBody[] = [];
+  const texts: string[] = [];
   let unparseable = false;
   let bodyPos = from;
   for (const g of openers) {
     if (bodyPos >= n) break;
     const { terminatorAt, nextBodyPos } = findHeredocTerminator(text, bodyPos, g);
-    const harvest = heredocBodyContribution(text.slice(bodyPos, terminatorAt === -1 ? n : terminatorAt), g);
+    const body = text.slice(bodyPos, terminatorAt === -1 ? n : terminatorAt);
+    const harvest = heredocBodyContribution(body, g);
     if (harvest.unclosed) unparseable = true;
-    bodies.push(...harvest.bodies);
+    texts.push(body);
+    append(bodies, harvest.bodies);
     bodyPos = nextBodyPos;
     if (terminatorAt === -1) break;
   }
-  return { bodies, unparseable, next: bodyPos };
+  return { bodies, texts, unparseable, next: bodyPos };
 }
 
 /** Parse the delimiter word after a `<<`/`<<-` at `pos` (text[pos] is the

@@ -48,7 +48,8 @@ either is refused.**
 - **A word with a brace expansion is written as the words bash makes of it**, in bash's order
   (`core/shell-brace-expansion.ts`, amended 2026-12-30). A path was already matched in every spelling its braces give it
   (ADR-0199), but a command's name and a helper's operation were read from the word as typed. What the words may add to one
-  text is bounded, and past the bound the word counts as text that only the shell knows. Two kinds stay as they are typed:
+  text is bounded, sequences counted out and empty words included, and the bound is asked before a word is built. Past it the
+  word counts as text that only the shell knows. Two kinds stay as they are typed:
   the words a loop goes through, and a word that is only paths behind a variable (`$dir/{a,b}`). None of their words names
   a command or an operation by itself, each is still matched in every spelling, and written out they were refused for
   their number alone.
@@ -63,8 +64,16 @@ either is refused.**
   segment stands: the authority guard judged a substitution in every directory the line may reach, and so refused a write in
   another repository as one in this project. A trap's action, and what passes to a shell through a group, a subshell, a loop
   or a branch, is tied to no one segment, and is judged in every directory the line may reach. It passes only where a pipe
-  leaves or enters the compound before the shell, or a redirect stands at the compound's end after it. A text is literal, or
-  it is a file that only the authority guard reads.
+  leaves or enters the compound before the shell, or a redirect stands at the compound's end after it. A text is literal,
+  it is a file that only the authority guard reads, or it is `unread`.
+- **What reaches a stdin has one answer**, for a command and for a compound: every form of redirect, a here-document, and
+  what the commands before it write into its pipe (amended 2026-12-30). A compound had a shorter list of its own, so a text
+  passed to a shell through a group was judged by fewer rules than one passed to the shell itself.
+- **`printf` is read by its one rule** (`core/shell-printed-text.ts`): the format is used again until no word is left, and
+  what it holds between two directives stands between their words. The words were joined with blanks, which hid that each
+  may be a line of its own. The escapes that `printf`, `%b` and `echo` decode are decoded.
+- **A text the guard cannot tell is `unread`, never left out:** a format it does not know, bytes that are no text, a copy of
+  another descriptor. Both guards refuse it where a shell gets it. Where no shell does, it means nothing.
 - **A program is read as its shell receives it** (`receivedPrograms`): `bash -c "echo \"it's\"; …"` hands on
   `echo "it's"; …`. It was read with the inner backslashes still there. A here-document inside a substitution of such a
   program is read as commands too: it may be what the substitution prints.
@@ -112,6 +121,9 @@ judged once in a decision, however many ways the line reaches it.
 - Brace words, and the place each text runs in (2026-12-30), change no answer of either guard over the same 335,000
   commands. One command more counts as a verification run that cannot be read. The median decision of the authority guard
   costs 0.4% more.
+- One answer for every stdin, and what `printf` prints (2026-12-30): of those 335,000 commands, 47,044 hold a text that this
+  can touch. The authority guard refuses 3 more of them and allows none that it refused. The state-file guard changes no
+  answer. The 3 are long lines that write a script and also feed a loop of shells, or that run what a script prints.
 - `tests/core/shell-line-lexer.differential.test.ts` holds the readings to real bash: over generated lines, no command
   bash traces is hidden from the state-file guard, the authority guard or the write recorder, by its name or by what it
   names after every other word.
@@ -125,7 +137,7 @@ judged once in a decision, however many ways the line reaches it.
   substitution's `<(` anywhere in a quoted `${…}`, an array where bash takes none, a here-document in a `((` that opens a subshell.
 
 **Known gaps (not addressed):**
-- A here-document read through another descriptor (`exec 3<<E; sh <&3`), or by an `alias` of a shell.
+- A here-document read by an `alias` of a shell.
 - `extractShellWriteTargets` does not read the program of a `bash -c`, an `eval` or `xargs`.
 - A variable that holds `..` or part of a name. The state-file guard reads words as written, without values.
 - `extractShellWriteTargets` returns a list of paths, and has no way to say that the writes of a command are unknown. For

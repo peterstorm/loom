@@ -5,6 +5,7 @@
  * `extractEvidence`, which mints each target as a via-shell FileWrite.
  */
 
+import { append } from "./append";
 import { splitCommandSegments, stripComment, stripEnvPrefix } from "./shell-command";
 import { analyzeCommandHead, resolvedCommand, withoutDefinition, withoutQuotes } from "./shell-command-head";
 import { executedShellTexts } from "./shell-heredoc";
@@ -210,7 +211,7 @@ export function extractShellWriteTargets(command: string): string[] {
   const targets: string[] = [];
   for (const raw of [command, ...executedShellTexts(command)].flatMap(splitCommandSegments)) {
     const segment = stripComment(raw);
-    targets.push(...redirectTargetsOf(segment));
+    append(targets, redirectTargetsOf(segment));
     for (const words of commandsOf(segment)) {
       collectTeeTargets(words, targets);
       collectMoveCopyTargets(words, targets);

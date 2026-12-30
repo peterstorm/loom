@@ -21,8 +21,23 @@ import { KNOWN_WORD_PART, OPAQUE_PART, renderWordParts, type TagPart, type WordP
 export type SubstitutionRendering = (body: string, context: SubstitutionContext) => readonly WordPart[];
 
 /** The substitutions of a rendered text: their bodies, outermost-first (one
- *  nesting level), and where in that text what stands for each begins. */
-export type RenderedBodies = Readonly<{ bodies: readonly string[]; starts: readonly number[] }>;
+ *  nesting level), where in that text what stands for each begins, and where
+ *  the text goes on after each, there and in the source. */
+export type RenderedBodies = Readonly<{
+  bodies: readonly string[];
+  starts: readonly number[];
+  resumes: readonly Readonly<{ source: number; rendered: number }>[];
+}>;
+
+/** Where in a rendered text each of `offsets` stands: places of its source, in order, that are in no substitution. */
+export function renderedOffsets({ resumes }: Pick<RenderedBodies, "resumes">, offsets: readonly number[]): readonly number[] {
+  let next = 0;
+  return offsets.map((offset) => {
+    while (next < resumes.length && resumes[next].source <= offset) next++;
+    const last = resumes[next - 1];
+    return last === undefined ? offset : last.rendered + offset - last.source;
+  });
+}
 
 export interface SubstitutionScan extends RenderedBodies {
   /** Text with each substitution replaced by the parts `onBody(body)` returns,
@@ -35,10 +50,11 @@ export interface SubstitutionScan extends RenderedBodies {
 }
 
 /** One piece of a walked text: text the walk copied as written, or one
- *  substitution with what the walk knows of it. */
+ *  substitution with what the walk knows of it and where the text goes on
+ *  after it. */
 export type SubstitutionPiece =
   | Readonly<{ kind: "written"; text: string }>
-  | Readonly<{ kind: "substitution"; body: string; context: SubstitutionContext }>;
+  | Readonly<{ kind: "substitution"; body: string; context: SubstitutionContext; end: number }>;
 
 /**
  * A text's top-level substitutions, found by one walk (`findSubstitutions`):
@@ -141,8 +157,8 @@ export function findSubstitutions(text: string): FoundSubstitutions {
   };
   const found = (opener: number, bodyStart: number, close: number, context: SubstitutionContext): void => {
     writtenUpTo(opener);
-    pieces.push(Object.freeze({ kind: "substitution", body: text.slice(bodyStart, close), context }));
     writtenFrom = close + 1;
+    pieces.push(Object.freeze({ kind: "substitution", body: text.slice(bodyStart, close), context, end: writtenFrom }));
   };
   const ended = (end: number, unclosed: boolean): FoundSubstitutions => {
     writtenUpTo(end);
@@ -185,20 +201,23 @@ export function findSubstitutions(text: string): FoundSubstitutions {
  *  `onBody` returns for it, rendered (`renderWordParts`) in order. */
 export const renderSubstitutions = (found: FoundSubstitutions, onBody: SubstitutionRendering): string => rendered(found, onBody).rebuilt;
 
-/** `renderSubstitutions`, with where the rendering of each substitution starts in it. */
-function rendered(found: FoundSubstitutions, onBody: SubstitutionRendering): Pick<SubstitutionScan, "rebuilt" | "starts"> {
+/** `renderSubstitutions`, with where the rendering of each substitution starts and ends in it. */
+function rendered(found: FoundSubstitutions, onBody: SubstitutionRendering): Pick<SubstitutionScan, "rebuilt" | "starts" | "resumes"> {
   const texts = found.pieces.map((piece) =>
     match(piece)
       .with({ kind: "written" }, ({ text }) => text)
       .with({ kind: "substitution" }, ({ body, context }) => renderWordParts(onBody(body, context)))
       .exhaustive());
   const starts: number[] = [];
+  const resumes: RenderedBodies["resumes"][number][] = [];
   let at = 0;
   texts.forEach((text, index) => {
-    if (found.pieces[index].kind === "substitution") starts.push(at);
+    const piece = found.pieces[index];
+    if (piece.kind === "substitution") starts.push(at);
     at += text.length;
+    if (piece.kind === "substitution") resumes.push({ source: piece.end, rendered: at });
   });
-  return { rebuilt: texts.join(""), starts };
+  return { rebuilt: texts.join(""), starts, resumes };
 }
 
 /** The substitution bodies `found` holds, outermost-first. */
@@ -246,12 +265,12 @@ export type SubstitutionViews = RenderedBodies & Readonly<{
  *  making one is a defect, never a line: it throws. */
 export function substitutionViews(text: string): SubstitutionViews {
   const found = findSubstitutions(text);
-  const { rebuilt: opaque, starts } = rendered(found, opaqueRendering);
+  const { rebuilt: opaque, starts, resumes } = rendered(found, opaqueRendering);
   const known = renderSubstitutions(found, outputRendering);
   if (known.length !== opaque.length) {
     throw new Error(`the known view (${known.length} code units) is not aligned with the opaque view (${opaque.length}): a tag renders as more than one code unit`);
   }
-  const views = { opaque, known, bodies: bodiesOf(found), starts, unclosed: found.unclosed };
+  const views = { opaque, known, bodies: bodiesOf(found), starts, resumes, unclosed: found.unclosed };
   return Object.freeze(views) as SubstitutionViews;
 }
 

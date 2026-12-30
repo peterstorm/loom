@@ -166,19 +166,39 @@ function classifyBraceBody(text: string, start: number, close: number): ParamExp
   return { kind: "empty", end }; // `${name}`, `:?`/`?` error, transforms, substring
 }
 
+/** Where the `{` at each place of a text closes, every brace of the text counted; undefined for one that never does. */
+export type BraceCloses = (open: number) => number | undefined;
+
+/**
+ * The closes of `text`, all found in one pass when the first is asked for: a
+ * search from each `{` would cost the square of a text in which none closes.
+ */
+export function braceCloses(text: string): BraceCloses {
+  let closes: ReadonlyMap<number, number> | null = null;
+  const paired = (): ReadonlyMap<number, number> => {
+    const found = new Map<number, number>();
+    const open: number[] = [];
+    for (let at = 0; at < text.length; at++) {
+      if (text[at] === "{") open.push(at);
+      const opened = text[at] === "}" ? open.pop() : undefined;
+      if (opened !== undefined) found.set(opened, at);
+    }
+    return found;
+  };
+  return (at) => (closes ??= paired()).get(at);
+}
+
 /**
  * Parse a `$…` parameter expansion at `text[start] === "$"`. See ParamExpansion.
+ * `closes` counts from `base`, where `text` starts in the text it is of.
  */
-function paramExpansionEnd(text: string, start: number): ParamExpansion {
+function paramExpansionEnd(text: string, start: number, closes: BraceCloses, base: number): ParamExpansion {
   const next = text[start + 1];
   if (next === undefined) return { kind: "none" };
   if (next === "{") {
-    let depth = 1;
-    for (let j = start + 2; j < text.length; j++) {
-      if (text[j] === "{") depth++;
-      else if (text[j] === "}" && --depth === 0) return classifyBraceBody(text, start, j);
-    }
-    return { kind: "none" }; // unbalanced `${` — leave literal, caller fails closed elsewhere
+    const close = closes(base + start + 1);
+    // unbalanced `${` — leave literal, caller fails closed elsewhere
+    return close === undefined ? { kind: "none" } : classifyBraceBody(text, start, close - base);
   }
   if (/[A-Za-z_]/.test(next)) {
     let j = start + 2;
@@ -250,13 +270,15 @@ const UNSET_VIEW: RevealChoice = ({ kind }) => kind === "colonless-default";
  * guarded literal beyond one nesting level. The single source of truth for
  * the unquoted and double-quoted `$` call sites, so they cannot drift on the
  * reveal rules (the concealment/fail-open bypass this file has fought for
- * rounds). `base` is where `text` starts in the text the walk began on.
+ * rounds). `base` is where `text` starts in the text the walk began on, whose
+ * braces `closes` pairs.
  */
 function wordContribution(
   text: string,
   pe: Extract<ParamExpansion, { kind: "word" }>,
   reveal: RevealChoice,
   quoted: QuotedCharacter,
+  closes: BraceCloses,
   base: number,
 ): string {
   const at = base + pe.wordStart;
@@ -264,7 +286,7 @@ function wordContribution(
   if (pe.form === "alternate") shown = reveal({ kind: "alternate", at });
   else if (pe.colonless) shown = reveal({ kind: "colonless-default", at });
   return shown
-    ? normalizeShellSpanInternal(text.slice(pe.wordStart, pe.end - 1), 0, "matching-view", reveal, quoted, at).value
+    ? normalizeShellSpanInternal(text.slice(pe.wordStart, pe.end - 1), 0, "matching-view", reveal, quoted, closes, at).value
     : "";
 }
 
@@ -276,7 +298,8 @@ function wordContribution(
  * and by `reveal`, which selects the variable state, and `quoted`, which says
  * what a quoted character stands as. `base` is where `text`
  * starts in the text the walk began on (non-zero only inside a revealed word),
- * so every optional form is named by one index at any depth. Caveat: for
+ * so every optional form is named by one index at any depth, and `closes` pairs
+ * that text's braces for every depth. Caveat: for
  * double-quoted `\c` where `c` is a non-special char, bash KEEPS the backslash
  * (`"a\c"` → `a\c`) but this normalizer DROPS it (→ `ac`); that
  * over-normalizes — reveal-monotonic for the guard (can only expose a guarded
@@ -288,6 +311,7 @@ function normalizeShellSpanInternal(
   mode: NormalizeMode,
   reveal: RevealChoice,
   quoted: QuotedCharacter,
+  closes: BraceCloses,
   base: number,
 ): NormalizedSpan {
   const redirectWord = mode === "redirect-word";
@@ -309,9 +333,9 @@ function normalizeShellSpanInternal(
       // `quote === "'"` fallthrough below, since paramExpansionEnd is only
       // reached when quote !== "'").
       if (c === "$" && quote === '"') {
-        const pe = paramExpansionEnd(text, i);
+        const pe = paramExpansionEnd(text, i, closes, base);
         if (pe.kind === "word") {
-          value += wordContribution(text, pe, reveal, quoted, base);
+          value += wordContribution(text, pe, reveal, quoted, closes, base);
           i = pe.end - 1; continue;
         }
         if (pe.kind === "empty") { i = pe.end - 1; continue; }
@@ -332,11 +356,11 @@ function normalizeShellSpanInternal(
       continue;
     }
     if (c === "$") {
-      const pe = paramExpansionEnd(text, i);
+      const pe = paramExpansionEnd(text, i, closes, base);
       // `$name`/`${…}`: delete to unset→empty; word forms contribute `w` per
       // family and `reveal` (see wordContribution).
       if (pe.kind === "word") {
-        value += wordContribution(text, pe, reveal, quoted, base);
+        value += wordContribution(text, pe, reveal, quoted, closes, base);
         i = pe.end - 1; continue;
       }
       if (pe.kind === "empty") { i = pe.end - 1; continue; }
@@ -362,25 +386,26 @@ function normalizeShellSpanInternal(
  * The redirect target word starting at `start`, normalized the way bash
  * reads it with every variable unset (the evidence reader's one view): it
  * ends (exclusive) at the first unquoted word boundary, and an unquoted
- * backtick quotes.
+ * backtick quotes. A caller that reads several words of one text finds its
+ * braces' `closes` once.
  */
-export function normalizeShellSpan(text: string, start: number): NormalizedSpan {
-  return normalizeShellSpanInternal(text, start, "redirect-word", UNSET_VIEW, AS_WRITTEN, 0);
+export function normalizeShellSpan(text: string, start: number, closes: BraceCloses = braceCloses(text)): NormalizedSpan {
+  return normalizeShellSpanInternal(text, start, "redirect-word", UNSET_VIEW, AS_WRITTEN, closes, 0);
 }
 
 /** Every optional form the matching view of `text` from `start` can ask about:
  *  the walk with every word revealed, so each nested form is reached. */
-function optionalForms(text: string, start: number): readonly number[] {
+function optionalForms(text: string, start: number, closes: BraceCloses): readonly number[] {
   const forms = new Set<number>();
   normalizeShellSpanInternal(text, start, "matching-view", ({ at }) => {
     forms.add(at);
     return true;
-  }, AS_WRITTEN, 0);
+  }, AS_WRITTEN, closes, 0);
   return [...forms];
 }
 
 /** How many combinations `normalizeShellVariants` spells `text` out in, for a caller that pays for them first. */
-export const variantCount = (text: string): number => (text.includes("${") ? 2 ** optionalForms(text, 0).length : 1);
+export const variantCount = (text: string): number => (text.includes("${") ? 2 ** optionalForms(text, 0, braceCloses(text)).length : 1);
 
 /**
  * Every text bash may produce for `text` from `start` (matching-view): each
@@ -399,14 +424,15 @@ export function normalizeShellVariants(
   maxVariants: number,
   quoted: QuotedCharacter = AS_WRITTEN,
 ): readonly string[] | null {
-  const forms = optionalForms(text, start);
+  const closes = braceCloses(text);
+  const forms = optionalForms(text, start, closes);
   const combinations = 2 ** forms.length;
   if (!Number.isSafeInteger(combinations) || combinations > maxVariants) return null;
 
   const values = new Set<string>();
   for (let view = 0; view < combinations; view += 1) {
     const revealed = new Set(forms.filter((_, bit) => Math.floor(view / 2 ** bit) % 2 === 1));
-    values.add(normalizeShellSpanInternal(text, start, "matching-view", ({ at }) => revealed.has(at), quoted, 0).value);
+    values.add(normalizeShellSpanInternal(text, start, "matching-view", ({ at }) => revealed.has(at), quoted, closes, 0).value);
   }
   return Object.freeze([...values]);
 }

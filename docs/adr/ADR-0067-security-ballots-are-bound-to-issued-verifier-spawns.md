@@ -464,9 +464,10 @@ defence in depth. Where a bullet below contradicts one above, this one wins.
   `pi`, `npx|bunx|pnpm dlx` of either). `securityAuditVerifyInvocations` walks the same forms; an
   invocation found in fed text is unresolved (the shell reads it after the gate). Remaining gaps,
   pinned as allowed: runtime-built command or helper names, a variable holding a whole path,
-  runtime-built interpreter code, names in `printf` escapes, a runtime-built script then run, a
+  runtime-built interpreter code, a runtime-built script then run, a
   same-line symlink with a runtime-built target, and an interpreter's own script file.
   *Narrowed by note K: a variable the line binds to a static value is judged with that value.*
+  *Narrowed by ADR-0179 (2026-12-30): the escapes of a `printf` piped to a shell are decoded.*
 - **G — Pi subagent detection.** `pi/subagent-process.ts` decides from an explicit environment
   marker, never launch flags: every Loom Pi session publishes `LOOM_PI_PARENT_PID` (+
   `LOOM_PI_PARENT_SESSION`) into its own environment at load and session start, which every

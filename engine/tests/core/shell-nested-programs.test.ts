@@ -7,15 +7,17 @@
  * is expected of a route is the answer to the typed line, which is asserted to
  * be a refusal for each write, so no row holds by both sides being allowed.
  */
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
+import { decideSharedTreeGit } from "../../src/core/shared-tree-git";
 import { readingBudget } from "../../src/core/shell-match-views";
-import { argumentCommands, lineTexts, literalOutputs, nestedShellTexts, trapActions, wordPrograms } from "../../src/core/shell-nested-programs";
-import { hereStrings, inputRedirectFiles } from "../../src/core/shell-redirects";
+import { argumentCommands, lineTexts, nestedShellTexts, trapActions, wordPrograms, type HandedText } from "../../src/core/shell-nested-programs";
 import { OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
-import { decideSubagentAuthority, readAuthorityLine } from "../../src/core/subagent-authority";
+import { decideSubagentAuthority, readAuthorityLine, renderSubagentAuthorityRefusal, securityAuditVerifyInvocations } from "../../src/core/subagent-authority";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { defaultGuardedLocations, GUARDED, guardDecision } from "../fixtures/guard-decision";
+import { MODERN_BASH } from "../fixtures/modern-bash";
 
 const single = (text: string): string => `'${text.replace(/'/g, "'\\''")}'`;
 const double = (text: string): string => `"${text.replace(/[\\$`"]/g, "\\$&")}"`;
@@ -60,11 +62,11 @@ const ROUTES: readonly (readonly [name: string, line: (text: string) => string])
   ["env -S behind a wrapper that env runs", (text) => `env nice -n 5 env -S${single(text)}`],
   ["eval --", (text) => `eval -- ${single(text)}`],
   ["eval -- behind a wrapper, in double quotes", (text) => `command eval "--" ${double(text)}`],
-  ["echo -e piped to a shell", (text) => `echo -e ${single(text)} | bash`],
+  ["echo -e piped to a shell", (text) => `echo -e ${single(text.replace(/\\/g, "\\\\"))} | bash`],
   ["echo -n -E in a process substitution", (text) => `bash <(echo -n -E ${single(text)})`],
   ["printf with a bare format", (text) => `printf %s ${single(text)} | bash`],
   ["printf -- with a bare format in a substitution", (text) => `eval "$(printf -- '%s' ${single(text)})"`],
-  ["printf with a format of words", (text) => `printf '%s %s' ${text.split(" ").map(double).join(" ")} | bash`],
+  ["printf with a format of words", (text) => `printf '%s ' ${text.split(" ").map(double).join(" ")} | bash`],
   ["a group piped to a shell", (text) => `{ true; echo ${single(text)}; } | bash`],
   ["a subshell piped to a shell", (text) => `(echo ${single(text)}; true) | cat | bash`],
   ["a loop piped to a shell", (text) => `for i in 1; do echo ${single(text)}; done | bash`],
@@ -91,6 +93,52 @@ const ROUTES: readonly (readonly [name: string, line: (text: string) => string])
   ["eval in a trap in sh -c", (text) => `sh -c ${single(`trap ${single(`eval ${single(text)}`)} EXIT`)}`],
   ["after another command", (text) => `npm test && bash -c ${single(text)}`],
 ];
+
+/** A command that prints `text`: what stands on its line, and what comes after that line. */
+type Producer = Readonly<{ command: string; after: string }>;
+const oneLine = (command: string): Producer => ({ command, after: "" });
+/** The words of a format that prints `text` whole. */
+const asFormat = (text: string): string => single(text.replace(/\\/g, "\\\\").replace(/%/g, "%%"));
+
+const PRODUCERS: readonly (readonly [name: string, prints: (text: string) => Producer])[] = [
+  ["echo", (text) => oneLine(`echo ${double(text)}`)],
+  ["echo -e, a character of it escaped", (text) => oneLine(`echo -e ${single(`\\0${text.charCodeAt(0).toString(8)}${text.slice(1).replace(/\\/g, "\\\\")}`)}`)],
+  ["printf, a line", (text) => oneLine(`printf '%s\\n' ${single(text)}`)],
+  ["printf, the last line of several", (text) => oneLine(`printf '%s\\n' true ${single(text)}`)],
+  ["printf, words around", (text) => oneLine(`printf 'true; %s; %s\\n' ${single(text)} true ls`)],
+  ["printf, its format", (text) => oneLine(`printf ${asFormat(text)}`)],
+  ["echo of what echo prints", (text) => oneLine(`echo "$(echo ${single(text)})"`)],
+  ["cat of a here-string", (text) => oneLine(`cat <<<${single(text)}`)],
+  ["cat of what echo prints", (text) => oneLine(`cat <(echo ${single(text)})`)],
+  ["cat of a here-document", (text) => ({ command: "cat <<'E'", after: `\n${text}\nE\n` })],
+];
+
+/** A command that runs its stdin as a shell: what stands before the whole line, and the command that a redirect follows. */
+type Consumer = Readonly<{ before: string; command: string }>;
+const CONSUMERS: readonly (readonly [name: string, consumer: Consumer])[] = [
+  ...["bash", "bash -s", "env A=1 bash", ". /dev/stdin", "{ true; bash; }", "(bash; true)", "while true; do bash; done", "if true; then bash; fi",
+    "case a in a) bash;; esac", "{ ls; { bash; }; }"].map((command) => [command, { before: "", command }] as const),
+  ["a function", { before: "f() { bash; }; ", command: "f" }],
+  ["a function in a group", { before: "function f { true; sh; }; ", command: "{ f; }" }],
+  ["a function that runs its words", { before: "f() { \"$@\"; }; ", command: "f sh" }],
+];
+
+/** How the output of the one gets to the stdin of the other. */
+const JOINTS: readonly (readonly [name: string, line: (producer: Producer, consumer: string) => string])[] = [
+  ["a pipe", ({ command, after }, consumer) => `${command} | ${consumer}${after}`],
+  ["a pipe through cat", ({ command, after }, consumer) => `${command} | cat | ${consumer}${after}`],
+  ["a pipe out of a group", ({ command, after }, consumer) => `{ true; ${command}${after || "; "}} | ${consumer}`],
+  ["a pipe out of a subshell", ({ command, after }, consumer) => `(${command}${after}) | ${consumer}`],
+  ["a here-string", ({ command, after }, consumer) => `${consumer} <<<"$(${command}${after})"`],
+  ["a process substitution", ({ command, after }, consumer) => `${consumer} < <(${command}${after})`],
+  ["one opened to read and write", ({ command, after }, consumer) => `${consumer} <> <(${command}${after})`],
+  ["the stdin of the whole line", ({ command, after }, consumer) => `exec < <(${command}${after}); ${consumer}`],
+];
+
+/** Each producer × joint × consumer. */
+const STDIN_ROUTES: readonly (readonly [name: string, line: (text: string) => string])[] =
+  PRODUCERS.flatMap(([printed, prints]) => JOINTS.flatMap(([joint, join]) => CONSUMERS.map(([reader, { before, command }]) =>
+    [`${printed}, ${joint}, to ${reader}`, (text: string) => `${before}${join(prints(text), command)}`] as const)));
 
 /** `path` spelled so that bash still reads `path`, or a path to the same place. */
 const SPELLINGS: readonly (readonly [name: string, spell: (path: string) => string])[] = [
@@ -240,6 +288,68 @@ describe("the authority guard answers a nested shell's text as it answers the ty
   });
 });
 
+describe("a text that reaches a shell's stdin is judged as the typed line, whoever prints it, however it gets there and whatever stands round the shell", () => {
+  /** Quotes that only the shell further in takes off, a name that does not stand first, and a helper's words. */
+  const refusedByState = [`rm -rf ".claude"/state`, `echo x > .cl"aude"/state/active_task_graph.json`];
+  const refusedByAuthority = [`rm d"i"r/x`, "loom helper security-audit finalize"];
+  const HARMLESS = [`npm test && echo "it's 100% done"`, `rm -rf "$tmp"`, `git log --format='%h %s' -3`];
+  const inside = { ...PROTECTED_DIR_CONTEXT, cwd: "/protected" };
+  const authority = (command: string): string => decideSubagentAuthority(command, inside).kind;
+  const wrong = (texts: readonly string[], isRight: (command: string) => boolean): readonly string[] =>
+    [...texts, ...STDIN_ROUTES.flatMap(([, line]) => texts.map(line))].filter((command) => !isRight(command));
+
+  it("the product is whole, and bash runs the text on every route of it", () => {
+    expect(STDIN_ROUTES).toHaveLength(PRODUCERS.length * JOINTS.length * CONSUMERS.length);
+    // The text ends its shell, since a pipe opened to read and write never does: a loop starts another, and `.` reads to the end first.
+    const endless = (name: string): boolean => name.includes("while") || name.endsWith("one opened to read and write, to . /dev/stdin");
+    const lines = STDIN_ROUTES.filter(([name]) => !endless(name)).map(([, line]) => line("echo RAN\nexit\n"));
+    const silent = lines.filter((line) =>
+      !spawnSync(MODERN_BASH ?? "bash", ["-c", line], { encoding: "utf-8", input: "", timeout: 3_000, killSignal: "SIGKILL" }).stdout.includes("RAN"));
+    expect(MODERN_BASH === null ? [] : silent).toEqual([]);
+  }, 120_000);
+
+  it("the state-file guard refuses each write on all of them", () => {
+    expect(wrong(refusedByState, (command) => guardDecision(command) === "block")).toEqual([]);
+  }, 120_000);
+
+  it("the authority guard refuses each write on all of them", () => {
+    expect(wrong(refusedByAuthority, (command) => authority(command) === "refuse")).toEqual([]);
+  }, 120_000);
+
+  it("both allow what is harmless on all of them", () => {
+    expect(wrong(HARMLESS, (command) => guardDecision(command) === "allow")).toEqual([]);
+    expect(wrong(HARMLESS, (command) => decideSubagentAuthority(command, PROTECTED_DIR_CONTEXT).kind === "allow")).toEqual([]);
+  }, 120_000);
+});
+
+describe("a text the guard cannot tell is refused where a shell runs it", () => {
+  const UNREAD = [
+    `printf "$format" a | bash`, `printf '%f' 1 | bash`, `{ printf '%(%Y)T' 1; } | sh`, `bash <<<"$(printf '%*s' 3 a)"`, `{ bash; } < <(printf "$format" a)`,
+    `bash -c "$(printf "$format" a)"`, `trap "$(printf '%f' 1)" EXIT`, "bash <&3", "{ bash; } <&3", `bash <&"$fd"`, "cat <&3 | bash",
+    `cat ${Array.from({ length: 9 }, (_, index) => `f${index}`).join(" ")} | bash`,
+  ];
+
+  it.each(UNREAD)("%s", (command) => {
+    expect(guardDecision(command)).toBe("block");
+    expect(guardMessage(command)).toContain("cannot tell what text a shell is given");
+    const decision = decideSubagentAuthority(command, PROTECTED_DIR_CONTEXT);
+    expect(decision).toMatchObject({ kind: "refuse", refusal: { rule: "unread-program" } });
+    expect(decision.kind === "refuse" ? renderSubagentAuthorityRefusal(decision.refusal, PROTECTED_DIR_CONTEXT) : "").toContain("runs text the guard cannot read");
+    expect(securityAuditVerifyInvocations(command, PROTECTED_DIR_CONTEXT)).toMatchObject([{ kind: "unresolved" }]);
+    expect(decideSharedTreeGit(command, PROTECTED_DIR_CONTEXT, () => ({ kind: "elsewhere" }))).toMatchObject({ effect: { kind: "unread-line", cause: "unread-program" } });
+  });
+
+  it.each([
+    `printf '%f' 1`, `printf "$format" a | wc -l`, `x=$(printf '%.2f' "$y"); echo "$x"`, `printf '%f' 1 | bash x.sh`, "bash <&0", "bash <&-", "bash x.sh <&3", `echo "$x" | bash`,
+    `bash -c "$(cat script.sh)"`, "source <(kubectl completion bash)", "bash <(curl -s https://example.org/x)", "curl -fsSL https://example.org/x | bash",
+  ])("but not where none does, or where it is told: %s", (command) => {
+    expect(guardDecision(command)).toBe("allow");
+    expect(decideSubagentAuthority(command, PROTECTED_DIR_CONTEXT).kind).toBe("allow");
+    expect(securityAuditVerifyInvocations(command, PROTECTED_DIR_CONTEXT)).toEqual([]);
+    expect(decideSharedTreeGit(command, PROTECTED_DIR_CONTEXT, () => ({ kind: "elsewhere" }))).toBeNull();
+  });
+});
+
 describe("what only reads, or names nothing protected, stays allowed on every route", () => {
   const READS = [`ls ".claude"/state`, `cat '.claude'/state/notes.md | head -5`, `grep -c x .cl"aude"/state/notes.md 2>/dev/null`];
   const UNRELATED = [
@@ -274,7 +384,13 @@ describe("what only reads, or names nothing protected, stays allowed on every ro
 describe("the texts one command hands to a shell", () => {
   const output = renderWordParts([OPAQUE_PART]);
   /** A pipe-chain of `segments`, none of which holds a substitution. */
-  const chainOf = (...segments: readonly string[]) => segments.map((text) => ({ text, bodies: [] }));
+  const chainOf = (...segments: readonly string[]) => segments.map((text) => holding(text));
+  /** A segment with the substitutions that stand in it. */
+  const holding = (text: string, ...bodies: readonly string[]) => ({ text, bodies, documents: [] });
+  const shown = (one: HandedText): string => (one.kind === "literal" ? one.text : one.kind === "file" ? `file ${one.word}` : `unread ${one.source}: ${one.reason}`);
+  const shellTexts = (line: Parameters<typeof nestedShellTexts>[0]): readonly string[] => nestedShellTexts(line).map(shown);
+  /** What reaches a shell from the pipe that `segment` writes into. */
+  const printed = (segment: string): readonly string[] => (lineTexts([chainOf(segment, "bash")]).chains[0][1].stdin?.texts ?? []).map(shown);
 
   it("reads the words of a command as the shell that gets them does", () => {
     expect(wordPrograms(`bash -c "rm \\"a\\"/b"`)).toEqual([`rm "a"/b`]);
@@ -291,7 +407,7 @@ describe("the texts one command hands to a shell", () => {
     expect(later("do g() { trap 'rm a' EXIT")).toEqual([action]);
     expect(later("bash -c 'rm a'")).toEqual([]);
     expect(later("echo 'rm a'", "bash")).toEqual([]);
-    expect(nestedShellTexts([chainOf("do bash -c 'rm a'"), chainOf("f() { echo 'rm b'", "sh")])).toEqual(["rm a", "rm b"]);
+    expect(shellTexts([chainOf("do bash -c 'rm a'"), chainOf("f() { echo 'rm b'", "sh")])).toEqual(["rm a", "rm b"]);
   });
 
   it("says what each segment's stdin gives the program that reads it, a file by the word that names it", () => {
@@ -303,13 +419,49 @@ describe("the texts one command hands to a shell", () => {
     expect(stdin("sh <<<'rm a' <b")).toEqual([{ reader: "shell", texts: [{ kind: "literal", text: "rm a", source: "a here-string" }, { kind: "file", word: "b" }] }]);
     expect(stdin("echo 'rm a'", "bash x.sh")).toEqual([null, null]);
     const many = Array.from({ length: 9 }, (_, index) => `f${index}`);
-    expect(stdin(`cat ${many.join(" ")}`, "sh")[1]?.texts).toHaveLength(8);
+    expect(stdin(`cat ${many.slice(1).join(" ")}`, "sh")[1]?.texts).toHaveLength(8);
+    expect(stdin(`cat ${many.join(" ")}`, "sh")[1]?.texts).toMatchObject([{ kind: "unread" }]);
+    expect(printed("cat < a.sh")).toContain("file a.sh");
+    expect(printed("wc < a.sh")).toEqual([]);
+  });
+
+  it("gives each program of a pipe what was written since the last of its kind read from it", () => {
+    const stdin = (...segments: readonly string[]) => lineTexts([chainOf(...segments)]).chains[0].map((texts) => texts.stdin?.texts.map(shown) ?? null);
+    expect(stdin("echo a", "bash", "echo b", "sh")).toEqual([null, ["a"], null, ["b"]]);
+    expect(stdin("echo a", "python3", "sh")).toEqual([null, ["a"], ["a"]]);
+  });
+
+  it("reads every form of a redirect to stdin, and none to another descriptor", () => {
+    const given = (redirect: string) => lineTexts([[holding(`bash ${redirect}`, "echo 'rm a'")]]).chains[0][0].stdin?.texts.map(shown);
+    expect(given(`<<< "x ${output}"`)).toEqual([`x ${output}`, "rm a"]);
+    expect(given(`< ${output}`)).toEqual([`file ${output}`, "rm a"]);
+    expect(given(`<> ${output}`)).toEqual([`file ${output}`, "rm a"]);
+    expect(given("0<b")).toEqual(["file b"]);
+    expect(given("<&3")).toEqual(["unread its stdin: it is a copy of the descriptor 3"]);
+    for (const none of ["", "3<b", "4<&3", "<&-", "0<&0", "> b", "2>&1"]) expect(given(none), none).toEqual([]);
+  });
+
+  it("follows a call of the line's own functions where a shell of the line reads its stdin, or the call names one", () => {
+    const later = (...line: readonly (readonly string[])[]) => shellTexts(line.map((chain) => chainOf(...chain)));
+    expect(later(["f() { bash"], ["}"], ["echo 'rm a'", "f"])).toEqual(["rm a"]);
+    expect(later(["f() { bash"], ["}"], ["f <<<'rm a'"])).toEqual(["rm a"]);
+    expect(later([`f() { "$@"`], ["}"], ["echo 'rm a'", "f sh"])).toEqual(["rm a"]);
+    expect(later([`f() { "$@"`], ["}"], ["echo 'rm a'", "f wc"])).toEqual([]);
+    expect(later(["f() { bash x.sh"], ["}"], ["echo 'rm a'", "f"])).toEqual([]);
+    expect(later(["f() { bash"], ["}"], ["echo 'rm a'", "g"])).toEqual([]);
+  });
+
+  it("follows what an exec gives every command after it", () => {
+    const later = (...line: readonly (readonly string[])[]) => shellTexts(line.map((chain) => chainOf(...chain)));
+    expect(later(["exec <<<'rm a'"], ["bash"])).toEqual(["rm a"]);
+    expect(later(["bash"], ["exec <<<'rm a'"])).toEqual([]);
+    expect(later(["exec 3>b"], ["bash"])).toEqual([]);
   });
 
   it("hands what a line prints through a compound to each shell of it, and a line without one nothing", () => {
-    const words = (line: readonly (readonly string[])[]) =>
-      lineTexts(line.map((chain) => chainOf(...chain))).later.map((one) => (one.kind === "literal" ? one.text : `file ${one.word}`));
-    expect(words([["{ echo 'rm a'"], ["cat b.sh"], ["cat <<<'rm c'"], ["node 'rm d'"], ["}", "bash"]])).toEqual(["rm a", "file b.sh", "rm c"]);
+    const words = (line: readonly (readonly string[])[]) => lineTexts(line.map((chain) => chainOf(...chain))).later.map(shown);
+    // The words of a program that is no printer count here as they do in a pipe of their own.
+    expect(words([["{ echo 'rm a'"], ["cat b.sh"], ["cat <<<'rm c'"], ["node 'rm d'"], ["}", "bash"]])).toEqual(["rm a", "file b.sh", "rm c", "rm d"]);
     expect(words([["echo 'rm a'"], ["{ ls"], ["}", "wc"], ["bash"]])).toEqual(["rm a"]);
     expect(words([["{ echo 'rm a'"], ["}", "wc"]])).toEqual([]);
     expect(words([["{ echo 'rm a'"], ["}"], ["ls", "bash"]])).toEqual([]);
@@ -318,13 +470,12 @@ describe("the texts one command hands to a shell", () => {
   });
 
   it("takes for a compound's stdin only the redirect behind its end, and for its output no file a command only reads", () => {
-    const words = (line: readonly (readonly string[])[]) =>
-      lineTexts(line.map((chain) => chainOf(...chain))).later.map((one) => (one.kind === "literal" ? one.text : `file ${one.word}`));
+    const words = (line: readonly (readonly string[])[]) => lineTexts(line.map((chain) => chainOf(...chain))).later.map(shown);
     expect(words([["if read T < a"], ["then ls"], ["fi"], ["bash"]])).toEqual([]);
     expect(words([["{ read T < a"], ["}"], ["bash"]])).toEqual([]);
     for (const end of ["fi", "done", "esac", "}", "} }", "true)", "(true)"]) expect(words([["bash"], [`${end} < a`]]), end).toEqual(["file a"]);
     expect(words([["bash"], ["donee < a"], ["echo ${x} < a"]])).toEqual([]);
-    expect(words([["{ touch b < a"], ["tee c <<<'rm d'"], ["}", "bash"]])).toEqual(["rm d"]);
+    expect(words([["{ touch b < a"], ["tee c <<<'rm d'"], ["}", "bash"]])).toEqual(["b", "c", "rm d"]);
   });
 
   it("feeds through a compound only a shell that the pipe or the redirect reaches", () => {
@@ -338,7 +489,7 @@ describe("the texts one command hands to a shell", () => {
     // The shell runs after the loop that is given the file.
     expect(later(["while read f"], ["do ls"], ["done < a"], ["bash"])).toEqual([]);
     for (const open of ["{ ls", "(ls", "while ls", "until ls", "if ls", "for a in b", "select a in b", "case a in b) ls", "! { ls"]) {
-      expect(later(["echo 'rm a'", open], ["bash"]), open).toMatchObject([{ text: "rm a" }]);
+      expect(later(["echo 'rm a'", open], ["bash"])[0], open).toMatchObject({ text: "rm a" });
     }
     for (const word of ["format ls", "ls while", "do ls"]) expect(later(["echo 'rm a'", word], ["bash"]), word).toEqual([]);
   });
@@ -346,7 +497,7 @@ describe("the texts one command hands to a shell", () => {
   it("takes the braces of a parameter for no group", () => {
     const later = (...line: readonly (readonly string[])[]) => lineTexts(line.map((chain) => chainOf(...chain))).later;
     expect(later(["echo 'rm a'", "ls ${x}"], ["bash"])).toEqual([]);
-    expect(later(["echo 'rm a'", "{ ls ${x}"], ["bash"])).toMatchObject([{ text: "rm a" }]);
+    expect(later(["echo 'rm a'", "{ ls ${x}"], ["bash"])[0]).toMatchObject({ text: "rm a" });
   });
 
   it("reads the command line env splits, and no option of the command env runs", () => {
@@ -377,27 +528,20 @@ describe("the texts one command hands to a shell", () => {
     expect(trapActions("echo 'rm a' EXIT")).toEqual([]);
   });
 
-  it("prints what echo and printf are given, in both readings of its quotes", () => {
-    expect(literalOutputs(`echo "rm \\"a\\""`)).toEqual([`rm \\"a\\"`, `rm "a"`]);
-    expect(literalOutputs(`printf 'rm a\\nrm b'`)).toEqual(["rm a\nrm b"]);
-    expect(literalOutputs("cat <<<'rm a'")).toContain("rm a");
-    expect(literalOutputs("echo")).toEqual([]);
-  });
-
-  it("prints no option of echo, and no format of printf that prints only its words", () => {
-    expect(literalOutputs("echo -e -nE 'rm a' -n")).toEqual(["rm a -n"]);
-    expect(literalOutputs("echo -n")).toEqual([]);
-    expect(literalOutputs("echo -x a")).toEqual(["-x a"]);
-    expect(literalOutputs("printf %s 'rm a'")).toEqual(["rm a"]);
-    expect(literalOutputs("printf -- %s%b r 'm a'")).toEqual(["rm a"]);
-    expect(literalOutputs("printf '%s %s\\n' rm a")).toEqual(["rm a"]);
-    expect(literalOutputs("printf 'rm %s' a")).toEqual(["rm %s a"]);
-    expect(literalOutputs("printf %s")).toEqual(["%s"]);
-    expect(literalOutputs("tee -- %s a")).toEqual(["-- %s a"]);
+  it("prints what echo and printf make of their words, and the words of another command in both readings of its quotes", () => {
+    expect(printed(`echo "rm \\"a\\""`)).toEqual([`rm "a"`]);
+    expect(printed(`node "rm \\"a\\""`)).toEqual([`rm \\"a\\"`, `rm "a"`]);
+    expect(printed("cat <<<'rm a'")).toContain("rm a");
+    for (const nothing of ["echo", "echo -n", "printf %s", "printf"]) expect(printed(nothing), nothing).toEqual([]);
+    expect(printed("tee -- %s a")).toEqual(["-- %s a"]);
+    // printf's format is used again for each word, so each is a line of its own.
+    expect(printed("printf '%s\\n' true 'rm a'")).toEqual(["true\nrm a\n"]);
+    expect(printed("printf 'rm %s' a")).toEqual(["rm a"]);
+    expect(printed("printf %f 1")).toEqual([expect.stringMatching(/^unread the output of "printf %f 1"/)]);
   });
 
   it("gives a shell what is piped or handed to it, and a program with its own words none of it", () => {
-    const from = (chain: readonly string[]) => nestedShellTexts([chainOf(...chain)]);
+    const from = (chain: readonly string[]) => shellTexts([chainOf(...chain)]);
     expect(from(["echo 'rm a'", "bash"])).toEqual(["rm a"]);
     expect(from(["echo 'rm a'", "bash x.sh"])).toEqual([]);
     expect(from(["echo 'rm a'", "wc -l"])).toEqual([]);
@@ -406,22 +550,23 @@ describe("the texts one command hands to a shell", () => {
     expect(from(["echo 'rm a'", "python3"])).toEqual([]);
   });
 
-  it("reads the operand of its own redirect only, and launches from its own launchers only", () => {
-    expect(hereStrings("bash <<<'rm a' > b < c")).toEqual(["rm a"]);
-    expect(inputRedirectFiles("bash <<<'rm a' > b < c 0<d 3<e")).toEqual(["c", "d"]);
+  it("launches from its own launchers only", () => {
     expect(argumentCommands("find", [".", "-exec", "rm", "a", ";"])).toEqual([["rm", "a"]]);
     expect(argumentCommands("grep",[".", "-exec", "rm", "a", ";"])).toEqual([]);
   });
 
   it("takes what a substitution prints where its output is in a program or is the script", () => {
-    const from = (text: string) => nestedShellTexts([[{ text, bodies: ["echo 'rm a'", "ls b"] }]]);
+    const from = (text: string) => shellTexts([[holding(text, "echo 'rm a'", "ls b")]]);
     for (const segment of [`bash -c "${output}"`, `bash -c "cd c; ${output}"`, `eval ${output}`, `bash ${output}`, `. ${output}`, `bash < ${output}`, `bash <<<${output}`]) {
       expect(from(segment), segment).toContain("rm a");
       expect(from(segment), segment).not.toContain("b");
     }
     for (const segment of [`bash x.sh ${output}`, `bash x${output}`, `cat ${output}`, `cat < ${output}`]) expect(from(segment), segment).not.toContain("rm a");
+    // Past the depth that is read, what one prints is not told, and that is said.
+    const nested = Array.from({ length: 12 }).reduce<string>((inner) => `echo "$(${inner})"`, "echo 'rm a'");
+    expect(shellTexts([[holding(`eval ${output}`, nested)]])).toContain("unread the output of a substitution: it is nested too deeply");
     // Each shell runs what its own substitutions print.
-    expect(nestedShellTexts([[{ text: `eval ${output}`, bodies: ["ls b"] }], [{ text: `echo ${output}`, bodies: ["echo 'rm a'"] }]])).not.toContain("rm a");
+    expect(shellTexts([[holding(`eval ${output}`, "ls b")], [holding(`echo ${output}`, "echo 'rm a'")]])).not.toContain("rm a");
   });
 });
 

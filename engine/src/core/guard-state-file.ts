@@ -158,6 +158,7 @@
 
 import { match, P } from "ts-pattern";
 import type { HookResult } from "../types";
+import { append } from "./append";
 import { findSubstitutions, scanSubstitutions, substitutionOutput, type RenderedBodies, type SubstitutionContext } from "./shell-substitution";
 import { displayText, holdsAnyTag, literalFields, literalText, tagAt, wordParts, type LiteralFields, type LiteralText, type WordPart } from "./shell-word-parts";
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
@@ -172,7 +173,6 @@ import {
   isSetByShell,
   mayBindUnseenName,
   pipeChains,
-  placeBodies,
   placedPipeChains,
   resolvedCommand,
   SHELL_STATE_NAMES,
@@ -189,9 +189,9 @@ import {
   type MoveBindings,
   type SegmentMove,
 } from "./shell-directory-moves";
-import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
+import { MAX_SUBSTITUTION_DEPTH, splitHeredocs, type HeredocDocument } from "./shell-heredoc";
 import { plainReading } from "./shell-line-lexer";
-import { nestedShellTexts } from "./shell-nested-programs";
+import { nestedShellTexts, placeNested } from "./shell-nested-programs";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
 import {
   isSpent,
@@ -316,7 +316,7 @@ function literalQuotedPatternPositions(segment: string): readonly number[] {
       return CONTINUE;
     }
     if (token.kind === "close" && token.quote === region.quote) {
-      if (region.literal) inert.push(...region.positions);
+      if (region.literal) append(inert, region.positions);
       region = null;
     } else if (region.quote === '"' && expandsInDoubleQuotes(token)) {
       region.literal = false;
@@ -537,7 +537,7 @@ export function flattenSubstitutions(
 ): FlattenedCommand | null {
   const scan = scanSubstitutions(command, (body, context) => placeholderFor(body, scope, context));
   if (scan.unclosed) return null;
-  return { bodies: scan.bodies, starts: scan.starts, flattened: scan.rebuilt };
+  return { bodies: scan.bodies, starts: scan.starts, resumes: scan.resumes, flattened: scan.rebuilt };
 }
 
 /**
@@ -626,22 +626,34 @@ function judgeReading(command: string, depth: number, scope: GuardScope): HookRe
   }
 
   const own: HookResult = namesGuarded ? judgePipeChains(command, flat.flattened, scope) : { kind: "allow" };
-  return own.kind === "block" ? own : judgeNestedTexts(flat, depth, scope);
+  return own.kind === "block" ? own : judgeNestedTexts(flat, hd.documents, depth, scope);
 }
 
 /**
  * The judgment of every text the line hands to a shell of its own (core/shell-nested-programs), each as a line one
  * level deeper. A line's own reading takes one layer of quotes off, so it does not show what the quotes inside such a
- * text spell (`bash -c 'rm -rf ".claude"/state'`): the text is read as the shell that gets it reads it.
+ * text spell (`bash -c 'rm -rf ".claude"/state'`): the text is read as the shell that gets it reads it. One the guard
+ * cannot tell may name guarded state whatever the line shows.
  */
-function judgeNestedTexts(flat: FlattenedCommand, depth: number, scope: GuardScope): HookResult {
-  for (const text of nestedShellTexts(placeBodies(placedPipeChains(flat.flattened), flat).chains)) {
-    if (!mayNameGuarded(text, scope)) continue;
-    const judged = decideAt(text, depth + 1, scope);
+function judgeNestedTexts(flat: FlattenedCommand, documents: readonly HeredocDocument[], depth: number, scope: GuardScope): HookResult {
+  for (const handed of nestedShellTexts(placeNested(placedPipeChains(flat.flattened), flat.flattened, flat, documents).chains)) {
+    if (handed.kind === "unread") return unreadBlock(handed.source, handed.reason);
+    if (!mayNameGuarded(handed.text, scope)) continue;
+    const judged = decideAt(handed.text, depth + 1, scope);
     if (judged.kind === "block") return judged;
   }
   return { kind: "allow" };
 }
+
+/** The block for a line that hands a shell a text the guard cannot tell. */
+const unreadBlock = (source: string, reason: string): HookResult => ({
+  kind: "block",
+  message: [
+    "BLOCKED: This command runs text the guard cannot read, so the guard cannot tell whether it changes loom-guarded state.",
+    `The guard cannot tell what text a shell is given by ${displayText(source)}: ${displayText(reason)}.`,
+    "Write the commands out on the line, or put them in a script file and run that.",
+  ].join("\n"),
+});
 
 /** The block for a guarded line on which a command name may run another program. */
 const REBOUND_BLOCK: HookResult = {

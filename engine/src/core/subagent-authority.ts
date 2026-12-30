@@ -148,6 +148,7 @@
 
 import { isAbsolute, normalize } from "node:path";
 import { match, P } from "ts-pattern";
+import { append } from "./append";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
@@ -168,7 +169,6 @@ import {
   mayBindUnseenName,
   mayRebind,
   pipeChains,
-  placeBodies,
   segmentWords,
   SHELL_STATE_NAMES,
   unquote,
@@ -197,7 +197,7 @@ import {
   type HeredocCode,
 } from "./shell-heredoc";
 import { inlinePrograms, scriptWords, segmentCommand, type InterpreterReading, type SegmentCommand } from "./shell-inline-program";
-import { argumentCommands, commandAsSplit, lineTexts, quotedCommands, type HandedText, type SegmentTexts } from "./shell-nested-programs";
+import { argumentCommands, commandAsSplit, lineTexts, placeNested, quotedCommands, type HandedText, type SegmentTexts } from "./shell-nested-programs";
 import { redirectOperands } from "./shell-redirects";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
@@ -386,6 +386,8 @@ type JudgedRefusal =
   | Readonly<{ rule: "unparseable-authority-command"; segment: string }>
   /** Reading the command spends the whole budget of its decision (ADR-0199): `segment` is how the command begins. */
   | Readonly<{ rule: "too-much-to-read"; segment: string }>
+  /** A shell is given a text that the line does not tell (`HandedText`), so it may be any command. */
+  | Readonly<{ rule: "unread-program"; segment: string; source: string; reason: string }>
   | Readonly<{ rule: "composed-problem-report"; segment: string }>
   | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string }>
   | Readonly<{ rule: "nested-harness"; segment: string; harness: string }>
@@ -798,7 +800,7 @@ const MAX_BOUND_SPELLINGS = 16;
 /** What one segment's words may read: every value each variable may hold
  *  there, and the one value a variable holds wherever the segment reads it. */
 type SegmentBindings = Readonly<{
-  bound: BoundVariables;
+  valuesOf: (name: string) => readonly string[] | undefined;
   pinnedValue: (name: string) => string | undefined;
 }>;
 
@@ -815,11 +817,11 @@ function segmentBindings(scope: PathScope): SegmentBindings {
   const { shell } = scope;
   const cwds = scope.cwdUnresolved ? [] : scope.cwds;
   const inherited = inheritedValue(shell);
-  if (cwds.length === 0) return { bound: shell.variables, pinnedValue: inherited };
+  if (cwds.length === 0) return { valuesOf: (name) => shell.variables.get(name), pinnedValue: inherited };
   const workingDirectories = [...new Set([...(shell.variables.get(WORKING_DIRECTORY_VARIABLE) ?? []), ...cwds])];
   const pinnedDirectory = cwds.length === 1 && !shell.workingDirectoryRebound ? cwds[0] : undefined;
   return {
-    bound: new Map([...shell.variables, [WORKING_DIRECTORY_VARIABLE, workingDirectories]]),
+    valuesOf: (name) => (name === WORKING_DIRECTORY_VARIABLE ? workingDirectories : shell.variables.get(name)),
     pinnedValue: (name) => (name === WORKING_DIRECTORY_VARIABLE ? pinnedDirectory : inherited(name)),
   };
 }
@@ -832,9 +834,16 @@ const referencedNames = (text: string): readonly string[] =>
  *  spliced at most once along one way, so a value that reads its own name ends). */
 type Spelled = Readonly<{ text: string; spliced: ReadonlySet<string> }>;
 
+/** `text` with `value` for each plain read of `name`, which is paid for before it is written: a long value read often is
+ *  longer than the line that holds both by their product. Null past the budget. */
+function splicedInto(text: string, name: string, value: string, budget: ReadingBudget): string | null {
+  const reads = text.match(new RegExp(plainReference(name), "g"))?.length ?? 0;
+  return spend(budget, reads * value.length) ? text.replace(new RegExp(plainReference(name), "g"), () => value) : null;
+}
+
 /** `text` with each plain read of a pinned variable replaced by its one
- *  value, and the values' own reads in turn. */
-function withPinnedValues(text: string, spliced: ReadonlySet<string>, pinnedValue: SegmentBindings["pinnedValue"]): Spelled {
+ *  value, and the values' own reads in turn. Null past the budget. */
+function withPinnedValues(text: string, spliced: ReadonlySet<string>, pinnedValue: SegmentBindings["pinnedValue"], budget: ReadingBudget): Spelled | null {
   let settled = text;
   const done = new Set(spliced);
   for (;;) {
@@ -843,7 +852,9 @@ function withPinnedValues(text: string, spliced: ReadonlySet<string>, pinnedValu
       return value === undefined ? [] : [{ name, value }];
     })[0];
     if (next === undefined) return { text: settled, spliced: done };
-    settled = settled.replace(new RegExp(plainReference(next.name), "g"), () => next.value);
+    const written = splicedInto(settled, next.name, next.value, budget);
+    if (written === null) return null;
+    settled = written;
     done.add(next.name);
   }
 }
@@ -858,20 +869,22 @@ function boundSpellings(word: string, scope: PathScope): readonly string[] | nul
   if (!word.includes("$")) return [word];
   // The segment's bindings hold each directory it may run in, and each name the word reads is searched for in it.
   const searched = (text: string): number => text.length + Math.ceil(text.length * referencedNames(text).length / SEARCHED_PER_CHARACTER);
-  if (!spend(scope.budget, scope.cwds.length * STATE_COST + scope.shell.variables.size + searched(word))) return null;
-  const { bound, pinnedValue } = segmentBindings(scope);
-  const first = withPinnedValues(word, new Set(), pinnedValue);
+  if (!spend(scope.budget, scope.cwds.length * STATE_COST + searched(word))) return null;
+  const { valuesOf, pinnedValue } = segmentBindings(scope);
+  const first = withPinnedValues(word, new Set(), pinnedValue, scope.budget);
+  if (first === null) return null;
   const spellings = new Set([word, first.text]);
   let frontier: readonly Spelled[] = [first];
   while (frontier.length > 0) {
     const next: Spelled[] = [];
     for (const { text, spliced } of frontier) {
       for (const name of referencedNames(text)) {
-        const values = spliced.has(name) || pinnedValue(name) !== undefined ? undefined : bound.get(name);
-        const reference = new RegExp(plainReference(name), "g");
+        const values = spliced.has(name) || pinnedValue(name) !== undefined ? undefined : valuesOf(name);
         for (const value of values ?? []) {
           if (!spend(scope.budget, searched(text))) return null;
-          const spelled = withPinnedValues(text.replace(reference, () => value), new Set([...spliced, name]), pinnedValue);
+          const written = splicedInto(text, name, value, scope.budget);
+          const spelled = written === null ? null : withPinnedValues(written, new Set([...spliced, name]), pinnedValue, scope.budget);
+          if (spelled === null) return null;
           if (spellings.has(spelled.text)) continue;
           spellings.add(spelled.text);
           if (spellings.size > MAX_BOUND_SPELLINGS) return null;
@@ -932,13 +945,17 @@ const assignmentsAt = (sites: readonly SegmentSite[]): readonly Assignment[] =>
  * the write it spells. An environment prefix binds nothing for the rest of the
  * line.
  */
-function lineVariables(sites: readonly SegmentSite[], inherited: BoundVariables): BoundVariables {
-  const bound = new Map<string, readonly string[]>(inherited);
+function lineVariables(sites: readonly SegmentSite[], inherited: BoundVariables, budget: ReadingBudget): BoundVariables {
+  const own = new Map<string, Set<string>>();
   for (const { name, value, form } of assignmentsAt(sites)) {
     const spliced = form === "prefix" ? null : spliceable(value);
-    if (spliced !== null) bound.set(name, [...new Set([...(bound.get(name) ?? []), spliced])]);
+    if (spliced === null) continue;
+    const values = own.get(name) ?? new Set(inherited.get(name));
+    own.set(name, values.add(spliced));
   }
-  return bound;
+  // The programs of a line are lines that bind nothing for the most part: a copy for each would cost their product.
+  if (own.size === 0 || !spend(budget, inherited.size)) return inherited;
+  return new Map([...inherited, ...[...own].map(([name, values]): readonly [string, readonly string[]] => [name, [...values]])]);
 }
 
 /** Line text that may read a variable where the guard does not see it read:
@@ -946,17 +963,24 @@ function lineVariables(sites: readonly SegmentSite[], inherited: BoundVariables)
  *  assignment exported), a nameref, an indirect expansion. */
 const UNSEEN_VARIABLE_READS = /(?:^|[;&|(`\n]|\$\()\s*(?:source|\.)\s|\bset\s+[-+][A-Za-z]*a|allexport|\b(?:declare|typeset|local)\s+-[A-Za-z]*n|\$\{!/;
 
+/** The names that the values of a text's assignments read plainly. They are looked for behind the first assignment of each
+ *  run without blanks: to look on from every assignment would cost the square of the run. */
+const namesReadByAssignments = (text: string): ReadonlySet<string> =>
+  new Set(text.split(/\s+/).flatMap((run) => {
+    const assigned = /(?:^|[;&|(`])[A-Za-z_][A-Za-z0-9_]*=/.exec(run);
+    return assigned === null ? [] : referencedNames(run.slice(assigned.index + assigned[0].length));
+  }));
+
 /**
- * Does `text` read `name` only where the guard splices its bound value — a
- * plain `$name`/`${name}` that is not part of another assignment's value? Its
- * own assignments and `for name` headers bind it; they are not reads. Any
- * other mention (`${name%x}`, `export name`, `U=name` for an indirection,
- * interpreter code naming it) may read it unseen. A move's operand is the
- * other read the guard does not splice (`moveOperandNames`).
+ * Does `text` read `name` only as a plain `$name`/`${name}`? Its own
+ * assignments and `for name` headers bind it; they are not reads. Any other
+ * mention (`${name%x}`, `export name`, `U=name` for an indirection,
+ * interpreter code naming it) may read it unseen. The guard splices the bound
+ * value into a plain read, except in another assignment's value
+ * (`namesReadByAssignments`) and in a move's operand (`moveOperandNames`).
  */
 function readsOnlyPlainly(text: string, name: string): boolean {
   const plain = plainReference(name);
-  if (new RegExp(`(?:^|[\\s;&|(\`])[A-Za-z_][A-Za-z0-9_]*=\\S*${plain}`).test(text)) return false;
   const rest = text.replace(new RegExp(plain, "g"), "")
     .replace(new RegExp(`(?<=^|[\\s;&|(\`])${name}=`, "g"), "")
     .replace(new RegExp(`(?<=^|[\\s;&|(\`])for\\s+${name}(?=\\s|;|$)`, "g"), "for");
@@ -979,7 +1003,8 @@ function moveOperandNames(line: ParsedLine): ReadonlySet<string> | null {
   const names = new Set<string>();
   const nested: ParsedLine[] = [...line.nested, ...line.later.flatMap((one) => (one.kind === "literal" ? [line.fed(one.text)] : []))];
   for (const site of line.chains.flat()) {
-    nested.push(...site.bodies, ...site.executed.programs);
+    append(nested, site.bodies);
+    append(nested, site.executed.programs);
     if (site.move.kind === "stays") continue;
     for (const name of referencedNames(site.move.operand ?? site.segment)) names.add(name);
   }
@@ -995,10 +1020,10 @@ function moveOperandNames(line: ParsedLine): ReadonlySet<string> | null {
  * The names whose bare assignments on this line write nothing above the path
  * they name — `T=$CLAUDE_JOB_DIR/tmp` binds a path, it does not write `/tmp`.
  * A name is inert when the shell does not read it itself, it is assigned only
- * by bare assignments whose values splice, no move reads it
- * (`moveOperandNames`), and the line reads it only where the guard splices
- * that value (`readsOnlyPlainly`): every write through it is then judged with
- * the value in place. Every other assignment reaches, so binding `/tmp` is
+ * by bare assignments whose values splice, and the line reads it only where the
+ * guard splices that value (`readsOnlyPlainly`, but for `moveOperandNames` and
+ * `namesReadByAssignments`): every write through it is then judged with the
+ * value in place. Every other assignment reaches, so binding `/tmp` is
  * judged as a write over what `/tmp` holds — the only way the guard can judge
  * a variable it cannot follow. Each name is searched for in the whole line, so
  * none is inert past the `budget`.
@@ -1009,13 +1034,13 @@ function inertNamesOf(line: ParsedText, budget: ReadingBudget): ReadonlySet<stri
   const moveNames = moveOperandNames(line);
   if (moveNames === null) return NO_SHELL.inertNames;
   const assignments = assignmentsAt(line.chains.flat());
-  const candidates = new Set(assignments.filter((assignment) => assignment.form === "bare").map((assignment) => assignment.name));
+  const isPlain = ({ form, value }: Assignment): boolean => form === "bare" && spliceable(value) !== null;
+  const reaching = new Set(assignments.filter((assignment) => !isPlain(assignment)).map(({ name }) => name));
+  const candidates = new Set(assignments.map(({ name }) => name).filter((name) => !reaching.has(name)));
   if (!spend(budget, Math.ceil(candidates.size * text.length / SEARCHED_PER_CHARACTER))) return NO_SHELL.inertNames;
+  const readByAssignments = namesReadByAssignments(text);
   return new Set([...candidates].filter((name) =>
-    !SHELL_STATE_NAMES.has(name) &&
-    !moveNames.has(name) &&
-    assignments.every((assignment) => assignment.name !== name || (assignment.form === "bare" && spliceable(assignment.value) !== null)) &&
-    readsOnlyPlainly(text, name)));
+    !SHELL_STATE_NAMES.has(name) && !moveNames.has(name) && !readByAssignments.has(name) && readsOnlyPlainly(text, name)));
 }
 
 /** The variable whose characters split an unquoted expansion's value into words. */
@@ -1025,12 +1050,15 @@ const SPLITTING_VARIABLE = "IFS";
  * Does the line set `IFS` for the segments after it — a bare or declaration
  * assignment, a `read`/`printf -v` target, any mention but a plain read? An
  * environment prefix (`IFS=, read -r a b`) splits only its own command's
- * input, after its words are expanded, so it is not one.
+ * input, after its words are expanded, so it is not one. Each value it takes is
+ * searched for in the whole line, so past the budget the line does.
  */
-function splittingRebound(text: string, sites: readonly SegmentSite[]): boolean {
+function splittingRebound(text: string, sites: readonly SegmentSite[], budget: ReadingBudget): boolean {
   const assignments = assignmentsAt(sites).filter((assignment) => assignment.name === SPLITTING_VARIABLE);
   if (assignments.some((assignment) => assignment.form !== "prefix")) return true;
-  const withoutPrefixes = assignments.reduce((rest, { value }) => rest.split(`${SPLITTING_VARIABLE}=${value}`).join(""), text);
+  const values = [...new Set(assignments.map(({ value }) => value))];
+  if (!spend(budget, Math.ceil(values.length * text.length / SEARCHED_PER_CHARACTER))) return true;
+  const withoutPrefixes = values.reduce((rest, value) => rest.split(`${SPLITTING_VARIABLE}=${value}`).join(""), text);
   return mayRebind(withoutPrefixes, SPLITTING_VARIABLE);
 }
 
@@ -1056,12 +1084,12 @@ function withLineShell(line: ParsedText, scope: PathScope): PathScope {
     ...scope,
     home: mayRebind(command, "HOME") ? null : scope.home,
     shell: {
-      variables: lineVariables(sites, shell.variables),
+      variables: lineVariables(sites, shell.variables, budget),
       pinned: stillPinned(command, shell.pinned),
       workingDirectoryRebound: shell.workingDirectoryRebound || mayRebindWorkingDirectory(command),
       inertNames: inertNamesOf(line, budget),
       searchPathRebound: shell.searchPathRebound || mayRebind(command, CD_SEARCH_VARIABLE),
-      splittingRebound: shell.splittingRebound || splittingRebound(command, sites),
+      splittingRebound: shell.splittingRebound || splittingRebound(command, sites, budget),
       separatorsUnreliable: shell.separatorsUnreliable || SEPARATORS_UNRELIABLE.test(command),
       commandsRebound: shell.commandsRebound || commandNamesRebound(command, budget),
       gitRelocated: shell.gitRelocated || GIT_LOCATION_VARIABLES.some((name) => mayRebind(command, name)),
@@ -1284,23 +1312,43 @@ type DirectedSite = PlacedSite & Readonly<{ directories: readonly string[] }>;
  *  it may run in. */
 type LineDirectories = Readonly<{ everywhere: readonly string[]; cwdUnresolved: boolean; chains: readonly (readonly DirectedSite[])[] }>;
 
+/** How many characters these directories are written with: what it costs to spell each of them once more. */
+function writtenLength(directories: Iterable<string>): number {
+  let length = 0;
+  for (const directory of directories) length += directory.length;
+  return length;
+}
+
 /** Every directory a line's moves may reach, in any order — the starting set
  *  plus each destination resolved against every directory known so far — and
  *  whether a move the guard cannot place leaves the working directory unknown.
- *  Each move may double them, so each is paid for before it is made; what is
- *  left out past the budget is refused for its size. */
+ *  Each move may double them, and make each longer, so each is paid for before
+ *  it is made; what is left out past the budget is refused for its size. */
 function reachableDirectories(placed: readonly PlacedSite[], scope: PathScope): Readonly<{ everywhere: readonly string[]; cwdUnresolved: boolean }> {
   const known = new Set(scope.cwds);
   let cwdUnresolved = scope.cwdUnresolved;
+  let written = writtenLength(known);
+  const add = (directory: string): void => {
+    if (!known.has(directory)) written += directory.length;
+    known.add(directory);
+  };
   for (const { move } of placed) {
     if (unplaced(move, scope)) cwdUnresolved = true;
     for (const reached of reachedBy(move, scope)) {
-      if (!spend(scope.budget, known.size * (scope.cdSearchPath.length + 1) * (PLACE_COST + reached.target.length))) return { everywhere: scope.cwds, cwdUnresolved: true };
-      for (const base of [...known]) for (const destination of destinationsOf(base, reached, scope.cdSearchPath)) known.add(destination);
-      if (isAbsolute(reached.target)) known.add(absoluteUnder("/", reached.target));
+      const cost = (written + known.size * (PLACE_COST + reached.target.length)) * (scope.cdSearchPath.length + 1);
+      if (!spend(scope.budget, cost)) return { everywhere: scope.cwds, cwdUnresolved: true };
+      for (const base of [...known]) for (const destination of destinationsOf(base, reached, scope.cdSearchPath)) add(destination);
+      if (isAbsolute(reached.target)) add(absoluteUnder("/", reached.target));
     }
   }
   return { everywhere: [...known], cwdUnresolved };
+}
+
+/** What it costs to walk `states` over one segment, of which `landing` go each to `places` directories: a state is told from
+ *  the others by its text, and each landing is a text of its own. */
+function walkedCost(states: readonly DirectoryState[], landing: number, places: number): number {
+  const written = writtenLength(states.map(({ dir }) => dir));
+  return states.length * STATE_COST + landing * places * PLACE_COST + written * (landing === 0 ? 1 : places + 1);
 }
 
 /**
@@ -1327,6 +1375,7 @@ function lineDirectories(chains: readonly (readonly PlacedSite[])[], scope: Path
     return { everywhere, cwdUnresolved, chains: chains.map((chain) => chain.map((entry) => ({ ...entry, directories: everywhere }))) };
   }
 
+  const everywhereCost = everywhere.length * STATE_COST + writtenLength(everywhere);
   let states: readonly DirectoryState[] = scope.cwds.map((dir) => ({ dir, succeeded: true }));
   // Segments are walked in line order: each chain in turn, each of its segments in turn.
   const directed = chains.map((chain) => chain.map((entry): DirectedSite => {
@@ -1340,9 +1389,9 @@ function lineDirectories(chains: readonly (readonly PlacedSite[])[], scope: Path
     const move = subshell && movesShell(entry.move) ? STAYS : entry.move;
     // A move the guard cannot place lands everywhere, wherever the segment runs.
     const landsAnywhere = movesShell(move) && unplaced(move, scope);
-    const kept = states.length + (landsAnywhere ? everywhere.length : 0);
-    const landings = landsAnywhere || move.kind === "stays" ? 0 : runs.length * (scope.cdSearchPath.length + 1);
-    if (!spend(scope.budget, kept * STATE_COST + landings * PLACE_COST)) return { ...entry, directories: everywhere };
+    const landing = landsAnywhere || move.kind === "stays" ? 0 : runs.length;
+    const cost = walkedCost(states, landing, scope.cdSearchPath.length + 1) + (landsAnywhere ? everywhereCost : 0);
+    if (!spend(scope.budget, cost)) return { ...entry, directories: everywhere };
     const failedIn = (dir: string): DirectoryState => ({ dir, succeeded: false });
     const landsIn = (dir: string): DirectoryState => ({ dir, succeeded: true });
     const ranFrom = ({ dir }: DirectoryState): readonly DirectoryState[] => {
@@ -1428,10 +1477,12 @@ function executedPrograms(head: string, args: readonly string[], reading: Interp
 // ── Programs a segment is FED (scripts, pipes, here-strings, interpreters) ───
 
 /** What one segment is fed as a program: shell text (judged as lines), code
- *  of another interpreter (scanned), or a script the guard could not read. */
+ *  of another interpreter (scanned), a script the guard could not read, or a
+ *  typed text for a shell that the guard cannot tell. */
 type FedProgram =
   | Readonly<{ kind: "shell"; text: string; source: string; from: "file" | "literal" }>
   | Readonly<{ kind: "code"; text: string; source: string; from: "file" | "literal" }>
+  | Readonly<{ kind: "unread"; source: string; reason: string }>
   | Readonly<{ kind: "unreadable"; path: string; reason: string }>;
 
 /** Code of another interpreter a segment runs: fed to it, or a here-document it reads. */
@@ -1492,28 +1543,37 @@ function executedFilePrograms(literalHead: string, scope: PathScope, filesystem:
   });
 }
 
-/** The texts a line hands to a program that reads them (core/shell-nested-programs), each file read where `scope` finds it. */
+/** The texts a line hands to a program that reads them (core/shell-nested-programs), each file read where `scope` finds it.
+ *  In a script, and for another interpreter, a text the guard cannot tell is one more script it could not read. */
 const handedPrograms = (texts: readonly HandedText[], scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] =>
-  texts.flatMap((one): readonly FedProgram[] => one.kind === "file"
-    ? readScriptWord(one.word, scope, filesystem, kind)
-    : [{ kind, text: one.text, source: one.source, from: "literal" }]);
+  texts.flatMap((one) =>
+    match(one)
+      .returnType<readonly FedProgram[]>()
+      .with({ kind: "file" }, ({ word }) => readScriptWord(word, scope, filesystem, kind))
+      .with({ kind: "literal" }, ({ text, source }) => [{ kind, text, source, from: "literal" }])
+      .with({ kind: "unread" }, ({ source, reason }) =>
+        [kind === "shell" && scope.mode === "typed" ? { kind: "unread", source, reason } : { kind: "unreadable", path: source, reason }])
+      .exhaustive());
 
 /**
  * Every program a segment is FED, beyond its own words: a shell's script file
  * (`bash x.sh`, `source x`, `. x`, an executed `./x.sh`), what a shell or an
  * interpreter that reads its program from stdin receives (`SegmentSite.stdin`),
- * and an interpreter's inline code (`SegmentSite.inlineCode`).
+ * a file or an untold text that a substitution prints for one of its programs
+ * (`SegmentSite.printed`), and an interpreter's inline code
+ * (`SegmentSite.inlineCode`).
  */
-function fedPrograms({ command, inlineCode, stdin }: SegmentSite, scope: PathScope, filesystem: LiteralFilesystem): readonly FedProgram[] {
+function fedPrograms({ command, inlineCode, printed, stdin }: SegmentSite, scope: PathScope, filesystem: LiteralFilesystem): readonly FedProgram[] {
   const { literalHead, head, args, reading } = command;
   const fed: FedProgram[] = [...executedFilePrograms(literalHead, scope, filesystem)];
   if (head === "source" || head === ".") {
     const word = args[0];
-    if (word !== undefined) fed.push(...readScriptWord(word, scope, filesystem, "shell"));
+    if (word !== undefined) append(fed, readScriptWord(word, scope, filesystem, "shell"));
   }
-  if (reading?.family === "shell") fed.push(...scriptWords(reading).flatMap((word) => readScriptWord(word, scope, filesystem, "shell")));
-  fed.push(...inlineCode.map(({ code }) => code));
-  if (stdin !== null) fed.push(...handedPrograms(stdin.texts, scope, filesystem, stdin.reader === "shell" ? "shell" : "code"));
+  if (reading?.family === "shell") append(fed, scriptWords(reading).flatMap((word) => readScriptWord(word, scope, filesystem, "shell")));
+  append(fed, inlineCode.map(({ code }) => code));
+  append(fed, handedPrograms(printed, scope, filesystem, "shell"));
+  if (stdin !== null) append(fed, handedPrograms(stdin.texts, scope, filesystem, stdin.reader === "shell" ? "shell" : "code"));
   return fed;
 }
 
@@ -1610,6 +1670,8 @@ type SegmentSite = Readonly<{
   bodies: readonly ParsedLine[];
   /** What the segment's program is given when it is read from stdin. */
   stdin: SegmentTexts["stdin"];
+  /** The files, and the texts nobody can tell, that a substitution prints for one of the segment's programs. */
+  printed: SegmentTexts["printed"];
   command: SegmentCommand;
   /** The programs the command's own words hand an interpreter, judged as code. */
   inlineCode: readonly InlineCode[];
@@ -1747,7 +1809,7 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
   const views = substitutionViews(heredocs.stripped);
   const deeper = (program: string): ParsedLine => parse(program, depth + 1);
   const lookedUp = views.bodies.flatMap(lookedUpPrograms);
-  const placed = placeBodies(viewedPipeChains(views), views);
+  const placed = placeNested(viewedPipeChains(views), views.opaque, views, heredocs.documents);
   const texts = lineTexts(placed.chains);
   return {
     kind: "parsed",
@@ -1765,11 +1827,11 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
     unflattened: heredocs.stripped,
     chains: placed.chains.map((chain, at) => chain.map(({ text: segment, known, opBefore, opAfter, bodies }, index): SegmentSite => {
       const command = segmentCommand(segment);
-      const { programs: handed, stdin } = texts.chains[at][index];
+      const { programs: handed, printed, stdin } = texts.chains[at][index];
       const executed = executedPrograms(command.head, command.args, command.reading);
       const programs = new Set([...executed.programs, ...handed]);
       return {
-        segment, known, opBefore, opAfter, bodies: bodies.map(deeper), stdin, command, inlineCode: inlineCodeOf(command),
+        segment, known, opBefore, opAfter, bodies: bodies.map(deeper), stdin, printed, command, inlineCode: inlineCodeOf(command),
         move: writtenMove(segment), executed: { programs: [...programs].map(deeper), words: executed.words },
         lookedUp,
       };
@@ -1871,8 +1933,9 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
 }
 
 /** Judge every program `segment` of a line is fed: shell text as lines of
- *  their own, interpreter code by its literal authority content, and an
- *  unreadable script by whether the LINE may concern authority at all. */
+ *  their own, interpreter code by its literal authority content, an
+ *  unreadable script by whether the LINE may concern authority at all, and a
+ *  text nobody can tell as one that does. */
 function judgeFedPrograms(line: ParsedText, programs: readonly FedProgram[], segment: string, context: LiteralContext, scope: PathScope): Judged {
   // Asked once, however many places a script is looked for in.
   let concerns: boolean | null = null;
@@ -1885,6 +1948,7 @@ function judgeFedPrograms(line: ParsedText, programs: readonly FedProgram[], seg
       .with({ kind: "code" }, (code) => judgeCode(code, segment, context, scope))
       .with({ kind: "unreadable" }, ({ path, reason }) =>
         mayConcernAuthority() ? { rule: "unreadable-script", segment, path, reason } : null)
+      .with({ kind: "unread" }, ({ source, reason }) => ({ rule: "unread-program", segment, source, reason }))
       .exhaustive();
     if (judged !== null) return judged;
   }
@@ -1967,10 +2031,10 @@ function judgeSegment(
 }
 
 /** A word's one static spelling, each pinned variable it reads in place — no
- *  other runtime part, no glob, exactly one view — or null. */
+ *  other runtime part, no glob, exactly one view — or null, past the budget too. */
 function pinnedStaticSpelling(word: string | undefined, pinnedValue: SegmentBindings["pinnedValue"], budget: ReadingBudget): string | null {
-  if (word === undefined) return null;
-  return spellingWithin(budget)(withPinnedValues(word, new Set(), pinnedValue).text);
+  const written = word === undefined ? null : withPinnedValues(word, new Set(), pinnedValue, budget);
+  return written === null ? null : spellingWithin(budget)(written.text);
 }
 
 /**
@@ -2044,7 +2108,7 @@ export function decideProtectedPathWrite(command: string, context: ProtectedPath
     .with({ rule: P.union("authority-path-write", "unreadable-script") }, ({ segment, path }) => mayWrite(segment, path))
     .with({ rule: "too-much-to-read" }, ({ segment }) => Object.freeze({ kind: "too-much", segment }))
     .with(
-      { rule: P.union("authority-helper-operation", "parent-only-helper", "unparseable-authority-command", "composed-problem-report", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code") },
+      { rule: P.union("authority-helper-operation", "parent-only-helper", "unparseable-authority-command", "composed-problem-report", "harness-hook-entrypoint", "nested-harness", "interpreter-authority-code", "unread-program") },
       ({ segment }) => mayWrite(segment, null),
     )
     .exhaustive();
@@ -2202,8 +2266,10 @@ function verifyInvocationOf(segment: string, invocation: HelperInvocation | null
 
 /** Text a line may run that the walk cannot follow: nested past the depth it
  *  reads, a line it cannot cut into commands (`spellings`: every text to
- *  search for a name in its place), or a script file it could not read. */
+ *  search for a name in its place), a script file it could not read, or a
+ *  text for a shell that the line does not tell. */
 type UnreadText =
+  | Readonly<{ kind: "unread-program"; segment: string; source: string; reason: string }>
   | Readonly<{ kind: "too-deep"; text: string }>
   | Readonly<{ kind: "unparseable"; text: string; spellings: NonEmpty<string> }>
   | Readonly<{ kind: "script"; line: string; segment: string; path: string }>;
@@ -2263,7 +2329,7 @@ function collectScoped<Found extends Readonly<{ segment: string }>>(
     ...line.code.flatMap((body) => reader.code(heredocProgram(body), body.reader)),
   ];
   const spellings = nonEmpty(line.unparseable ? [line.text, ...line.unreadable] : line.unreadable);
-  if (spellings !== null) found.push(...reader.unread({ kind: "unparseable", text: line.text, spellings }, everywhere));
+  if (spellings !== null) append(found, reader.unread({ kind: "unparseable", text: line.text, spellings }, everywhere));
   const readFed = (programs: readonly FedProgram[], segment: string, scope: PathScope): readonly Found[] => programs.flatMap((program) =>
     match(program)
       .returnType<readonly Found[]>()
@@ -2271,11 +2337,12 @@ function collectScoped<Found extends Readonly<{ segment: string }>>(
         reader.fed(collectFromLine(line.fed(text), context, from === "file" ? asScript(scope) : scope, reader), source))
       .with({ kind: "code" }, (code) => reader.code(code, segment))
       .with({ kind: "unreadable" }, ({ path }) => reader.unread({ kind: "script", line: line.text, segment, path }, scope))
+      .with({ kind: "unread" }, ({ source, reason }) => reader.unread({ kind: "unread-program", segment, source, reason }, scope))
       .exhaustive());
   for (const { site, scope } of chains.flat()) {
-    found.push(...readFed(fedPrograms(site, scope, context.filesystem), site.segment, scope));
-    for (const program of site.executed.programs) found.push(...collectFromLine(program, context, scope, reader));
-    found.push(...reader.segment(site, scope));
+    append(found, readFed(fedPrograms(site, scope, context.filesystem), site.segment, scope));
+    for (const program of site.executed.programs) append(found, collectFromLine(program, context, scope, reader));
+    append(found, reader.segment(site, scope));
   }
   return [...found, ...readFed(handedPrograms(line.later, everywhere, context.filesystem, "shell"), line.text, everywhere)];
 }
@@ -2298,6 +2365,8 @@ const unreadVerifyInvocations = (unread: UnreadText): readonly FoundVerifyInvoca
     .with({ kind: "script" }, ({ line, segment, path }) => /security-audit/.test(line)
       ? [{ kind: "unresolved", segment, reason: `the script ${path} cannot be read to check what it imports` }]
       : [])
+    .with({ kind: "unread-program" }, ({ segment, source, reason }) =>
+      [{ kind: "unresolved", segment, reason: `a shell is given a text that cannot be read to check what it imports (${source}: ${reason})` }])
     .exhaustive();
 
 /** The collector of verify invocations. Every one found inside FED text is
@@ -2338,7 +2407,8 @@ export const securityAuditVerifyInvocations = (
  * `unread-line` is typed text the walk does not cut into commands, whole, with
  * every text to search for a command in its place: it cannot be parsed, or it
  * is nested past the depth the walk reads. One whose cause is `too-much` was not
- * read to its end (ADR-0199), so there is no text to search in its place.
+ * read to its end (ADR-0199), and one whose cause is `unread-program` gives a
+ * shell a text the line does not tell, so there is no text to search in its place.
  */
 export type GitInvocation = DisplayFields<FoundGitInvocation>;
 
@@ -2362,7 +2432,7 @@ type FoundGitInvocation =
       origin: ScopeMode;
     }>
   | Readonly<{ kind: "unread-line"; cause: "unparseable" | "too-deep"; segment: string; spellings: NonEmpty<string> }>
-  | Readonly<{ kind: "unread-line"; cause: "too-much"; segment: string }>;
+  | Readonly<{ kind: "unread-line"; cause: "too-much" | "unread-program"; segment: string }>;
 
 /** Is this word one substitution's output and nothing else, quoted or not? */
 function isOneOutput(word: string): boolean {
@@ -2437,6 +2507,7 @@ const GIT_READER: LineReader<FoundGitInvocation> = {
   code: () => [],
   unread: (unread, { mode }) => {
     if (unread.kind === "script" || mode === "script") return [];
+    if (unread.kind === "unread-program") return [{ kind: "unread-line", cause: unread.kind, segment: unread.segment }];
     return [{ kind: "unread-line", cause: unread.kind, segment: unread.text, spellings: unread.kind === "too-deep" ? nonEmptyOf(unread.text) : unread.spellings }];
   },
   fed: (found) => found,
@@ -2467,6 +2538,15 @@ const tooMuchToRead = (segment: DisplayText): string => [
   TOO_MUCH_ADVICE,
 ].join("\n");
 
+/** The refusal of a command that gives a shell a text the guard cannot tell: which, why, and how to have it read. */
+const unreadProgram = ({ segment, source, reason }: Extract<SubagentAuthorityRefusal, { rule: "unread-program" }>): string => [
+  "BLOCKED by loom guard-subagent-authority (ADR-0179): this command runs text the guard cannot read, so the guard cannot tell what it writes.",
+  "Rule: unread-program",
+  `A shell is given ${source}: ${reason}.`,
+  `Offending segment: ${JSON.stringify(segment)}`,
+  "Write the commands out on the line, or put them in a script file and run that.",
+].join("\n");
+
 /** The refusal text both harnesses show the subagent: the rule that matched
  *  (by its name), why — with the exact path, helper, route or harness it
  *  judged — the segment, and what to do instead. */
@@ -2475,12 +2555,13 @@ export function renderSubagentAuthorityRefusal(
   context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
 ): string {
   if (refusal.rule === "composed-problem-report") return composedProblemReport(refusal.segment);
+  if (refusal.rule === "unread-program") return unreadProgram(refusal);
   return refusal.rule === "too-much-to-read" ? tooMuchToRead(refusal.segment) : renderAuthorityChange(refusal, context);
 }
 
 /** The refusal of a command that may change audit or orchestration authority. */
 function renderAuthorityChange(
-  refusal: Exclude<SubagentAuthorityRefusal, { rule: "composed-problem-report" | "too-much-to-read" }>,
+  refusal: Exclude<SubagentAuthorityRefusal, { rule: "composed-problem-report" | "too-much-to-read" | "unread-program" }>,
   context: Pick<SubagentAuthorityContext, "runs" | "helperOperations">,
 ): string {
   const reason = match(refusal)

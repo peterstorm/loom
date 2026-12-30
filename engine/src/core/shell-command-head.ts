@@ -26,6 +26,7 @@
  * grammar; tests/core/guard-state-file-walkers.test.ts pins its contracts.
  */
 
+import { append } from "./append";
 import { READ_ONLY_STATE_COMMANDS } from "./tool-vocabulary";
 import { isReadOnlyAwkInvocation } from "./read-only-awk";
 import { FILTER_INERT_ENVIRONMENT, isReadOnlyFilterInvocation } from "./read-only-filters";
@@ -434,7 +435,7 @@ export type SegmentWithBodies = Readonly<{ text: string; bodies: readonly string
  */
 export function placeBodies<Segment extends Pick<PlacedSegment, "text" | "start">>(
   chains: readonly (readonly Segment[])[],
-  { bodies, starts }: RenderedBodies,
+  { bodies, starts }: Pick<RenderedBodies, "bodies" | "starts">,
 ): Readonly<{ chains: readonly (readonly (Segment & SegmentWithBodies)[])[]; unplaced: readonly string[] }> {
   const unplaced: string[] = [];
   let next = 0;
@@ -445,7 +446,7 @@ export function placeBodies<Segment extends Pick<PlacedSegment, "text" | "start"
     return bodies.slice(from, next);
   };
   const placed = chains.map((chain) => chain.map((segment) => {
-    unplaced.push(...takeUntil(segment.start));
+    append(unplaced, takeUntil(segment.start));
     return { ...segment, bodies: takeUntil(segment.start + segment.text.length) };
   }));
   return { chains: placed, unplaced: [...unplaced, ...takeUntil(Infinity)] };

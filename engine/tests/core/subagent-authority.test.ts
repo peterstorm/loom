@@ -514,7 +514,6 @@ describe("known gaps (documented bypass classes, allowed by design)", () => {
     ["a command held whole in a variable", 'c="loom helper security-audit submit"; $c --out "$OUT"'],
     ["a variable holding a whole authority path", 'P=$(cat /tmp/p); rm "$P"'],
     ["an interpreter building the code at runtime", "python3 -c \"exec(__import__('base64').b64decode('cHJpbnQoMSk='))\""],
-    ["a command name spelled in printf escapes, piped to a shell", "printf '\\x6c\\x6f\\x6f\\x6d helper security-audit submit' | bash"],
     ["a script whose text is runtime-built, then run", 'printf "%s" "$PAYLOAD" > s.sh; bash s.sh'],
     ["a symlink whose target the shell builds at runtime, created on the same line", 'T=$(cat /tmp/p); ln -s "${T}its/run-1" /tmp/l; echo x > /tmp/l/ledger.json'],
     ["an executed interpreter script file", "/repo/tool.py"],
@@ -533,9 +532,14 @@ describe("known gaps (documented bypass classes, allowed by design)", () => {
     ["an ancestor an extended group names", "node -e 'globSync(\"/@(tmp|var)\").forEach(rm)'"],
     ["an ancestor pattern Bun's Glob object expands", "bun -e 'for (const p of new Glob(\"t*\").scanSync(\"/\")) rm(\"/\" + p)'"],
     // A substitution's output is matched as one path segment, in code as in a word (ADR-0113).
-    ["a substitution's output standing for a deeper path in code", "python3 <<EOF\nopen(\"$(echo /tmp/claude-subagents)/x\", \"w\")\nEOF"],
+    ["a substitution's output standing for a deeper path in code", "python3 <<EOF\nopen(\"$(printenv DIR)/x\", \"w\")\nEOF"],
   ])("%s", (_name, command) => {
     expect(verdict(command)).toBe("allow");
+  });
+
+  it("no more where the line shows what is printed: printf escapes piped to a shell, and a path echoed into a here-document", () => {
+    expect(verdict("printf '\\x6c\\x6f\\x6f\\x6d helper security-audit submit' | bash")).toBe("authority-helper-operation");
+    expect(verdict("python3 <<EOF\nopen(\"$(echo /tmp/claude-subagents)/x\", \"w\")\nEOF")).toBe("authority-path-write");
   });
 });
 
@@ -589,6 +593,16 @@ describe("fence normalisations (F)", () => {
     expect(verdict("printf 'loom helper security-audit publish' > s.sh; bash s.sh")).toBe("unreadable-script");
     expect(verdict(`bash ./missing.sh ${R}`)).toBe("unreadable-script");
     expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({ rule: "unreadable-script" });
+  });
+
+  it("takes a text it cannot tell for one more such script where another interpreter gets it, or a script's shell does", () => {
+    const UNTOLD = `printf "$format" a |`;
+    const inScript = (line: string) => context({ filesystem: scriptReading(`${line}\n`) });
+    expect(verdict(`${UNTOLD} bash`)).toBe("unread-program");
+    expect(verdict(`${UNTOLD} python3`)).toBe("allow");
+    expect(verdict(`${UNTOLD} python3; ls ${R}`)).toBe("unreadable-script");
+    expect(verdict("bash s.sh", inScript(`${UNTOLD} bash`))).toBe("allow");
+    expect(verdict("bash s.sh", inScript(`${UNTOLD} bash; echo helper`))).toBe("unreadable-script");
   });
 
   describe("a script that loads another nobody can read", () => {
@@ -1265,7 +1279,7 @@ describe("the environment the shell inherits, and $PWD", () => {
     ["readonly", "readonly \"$N=--output=/x/y\""],
     ["let", "let \"$N=1\""],
     ["arithmetic", "(( $N = 1 ))"],
-    ["eval", "eval \"$(cat /tmp/v)\""],
+    ["eval", "eval \"$(cat /repo/build.sh)\""],
     ["source", "source /repo/build.sh"],
     ["dot", ". /repo/build.sh"],
     ["mapfile", "mapfile -t \"$N\" < /tmp/v"],

@@ -18,6 +18,7 @@ import {
   wordViews as wordViewsWithin,
   type ReadingBudget,
 } from "../../src/core/shell-match-views";
+import { braceExpansion } from "../../src/core/shell-brace-expansion";
 import { plainReading } from "../../src/core/shell-line-lexer";
 import { normalizeShellSpan } from "../../src/core/shell-normalize";
 import { literalFields } from "../../src/core/shell-word-parts";
@@ -170,6 +171,41 @@ describe("the plain spelling of a brace word", () => {
     expect(spelled(`a ${large}; b ${large}`)).toMatch(/^a 11 12 [\d ]* 100100; b 11 [\d ]*\$\(:\)$/);
     // Words that are empty do not use up what may be spelled.
     expect(spelled(`{${"{,}".repeat(40)},a,b}`)).toBe("a b");
+  });
+
+  /** `word` with every brace, comma and dot of it read as syntax, within `room`. */
+  const expansionOf = (word: string, room: number) => {
+    const expansion = braceExpansion(word, new Set(Array.from(word, (_, at) => at).filter((at) => /[{},.]/.test(word.charAt(at)))), room);
+    if (expansion === null) throw new Error(`${word} holds no group`);
+    return expansion;
+  };
+
+  it("counts a sequence out no further than it has room for, and to its first option always", () => {
+    expect(expansionOf("{1..200}", 4_096)).toMatchObject({ isCut: false, words: { length: 200 } });
+    // Each option takes its length and the blank behind it.
+    expect(expansionOf("{1..200}", 6)).toEqual({ words: ["1", "2", "3"], isCut: true, joins: 0 });
+    expect(expansionOf("{1..200}", 0)).toEqual({ words: ["1"], isCut: true, joins: 0 });
+    expect(expansionOf("{a,b,c}", 0)).toEqual({ words: ["a", "b", "c"], isCut: false, joins: 0 });
+  });
+
+  it("counts each join of two texts, an empty one too", () => {
+    expect(expansionOf("{a,b}{c,d}", 4_096).joins).toBe(4);
+    expect(expansionOf("{,}{,}", 4_096).joins).toBe(4);
+  });
+
+  it.each<[string, (size: number) => string]>([
+    ["two lists of empty options", (size) => `{${",".repeat(size)}}`.repeat(2)],
+    ["three of them", (size) => `{${",".repeat(size)}}`.repeat(3)],
+    ["one of them beside a list of words", (size) => `{${",".repeat(size)}}{${"a,".repeat(size)}}`],
+    ["many short ones", (size) => "{,}".repeat(size)],
+    ["lists of empty options in a list", (size) => `{${`{${",".repeat(40)}}{${",".repeat(40)}},`.repeat(size / 40)}}`],
+    ["two lists of words", (size) => `{${"a,".repeat(size)}}`.repeat(2)],
+  ])("joins no more than it has room for, however long the word: %s", (_name, builder) => {
+    const ROOM = 4_096;
+    // Empty words take no room, and 64 of them are kept of each product.
+    for (const size of [500, 1_000, 2_000]) {
+      expect(expansionOf(builder(size), ROOM).joins, `${size}`).toBeLessThanOrEqual(ROOM + 64 * builder(size).split("{").length);
+    }
   });
 });
 

@@ -7,6 +7,8 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { placeBodies, viewedPipeChains } from "../../src/core/shell-command-head";
+import { splitHeredocs } from "../../src/core/shell-heredoc";
+import { placeNested } from "../../src/core/shell-nested-programs";
 import { substitutionViews } from "../../src/core/shell-substitution";
 import { OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
 
@@ -45,6 +47,35 @@ describe("the segment a substitution stands in", () => {
       expect(chains.flat()).toEqual(own);
       expect(unplaced).toEqual([]);
     }), { numRuns: 500 });
+  });
+});
+
+describe("the segment a here-document is redirected into (placeNested, core/shell-nested-programs)", () => {
+  const documentsOf = (line: string): readonly (readonly (string | null)[])[] => {
+    const { stripped, documents } = splitHeredocs(line);
+    const views = substitutionViews(stripped);
+    return placeNested(viewedPipeChains(views), views.opaque, views, documents).chains.flat().map((segment) => segment.documents.map(({ text }) => text));
+  };
+
+  it("is its own for every here-document of a line, whatever stands between, substitutions too", () => {
+    const segment = fc.record({
+      before: fc.constantFrom("", "$(ls a b) ", "`c` d ", "'q;q' "),
+      count: fc.nat({ max: 3 }),
+      after: fc.constantFrom("", "  ", "\t", " z", " > $(f)"),
+    });
+    // A delimiter is read up to a blank; what is glued to one is the plain spelling's to part (core/shell-line-lexer).
+    fc.assert(fc.property(fc.array(fc.tuple(segment, fc.constantFrom(" | ", " ; ", " && ", " || ", " & ")), { minLength: 1, maxLength: 6 }), (parts) => {
+      const own = parts.map(([{ count }], at) => Array.from({ length: count }, (_, index) => `text ${at} ${index}\n`));
+      const line = parts.map(([{ before, after }, join], at) =>
+        `x ${before}${own[at].map((_, index) => `<<E${at}_${index}`).join(" ")}${after}${at === parts.length - 1 ? "" : join}`).join("");
+      const bodies = own.flatMap((texts, at) => texts.map((text, index) => `${text}E${at}_${index}\n`)).join("");
+      expect(documentsOf(`${line}\n${bodies}`), line).toEqual(own);
+    }), { numRuns: 500 });
+  });
+
+  it("is found on every line of a text, and none is where the text has no segment", () => {
+    expect(documentsOf("a <<E | b\none\nE\nc $(d) <<E\ntwo\nE\ne")).toEqual([["one\n"], [], ["two\n"], []]);
+    expect(placeNested([], "", { bodies: [], starts: [], resumes: [] }, [{ at: 0, text: "a", substitutions: [] }])).toEqual({ chains: [], unplaced: [] });
   });
 });
 

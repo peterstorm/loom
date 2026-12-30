@@ -93,6 +93,7 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
+import { append } from "./append";
 import { decodeAnsiC, findAnsiCClose } from "./shell-ansi-c";
 import { braceExpansion, isBraceSyntax } from "./shell-brace-expansion";
 import { CONTINUE, openQuoteAfter, quoteShellArgument, scanUnquoted, SHELL_QUOTE_CHARS, type ShellQuoteChar } from "./shell-quoting";
@@ -1184,10 +1185,10 @@ function readDocument(walk: Walk, start: number, body: string): string {
   const document = newWalk(body, walk.work, true);
   walkFrom(document, 0, DOCUMENT);
   if (document.unclosed || document.stack.some(neverClosed)) walk.unclosed = true;
-  walk.continuations.push(...document.continuations.map((at) => start + at));
-  walk.hoisted.push(...document.hoisted.map(({ from, spanning }) =>
+  append(walk.continuations, document.continuations.map((at) => start + at));
+  append(walk.hoisted, document.hoisted.map(({ from, spanning }) =>
     ({ from: start + from, spanning: spanning.map((span) => ({ start: start + span.start, end: start + span.end })) })));
-  walk.expanded.push(...document.expanded.map((word) => ({ ...word, start: start + word.start, end: start + word.end })));
+  append(walk.expanded, document.expanded.map((word) => ({ ...word, start: start + word.start, end: start + word.end })));
   return replaced(body, document.respelled);
 }
 

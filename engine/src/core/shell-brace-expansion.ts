@@ -12,10 +12,12 @@
  * Pure.
  */
 
+import { append } from "./append";
 import { bracesOf, type BraceGroup } from "./shell-match-views";
 
-/** What brace expansion makes of a word: its words as shell text, and whether some were left out for their number. */
-export type BraceWords = Readonly<{ words: readonly string[]; isCut: boolean }>;
+/** What brace expansion makes of a word: its words as shell text, whether some were left out for their number, and how
+ *  many joins of two texts it took, which is what the words of a product cost. */
+export type BraceWords = Readonly<{ words: readonly string[]; isCut: boolean; joins: number }>;
 
 /** The characters that brace expansion reads where nothing quotes them. */
 export const isBraceSyntax = (char: string): boolean => /^[{},.]$/.test(char);
@@ -26,16 +28,21 @@ const KEPT_EMPTY = 64;
 const MAX_DEPTH = 200;
 
 /** One word being expanded: its text, the same with each quoted brace, comma and dot masked, and what may still be spelled. */
-type Expansion = { readonly text: string; readonly masked: string; readonly groups: ReadonlyMap<number, BraceGroup>; room: number; isCut: boolean };
+type Expansion = { readonly text: string; readonly masked: string; readonly groups: ReadonlyMap<number, BraceGroup>; room: number; isCut: boolean; joins: number };
 
 const isEmpty = (word: string): boolean => word === "";
 const isNothing = (words: readonly string[]): boolean => words.length === 1 && words.every(isEmpty);
 
-/** Each of `before` followed by each of `after`, as far as the room goes. */
+/** Each of `before` followed by each of `after`, as far as the room goes: no word is made before it is charged, and of
+ *  empty ones no more than are kept. */
 function eachWithEach(expansion: Expansion, before: readonly string[], after: readonly string[]): readonly string[] {
   if (isNothing(before)) return after;
   if (isNothing(after)) return before;
-  if (before.every(isEmpty) && after.every(isEmpty)) return before.flatMap(() => after).slice(0, KEPT_EMPTY);
+  if (before.every(isEmpty) && after.every(isEmpty)) {
+    const kept = Math.min(before.length * after.length, KEPT_EMPTY);
+    expansion.joins += kept;
+    return Array<string>(kept).fill("");
+  }
   const words: string[] = [];
   for (const left of before) {
     for (const right of after) {
@@ -44,6 +51,7 @@ function eachWithEach(expansion: Expansion, before: readonly string[], after: re
         expansion.isCut = true;
         return words;
       }
+      expansion.joins++;
       words.push(left + right);
     }
   }
@@ -74,12 +82,26 @@ function listOptions(expansion: Expansion, from: number, close: number, depth: n
       index = group.close;
       read = index + 1;
     } else if (expansion.masked[index] === ",") {
-      options.push(...expand(expansion, start, index, depth));
+      append(options, expand(expansion, start, index, depth));
       start = index + 1;
       read = start;
     }
   }
   return [...options, ...expand(expansion, start, close, depth)];
+}
+
+/** The options of a sequence as far as the room goes: the word does not spell them, as it does those of a list. */
+function sequenceOptions(expansion: Expansion, sequence: readonly string[]): readonly string[] {
+  const options: string[] = [];
+  for (const option of sequence) {
+    expansion.room -= option.length + 1;
+    if (expansion.room < 0 && options.length > 0) {
+      expansion.isCut = true;
+      return options;
+    }
+    options.push(asCharacters(option));
+  }
+  return options;
 }
 
 /** Every word that `[from, to)` can be, in bash's order. */
@@ -91,7 +113,8 @@ function expand(expansion: Expansion, from: number, to: number, depth: number): 
     const group = groupAt(expansion, index, read, to);
     if (group === null) continue;
     words = eachWithEach(expansion, words, [asText(expansion, read, index)]);
-    words = eachWithEach(expansion, words, group.sequence?.map(asCharacters) ?? listOptions(expansion, index + 1, group.close, depth + 1));
+    words = eachWithEach(expansion, words,
+      group.sequence === null ? listOptions(expansion, index + 1, group.close, depth + 1) : sequenceOptions(expansion, group.sequence));
     index = group.close;
     read = index + 1;
   }
@@ -106,14 +129,14 @@ const asWord = (word: string): string => (word.startsWith("#") ? `\\${word}` : w
 
 /**
  * The words of `word`, or null when it holds no group. `syntax` are the places of its braces, commas and dots that nothing
- * quotes, and `room` is how many characters may be spelled in joining what groups offer: a list alone joins nothing, so
- * each of its words is always there.
+ * quotes, and `room` is how many characters may be spelled in counting out sequences and joining what groups offer: a list
+ * alone does neither, so each of its words is always there.
  */
 export function braceExpansion(word: string, syntax: ReadonlySet<number>, room: number): BraceWords | null {
   const masked = word.replace(/[{},.]/g, (char, at: number) => (syntax.has(at) ? char : "_"));
   const { groups } = bracesOf(masked);
   if (groups.size === 0) return null;
-  const expansion: Expansion = { text: word, masked, groups, room, isCut: false };
+  const expansion: Expansion = { text: word, masked, groups, room, isCut: false, joins: 0 };
   const words = expand(expansion, 0, word.length, 0).filter((one) => !isEmpty(one)).map(asWord);
-  return { words, isCut: expansion.isCut };
+  return { words, isCut: expansion.isCut, joins: expansion.joins };
 }

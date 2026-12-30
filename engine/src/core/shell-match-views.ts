@@ -854,7 +854,7 @@ function foldDotSegments(view: string, budget: ReadingBudget): readonly string[]
     const folded = path.includes("/") ? foldedPaths(path, budget) : [path];
     if (folded === null) return null;
     first += folded[0] ?? "";
-    others.push(...folded.slice(1));
+    for (const other of folded.slice(1)) others.push(other);
   }
   return [first, ...others];
 }
@@ -907,9 +907,9 @@ export function foldedPaths(path: string, budget: ReadingBudget): readonly strin
     for (const place of places) {
       const parent = parentOf(place);
       next.add(segment === ".." && parent !== null ? parent : { segment, above: place });
-      for (let up = rising ? parent : null; up !== null; up = parentOf(up)) next.add(up);
+      for (let up = rising ? parent : null; up !== null && next.size <= MAX_FOLDINGS; up = parentOf(up)) next.add(up);
+      if (next.size > MAX_FOLDINGS) return null;
     }
-    if (next.size > MAX_FOLDINGS) return null;
     places = next;
   }
   if (!spend(budget, places.size * path.length)) return null;

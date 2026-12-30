@@ -264,6 +264,12 @@ describe("readShellOperator", () => {
     expect(operatorAt(text, index)).toBeNull();
   });
 
+  it("binds the & of a copied input too, and no | after a <", () => {
+    expect(splitCommandSegments("bash <&3; b 0<&4 | c")).toEqual(["bash <&3", " b 0<&4 ", " c"]);
+    expect(splitCommandSegments("a <| b")).toEqual(["a <", " b"]);
+    expect(splitCommandSegments("a \\<& b")).toEqual(["a \\<", " b"]);
+  });
+
   it("keeps a binding operator's characters in the segment it belongs to", () => {
     expect(splitCommandSegments("cat a &>log; b 2>&1")).toEqual(["cat a &>log", " b 2>&1"]);
     expect(splitCommandSegments("echo x >| out | wc")).toEqual(["echo x >| out ", " wc"]);

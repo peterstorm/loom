@@ -11,14 +11,14 @@
  * redirect's kind, so no consumer classifies a redirect's text again.
  *
  * What a segment is given on its stdin is read from its words
- * (`redirectOperands`, `hereStrings`, `inputRedirectFiles`).
+ * (`redirectOperands`) by core/shell-nested-programs.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
 
 import { match, P } from "ts-pattern";
-import { segmentWords, splitFusedRedirect, unquote, withoutQuotes } from "./shell-command-head";
-import { normalizeShellSpan, type NormalizedSpan } from "./shell-normalize";
+import { segmentWords, splitFusedRedirect } from "./shell-command-head";
+import { braceCloses, normalizeShellSpan, type BraceCloses, type NormalizedSpan } from "./shell-normalize";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 
 /**
@@ -71,16 +71,6 @@ export function redirectOperands(segment: string): readonly RedirectOperand[] {
   }
   return redirects;
 }
-
-/** The text of every here-string (`<<< word`) of a segment. */
-export const hereStrings = (segment: string): readonly string[] =>
-  redirectOperands(segment).flatMap(({ operator, operand }) =>
-    operator === "<<<" && operand !== undefined ? [...new Set([unquote(operand), withoutQuotes(operand)])] : []);
-
-/** The files a segment's `<` input redirects read (`< f`, `0<f`). */
-export const inputRedirectFiles = (segment: string): readonly string[] =>
-  redirectOperands(segment).flatMap(({ fd, operator, operand }) =>
-    /^0?$/.test(fd) && operator === "<" && operand !== undefined ? [unquote(operand)] : []);
 
 /**
  * What file a redirect of each kind writes, as a guard can know it from the
@@ -248,11 +238,12 @@ export function outputRedirectTargets(segment: string): readonly string[] | null
 export function redirectTargetsOf(segment: string): readonly string[] {
   const targets: string[] = [];
   const lexed = new Set<number>();
+  const closes = braceCloses(segment);
   const readFrom = (from: number): void => {
     if (lexed.has(from)) return;
     lexed.add(from);
     for (const redirect of redirectsFrom(segment, from)) {
-      for (const word of writtenWords(segment, redirect)) {
+      for (const word of writtenWords(segment, redirect, closes)) {
         if (word.value !== "") targets.push(word.value);
         if (word.end !== redirect.end) readFrom(word.end);
       }
@@ -272,17 +263,16 @@ export function redirectTargetsOf(segment: string): readonly string[] {
  * A `file-write` also mints the word the scan carries, when it starts
  * elsewhere: the guard judged that word, so the evidence names it too.
  */
-function writtenWords(segment: string, redirect: OutputRedirect): readonly NormalizedSpan[] {
+function writtenWords(segment: string, redirect: OutputRedirect, closes: BraceCloses): readonly NormalizedSpan[] {
   const operand = pastWhitespace(segment, redirect.operandAt);
+  const wordAt = (start: number): NormalizedSpan => normalizeShellSpan(segment, start, closes);
   return match<OutputRedirect, readonly NormalizedSpan[]>(redirect)
     .with({ kind: "file-write" }, ({ end, word }) => {
       const scanned = end - word.length;
-      return operand === scanned
-        ? [normalizeShellSpan(segment, scanned)]
-        : [normalizeShellSpan(segment, operand), normalizeShellSpan(segment, scanned)];
+      return operand === scanned ? [wordAt(scanned)] : [wordAt(operand), wordAt(scanned)];
     })
-    .with({ kind: "file-dup" }, ({ operandAt }) => [normalizeShellSpan(segment, operandAt + 1)])
-    .with({ kind: P.union("read-write", "stderr-discard", "missing-target") }, () => [normalizeShellSpan(segment, operand)])
+    .with({ kind: "file-dup" }, ({ operandAt }) => [wordAt(operandAt + 1)])
+    .with({ kind: P.union("read-write", "stderr-discard", "missing-target") }, () => [wordAt(operand)])
     .with({ kind: P.union("fd-dup", "process-substitution") }, () => [])
     .exhaustive();
 }

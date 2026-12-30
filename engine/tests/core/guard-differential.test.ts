@@ -159,10 +159,10 @@ describe("words that once spelled a placeholder are literal text", () => {
       "env `mv '/repo/build.sh'` >(echo submit) >| __subst__\nsource \".loom\" /tmp/scratc'h/out.txt' .\nxargs rm <<< /repo/bu'ild.sh'",
       "block", ["allow", "authority-path-write", "allow"], 0,
     ],
-    // No word can be read as `security-audit verify` any more.
+    // No word can be read as `security-audit verify` any more. The first refusal is for `f`, which the `eval` runs.
     [
       "(cd -- /tmp/scratch/out.txt\nCDPATH=\"active_task_`printf e`\" && eval ${IFS-${HOME?__subst__}} `cat f` .claude/stat`printf e` > \\/tmp/claude-subagents/x.evidence.jsonl); tee << EOF\nit's fine\nEOF || git grep x '$(printf state)' \"$(source ≡)\" /r\"epo/build.sh\" > /repo/build.sh",
-      "block", ["authority-helper-operation", "authority-helper-operation", "authority-helper-operation"], 0,
+      "block", ["unreadable-script", "unreadable-script", "unreadable-script"], 0,
     ],
   ])("judges %j by its literal words", (command, state, subagent, verifyInvocations) => {
     const decisions = guardDecisions(command);

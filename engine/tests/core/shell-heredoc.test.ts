@@ -29,6 +29,7 @@ describe("the shell texts a command runs", () => {
 describe("a here-document body is what the program reading it makes of it", () => {
   it.each<[string, string, readonly object[]]>([
     ["a shell reads it", "bash <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["a shell reads one with no delimiter on its line, all that follows", "bash <<\nrm x\nEOF", [{ kind: "shell", text: "rm x\nEOF" }]],
     ["busybox's shell reads it", "busybox sh <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
     ["xargs runs its lines as arguments", "cat <<'EOF' | xargs rm\nf\nEOF", [{ kind: "shell", text: "f\n" }]],
     [
