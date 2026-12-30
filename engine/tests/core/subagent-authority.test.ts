@@ -584,6 +584,16 @@ describe("fence normalisations (F)", () => {
     expect(verdict("bin/native --help")).toBe("allow");
   });
 
+  it("a script that names its hook route to a function of guard-verdict.sh is a hook entrypoint, and one that only mentions it is not", () => {
+    const running = (line: string) => decide("bash s.sh", context({ filesystem: scriptReading(`${line}\nexit 2\n`) }));
+    for (const line of ["guard_verdict pre-tool-use rules-gate", "answer_or_pass pre-tool-use state-answer-format 'the format'"]) {
+      expect(running(line), line).toMatchObject({ kind: "refuse", refusal: { rule: "harness-hook-entrypoint", route: "pre-tool-use" } });
+    }
+    for (const line of ["echo guard_verdict pre-tool-use rules-gate", "# guard_verdict pre-tool-use rules-gate", "grep answer_or_pass notes.md", "guard_verdict"]) {
+      expect(running(line), line).toEqual({ kind: "allow" });
+    }
+  });
+
   it("refuses an unreadable script only when the line concerns authority", () => {
     expect(verdict("bash ./missing.sh")).toBe("allow");
     expect(verdict("printf 'loom helper security-audit publish' > s.sh; bash s.sh")).toBe("unreadable-script");
