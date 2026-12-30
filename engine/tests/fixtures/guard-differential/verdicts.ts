@@ -98,8 +98,9 @@ export const SUBAGENT_CONTEXTS: readonly SubagentAuthorityContext[] = [
  */
 export function stateGuardMoves(raw: string): readonly DirectoryMove[] | null {
   const command = literalText(raw);
-  const flat = flattenSubstitutions(splitHeredocs(command).stripped, guardScope(literalFields(LOCATIONS), leadingDotPolicyOf(command)));
-  return flat === null ? null : stateGuardLineMoves(command, flat.flattened).flat().map(({ move }) => move);
+  const scope = guardScope(literalFields(LOCATIONS), leadingDotPolicyOf(command));
+  const flat = flattenSubstitutions(splitHeredocs(command).stripped, scope);
+  return flat === null ? null : stateGuardLineMoves(command, flat.flattened, scope).flat().map(({ move }) => move);
 }
 
 /** The moves the subagent guard reads on a line's own segments, in line

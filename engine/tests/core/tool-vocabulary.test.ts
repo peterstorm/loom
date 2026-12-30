@@ -7,8 +7,11 @@
  */
 import { describe, expect, it } from "vitest";
 import { READ_ONLY_STATE_COMMANDS } from "../../src/core/tool-vocabulary";
-import { hasReadOnlyHead } from "../../src/core/shell-command-head";
+import { hasReadOnlyHead as hasReadOnlyHeadSpelledBy } from "../../src/core/shell-command-head";
+import { staticSpelling } from "../../src/core/shell-match-views";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
+
+const hasReadOnlyHead = (segment: string): boolean => hasReadOnlyHeadSpelledBy(segment, staticSpelling);
 
 describe("READ_ONLY_STATE_COMMANDS — documented exclusions stay excluded", () => {
   it.each([

@@ -9,7 +9,7 @@
  * on referencesPattern.
  */
 
-import { normalizeShellVariants } from "./shell-normalize";
+import { normalizeShellVariants, variantCount } from "./shell-normalize";
 import { findSubstitutions, outputRendering, renderSubstitutions, type SubstitutionRendering } from "./shell-substitution";
 import { holdsAnyTag, holdsRuntimeTag, tagMeaningAt } from "./shell-word-parts";
 
@@ -23,11 +23,16 @@ const MAX_PARAMETER_VIEWS = 256;
  * defaults and alternate forms can occupy different states in one real shell
  * invocation. Repeated references to one variable are deliberately allowed to
  * vary independently here; those extra views over-approximate bash and can only
- * arm the guard. `null` means the cross-product exceeded the bound, which the
- * caller treats as a guarded reference rather than silently truncating it.
+ * arm the guard. `null` means the cross-product exceeded the bound or the
+ * `budget`, which the caller treats as a guarded reference rather than silently
+ * truncating it. Every combination is paid for, whether or not it reads as
+ * another did. `quoted` is what a view shows for a quoted character, itself
+ * where it is left out.
  */
-export function collapseVariants(text: string): readonly string[] | null {
-  return normalizeShellVariants(text, 0, MAX_PARAMETER_VIEWS);
+export function collapseVariants(text: string, budget: ReadingBudget, quoted?: (character: string) => string): readonly string[] | null {
+  const combinations = variantCount(text);
+  if (combinations > MAX_PARAMETER_VIEWS) return null;
+  return spend(budget, combinations * (text.length + 1) * NORMALIZED_COST) ? normalizeShellVariants(text, 0, MAX_PARAMETER_VIEWS, quoted) : null;
 }
 
 /**
@@ -53,14 +58,8 @@ const unmarked = (view: string): string =>
  * is to this one. Null when the variants or the budget are exceeded.
  */
 function quotedBothWays(text: string, budget: ReadingBudget): readonly string[] | null {
-  const cost = (text.length + 1) * NORMALIZED_COST;
-  const variants = (quoted?: typeof marked): readonly string[] | null => {
-    const affordable = Math.min(MAX_PARAMETER_VIEWS, Math.floor(budget.charactersLeft / cost));
-    const views = normalizeShellVariants(text, 0, affordable, quoted);
-    return views !== null && spend(budget, views.length * cost) ? views : null;
-  };
-  const live = variants();
-  const asText = /[{}[]/.test(text) ? variants(marked) : [];
+  const live = collapseVariants(text, budget);
+  const asText = /[{}[]/.test(text) ? collapseVariants(text, budget, marked) : [];
   return live === null || asText === null ? null : [...new Set([...live, ...asText])];
 }
 
@@ -68,9 +67,8 @@ function quotedBothWays(text: string, budget: ReadingBudget): readonly string[] 
  *  reading fails closed. 8 two-option groups in one word = 256. */
 const MAX_BRACE_VIEWS = 256;
 
-/** How many characters one decision may spell out in reading its views, before
- *  it fails closed: a guard still reading when its hook is ended has refused
- *  nothing. */
+/** How many characters one decision may spell out in reading its command,
+ *  before it fails closed. Other work is charged as so many characters. */
 const MAX_SPELLED_CHARACTERS = 128_000_000;
 
 /** What matching one word costs, one step of reading a word, and normalizing one character, each as so many characters spelled out. */
@@ -78,15 +76,43 @@ const WORD_COST = 32;
 const STEP_COST = 128;
 const NORMALIZED_COST = 4;
 
-/** What is left of one decision's reading. Every view the decision reads spends from the same budget. */
+/** What building the pattern of a glob costs, and each character of the glob. */
+const PATTERN_COST = 64;
+const GLOB_CHARACTER_COST = 2;
+
+/** What one place costs that a path may lead to while its parents are folded. */
+const FOLDING_COST = 4;
+
+/** What cutting a text into its commands costs, for each character. */
+export const PARSED_COST = 16;
+
+/**
+ * What is left of one decision's reading. Every reader the decision asks spends
+ * from the same budget, before it does the work, and takes it as a parameter it
+ * cannot leave out. A reader that finds it spent answers what fails closed, and
+ * the decision that owns the budget then refuses the command for its size
+ * (`isSpent`), whatever its readers made of that answer.
+ */
 export type ReadingBudget = { charactersLeft: number };
 export const readingBudget = (): ReadingBudget => ({ charactersLeft: MAX_SPELLED_CHARACTERS });
 
 /** Spends `characters`; false when the budget did not hold them. */
-function spend(budget: ReadingBudget, characters: number): boolean {
+export function spend(budget: ReadingBudget, characters: number): boolean {
   budget.charactersLeft -= characters;
-  return budget.charactersLeft >= 0;
+  return !isSpent(budget);
 }
+
+/** Did a reading ask for more than the budget held? Then no answer it gave can be relied on. */
+export const isSpent = (budget: ReadingBudget): boolean => budget.charactersLeft < 0;
+
+/** What to do about a command that is too much to read. */
+export const TOO_MUCH_ADVICE = "Split it into smaller commands, and write long text with the Write tool.";
+
+const LONGEST_SHOWN_COMMAND = 200;
+
+/** A command too much to read, as its refusal shows it: how it begins. */
+export const commandShown = (command: string): string =>
+  command.length > LONGEST_SHOWN_COMMAND ? `${command.slice(0, LONGEST_SHOWN_COMMAND)}…` : command;
 
 const ANY_NUMBER = "[-0-9]*";
 const BACKSLASH = 0x5c;
@@ -461,8 +487,8 @@ function readAlone(reading: Reading, start: number, end: number): void {
  * either bound: the caller fails closed.
  */
 function braceWords(text: string, budget: ReadingBudget, extent: "part" | "text"): ReadonlySet<string> | null {
-  const isAffordable = spend(budget, text.length * NORMALIZED_COST);
-  const reading: Reading = { text, braces: bracesOf(text), starts: new Set([0]), words: new Set(), budget, isPastBound: !isAffordable };
+  if (!spend(budget, text.length * NORMALIZED_COST)) return null;
+  const reading: Reading = { text, braces: bracesOf(text), starts: new Set([0]), words: new Set(), budget, isPastBound: false };
   // A Set hands out what is added to it while it is walked.
   for (const start of reading.starts) readWord(reading, start, extent);
   if (extent === "part") for (const start of wordsWithParents(text)) readWord(reading, start, "whole");
@@ -474,8 +500,8 @@ function braceWords(text: string, budget: ReadingBudget, extent: "part" | "text"
  * guarded literal fragmented across brace syntax reassembles in at least one.
  * Null past either bound.
  */
-export function expandBraces(word: string): string[] | null {
-  const expanded = braceWords(word, readingBudget(), "text");
+export function expandBraces(word: string, budget: ReadingBudget): string[] | null {
+  const expanded = braceWords(word, budget, "text");
   return expanded && [...expanded];
 }
 
@@ -514,9 +540,8 @@ export const hasRuntimePart = (word: string): boolean => /[$`]/.test(word) || ho
 
 /** Every spelling bash could give one word (quote collapse, parameter
  *  states, brace expansion with quoted braces live and as text). Null when the
- *  view set is unbounded. */
-export function wordViews(word: string): readonly string[] | null {
-  const budget = readingBudget();
+ *  view set is unbounded, or more than the `budget` holds. */
+export function wordViews(word: string, budget: ReadingBudget): readonly string[] | null {
   const variants = quotedBothWays(word, budget);
   if (variants === null) return null;
   const views = new Set<string>();
@@ -531,13 +556,17 @@ export function wordViews(word: string): readonly string[] | null {
 /**
  * The one spelling bash gives a word, or null when it has a runtime part, more
  * than one spelling (a brace expansion), or a glob: the word an allowlist may
- * judge by its text, because the shell cannot turn it into something else.
+ * judge by its text, because the shell cannot turn it into something else. A
+ * word the `budget` does not hold has none either.
  */
-export function staticSpelling(word: string): string | null {
+export const spellingWithin = (budget: ReadingBudget) => (word: string): string | null => {
   if (hasRuntimePart(word)) return null;
-  const views = wordViews(word);
+  const views = wordViews(word, budget);
   return views !== null && views.length === 1 && !holdsGlob(views[0] as string) ? (views[0] as string) : null;
-}
+};
+
+/** The spelling of one word read by itself, outside any decision (`spellingWithin`). */
+export const staticSpelling = (word: string): string | null => spellingWithin(readingBudget())(word);
 
 /**
  * May a wildcard (`*`, `?`, `[…]`) match a path segment's LEADING `.`? Bash's
@@ -600,9 +629,11 @@ function bracketClass(body: string): string {
  *  leading-dot rule applies unless `policy` says a dotglob switch may be on. A
  *  bracket body is read as bash reads it (`bracketClass`: a reversed range is
  *  empty), and one that names a class (`[[:alpha:]]`) is read as matching every
- *  character; a class the regex engine still cannot build fails closed (matches). */
-export function segmentGlobMatches(glob: string, literal: string, policy: LeadingDotPolicy): boolean {
+ *  character; a class the regex engine still cannot build fails closed (matches),
+ *  and so does a glob the `budget` does not hold. */
+export function segmentGlobMatches(glob: string, literal: string, policy: LeadingDotPolicy, budget: ReadingBudget): boolean {
   if (policy === "explicit-only" && literal.startsWith(".") && !leadingDotReachable(glob)) return false;
+  if (!spend(budget, PATTERN_COST + glob.length * GLOB_CHARACTER_COST)) return true;
   let re = "^";
   const lastClose = glob.lastIndexOf("]");
   for (let i = 0; i < glob.length; i++) {
@@ -659,12 +690,13 @@ function tokenGlobHitsGuardedDir(
   token: string,
   dirs: readonly (readonly string[])[],
   policy: LeadingDotPolicy,
+  budget: ReadingBudget,
 ): boolean {
   if (!holdsGlob(token)) return false;
   const tok = token.split("/").filter((s) => s !== "" && s !== ".");
   if (tok.every(onlySubstitutionOutput)) return false;
   return dirs.some(
-    (dir) => tok.length >= dir.length && dir.every((seg, k) => segmentGlobMatches(tok[k], seg, policy)),
+    (dir) => tok.length >= dir.length && dir.every((seg, k) => segmentGlobMatches(tok[k], seg, policy, budget)),
   );
 }
 
@@ -815,11 +847,11 @@ function doubleQuotedValue(word: string, start: number): Readonly<{ value: strin
  * with each path folded; every other way a path may fold (`foldedPaths`) stands
  * alone. Null when one may fold in too many.
  */
-function foldDotSegments(view: string): readonly string[] | null {
+function foldDotSegments(view: string, budget: ReadingBudget): readonly string[] | null {
   const others: string[] = [];
   let first = "";
   for (const path of view.split(/(\s+)/)) {
-    const folded = path.includes("/") ? foldedPaths(path) : [path];
+    const folded = path.includes("/") ? foldedPaths(path, budget) : [path];
     if (folded === null) return null;
     first += folded[0] ?? "";
     others.push(...folded.slice(1));
@@ -832,7 +864,8 @@ const MAX_FOLDINGS = 256;
 
 /** May the shell put parent segments in this one's place: a substitution's output in it (`$(echo ..)`, `.$(echo .)`), or
  *  a pattern that an older bash matches with `..` (`.?`)? */
-const mayBeParents = (segment: string): boolean => holdsGlob(segment) && segmentGlobMatches(segment, "..", "explicit-only");
+const mayBeParents = (segment: string, budget: ReadingBudget): boolean =>
+  holdsGlob(segment) && segmentGlobMatches(segment, "..", "explicit-only", budget);
 
 /** Does the segment hold text of its own, no wildcard stand-in and no dot? */
 const holdsText = (segment: string): boolean => [...segment].some((character) => character !== "." && !isWildcardStandIn(character));
@@ -858,15 +891,18 @@ function spelled(place: Place): string {
 /**
  * Every path `path` may be once its `.` and `..` segments are folded: one, unless a segment before a name may itself be
  * parents (`mayBeParents`), which then goes up any number of segments, since a command may print `../..` too. With
- * nothing named after it, such a segment is any path at all, and is left to be one. Null past `MAX_FOLDINGS`.
+ * nothing named after it, such a segment is any path at all, and is left to be one. Null past `MAX_FOLDINGS`, and past the
+ * `budget`.
  */
-export function foldedPaths(path: string): readonly string[] | null {
+export function foldedPaths(path: string, budget: ReadingBudget): readonly string[] | null {
+  if (!spend(budget, path.length)) return null;
   const segments = path.replace(/\/{2,}/g, "/").split("/");
   const lastNamed = segments.findLastIndex(holdsText);
   let places: ReadonlySet<Place> = new Set([null]);
   for (const [index, segment] of segments.entries()) {
     if (segment === "." && index > 0) continue;
-    const rising = index < lastNamed && mayBeParents(segment);
+    const rising = index < lastNamed && mayBeParents(segment, budget);
+    if (!spend(budget, places.size * (rising ? index + 1 : 1) * FOLDING_COST)) return null;
     const next = new Set<Place>();
     for (const place of places) {
       const parent = parentOf(place);
@@ -876,6 +912,7 @@ export function foldedPaths(path: string): readonly string[] | null {
     if (next.size > MAX_FOLDINGS) return null;
     places = next;
   }
+  if (!spend(budget, places.size * path.length)) return null;
   return [...new Set([...places].map(spelled))];
 }
 
@@ -902,6 +939,7 @@ function wordReferences(
   pattern: RegExp,
   dirs: readonly (readonly string[])[],
   policy: LeadingDotPolicy,
+  budget: ReadingBudget,
 ): boolean {
   // `s[x[t]ate` is one class, which revealing `[t]` would break: the word is read as written too.
   return [...new Set([word, collapseSingleCharClass(word)])].some((revealed) => {
@@ -909,9 +947,9 @@ function wordReferences(
     // → `/tmp/claude-subagents`); reveal it so a doubled slash can't hide the
     // guarded dir literal. Reveal-monotonic — only ever joins path parts.
     const view = revealed.replace(/\/{2,}/g, "/");
-    const folded = foldDotSegments(view);
+    const folded = foldDotSegments(view, budget);
     return folded === null || [...new Set([view, ...folded])].some((spelled) =>
-      pattern.test(unmarked(spelled)) || globTokens(spelled).some((token) => tokenGlobHitsGuardedDir(token, dirs, policy)));
+      pattern.test(unmarked(spelled)) || globTokens(spelled).some((token) => tokenGlobHitsGuardedDir(token, dirs, policy, budget)));
   });
 }
 
@@ -957,5 +995,5 @@ export function referencesPattern(
       for (const word of found) words.add(word.includes("[") ? word : unmarked(word));
     }
   }
-  return [...words].some((word) => wordReferences(word, pattern, dirs, policy));
+  return [...words].some((word) => wordReferences(word, pattern, dirs, policy, budget));
 }
