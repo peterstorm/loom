@@ -266,10 +266,9 @@ export type SubagentAuthorityContext = Readonly<{
   protectedDirectories: readonly string[];
   /** Each authority helper's operations, split by the trait its table declares. */
   helperOperations: AuthorityHelperOperations;
-  /** The Loom CLI's harness-hook route families (`pre-tool-use`,
-   *  `subagent-stop`, …): a subagent never invokes a hook entrypoint — the
-   *  harness does — so a CLI call naming one is refused. */
-  hookRoutes: ReadonlySet<string>;
+  /** The Loom CLI's harness-hook routes: a subagent never invokes a hook
+   *  entrypoint — the harness does — so a command naming one is refused. */
+  hookRoutes: HarnessHookRoutes;
   /** The running Loom package's read-only scripts (`scripts/read-context-packet.ts`,
    *  …), by absolute path in every spelling: a segment that runs one plainly
    *  reads, whatever paths it names (`loomCommands().readOnlyScripts`). */
@@ -387,6 +386,9 @@ type ParentOnlyHelper = (typeof PARENT_ONLY_HELPERS)[number];
 export type HelperOperationSplit = Readonly<{ known: ReadonlySet<string>; readOnly: ReadonlySet<string> }>;
 export type AuthorityHelperOperations = Readonly<Record<AuthorityHelper, HelperOperationSplit>>;
 
+/** The routes of each hook type (`subagent-stop` → `dispatch`, …), derived from the CLI's routing table by the shell. */
+export type HarnessHookRoutes = ReadonlyMap<string, ReadonlySet<string>>;
+
 /** A refusal as the guard judged it: each text is guard text, a tag still its
  *  reserved code unit. Never leaves the guard; `SubagentAuthorityRefusal` does. */
 type JudgedRefusal =
@@ -397,7 +399,8 @@ type JudgedRefusal =
   /** Reading the command spends the whole budget of its decision (ADR-0199): `segment` is how the command begins. */
   | Readonly<{ rule: "too-much-to-read"; segment: string }>
   | Readonly<{ rule: "composed-problem-report"; segment: string }>
-  | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string }>
+  /** `route` is the hook type the command names, or null when only the running shell knows what it hands the CLI. */
+  | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string | null }>
   | Readonly<{ rule: "nested-harness"; segment: string; harness: string }>
   | Readonly<{ rule: "interpreter-authority-code"; segment: string; reason: string }>
   | Readonly<{ rule: "unreadable-script"; segment: string; path: string; reason: string }>;
@@ -494,8 +497,18 @@ function loomCliArguments(head: string, args: readonly string[], mode: ScopeMode
   // script FILE a runtime head (`"$@"`, `"$cmd"`) is ordinary plumbing.
   if (hasRuntimePart(head)) return mode === "script" ? null : args;
   if (!JS_RUNTIMES.has(head)) return null;
-  const entry = args.findIndex((arg) => CLI_ENTRY.test(headBase(unquote(arg))) || (mode === "typed" && hasRuntimePart(arg)));
+  const entry = args.findIndex((arg) => namesCliEntry(arg) || (mode === "typed" && hasRuntimePart(arg)));
   return entry === -1 ? null : args.slice(entry + 1);
+}
+
+/** Is the word a path to the CLI's entry point? */
+const namesCliEntry = (word: string): boolean => CLI_ENTRY.test(headBase(unquote(word)));
+
+/** A simple command that hands its own words to another, as a function that runs its arguments does (`within_limit bun
+ *  …/cli.ts helper …`), read as the Loom CLI invocation those words are. Null when none of them names the CLI. */
+function carriedInvocation(args: readonly string[]): Readonly<{ head: string; args: readonly string[] }> | null {
+  const at = args.findIndex((arg) => unquote(arg) === "loom" || namesCliEntry(arg));
+  return at === -1 ? null : { head: unquote(args[at]), args: args.slice(at + 1) };
 }
 
 type HelperInvocation = Readonly<{
@@ -1605,15 +1618,49 @@ function packageRunnerTarget(head: string, args: readonly string[]): string | nu
   return subcommandRunner ? args.slice(1).find((arg) => !arg.startsWith("-")) ?? null : null;
 }
 
-/** The functions of `hooks/scripts/guard-verdict.sh` that ask the engine: a guard's script names its hook route to one of them, not to the CLI. */
-const HOOK_SCRIPT_FUNCTIONS: ReadonlySet<string> = new Set(["guard_verdict", "answer_or_pass"]);
+/** Where a simple command names the CLI it starts: its head, or a word after the runtime that runs it, whatever command
+ *  carries both. -1 when it starts none, or names it only at runtime. */
+function cliEntryAt(words: NonEmpty<string>, scope: PathScope): number {
+  if (words[0] === "loom" || namesCliEntry(words[0])) return 0;
+  const runtime = words.findIndex((word) => JS_RUNTIMES.has(headBase(unquote(word))));
+  if (runtime === -1) return -1;
+  return words.findIndex((word, index) => index > runtime && (boundSpellings(word, scope) ?? []).some(namesCliEntry));
+}
 
-/** The hook route a Loom CLI invocation or a guard's script names, or null. */
-function hookRouteOf(context: LiteralContext, head: string, args: readonly string[], { mode, budget }: WordReading): string | null {
-  const routeArgs = HOOK_SCRIPT_FUNCTIONS.has(head) ? args : loomCliArguments(head, args, mode);
-  const route = routeArgs?.[0];
-  if (route === undefined || hasRuntimePart(route)) return null;
-  return wordViews(route, budget)?.find((view) => context.hookRoutes.has(view)) ?? null;
+/**
+ * The hook entrypoint a simple command invokes, or null. The ROUTE is what is
+ * judged, never the command that carries it: a function of
+ * `hooks/scripts/guard-verdict.sh`, a function that runs its arguments and the
+ * CLI all take the same words. So a hook type followed by one of its routes
+ * counts anywhere in the command. After the CLI's entry point the type alone
+ * counts, and so does a first word that only the running command knows, in a
+ * script as on a typed line: that script would invoke whatever its caller says.
+ */
+function hookEntrypointOf({ hookRoutes }: LiteralContext, segment: string, scope: PathScope): Readonly<{ route: string | null }> | null {
+  const command = commandAsSplit(segment);
+  if (command === null) return null;
+  /** Every text the word may be, as far as the line says; literal text is only itself, and costs nothing to read. */
+  const spellingsOf = (word: string): readonly string[] => LITERAL_PATH_TEXT.test(word)
+    ? [word]
+    : (boundSpellings(word, scope) ?? []).filter((text) => !hasRuntimePart(text)).flatMap((text) => wordViews(text, scope.budget) ?? []);
+  const words: NonEmpty<string> = [command.head, ...command.args];
+  const spellings = words.map(spellingsOf);
+  for (const [index, named] of spellings.entries()) {
+    const type = named.find((spelling) => hookRoutes.has(spelling));
+    // One word may be both: `{subagent-stop,dispatch}`.
+    const following = [...named, ...(spellings[index + 1] ?? [])];
+    if (type !== undefined && following.some((spelling) => hookRoutes.get(type)?.has(spelling))) return { route: type };
+  }
+
+  const entry = cliEntryAt(words, scope);
+  const first = entry === -1 ? loomCliArguments(command.head, command.args, scope.mode)?.[0] : words[entry + 1];
+  const type = first === undefined ? undefined : spellingsOf(first).find((spelling) => hookRoutes.has(spelling));
+  if (type !== undefined) return { route: type };
+  if (entry === -1) return null;
+  const spelled = pinnedStaticSpelling(first, segmentBindings(scope).pinnedValue, scope.budget);
+  // `xargs` adds words from its input, after the others or in place of any of them.
+  const known = words.slice(0, entry).includes("xargs") ? spelled === "helper" : first === undefined || spelled !== null;
+  return known ? null : { route: null };
 }
 
 // ── The line walk both authority judgments fold ────────────────────────────
@@ -1946,6 +1993,18 @@ function judgeCode({ text, source, from }: InterpreterCode, segment: string, con
   return path === null ? null : { rule: "authority-path-write", segment, path };
 }
 
+/** The refusal of the helper a Loom CLI invocation runs, or null: a writing or unknown operation of a governed one, a
+ *  parent-only one, or a Problem Report that is not the whole command. */
+function refusedHelper(operations: AuthorityHelperOperations, head: string, args: readonly string[], segment: string, reading: WordReading): Judged {
+  const invocation = helperInvocation(operations, head, args, reading);
+  if (invocation !== null && invocation.verdict !== "read-only") {
+    return { rule: "authority-helper-operation", segment, helper: invocation.helper, operation: invocation.operation };
+  }
+  const parentOnly = parentOnlyHelperOf(head, args, reading);
+  if (parentOnly !== null) return { rule: "parent-only-helper", segment, helper: parentOnly };
+  return runsProblemReport(head, args, reading) ? { rule: "composed-problem-report", segment } : null;
+}
+
 function judgeSegment(
   { segment, known, command: { head, args }, executed, inlineCode }: SegmentSite,
   move: DirectoryMove,
@@ -1959,23 +2018,7 @@ function judgeSegment(
 
   const harness = nestedHarness(head, args);
   if (harness !== null) return { kind: "refused", refusal: { rule: "nested-harness", segment, harness } };
-  const route = hookRouteOf(context, head, args, scope);
-  if (route !== null) return { kind: "refused", refusal: { rule: "harness-hook-entrypoint", segment, route } };
 
-  const invocation = helperInvocation(context.helperOperations, head, args, scope);
-  if (invocation !== null && invocation.verdict !== "read-only") {
-    return {
-      kind: "refused",
-      refusal: { rule: "authority-helper-operation", segment, helper: invocation.helper, operation: invocation.operation },
-    };
-  }
-  const parentOnly = parentOnlyHelperOf(head, args, scope);
-  if (parentOnly !== null) return { kind: "refused", refusal: { rule: "parent-only-helper", segment, helper: parentOnly } };
-  if (runsProblemReport(head, args, scope)) return { kind: "refused", refusal: { rule: "composed-problem-report", segment } };
-
-  const redirectTouch = redirectTargets(segment)
-    .map((target) => wordTouches(target, scope, "reaches", "globbed-word"))
-    .find((touched) => touched !== null) ?? null;
   // A typed line that may rebind a command name (`hash -p /bin/rm cat`, an
   // alias, a function, `PATH`, a loader variable) may run anything under a
   // read-only head's name.
@@ -1983,9 +2026,25 @@ function judgeSegment(
   const { pinnedValue } = segmentBindings(scope);
   // Judged as the command after any reserved word (`do bun <reader> …`, `then cat …`).
   const command = withoutReservedWords(known);
-  const readOnly = headsTrusted && (invocation !== null || hasReadOnlyHead(command, spellingWithin(scope.budget)) || changesDirectoryOnly(move) ||
+  const onlyReads = headsTrusted && (hasReadOnlyHead(command, spellingWithin(scope.budget)) || changesDirectoryOnly(move) ||
     runsReadOnlyScript(command, scope, pinnedValue, context.readOnlyScripts) ||
     isReadOnlySubcommandInvocation(command, (word) => pinnedStaticSpelling(word, pinnedValue, scope.budget)));
+
+  // A command that only reads runs none of the words it is given: they are a mention.
+  const hook = onlyReads ? null : hookEntrypointOf(context, segment, scope);
+  if (hook !== null) return { kind: "refused", refusal: { rule: "harness-hook-entrypoint", segment, route: hook.route } };
+
+  const refused = refusedHelper(context.helperOperations, head, args, segment, scope);
+  if (refused !== null) return { kind: "refused", refusal: refused };
+  // The words another command carries name what they spell: a runtime word among them is that command's own.
+  const carried = onlyReads ? null : carriedInvocation(args);
+  const refusedCarried = carried === null ? null : refusedHelper(context.helperOperations, carried.head, carried.args, segment, asScript(scope));
+  if (refusedCarried !== null) return { kind: "refused", refusal: refusedCarried };
+
+  const redirectTouch = redirectTargets(segment)
+    .map((target) => wordTouches(target, scope, "reaches", "globbed-word"))
+    .find((touched) => touched !== null) ?? null;
+  const readOnly = onlyReads || (headsTrusted && helperInvocation(context.helperOperations, head, args, scope) !== null);
   return {
     kind: "judged",
     // A program the segment executes or hands an interpreter is judged as
@@ -2525,8 +2584,9 @@ function renderAuthorityChange(
       `The command may write ${path}, an authority path of a security-audit run or a protected Loom directory.`)
     .with({ rule: "unparseable-authority-command" }, () =>
       "The command cannot be parsed and it names audit or orchestration authority.")
-    .with({ rule: "harness-hook-entrypoint" }, ({ route }) =>
-      `The command invokes the Loom \`${route}\` hook entrypoint; only the harness runs hooks.`)
+    .with({ rule: "harness-hook-entrypoint" }, ({ route }) => route === null
+      ? "The first word the command hands the Loom CLI is known only when it runs, so it may be a hook entrypoint, and only the harness runs hooks. For anything else, write that word out."
+      : `The command invokes the Loom \`${route}\` hook entrypoint; only the harness runs hooks.`)
     .with({ rule: "nested-harness" }, ({ harness }) =>
       `The command launches a nested agent harness (${harness}); a subagent does not start sessions of its own.`)
     .with({ rule: "interpreter-authority-code" }, ({ reason }) =>
