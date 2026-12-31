@@ -27,14 +27,15 @@
     },
     {
       "module": "engine/src/linter/",
-      "description": "The linter bounded context. Imports itself, node builtins, ts-pattern, the one shared test-file classifier (INV-2) and the one spec parser (no-dangling-doc-reference resolves a plan's spec ids through it, never a second spec reader); never the hook shells, the parsers or protected state.",
+      "description": "The linter bounded context. Imports itself, node builtins, ts-pattern, the one shared test-file classifier (INV-2), the one spec parser (no-dangling-doc-reference resolves a plan's spec ids through it, never a second spec reader) and the one comment lexer (its Lua half drops the comments of the Lua source a doc reference is resolved against); never the hook shells, the parsers or protected state.",
       "allow": [
         "./",
         "engine/src/linter/",
         "node:",
         "engine/src/core/test-file-classification",
         "ts-pattern",
-        "engine/src/core/parse-spec"
+        "engine/src/core/parse-spec",
+        "engine/src/core/comment-lexer"
       ],
       "deny": [
         "engine/src/handlers/",

@@ -73,7 +73,7 @@ would go unread.
 Each failure is one arm of the closed `DanglingReason`.
 
 **The source corpus** (`linter/doc-references/reference-index.ts`) holds:
-- the non-comment text of every script, JVM, JSON, shell, YAML and TOML file outside tests and fixtures. CI
+- the non-comment text of every script, JVM, Lua, JSON, shell, YAML and TOML file outside tests and fixtures. CI
   workflows hold the job names and secrets a contributing guide names. Comments are excluded so a comment
   cannot keep a deleted name alive;
 - the names test code declares at the start of a line, so a doc may describe a test helper. A name a test
@@ -81,6 +81,19 @@ Each failure is one arm of the closed `DanglingReason`.
 - every path segment and file stem.
 
 Lockfiles are excluded.
+
+**Lua** (added 2026-12-30). No other rule reads Lua, but the documents of a Neovim plugin name little else: on
+lookout.nvim 2,116 references dangled before Lua was read and 111 after. Four things are particular to it:
+- Its types are comments. The names `---@class`, `---@alias`, `---@enum` and `---@field` declare count as source;
+  the types and the prose an annotation mentions do not.
+- A member may be written on its module, shell/git.locate. It resolves when the module file exists and the
+  source holds the member.
+- Comments are dropped by the engine's one Lua lexer (`core/comment-lexer.ts`). A file it cannot read with
+  certainty loses only its whole-line comments, so its code still counts.
+- A source root may hold only Lua, so whether a root has decayed is asked of the tree the resolver reads, not
+  of the lintable files.
+
+The comments of a Lua file are not read for references: `govern` covers Markdown and the lintable languages.
 
 **Shape.** `ProjectSnapshot` is the one port. Its filesystem adapter is `project-snapshot.ts`, the only
 impure module; its in-memory fake lives in the tests. In a git repository the snapshot is the tree as every
@@ -95,11 +108,11 @@ and again in the full tier. The edit hook and the Wave Gate lint only the files 
 (and so `npm run verify` and CI) reads the whole tree, where the unedited doc is read against the edited
 code. It is a baseline owner, so `--write-baseline` and the stale-entry pass apply.
 
-**Two new dependencies of the linter context.** The index parses specs through the engine's one spec
-parser (`core/parse-spec.ts`), and the snapshot lists the tree through the engine's one Git seam
-(`utils/git-execution-policy.ts`), allowed for `project-snapshot.ts` alone. Both narrow the linter's
-isolation as a module within the engine (ADR-0001) on purpose: a second spec reader or a second way of
-running git would split what each module already owns. `config.json` carries the same reasons beside the
+**Three new dependencies of the linter context.** The index parses specs through the engine's one spec
+parser (`core/parse-spec.ts`) and drops Lua comments through its one comment lexer (`core/comment-lexer.ts`),
+and the snapshot lists the tree through the engine's one Git seam (`utils/git-execution-policy.ts`), allowed
+for `project-snapshot.ts` alone. Each narrows the linter's isolation as a module within the engine (ADR-0001)
+on purpose: a second spec reader, lexer or way of running git would split what each module already owns. `config.json` carries the same reasons beside the
 boundary entries.
 
 **History is prose.** A mention of something deliberately gone is written without backticks or baselined.
