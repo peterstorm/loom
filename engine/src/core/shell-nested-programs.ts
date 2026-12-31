@@ -37,6 +37,7 @@ import {
   analyzeCommandHead,
   commandName,
   commandWords,
+  envSplitText,
   pipeChains,
   placeBodies,
   resolvedCommand,
@@ -48,6 +49,7 @@ import {
   type SegmentWithBodies,
 } from "./shell-command-head";
 import {
+  DATA_RUN,
   functionNames,
   functionsRun,
   heredocsAsLines,
@@ -61,6 +63,7 @@ import {
   type StdinUse,
 } from "./shell-heredoc";
 import { receivedPrograms, scriptWords, segmentCommand, type SegmentCommand } from "./shell-inline-program";
+import { spend, type ReadingBudget } from "./shell-match-views";
 import { namesLongOption } from "./option-words";
 import { isPrinter, printedBy } from "./shell-printed-text";
 import { redirectOperands, type RedirectOperand } from "./shell-redirects";
@@ -117,9 +120,9 @@ export function argumentCommands(head: string, args: readonly string[]): readonl
 }
 
 /** The command a segment runs behind its wrappers, its words as bash splits them, or null when it runs none. */
-export function commandAsSplit(segment: string): Readonly<{ head: string; args: readonly string[]; splitText: string | null }> | null {
+export function commandAsSplit(segment: string): Readonly<{ head: string; args: readonly string[] }> | null {
   const analyzed = analyzeCommandHead(segment, "as-bash-splits");
-  return analyzed === null ? null : resolvedCommand(analyzed) ?? { ...analyzed, splitText: null };
+  return analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
 }
 
 /** The commands `xargs` or `find -exec` runs, their words with the quotes the head judgment no longer sees:
@@ -131,7 +134,8 @@ export function quotedCommands(segment: string): readonly string[] {
 
 /** The programs a segment's own words hand to a shell, or to a launcher that runs them as a command. */
 export function wordPrograms(segment: string): readonly string[] {
-  const splitText = commandAsSplit(segment)?.splitText ?? null;
+  const command = analyzeCommandHead(segment, "as-bash-splits");
+  const splitText = command === null ? null : envSplitText([command.head, ...command.args]);
   return [...new Set([...receivedPrograms(segment), ...quotedCommands(segment), ...(splitText === null ? [] : [splitText])])];
 }
 
@@ -240,11 +244,11 @@ function printedFiles({ head, args }: SegmentCommand): readonly HandedText[] {
 
 /** What `echo` or `printf` prints (core/shell-printed-text), or else the words a command is given, with one layer of
  *  quotes off and with all of them: an over-approximation that only ever judges more text. */
-function printedWords(command: string): readonly HandedText[] {
+function printedWords(command: string, budget: ReadingBudget): readonly HandedText[] {
   const { head, args } = segmentCommand(command);
   const source = `the output of ${JSON.stringify(command)}`;
   const words = commandAsSplit(command)?.args ?? [];
-  if (isPrinter(head)) return printedBy(head, words).map((one) => (one.kind === "text" ? literalFrom(source)(one.text) : { ...one, source }));
+  if (isPrinter(head)) return printedBy(head, words, budget).map((one) => (one.kind === "text" ? literalFrom(source)(one.text) : { ...one, source }));
   return [...new Set([args, words.map(withoutQuotes)].map((given) => given.join(" ").replace(/\\n/g, "\n")))].map(literalFrom(source));
 }
 
@@ -252,50 +256,55 @@ function printedWords(command: string): readonly HandedText[] {
  * What a substitution prints for a shell to run: the files and the words that a
  * printer in it is given, a here-document or a here-string in it, and what a
  * substitution in it prints. What any other program makes of its words is that
- * program's to know (`eval "$(ssh-agent -s)"`).
+ * program's to know (`eval "$(ssh-agent -s)"`). A body is read again at each
+ * depth it holds, so each reading is paid for from `budget`.
  */
-function printedIn(body: string, depth: number): readonly HandedText[] {
+function printedIn(body: string, depth: number, budget: ReadingBudget): readonly HandedText[] {
   if (depth > MAX_SUBSTITUTION_DEPTH) return [{ kind: "unread", source: "the output of a substitution", reason: "it is nested too deeply" }];
+  if (!spend(budget, body.length)) return [];
   const inner = scanSubstitutions(body, () => [OPAQUE_PART]).bodies;
   return [
     ...heredocsAsLines([body]).map(literalFrom("a here-document in a substitution")),
     ...pipeChains(body).flat().map(calledCommand).flatMap((command) => [
       ...printedFiles(segmentCommand(command)),
-      ...(isPrinter(segmentCommand(command).head) ? printedWords(command) : []),
+      ...(isPrinter(segmentCommand(command).head) ? printedWords(command, budget) : []),
       ...passedTexts(command),
     ]),
-    ...inner.flatMap((one) => printedIn(one, depth + 1)),
+    ...inner.flatMap((one) => printedIn(one, depth + 1, budget)),
   ];
 }
 
 // ── What reaches a stdin ─────────────────────────────────────────────────────
 
-/** A segment in its place: as written, its command, its substitutions, and, each asked for once, what those print and what
- *  its here-documents hold, with what the substitutions in them print. */
+/** A segment in its place: as written, its command, its substitutions, and, each asked for once, the words it prints, what
+ *  its substitutions print and what its here-documents hold, with what the substitutions in them print. */
 type Site = Readonly<{
   text: string;
   command: string;
   bodies: readonly string[];
+  words: () => readonly HandedText[];
   printed: () => readonly HandedText[];
   documents: () => readonly HandedText[];
 }>;
 
-function siteOf({ text, bodies, documents }: SegmentWithNested): Site {
+const siteWithin = (budget: ReadingBudget) => ({ text, bodies, documents }: SegmentWithNested): Site => {
   const once = (read: () => readonly HandedText[]): (() => readonly HandedText[]) => {
     let known: readonly HandedText[] | null = null;
     return () => (known ??= read());
   };
+  const command = calledCommand(text);
   return {
     text,
-    command: calledCommand(text),
+    command,
     bodies,
-    printed: once(() => bodies.flatMap((body) => printedIn(body, 0))),
+    words: once(() => printedWords(command, budget)),
+    printed: once(() => bodies.flatMap((body) => printedIn(body, 0, budget))),
     documents: once(() => documents.flatMap(({ text: body, substitutions }) => [
       ...(body === null ? [] : [literalFrom("a here-document")(body)]),
-      ...substitutions.flatMap((one) => printedIn(one, 0)),
+      ...substitutions.flatMap((one) => printedIn(one, 0, budget)),
     ])),
   };
-}
+};
 
 /** Is this redirect one of stdin? Where no descriptor is written, `<` and what begins with it are, and `>` is not. */
 const isOfStdin = ({ fd, operator }: RedirectOperand): boolean => (fd === "" ? operator.startsWith("<") : /^0+$/.test(fd));
@@ -330,9 +339,9 @@ function passedTexts(command: string): readonly HandedText[] {
 }
 
 /** What `producer` writes into a pipe: what it prints, what a substitution in it prints, and what it is given to pass on. */
-function writtenTexts({ text, command, printed, documents }: Site): readonly HandedText[] {
+function writtenTexts({ text, command, words, printed, documents }: Site): readonly HandedText[] {
   const files = printedFiles(segmentCommand(command));
-  return [...(files.length > 0 ? files : printedWords(command)), ...(holdsAnyTag(text) ? printed() : []), ...passedTexts(command), ...documents()];
+  return [...(files.length > 0 ? files : words()), ...(holdsAnyTag(text) ? printed() : []), ...passedTexts(command), ...documents()];
 }
 
 /** Every text that reaches the stdin of what `reader` redirects, a command or a compound that ends there, from its
@@ -344,7 +353,7 @@ const stdinTexts = (reader: Site | null, producers: readonly Site[]): readonly H
 /** Who runs what comes on stdin: a shell, another interpreter, or nobody. */
 type StdinReader = StdinRun["kind"];
 
-const NO_USE = Object.freeze<StdinUse>({ run: { kind: "data" }, reads: false, executes: false });
+const NO_USE = Object.freeze<StdinUse>({ run: DATA_RUN, reads: false, executes: false });
 
 /** An option of `xargs` that gives, or may give, the text it replaces by what it reads. */
 const XARGS_REPLACE_OPTION = /^(?:-[^-]*[IJi]|--r)/;
@@ -458,9 +467,10 @@ const trapTexts = ({ command, printed }: Site): readonly HandedText[] => {
   return [...actions.map(literalFrom("the action of a trap")), ...(actions.some(holdsAnyTag) ? printed() : [])];
 };
 
-/** Every text `line` hands to a program that runs it. */
-export function lineTexts(line: CutLine): LineTexts {
-  const chains = line.map((chain) => chain.map(siteOf));
+/** Every text `line` hands to a program that runs it. Cutting the line was paid for; what is printed on it, and what is read
+ *  of it again, is paid from `budget`, and past that a text is left out: who asks finds the budget spent. */
+export function lineTexts(line: CutLine, budget: ReadingBudget): LineTexts {
+  const chains = line.map((chain) => chain.map(siteWithin(budget)));
   const sites = chains.flat();
   const readers = stdinReaders(sites);
   let next = 0;
@@ -473,9 +483,9 @@ export function lineTexts(line: CutLine): LineTexts {
 /** A text that a line hands to a shell of its own, or one the guard cannot tell. A file is not read here. */
 export type ShellText = Exclude<HandedText, { kind: "file" }>;
 
-/** Every text a line hands to a shell of its own, now or later, each literal text once. */
-export function nestedShellTexts(line: CutLine): readonly ShellText[] {
-  const { chains, later } = lineTexts(line);
+/** Every text a line hands to a shell of its own, now or later, each literal text once, as far as `budget` goes (`lineTexts`). */
+export function nestedShellTexts(line: CutLine, budget: ReadingBudget): readonly ShellText[] {
+  const { chains, later } = lineTexts(line, budget);
   const segments = chains.flat();
   const handed: readonly HandedText[] = [
     ...segments.flatMap(({ programs }) => programs).map(literalFrom("the words of a command")),

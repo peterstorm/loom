@@ -120,16 +120,15 @@ describe("a nested shell's text that is refused when typed", () => {
 });
 
 /**
- * A substitution is judged where its segment runs (ADR-0179). This golden command moved from refuse to allow in the
- * authority guard: behind `cd .. ||` bash runs it only when the move failed, so in the starting directory. It is refused
- * where the move may have been made.
+ * A substitution is judged where its segment runs (ADR-0179): behind `cd .. ||` bash runs it only when the move failed, so
+ * in the starting directory, and its own commands break no rule there. Where the move may have been made they do. This
+ * golden command stays refused in the starting directory for another reason: the net judges what is printed beside a shell.
  */
 describe("a substitution behind a move that failed", () => {
   const COMMAND = GOLDEN.map(({ command }) => command).find((command) => command.startsWith("cd .\".\" || awk ")) ?? "";
 
   it("is judged in the starting directory alone", () => {
     const moved = COMMAND.replace("||", ";");
-    // The protected path that `echo` prints is no argument there; the net refuses it beside the shell of the second line.
     expect(decisionKinds(COMMAND)).toEqual({ state: "block", subagent: ["unopened-text", "authority-path-write", "unopened-text"] });
     expect(decisionKinds(moved).subagent.slice(0, 2)).toEqual(["authority-path-write", "authority-path-write"]);
   });

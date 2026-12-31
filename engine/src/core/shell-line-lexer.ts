@@ -869,10 +869,12 @@ function expandWord(walk: Walk, frame: CommandFrame, start: number, end: number)
   const word = text.slice(start, end);
   const syntax = new Set([...frame.braceSyntax].map((at) => at - start));
   const expansion = braceExpansion(word, syntax, work.room);
-  if (expansion === null || isPathBehindVariable(word, expansion.words)) return;
-  if (frame.redirected && (expansion.isCut || expansion.words.length !== 1)) return;
+  if (expansion === null) return;
   const words = [...expansion.words, ...(expansion.isCut ? ["$(:)"] : [])].join(" ");
+  // They are spelled by now, so they take their room, also where the word stays as it is written.
   work.room -= words.length;
+  if (isPathBehindVariable(word, expansion.words)) return;
+  if (frame.redirected && (expansion.isCut || expansion.words.length !== 1)) return;
   work.limit += STEPS_PER_CHARACTER * words.length;
   // What stands in a substitution of this word is read again where the word is written out.
   while ((expanded.at(-1)?.start ?? -1) >= start) expanded.pop();

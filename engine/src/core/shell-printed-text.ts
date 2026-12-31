@@ -15,7 +15,7 @@
  */
 
 import { withoutQuotes } from "./shell-command-head";
-import { hasRuntimePart } from "./shell-match-views";
+import { hasRuntimePart, isSpent, spend, type ReadingBudget } from "./shell-match-views";
 import { quoteShellArgument } from "./shell-quoting";
 import { literalText } from "./shell-word-parts";
 
@@ -185,5 +185,15 @@ const PRINTERS: ReadonlyMap<string, (words: readonly string[]) => readonly Print
 /** Does this command print the words it is given? */
 export const isPrinter = (head: string): boolean => PRINTERS.has(head);
 
-/** Every text that `head` may print of `words`, each word with its quotes; none for a command that prints other things. */
-export const printedBy = (head: string, words: readonly string[]): readonly Printed[] => PRINTERS.get(head)?.(words) ?? [];
+/**
+ * Every text that `head` may print of `words`, each word with its quotes; none for a command that prints other things.
+ * What is printed is paid for from `budget`, since a short format may print much (`PRINTED_ROOM` holds one of them), and
+ * once that is spent nothing more is printed: the decision that owns the budget then refuses the command.
+ */
+export function printedBy(head: string, words: readonly string[], budget: ReadingBudget): readonly Printed[] {
+  const print = PRINTERS.get(head);
+  if (print === undefined || isSpent(budget)) return [];
+  const printed = print(words);
+  spend(budget, printed.reduce((total, one) => total + (one.kind === "text" ? one.text.length : 0), 0));
+  return printed;
+}

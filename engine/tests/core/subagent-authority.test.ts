@@ -622,8 +622,22 @@ describe("fence normalisations (F)", () => {
     expect(verdict("bash ./missing.sh")).toBe("allow");
     expect(verdict("printf 'loom helper security-audit publish' > s.sh; bash s.sh")).toBe("unreadable-script");
     expect(verdict(`bash ./missing.sh ${R}`)).toBe("unreadable-script");
-    expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({ rule: "unreadable-script", path: "x.sh", reason: "the path is completed by the shell at runtime" });
+    // Where the line may still be after a move nobody can place, the script was looked for, and that it could not be read there is said.
+    expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({
+      rule: "unreadable-script", path: "x.sh", reason: "the path is completed by the shell at runtime; /repo/x.sh: ENOENT",
+    });
+    expect(refusalOf("cd a; cd b; cd \"$D\"; bash x.sh helper")).toMatchObject({
+      reason: "the path is completed by the shell at runtime; /repo/x.sh: ENOENT; /repo/a/x.sh: ENOENT; /repo/b/x.sh: ENOENT; and 1 more place",
+    });
+    expect(refusalOf("bash \"$D\"/x.sh helper")).toMatchObject({ reason: "the path is completed by the shell at runtime" });
     expect(verdict("cd \"$D\" && bash x.sh")).toBe("allow");
+  });
+
+  it("judges a known script behind a move nobody can place in a script file too", () => {
+    const { rule } = refusalOf("bash s.sh", context({
+      filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => (path === SCRIPT_AT ? { kind: "text", text: "cd \"$D\"\nbash forge.sh\n" } : FAKE_FILESYSTEM.readScript(path)) },
+    }));
+    expect(rule).toBe("authority-helper-operation");
   });
 
   it("refuses a text it cannot tell only when the line concerns authority, where another interpreter or a script's shell gets it", () => {

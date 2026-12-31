@@ -679,7 +679,7 @@ function judgeReading(command: string, depth: number, scope: GuardScope): HookRe
  * cannot tell may name guarded state whatever the line shows.
  */
 function judgeNestedTexts(flat: FlattenedCommand, documents: readonly HeredocDocument[], depth: number, scope: GuardScope): HookResult {
-  for (const handed of nestedShellTexts(placeNested(placedPipeChains(flat.flattened), flat.flattened, flat, documents).chains)) {
+  for (const handed of nestedShellTexts(placeNested(placedPipeChains(flat.flattened), flat.flattened, flat, documents).chains, scope.budget)) {
     if (handed.kind === "unread") return unreadBlock(handed.source, handed.reason);
     if (!mayNameGuarded(handed.text, scope)) continue;
     const judged = decideAt(handed.text, depth + 1, scope);

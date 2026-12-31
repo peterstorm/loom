@@ -1,11 +1,10 @@
 /**
- * Every way a line gives a text to a shell on its stdin, as a product: who
- * prints the text × how it gets there × what stands round the shell. The suites
- * of the Bash guards judge one text on each of them.
+ * Ways a line gives a text to a shell on its stdin, as a product: who prints
+ * the text × how it gets there × what stands round the shell. The suites of the
+ * Bash guards judge one text on each of them.
  */
+import { quoteShellArgument as single } from "../../src/core/shell-quoting";
 
-/** `text` as one single-quoted word. */
-export const single = (text: string): string => `'${text.replace(/'/g, "'\\''")}'`;
 /** `text` as one double-quoted word. */
 export const double = (text: string): string => `"${text.replace(/[\\$`"]/g, "\\$&")}"`;
 
@@ -57,9 +56,6 @@ const JOINTS: readonly (readonly [name: string, line: (producer: Producer, consu
 export const STDIN_ROUTES: readonly (readonly [name: string, line: (text: string) => string])[] =
   PRODUCERS.flatMap(([printed, prints]) => JOINTS.flatMap(([joint, join]) => CONSUMERS.map(([reader, { before, command }]) =>
     [`${printed}, ${joint}, to ${reader}`, (text: string) => `${before}${join(prints(text), command)}`] as const)));
-
-/** How many routes the product has when none is left out. */
-export const STDIN_ROUTE_COUNT = PRODUCERS.length * JOINTS.length * CONSUMERS.length;
 
 /** Texts that each guard refuses when typed, spelled with quotes only the shell further in takes off, a name that does not
  *  stand first, and a helper's words; the paths are those of `PROTECTED_DIR_CONTEXT` seen from /protected. */

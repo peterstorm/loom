@@ -1155,7 +1155,7 @@ describe("guard-state-file — heredoc script-body detection stays fail-closed (
     expect(guardDecision(`sh -c "$(sed -n 1p)" << 'EOF'\n${guardedWrite}\nEOF`)).toBe("block");
   });
 
-  it("reader-only and executor-only compounds stay data", () => {
+  it("the body of a compound that only reads it, or only runs other text, is data, which the net alone refuses beside an eval", () => {
     expect(guardDecision(`while read l; do echo "$l"; done << 'EOF'\n${prose}\nEOF`)).toBe("allow");
     expect(guardDecision(`while read l; do sh -c 'echo hi'; done << 'EOF'\n${prose}\nEOF`)).toBe("allow");
     expect(guardDecision(`echo "$(cat)" << 'EOF'\n${prose}\nEOF`)).toBe("allow");

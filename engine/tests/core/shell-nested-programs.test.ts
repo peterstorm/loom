@@ -15,15 +15,28 @@ import { describe, expect, it } from "vitest";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
 import { decideSharedTreeGit } from "../../src/core/shared-tree-git";
 import { readingBudget } from "../../src/core/shell-match-views";
-import { argumentCommands, lineTexts, nestedShellTexts, trapActions, wordPrograms, type HandedText } from "../../src/core/shell-nested-programs";
+import { argumentCommands, lineTexts as textsWithin, nestedShellTexts,trapActions, wordPrograms, type HandedText } from "../../src/core/shell-nested-programs";
+import { quoteShellArgument as single } from "../../src/core/shell-quoting";
 import { OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
 import { decideSubagentAuthority, readAuthorityLine, renderSubagentAuthorityRefusal, securityAuditVerifyInvocations } from "../../src/core/subagent-authority";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { defaultGuardedLocations, GUARDED, guardDecision } from "../fixtures/guard-decision";
+import { GNU_XARGS_AND_SED } from "../fixtures/gnu-tools";
 import { MODERN_BASH } from "../fixtures/modern-bash";
-import { double, HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, single, STDIN_ROUTE_COUNT, STDIN_ROUTES } from "../fixtures/shell-stdin-routes";
+import { double, HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, STDIN_ROUTES } from "../fixtures/shell-stdin-routes";
 
-/** Every way a line hands `text` to a shell of its own. */
+/** What `bash` prints for `line`, given `input`. It has to end by itself: of one that was stopped, or that never began, "it
+ *  ran nothing" says nothing. */
+function finished(bash: string, line: string, input: string, cwd?: string): string {
+  const { error, signal, stdout } = spawnSync(bash, ["-c", line], { encoding: "utf-8", input, cwd, timeout: 10_000, killSignal: "SIGKILL" });
+  expect({ line, error, signal }).toEqual({ line, error: undefined, signal: null });
+  return stdout;
+}
+
+/** The texts of `line`, on a budget of its own. */
+const lineTexts = (line: Parameters<typeof textsWithin>[0]) => textsWithin(line, readingBudget());
+
+/** Ways a line hands `text` to a shell of its own. */
 const ROUTES: readonly (readonly [name: string, line: (text: string) => string])[] = [
   ["bash -c", (text) => `bash -c ${single(text)}`],
   ["bash -c in double quotes", (text) => `bash -c ${double(text)}`],
@@ -60,6 +73,9 @@ const ROUTES: readonly (readonly [name: string, line: (text: string) => string])
   ["env --split, abbreviated", (text) => `env --split ${single(text)}`],
   ["env --s=, abbreviated and fused", (text) => `env -i --s=${single(text)}`],
   ["env -S behind another env", (text) => `env A=1 env -u B -S ${single(text)}`],
+  ["env -S behind a command with words of its own", (text) => `flock /tmp/l env -S ${single(text)}`],
+  ["env -S behind one that is given a path called env", (text) => `chroot /srv/env /usr/bin/env -i A=1 -S ${single(text)}`],
+  ["env -S behind strace and doas", (text) => `strace -f doas env --split-string=${single(text)}`],
   ["env -S behind a wrapper that env runs", (text) => `env nice -n 5 env -S${single(text)}`],
   ["eval --", (text) => `eval -- ${single(text)}`],
   ["eval -- behind a wrapper, in double quotes", (text) => `command eval "--" ${double(text)}`],
@@ -216,11 +232,16 @@ describe("the authority guard answers a nested shell's text as it answers the ty
       ["its commands", "echo $(rm dir/x)"], ["the commands in one of its own", "echo \"$(echo $(rm dir/x))\""],
       ["its commands, between backticks", "echo `rm dir/x`"],
     ] as const;
-    const REMOVALS = [
-      ...COMMANDS,
+    const TEXTS = [
       ["what echo prints in it", "eval \"$(echo rm dir/x)\""], ["what printf prints in it", "bash <(printf '%s\\n' 'rm dir/x')"],
       ["a here-string in it", "bash <(cat <<<'rm dir/x')"],
     ] as const;
+    const REMOVALS = [...COMMANDS, ...TEXTS] as const;
+    /** The rule that `command`, typed in `cwd`, breaks. */
+    const broken = (command: string, cwd: string | null = "/protected"): string | null => {
+      const decision = decideSubagentAuthority(command, { ...PROTECTED_DIR_CONTEXT, cwd });
+      return decision.kind === "refuse" ? decision.refusal.rule : null;
+    };
 
     it.each(COMMANDS)("%s, on a line that names the protected directory elsewhere", (_name, command) => {
       expect(answer(`${command}; cd /protected`)).toBe("allow");
@@ -229,11 +250,21 @@ describe("the authority guard answers a nested shell's text as it answers the ty
 
     it.each(REMOVALS)("%s", (_name, command) => {
       expect(answer(`cd /elsewhere && ${command}`)).toBe("allow");
-      expect(answer(`cd /elsewhere && ${command}`, "/protected")).toBe("allow");
-      expect(answer(command, "/protected")).toBe("refuse");
+      // By a route that is read: the net is asked last. A `<(…)` is also a script that nobody can read.
+      expect(["authority-path-write", "unreadable-script"]).toContain(broken(command));
       expect(answer(`cd /protected && ${command}`)).toBe("refuse");
       expect(answer(`cd /protected; ls; ${command}`)).toBe("refuse");
       expect(answer(`cd "$DIR" && ${command.replace("dir/x", "ledger.json")}`)).toBe("refuse");
+    });
+
+    it.each(COMMANDS)("%s, and nowhere else", (_name, command) => {
+      expect(broken(`cd /elsewhere && ${command}`)).toBeNull();
+    });
+
+    // The route is read as running it elsewhere alone. The net knows only that it was not judged where the line starts,
+    // where another copy of it could run (core/shell-loose-texts).
+    it.each(TEXTS)("%s, and the net asks about the other directories of the line", (_name, command) => {
+      expect(broken(`cd /elsewhere && ${command}`)).toBe("unopened-text");
     });
 
     it.each(REMOVALS)("%s, everywhere where a function or a loop may run it later", (_name, command) => {
@@ -241,10 +272,11 @@ describe("the authority guard answers a nested shell's text as it answers the ty
       expect(answer(`for i in 1 2; do ${command}; cd /protected; done`)).toBe("refuse");
     });
 
-    it("a text of its pipe too, which the net then leaves alone", () => {
-      const printed = "echo 'rm dir/x'";
-      expect(answer(`cd /elsewhere && ${printed} | bash; cd /protected`)).toBe("allow");
-      expect(answer(`cd /protected && ${printed} | bash; cd /elsewhere`)).toBe("refuse");
+    it("a text of its pipe too, which the net then leaves alone where it was judged", () => {
+      const printed = "echo 'rm dir/x'", { cwd } = PROTECTED_DIR_CONTEXT;
+      expect(broken(`cd /elsewhere && ${printed} | bash`, cwd)).toBeNull();
+      expect(broken(`cd /protected && ${printed} | bash; cd /elsewhere`, cwd)).toBe("authority-path-write");
+      expect(broken(`cd /elsewhere && ${printed} | bash; cd /protected`, cwd)).toBe("unopened-text");
     });
 
     it("pairs each segment with its own substitutions", () => {
@@ -260,14 +292,22 @@ describe("a text that reaches a shell's stdin is judged as the typed line, whoev
   const wrong = (texts: readonly string[], isRight: (command: string) => boolean): readonly string[] =>
     [...texts, ...STDIN_ROUTES.flatMap(([, line]) => texts.map(line))].filter((command) => !isRight(command));
 
-  it("the product is whole, and bash runs the text on every route of it", () => {
-    expect(STDIN_ROUTES).toHaveLength(STDIN_ROUTE_COUNT);
+  it("the product holds every way that a review found, and each once", () => {
+    const names = STDIN_ROUTES.map(([name]) => name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of [
+      "echo, a pipe, to bash", "cat of a here-document, a here-string, to bash", "printf, its format, a pipe through cat, to a function in a group",
+      "echo, a redirect glued to what stands before it, to { true; bash; }", "echo, a here-string, to while read -r l; do eval \"$l\"; done",
+      "echo, the stdin of the whole line, to a function that evaluates what it reads", "echo, a pipe, to eval bash", "echo, one opened to read and write, to bash -c 'bash'",
+    ]) expect(names).toContain(name);
+    expect(names).toHaveLength(1_710);
+  });
+
+  it.skipIf(MODERN_BASH === null)("bash runs the text on every route of it", () => {
     // The text ends its shell, since a pipe opened to read and write never does: a loop starts another, and `.` reads to the end first.
     const endless = (name: string): boolean => name.includes("while true") || /read and write, to (?:\. \/dev\/stdin|.*\$\(cat\)|.*evaluates)/.test(name);
     const lines = STDIN_ROUTES.filter(([name]) => !endless(name)).map(([, line]) => line("echo RAN\nexit\n"));
-    const silent = lines.filter((line) =>
-      !spawnSync(MODERN_BASH ?? "bash", ["-c", line], { encoding: "utf-8", input: "", timeout: 3_000, killSignal: "SIGKILL" }).stdout.includes("RAN"));
-    expect(MODERN_BASH === null ? [] : silent).toEqual([]);
+    expect(lines.filter((line) => !finished(MODERN_BASH ?? "bash", line, "").includes("RAN"))).toEqual([]);
   }, 120_000);
 
   it("the state-file guard refuses each write on all of them", () => {
@@ -348,12 +388,12 @@ describe("what xargs reads is a program, unless its command can run nothing", ()
     `-S\ntouch ${mark}\n`, `. -exec touch ${mark} ;`, `-e\n1e touch ${mark}\nx\n`, `--pre=touch ${mark}`, `touch\n${mark}\n`,
   ];
 
-  it("bash runs none of what those get that count as reading, and some of what others get", () => {
+  it.skipIf(!GNU_XARGS_AND_SED)("GNU xargs runs none of what those get that count as reading, and some of what others get", () => {
     const directory = mkdtempSync(join(tmpdir(), "loom-xargs-"));
     const mark = join(directory, "ran");
     const isRun = (reader: string): boolean => payloads(mark).some((input) => {
       rmSync(mark, { force: true });
-      spawnSync("bash", ["-c", reader], { input, cwd: directory, timeout: 10_000 });
+      finished("bash", reader, input, directory);
       return existsSync(mark);
     });
     try {
@@ -397,14 +437,22 @@ describe("what only reads, or names nothing protected, stays allowed on every ro
   });
 });
 
+/** What a word holds in the place of a substitution. */
+const output = renderWordParts([OPAQUE_PART]);
+/** A segment with the substitutions that stand in it. */
+const holding = (text: string, ...bodies: readonly string[]) => ({ text, bodies, documents: [] });
+/** A pipe-chain of `segments`, none of which holds a substitution. */
+const chainOf = (...segments: readonly string[]) => segments.map((text) => holding(text));
+/** What `lineTexts` spends on `line`. */
+const spentOnTexts = (line: Parameters<typeof textsWithin>[0]): number => {
+  const budget = readingBudget(), whole = budget.charactersLeft;
+  textsWithin(line, budget);
+  return whole - budget.charactersLeft;
+};
+
 describe("the texts one command hands to a shell", () => {
-  const output = renderWordParts([OPAQUE_PART]);
-  /** A pipe-chain of `segments`, none of which holds a substitution. */
-  const chainOf = (...segments: readonly string[]) => segments.map((text) => holding(text));
-  /** A segment with the substitutions that stand in it. */
-  const holding = (text: string, ...bodies: readonly string[]) => ({ text, bodies, documents: [] });
   const shown = (one: HandedText): string => (one.kind === "literal" ? one.text : one.kind === "file" ? `file ${one.word}` : `unread ${one.source}: ${one.reason}`);
-  const shellTexts = (line: Parameters<typeof nestedShellTexts>[0]): readonly string[] => nestedShellTexts(line).map(shown);
+  const shellTexts = (line: Parameters<typeof nestedShellTexts>[0]): readonly string[] => nestedShellTexts(line, readingBudget()).map(shown);
   /** What reaches a shell from the pipe that `segment` writes into. */
   const printed = (segment: string): readonly string[] => (lineTexts([chainOf(segment, "bash")]).chains[0][1].stdin?.texts ?? []).map(shown);
 
@@ -603,7 +651,57 @@ describe("the texts one command hands to a shell", () => {
   });
 });
 
+describe("a text that a shell gets and the guard cannot tell is refused", () => {
+  /** Bytes that are no character by themselves. */
+  const BYTES = "'\\0303'";
+
+  it.each([["without an option", `echo ${BYTES} | bash`], ["with -e", `echo -e ${BYTES} | bash`], ["in a substitution", `bash -c "$(echo -e ${BYTES})"`]])("bytes that echo prints, %s", (_name, line) => {
+    expect(guardMessage(line)).toContain("it prints bytes the guard does not know");
+    expect(decideSubagentAuthority(line, PROTECTED_DIR_CONTEXT)).toMatchObject({
+      kind: "refuse", refusal: { rule: "unread-program", reader: "shell", reason: "it prints bytes the guard does not know" },
+    });
+  });
+
+  it("and not where echo prints them as they are written, or no shell gets them", () => {
+    for (const line of [`echo -E ${BYTES} | bash`, `echo -e ${BYTES} | wc -c`, `echo -e ${BYTES}`]) {
+      expect(guardDecision(line), line).toBe("allow");
+      expect(decideSubagentAuthority(line, PROTECTED_DIR_CONTEXT).kind, line).toBe("allow");
+    }
+  });
+
+  it("the gate on verification imports calls it unresolved: a shell's always, and another program's where the line names the audit", () => {
+    const found = (line: string) => securityAuditVerifyInvocations(line, PROTECTED_DIR_CONTEXT);
+    const told = `the output of ${JSON.stringify('printf "$format" a')}: the shell completes its format`;
+    expect(found(`printf "$format" a | bash`)).toEqual([
+      { kind: "unresolved", segment: "bash", reason: `a shell is given a text that cannot be read to check what it imports (${told})` },
+    ]);
+    expect(found(`printf "$format" a | python3`)).toEqual([]);
+    expect(found(`printf "$format" a | python3; ls security-audit`)).toEqual([
+      { kind: "unresolved", segment: "python3", reason: `a program is given a text that cannot be read to check what it imports (${told})` },
+    ]);
+  });
+});
+
 describe("what reading the nested texts costs", () => {
+  it("is paid for each character that is printed, however short the line that prints it, and ends with the budget", () => {
+    const lines = (count: number) => Array.from({ length: count }, () => chainOf("printf '%60000d' 1", "bash"));
+    expect(spentOnTexts(lines(1))).toBeGreaterThanOrEqual(60_000);
+    expect(spentOnTexts(lines(10))).toBeGreaterThanOrEqual(600_000);
+    const budget = { charactersLeft: 100_000 };
+    textsWithin(lines(1_000), budget);
+    // The one that finds too little left is the last that is printed.
+    expect(budget.charactersLeft).toBeGreaterThan(-200_000);
+  });
+
+  it("is paid for a substitution at each depth it is read at", () => {
+    // No command in it is a printer, so nothing is paid for being printed.
+    const nested = (levels: number): string => Array.from({ length: levels }).reduce<string>((inner) => `ls "$(${inner})"`, `ls ${"a".repeat(5_000)}`);
+    const line = (levels: number) => [[holding(`eval ${output}`, nested(levels))]];
+    expect(spentOnTexts(line(5)) - spentOnTexts(line(1))).toBeGreaterThanOrEqual(4 * 5_000);
+    const printed = (left: number): readonly HandedText[] => nestedShellTexts([[holding(`eval ${output}`, "echo a; echo b")]], { charactersLeft: left });
+    expect(printed(100).length - printed(0).length).toBe(2);
+  });
+
   it("does not grow with the square of a line of many shells, each with a substitution", () => {
     // Reading what every substitution prints once for each shell would make eight times the shells sixty-four times the work.
     const line = (shells: number): string => Array.from({ length: shells }, (_, index) => `eval "$(echo 'ls ${index + 100}')"`).join("; ");

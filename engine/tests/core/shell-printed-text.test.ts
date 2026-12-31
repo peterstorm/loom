@@ -5,13 +5,15 @@
 import { execFileSync } from "node:child_process";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { readingBudget } from "../../src/core/shell-match-views";
 import { printedBy } from "../../src/core/shell-printed-text";
 import { quoteShellArgument } from "../../src/core/shell-quoting";
 import { MODERN_BASH } from "../fixtures/modern-bash";
 
+const printed = (head: string, words: readonly string[]) => printedBy(head, words, readingBudget());
 const texts = (head: string, ...words: readonly string[]): readonly string[] =>
-  printedBy(head, words).map((one) => (one.kind === "text" ? one.text : `UNREAD ${one.reason}`));
-const isUnread = (head: string, ...words: readonly string[]): boolean => printedBy(head, words).some(({ kind }) => kind === "unread");
+  printed(head, words).map((one) => (one.kind === "text" ? one.text : `UNREAD ${one.reason}`));
+const isUnread = (head: string, ...words: readonly string[]): boolean => printed(head, words).some(({ kind }) => kind === "unread");
 
 /** What bash prints for each command, from one shell. */
 const bashPrints = (commands: readonly string[]): readonly string[] =>
@@ -37,10 +39,10 @@ describe.skipIf(MODERN_BASH === null)("a text it gives is what bash prints", () 
       const words = cases.map(([format, args]) => [format, ...args].map(quoteShellArgument));
       const bash = bashPrints(words.map((all) => `builtin printf ${all.join(" ")}`));
       words.forEach((all, index) => {
-        const printed = printedBy("printf", all);
-        if (printed.some(({ kind }) => kind === "unread")) return;
+        const given = printed("printf", all);
+        if (given.some(({ kind }) => kind === "unread")) return;
         told++;
-        expect(printed.map((one) => (one.kind === "text" ? one.text : "")), all.join(" ")).toEqual([bash[index]]);
+        expect(given.map((one) => (one.kind === "text" ? one.text : "")), all.join(" ")).toEqual([bash[index]]);
       });
     }), { numRuns: 30 });
     // Most formats are told, so the property is not held by calling everything unread.
@@ -49,8 +51,8 @@ describe.skipIf(MODERN_BASH === null)("a text it gives is what bash prints", () 
 
   it("property: what %q prints is the word again to a shell", () => {
     fc.assert(fc.property(fc.array(WORD, { minLength: 20, maxLength: 40 }), (words) => {
-      const printed = words.map((word) => texts("printf", "%q", quoteShellArgument(word))[0]);
-      expect(bashPrints(printed.map((word) => `builtin printf %s ${word}`))).toEqual(words);
+      const quoted = words.map((word) => texts("printf", "%q", quoteShellArgument(word))[0]);
+      expect(bashPrints(quoted.map((word) => `builtin printf %s ${word}`))).toEqual(words);
     }), { numRuns: 15 });
   });
 
@@ -115,6 +117,19 @@ describe("what is printed is bounded before it is built", () => {
     expect(texts("printf", "'%s\\n'", ...words)[0]).toHaveLength(80_000);
     expect(texts("printf", "%s", long, long)[0]).toHaveLength(80_000);
   });
+
+  it("and is paid for, until nothing is left to pay with", () => {
+    const budget = { charactersLeft: 100 };
+    expect(printedBy("printf", ["%40d", "1"], budget)).toHaveLength(1);
+    expect(budget.charactersLeft).toBe(60);
+    // Both of what echo may print.
+    printedBy("echo", ["'a\\tb'"], budget);
+    expect(budget.charactersLeft).toBe(53);
+    expect(printedBy("ls", ["a"], budget)).toEqual([]);
+    expect(budget.charactersLeft).toBe(53);
+    printedBy("printf", ["%60d", "1"], budget);
+    expect(printedBy("echo", ["a"], budget)).toEqual([]);
+  });
 });
 
 describe("echo", () => {
@@ -126,5 +141,12 @@ describe("echo", () => {
     expect(texts("echo", "-ne", "'rm\\057a\\c'", "b")).toEqual(["rm/a"]);
     expect(texts("echo", "-x", "a", "-n")).toEqual(["-x a -n"]);
     expect(texts("echo", "-n")).toEqual([""]);
+  });
+
+  it("tells no byte that is no character: with -e it is all echo prints, without an option only another sh prints it, and with -E nobody does", () => {
+    const UNREAD = "UNREAD it prints bytes the guard does not know";
+    expect(texts("echo", "-e", "'\\0303'")).toEqual([UNREAD]);
+    expect(texts("echo", "'\\0303'")).toEqual(["\\0303", UNREAD]);
+    expect(texts("echo", "-E", "'\\0303'")).toEqual(["\\0303"]);
   });
 });

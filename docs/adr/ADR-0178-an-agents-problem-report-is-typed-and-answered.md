@@ -176,7 +176,8 @@ told. The report never reached the operator, or the Task was refused later for a
     so name fewer test files in each call.
   - *The call went to the background* (Claude Code's `run_in_background`, or a call it moved there): the recorder sees
     only the launch, so the agent is told then. It stops the command or lets it end, and runs it in the foreground.
-- **Every route tells the agent.** Claude Code gives it as the call's `additionalContext`. Pi puts it in the tool result,
+- **Every route tells the agent, once the call is attributed to it.** A recorder that can attribute a call to no agent
+  reads no receipt and tells none. Claude Code gives it as the call's `additionalContext`. Pi puts it in the tool result,
   and a `claude` or `agy` that runs in the place of a Pi child gets that result in its own form (ADR-0184, ADR-0186).
 - **A `claude` child's receipt stays last.** Claude Code reports a command's output and its errors apart. They are now
   joined errors first, so what a helper wrote to stderr no longer follows the receipt and hides it.

@@ -7,18 +7,12 @@
  * option names, in order, and null for one the guard cannot read.
  */
 import { describe, expect, it } from "vitest";
-import { analyzeCommandHead, resolvedCommand, resolvedInterpreter, shellWords } from "../../src/core/shell-command-head";
+import { analyzeCommandHead, envSplitText, resolvedCommand, resolvedInterpreter, shellWords } from "../../src/core/shell-command-head";
 
 /** What `line` resolves to through its wrapper chain. */
-const resolvedWhole = (line: string) => {
+const resolved = (line: string) => {
   const [head, ...args] = shellWords(line);
   return resolvedInterpreter(head ?? "", args);
-};
-
-/** The command and the directories of it. */
-const resolved = (line: string) => {
-  const whole = resolvedWhole(line);
-  return whole === null ? null : { head: whole.head, args: whole.args, directories: whole.directories };
 };
 
 describe("a launcher's directory options", () => {
@@ -67,8 +61,8 @@ describe("a launcher's directory options", () => {
     const line = "env -C '/tmp/x' rm y";
     const asWritten = analyzeCommandHead(line, "as-bash-splits");
     const judged = analyzeCommandHead(line, "head-judgment");
-    expect(asWritten && resolvedCommand(asWritten)).toEqual({ cut: "as-bash-splits", head: "rm", args: ["y"], directories: ["'/tmp/x'"], splitText: null });
-    expect(judged && resolvedCommand(judged)).toEqual({ cut: "head-judgment", head: "rm", args: ["y"], directories: ["/tmp/x"], splitText: null });
+    expect(asWritten && resolvedCommand(asWritten)).toEqual({ cut: "as-bash-splits", head: "rm", args: ["y"], directories: ["'/tmp/x'"] });
+    expect(judged && resolvedCommand(judged)).toEqual({ cut: "head-judgment", head: "rm", args: ["y"], directories: ["/tmp/x"] });
   });
 });
 
@@ -78,6 +72,14 @@ describe("the text env splits into a command line", () => {
     ["env --s='rm a=b'", "rm", "rm a=b"], ["env A=1 nice env -S 'rm y'", "rm", "rm y"], ["env -S 'env -S rm y'", "rm", "env -S rm y"],
     ["sudo -S rm y", "rm", null], ["env -u S rm y", "rm", null], ["env -uS rm y", "rm", null], ["env rm -S y", "rm", null], ["rm -S y", "rm", null],
   ])("%s runs %s, and splits %j", (line, head, splitText) => {
-    expect(resolvedWhole(line)).toMatchObject({ head, splitText });
+    expect(resolved(line)?.head).toBe(head);
+    expect(envSplitText(shellWords(line))).toBe(splitText);
   });
+
+  it.each<[string, string | null]>([
+    ["flock /tmp/l env -S 'rm y'", "rm y"], ["flock /tmp/l env -S 'rm y' z", "rm y z"], ["strace -f doas /usr/bin/env -i A=1 -u B -S 'rm y'", "rm y"],
+    // The operand is called env too, or stands where an option of env would.
+    ["chroot /srv/env env -S 'rm y'", "rm y"], ["chroot /srv/env 5 env -S 'rm y'", "rm y"], ["flock \"env\" e'n'v -S 'rm y'", "rm y"],
+    ["flock l env -- -S 'rm y'", null], ["flock l env A=1 sort -S 1G", null], ["flock l env -u -S rm y", null], ["flock -S 'rm y' env", null], ["flock l env", null], ["flock l env -S", ""], ["-S 'rm y'", null],
+  ])("behind a command that no list knows: %s splits %j", (line, splitText) => expect(envSplitText(shellWords(line))).toBe(splitText));
 });

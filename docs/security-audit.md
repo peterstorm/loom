@@ -355,11 +355,15 @@ or that code expands in a way the guard does not read
 (`glob.glob("/" + "t*")`), or a script whose text is runtime-built.
 `engine/tests/core/subagent-authority.test.ts` pins each of these as a known
 gap. What `printf` and `echo` print for a shell is read with its escapes
-decoded. A text on a line that also runs a shell is judged even where no known
-route leads from one to the other (ADR-0179). The guard also trusts that the harness gives the agent's shell the environment
-it gives the hook. State an earlier Bash call leaves behind (`HOME`, `CDPATH`,
-`IFS`, an alias or a function) reaches a later call only through the protected
-shell state or the user's own profile. None of these gaps can produce an *attested*
+decoded. On a line that also runs a shell or an interpreter, what is printed,
+a here-document and a here-string are judged even where no known route leads
+to it, and beside a shell the value of a variable too (ADR-0179). That net is
+not whole: other kinds of text pass it, and so does any text beside a program
+it does not know. The guard also trusts that the harness gives the agent's
+shell the environment it gives the hook. State an earlier Bash call leaves
+behind (`HOME`, `CDPATH`, `IFS`, an alias or a function) reaches a later call
+only through the protected shell state or the user's own profile. None of
+these gaps can produce an *attested*
 capture: the capturing harness writes a capture attestation into
 `<subagent dir>/security-capture-attestations/` (one immutable entry per
 verifier attempt, never swept), `verify --from` requires it for every ballot,

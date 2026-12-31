@@ -503,9 +503,9 @@ const WRAPPER_FLAG_ARGS: Readonly<Record<string, readonly string[]>> = {
 const LAUNCHER_DIRECTORY_OPTION: Readonly<Record<string, string>> = { env: "C", sudo: "D" };
 const LONG_DIRECTORY_OPTION = "--chdir";
 
-/** One wrapper unwrapped: the wrapped command's tokens, the directories its
- *  own directory options name, and the text it splits into a command line. */
-type Unwrapped = Readonly<{ tokens: readonly string[] }> & Pick<ResolvedCommand, "directories" | "splitText">;
+/** One wrapper unwrapped: the wrapped command's tokens, and the directories its
+ *  own directory options name. */
+type Unwrapped = Readonly<{ tokens: readonly string[] }> & Pick<ResolvedCommand, "directories">;
 
 /** A bundle of short `env` options that ends in `-S`; `-u` and `-C` take what is fused to them. */
 const SPLIT_BUNDLE = /^-[^-CuS]*S/;
@@ -516,6 +516,30 @@ function splitOptionValue(word: string): string | null {
   const bundle = SPLIT_BUNDLE.exec(word)?.[0];
   if (bundle !== undefined) return word.slice(bundle.length);
   return namesLongOption(word, ["split-string"]) ? word.slice(2).split("=").slice(1).join("=") : null;
+}
+
+/**
+ * The command line that the first `env -S` among a command's `words` splits, as env receives it, with the words after it;
+ * null without one. An `env` counts wherever it stands, since a command that no list knows may run its operands
+ * (`flock l env -S '…'`), and an operand may be called `env` too (`chroot /env env -S '…'`). A second `env -S` is a part of
+ * that command line, and is found when it is read. Each word is looked at once.
+ */
+export function envSplitText(words: readonly string[]): string | null {
+  const plain = words.map(withoutQuotes);
+  let readsOptions = false;
+  for (let at = 0; at < plain.length; at++) {
+    const word = plain[at];
+    if (headBase(word) === "env") {
+      readsOptions = true;
+      continue;
+    }
+    readsOptions &&= word !== "--" && (word.startsWith("-") || ASSIGNMENT_WORD.test(word));
+    if (!readsOptions) continue;
+    const fused = splitOptionValue(word);
+    if (fused !== null) return [fused, ...plain.slice(at + 1)].join(" ").trim();
+    if (WRAPPER_FLAG_ARGS.env.includes(word)) at++;
+  }
+  return null;
 }
 
 /** The directory a launcher's option word names (`-C DIR`, `-CDIR`,
@@ -559,7 +583,6 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
       return {
         tokens: [fused, ...after.map(unquote)].join(" ").split(/\s+/).filter((w) => w !== ""),
         directories,
-        splitText: [fused, ...after.map(withoutQuotes)].join(" ").trim(),
       };
     }
     const directory = directoryOption(head, t, tokens[i + 1]);
@@ -579,7 +602,7 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
     if (head === "nice" && /^-?\d+$/.test(t)) { i++; continue; }
     break;
   }
-  return { tokens: tokens.slice(i), directories, splitText: null };
+  return { tokens: tokens.slice(i), directories };
 }
 
 /** A command resolved through its wrapper chain: the program it runs, and
@@ -592,9 +615,6 @@ export type ResolvedCommand = Readonly<{
    *  cluster such as `-iC`, an option with no value, a value fused into a
    *  quoted option word). */
   directories: readonly (string | null)[];
-  /** The command line that the first `env -S` of the chain splits, as env
-   *  receives it when the words are cut `as-bash-splits`; null without one. */
-  splitText: string | null;
 }>;
 
 /** Resolve a simple command's head through the wrapper chain to the
@@ -609,13 +629,11 @@ export type ResolvedCommand = Readonly<{
 export function resolvedInterpreter(head: string, args: readonly string[]): ResolvedCommand | null {
   let tokens: readonly string[] = [head, ...args];
   const directories: (string | null)[] = [];
-  let splitText: string | null = null;
   for (let guard = 0; guard < 8 && tokens.length > 0; guard++) {
     const unwrapped = unwrapWrapper(tokens);
     if (unwrapped === null || unwrapped.tokens.length === 0) break;
     tokens = unwrapped.tokens;
     directories.push(...unwrapped.directories);
-    splitText ??= unwrapped.splitText;
   }
   if (tokens.length === 0) return null;
   // The head may carry a fused redirect when it reached the wrapper chain as
@@ -626,7 +644,7 @@ export function resolvedInterpreter(head: string, args: readonly string[]): Reso
   // to `bash`, which only errs fail-closed: the body is judged as a script.)
   const rawHead = unquote(tokens[0]);
   const split = splitFusedRedirect(rawHead);
-  return { head: headBase(unescapeCommandWord(split?.head ?? rawHead)), args: tokens.slice(1), directories, splitText };
+  return { head: headBase(unescapeCommandWord(split?.head ?? rawHead)), args: tokens.slice(1), directories };
 }
 
 /**
@@ -662,7 +680,7 @@ export type AnalyzedCommand<Cut extends WordCut> = CutCommand<Cut> & Readonly<{ 
  * words still under its cut: the builtin behind `time` or `command -p` reads
  * the same words as the builtin alone. Null when the chain lands on no head.
  */
-export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): (CutCommand<Cut> & Pick<ResolvedCommand, "directories" | "splitText">) | null {
+export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): (CutCommand<Cut> & Pick<ResolvedCommand, "directories">) | null {
   const resolved = resolvedInterpreter(command.head, command.args);
   return resolved === null ? null : { cut: command.cut, ...resolved };
 }

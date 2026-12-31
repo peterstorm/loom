@@ -3,36 +3,40 @@
  *
  * core/shell-nested-programs and core/shell-heredoc follow each text of a line
  * to the program that runs it, and a guard judges what they open. A route that
- * they do not know leaves its text unjudged. So a command that holds anything
- * that runs text (`launching`) has each of its other texts judged too, whoever
- * may get it: what `echo` and `printf` print, a here-document, a here-string,
- * and what a variable is given. No route is named here, and none is ruled out.
+ * they do not know leaves its text unjudged. So a command that holds a program
+ * known to run texts, in either of its spellings (`launching`), has these texts
+ * judged too, whoever may get them: what `echo` and `printf` print, a
+ * here-document, a here-string, and what a variable is given. No route is named
+ * here.
  *
- * What a guard opened, by any route, it does not judge a second time: it asked
- * for that very text (`isOpened`), so a route added to the detailed reading
+ * What a guard has judged already it does not judge a second time, and the guard
+ * says which that is (`isJudged`), so a route added to the detailed reading
  * needs no entry here.
  *
- * Left out, because it hands no program a text or because refusing it cost too
- * many commands that change nothing (ADR-0179 has the numbers): the operands of
- * other commands, a text that goes to a named file or into a Git or GitHub
- * message, a value of one word, and a value where only an interpreter other than
- * a shell could run it. Out of reach: a text built at runtime, and a launcher
- * that is not in `RUNS_SHELL_TEXT`.
+ * The net is not whole. Left out, because it hands no program a text or because
+ * refusing it cost too many commands that change nothing (ADR-0179 has the
+ * numbers): the operands of other commands, what a command that only reads or
+ * prints sends to a named file, a Git or GitHub message, a value of one word,
+ * and a value where only an interpreter other than a shell could run it. Out of
+ * reach: a text built at runtime, and a launcher that is not in
+ * `RUNS_SHELL_TEXT`.
  *
  * Pure.
  */
 
-import { ASSIGNMENT_WORD, headBase, placedPipeChains, segmentWords, withoutQuotes } from "./shell-command-head";
+import { ASSIGNMENT_WORD, commandName, headBase, placedPipeChains, segmentWords, withoutQuotes } from "./shell-command-head";
 import { functionNames, MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import {
   INTERPRETER_HEADS, inlinePrograms, isShell, readInterpreter, runsStdin, type InlineProgram, type InterpreterFamily,
 } from "./shell-inline-program";
+import { plainReading } from "./shell-line-lexer";
 import { hasRuntimePart, PARSED_COST, spend, type ReadingBudget } from "./shell-match-views";
 import { calledCommand, commandAsSplit, placeNested, trapActions, wordPrograms, type SegmentWithNested } from "./shell-nested-programs";
 import { isPrinter, printedBy } from "./shell-printed-text";
 import { redirectOperands } from "./shell-redirects";
 import { scanSubstitutions } from "./shell-substitution";
 import { holdsAnyTag, OPAQUE_PART } from "./shell-word-parts";
+import { READ_ONLY_STATE_COMMANDS } from "./tool-vocabulary";
 
 /** A text on a line that no reading of the line opened, and where it stands. */
 export type LooseText = Readonly<{ text: string; source: string }>;
@@ -46,16 +50,17 @@ export const LOOSE_TEXT_ADVICE =
 /** Any of `names` as a whole word or the last part of a path, with or without a version (python3.12, zsh-5.9). */
 const named = (names: readonly string[]): string => `(?<![\\w.-])(?:${names.join("|")})(?:-?\\d[\\d.]*)?(?![\\w./-])`;
 
-/** A program or a builtin that runs a text as shell commands, or that gives one to a program that may. */
+/** A program or a builtin that runs a text as shell commands, or that gives one to a program that may. Each alternative
+ *  begins at a character that decides it, so a search takes time by the length of what it reads. */
 const RUNS_SHELL_TEXT = new RegExp([
   named([...INTERPRETER_HEADS.filter(isShell), "busybox", "eval", "source", "xargs", "trap", "coproc", "parallel"]),
   // `. file`, where a command may begin.
-  String.raw`(?:^|[;&|({!\n]|\b(?:then|do|else|elif|if|while|until|time|command|builtin)\s)\s*\.\s`,
+  String.raw`(?<=(?:^|[;&|({!\n]|\b(?:then|do|else|elif|if|while|until|time|command|builtin)\s)\s*)\.\s`,
   String.raw`(?<![\w-])-(?:exec|execdir|ok|okdir)\b`,
-  String.raw`\benv\b[^;&|\n]*\s-(?:\w*S|-s)`,
-  String.raw`\bexec\b[^;&|\n]*<`,
   "SHELL",
 ].join("|"));
+/** A program that runs a text only with a word behind it: `env -S`, and an `exec` that redirects the line. */
+const RUNS_SHELL_TEXT_WITH: readonly (readonly [program: RegExp, word: RegExp])[] = [[/\benv\b/, /\s-(?:\w*S|-s)/], [/\bexec\b/, /</]];
 /** An interpreter that runs a text as code of its own. */
 const RUNS_CODE = new RegExp(named(INTERPRETER_HEADS.filter((head) => !isShell(head))));
 
@@ -67,10 +72,17 @@ const withoutMarks = (text: string): string => text
   .replace(/\\n/g, "\n").replace(/\\t/g, "\t")
   .replace(/['"\\]/g, "");
 
+/** Does one of `commands` hold such a program and, behind the first place it stands, its word? */
+const runsWithWord = (commands: string): boolean => commands.split(/[;&|\n]/).some((command) =>
+  RUNS_SHELL_TEXT_WITH.some(([program, word]) => {
+    const at = command.search(program);
+    return at !== -1 && word.test(command.slice(at));
+  }));
+
 /** What `commands` hold that may run a text: a shell, only another interpreter, or nothing. */
 function textRunner(commands: string): "shell" | "code" | null {
   const plain = withoutMarks(commands);
-  if (RUNS_SHELL_TEXT.test(plain)) return "shell";
+  if (RUNS_SHELL_TEXT.test(plain) || runsWithWord(plain)) return "shell";
   return RUNS_CODE.test(plain) ? "code" : null;
 }
 
@@ -113,6 +125,13 @@ const goesToFile = (command: string, namesDevice: boolean): boolean => redirectO
   WRITES_FILE.has(operator) && /^1?$/.test(fd) && operand !== undefined && !holdsAnyTag(operand) &&
   !DEVICE.test(withoutQuotes(operand)) && !(namesDevice && hasRuntimePart(operand)));
 
+/** Is `command` one that runs nothing of what it is given, whatever its words are (`READ_ONLY_STATE_COMMANDS`)? Only by its
+ *  exact name, and where the line gives that name to no function. */
+const onlyReads = (command: string, functions: ReadonlySet<string>): boolean => {
+  const name = commandName(segmentWords(command)[0] ?? "");
+  return READ_ONLY_STATE_COMMANDS.has(name) && !functions.has(name);
+};
+
 /** A command that keeps its stdin as a message or a body: none of these runs it, and a Git option before the subcommand
  *  could (`-c alias.x=!sh`). */
 const KEEPS_MESSAGE = /^(?:git (?:-C \S+ )?(?:commit|tag|notes)|gh (?:pr|issue|release|api)) /;
@@ -142,18 +161,18 @@ function keptValues(command: string, functions: ReadonlySet<string>): readonly L
 }
 
 /** What `echo` or `printf` prints; the words it is given where that cannot be told. */
-function printedTexts(command: string): readonly LooseText[] {
+function printedTexts(command: string, budget: ReadingBudget): readonly LooseText[] {
   const { head, args } = commandAsSplit(command) ?? { head: "", args: [] };
   const words = args.map(withoutQuotes).join(" ");
-  return printedBy(head, args).map((one) => ({ text: one.kind === "text" ? one.text : words, source: `what ${head} prints` }));
+  return printedBy(head, args, budget).map((one) => ({ text: one.kind === "text" ? one.text : words, source: `what ${head} prints` }));
 }
 
 /** One command of a line, and the here-documents it is redirected from. */
 type Command = Readonly<{ command: string; documents: SegmentWithNested["documents"] }>;
 
 /** The texts that `command` prints or is given on a stdin. */
-const passedTexts = ({ command, documents }: Command): readonly LooseText[] => [
-  ...printedTexts(command),
+const passedTexts = ({ command, documents }: Command, budget: ReadingBudget): readonly LooseText[] => [
+  ...printedTexts(command, budget),
   ...redirectOperands(command).flatMap(({ operator, operand }) =>
     (operator === "<<<" && operand !== undefined ? [{ text: withoutQuotes(operand), source: "a here-string" }] : [])),
   ...documents.flatMap(({ text }) => (text === null ? [] : [{ text, source: "a here-document" }])),
@@ -177,16 +196,20 @@ function readLine(line: string): ReadLine {
   };
 }
 
-/** `command` and every line nested in it that a guard reads, each once, as far as `budget` goes. */
-function readLines(command: string, budget: ReadingBudget): readonly ReadLine[] {
+/** A text as it is written and in its plain spelling (core/shell-line-lexer), each once: a guard judges both. */
+const spellingsOf = (text: string): readonly string[] => [...new Set([text, plainReading(text).text])];
+
+/** Each of `spellings` of one command and every line nested in them that a guard reads, in both spellings and each once, as
+ *  far as `budget` goes. */
+function readLines(spellings: readonly string[], budget: ReadingBudget): readonly ReadLine[] {
   const seen = new Set<string>();
   const readFrom = (line: string, depth: number): readonly ReadLine[] => {
     if (depth > MAX_SUBSTITUTION_DEPTH || seen.has(line) || !spend(budget, line.length * PARSED_COST)) return [];
     seen.add(line);
     const read = readLine(line);
-    return [read, ...read.nested.flatMap((one) => readFrom(one, depth + 1))];
+    return [read, ...read.nested.filter((one) => !seen.has(one)).flatMap(spellingsOf).flatMap((one) => readFrom(one, depth + 1))];
   };
-  return readFrom(command, 0);
+  return spellings.flatMap((line) => readFrom(line, 0));
 }
 
 /** Does `echo` or `printf` print here, and into no file and no variable? */
@@ -206,25 +229,30 @@ function launching(lines: readonly ReadLine[]): string {
 }
 
 /**
- * Every text of `command` that a program on it may run and that `isOpened`
+ * Every text of `command` that a program on it may run and that `isJudged`
  * does not know, each once, as it stands and without the marks that may hide a
  * name in it (`withoutMarks`). None on a command that runs no text: what a
  * here-document says of a shell runs nothing. The reading is paid from `budget`,
  * and ends with it.
  */
-export function looseTexts(command: string, budget: ReadingBudget, isOpened: (text: string) => boolean = () => false): readonly LooseText[] {
-  if (!spend(budget, command.length) || textRunner(command) === null) return [];
-  const lines = readLines(command, budget);
+export function looseTexts(command: string, budget: ReadingBudget, isJudged: (text: string) => boolean = () => false): readonly LooseText[] {
+  if (!spend(budget, command.length)) return [];
+  const spellings = spellingsOf(command);
+  if (spellings.every((one) => textRunner(one) === null)) return [];
+  const lines = readLines(spellings, budget);
   const runner = textRunner(launching(lines));
   if (runner === null) return [];
-  const functions = functionNames(command);
-  const namesDevice = DEVICE.test(withoutMarks(command));
+  const whole = spellings.join("\n");
+  const functions = functionNames(whole);
+  const namesDevice = DEVICE.test(withoutMarks(whole));
+  /** Does what `command` prints and is given end in a file? A program that may run what it is given does not only print it. */
+  const isKept = (one: string): boolean => goesToFile(one, namesDevice) && onlyReads(one, functions);
   const texts = lines.flatMap(({ chains }) => chains).flatMap((chain) => {
-    const passed = isMessage(chain.map((one) => one.command)) ? [] : chain.filter((one) => !goesToFile(one.command, namesDevice)).flatMap(passedTexts);
+    const passed = isMessage(chain.map((one) => one.command)) ? [] : chain.filter((one) => !isKept(one.command)).flatMap((one) => passedTexts(one, budget));
     return [...passed, ...(runner === "shell" ? chain.flatMap((one) => keptValues(one.command, functions)) : [])];
   });
   const found = new Map<string, LooseText>();
-  for (const { text, source } of texts.filter((one) => !isOpened(one.text))) {
+  for (const { text, source } of texts.filter((one) => !isJudged(one.text))) {
     for (const form of [text, withoutMarks(text)]) {
       if (form.trim() !== "" && !found.has(form)) found.set(form, { text: form, source });
     }

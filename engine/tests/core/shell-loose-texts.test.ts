@@ -11,10 +11,11 @@ import { guardStateFileDecision } from "../../src/core/guard-state-file";
 import { MAX_SUBSTITUTION_DEPTH } from "../../src/core/shell-heredoc";
 import { looseTexts } from "../../src/core/shell-loose-texts";
 import { readingBudget } from "../../src/core/shell-match-views";
-import { decideSubagentAuthority, renderSubagentAuthorityRefusal, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
+import { quoteShellArgument as single } from "../../src/core/shell-quoting";
+import { decideSubagentAuthority, readAuthorityLine, renderSubagentAuthorityRefusal, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
 import { PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { defaultGuardedLocations, guardDecision } from "../fixtures/guard-decision";
-import { HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, single, STDIN_ROUTES } from "../fixtures/shell-stdin-routes";
+import { HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, STDIN_ROUTES } from "../fixtures/shell-stdin-routes";
 
 vi.mock("../../src/core/shell-heredoc", async (original) => ({
   ...await original<typeof import("../../src/core/shell-heredoc")>(),
@@ -176,9 +177,61 @@ describe("what the net leaves alone", () => {
     }
   });
 
-  it("judges a text that the guard opened where it runs, and nowhere else", () => {
-    expect(authority(`cd /elsewhere && eval "$(echo rm dir/x)"`)).toBe("allow");
+  it("but not a text that a program is given whose output goes to a file", () => {
+    for (const line of [
+      (text: string) => `cp /bin/bash r; ./r > notes.md <<'E'\n${text}\nE`, (text: string) => `cp /bin/bash r; ./r <<<'${text}' >> notes.md`,
+      (text: string) => `cp /bin/bash r; ./r &> notes.md <<<'${text}'`, (text: string) => `cat() { "$SHELL"; }; cat > notes.md <<<'${text}'`,
+      (text: string) => `cp /bin/bash cat; ./cat > notes.md <<<'${text}'`,
+    ]) {
+      expect(state(line(removal)), line("a")).toBe("block");
+      expect(authority(line(operation), PROTECTED_DIR_CONTEXT), line("a")).toBe("refuse");
+    }
+  });
+
+  it("but not a text beside a program that only the plain spelling of the line names", () => {
+    for (const line of [
+      (text: string) => `x='${text}'; b{ash,} -c "$x"`, (text: string) => `x='${text}'; e{val,} "$x"`, (text: string) => `x='${text}'; ls $(b{ash,} -c "$x")`,
+    ]) {
+      expect(state(line(removal)), line("a")).toBe("block");
+      expect(authority(line(operation), PROTECTED_DIR_CONTEXT), line("a")).toBe("refuse");
+    }
+  });
+});
+
+describe("a text that the guard opened", () => {
+  it("is not judged again where it was judged", () => {
     expect(authority(`eval "$(echo rm dir/x)"`)).toBe("refuse");
+    expect(authority(`cp /bin/bash r; eval "$(echo rm dir/x)"; ./r <<<'rm dir/x'`, PROTECTED_DIR_CONTEXT)).toBe("allow");
+  });
+
+  it("is judged in each other directory the line may reach, since another copy of it may run there", () => {
+    const line = (move: string): string => `cp /bin/bash r; cd /elsewhere; bash -c 'rm d"i"r/x'; ${move}; /repo/r <<<'rm d"i"r/x'`;
+    expect(authority(line("cd /protected"), PROTECTED_DIR_CONTEXT)).toBe("refuse");
+    expect(authority(line("cd /another"), PROTECTED_DIR_CONTEXT)).toBe("allow");
+  });
+
+  it.each<[why: string, line: string, scripts: readonly string[]]>([
+    ["it was judged where the line stays", `eval "$(echo 'bash x.sh')"`, ["/repo/x.sh"]],
+    ["two copies of it were judged, in each directory of the line", `eval "$(echo 'bash x.sh')"; cd /b && eval "$(echo 'bash x.sh')"`, ["/repo/x.sh", "/b/x.sh"]],
+    ["and is read again where neither copy was", `cd /b && eval "$(echo 'bash x.sh')"; cd /c && eval "$(echo 'bash x.sh')"`, ["/b/x.sh", "/c/x.sh", "/repo/x.sh", "/b/x.sh", "/c/x.sh"]],
+  ])("has the script it names read once when %s", (_why, line, scripts) => {
+    const read: string[] = [];
+    const readScript = (path: string) => { read.push(path); return { kind: "text", text: "ls\n" } as const; };
+    expect(authority(line, { ...PROTECTED_DIR_CONTEXT, filesystem: { ...PROTECTED_DIR_CONTEXT.filesystem, readScript } })).toBe("allow");
+    expect(read).toEqual(scripts);
+  });
+
+  it("is compared with each directory of the line once for each copy, and that is paid for", () => {
+    const moves = Array.from({ length: 50 }, (_, at) => `cd /d${at}; `).join("");
+    const spentOn = (text: string, copies: number): number => {
+      const budget = readingBudget(), whole = budget.charactersLeft;
+      const line = `${moves}eval "$(echo 'ls a b')"; ${`echo '${text}'; `.repeat(copies)}`;
+      expect(readAuthorityLine(line, PROTECTED_DIR_CONTEXT, budget).decision().kind).toBe("allow");
+      return whole - budget.charactersLeft;
+    };
+    const ofMoreCopies = (text: string): number => spentOn(text, 100) - spentOn(text, 10);
+    // The other text is as long and was judged nowhere, so nothing is compared.
+    expect(ofMoreCopies("ls a b") - ofMoreCopies("ls a c")).toBeGreaterThanOrEqual(90 * 50);
   });
 });
 
@@ -227,12 +280,31 @@ describe("looseTexts", () => {
     for (const charactersLeft of [3, "echo a b; bash".length]) expect(looseTexts("echo a b; bash", { charactersLeft }), `${charactersLeft}`).toEqual([]);
   });
 
+  it("pays for what a printer prints, and has none printed once nothing is left", () => {
+    // Each line prints a thousand times what it is long.
+    const line = "printf '%60000d' 1; bash";
+    const budget = readingBudget(), whole = budget.charactersLeft;
+    looseTexts(line, budget);
+    expect(whole - budget.charactersLeft).toBeGreaterThan(60_000);
+    expect(looseTexts(`${line}; printf '%50000d' 1`, { charactersLeft: 60_000 }).map(({ text }) => text.length)).toEqual([60_000]);
+  });
+
+  it("finds an option of env and a redirect of exec behind the first of them only within their command", () => {
+    for (const runner of ["env env A=1 -u B -S x", "ls; env -u B -vS x", "exec exec 3<x", "\n\n  . x"]) expect(texts(`echo 'a b'; ${runner}`), runner).toContain("a b");
+    for (const other of ["env A=1 ls; sort -S 1", "exec 2>x; cat <x", "sort -S 1 env", "cat <x exec", "ls\n\n  .x"]) expect(texts(`echo 'a b'; ${other}`), other).toEqual([]);
+  });
+
+  const spentOn = (command: string): number => {
+    const budget = readingBudget(), whole = budget.charactersLeft;
+    looseTexts(command, budget);
+    return whole - budget.charactersLeft;
+  };
+
+  it("pays one unit for each character of a line that runs no text, and reads it no further", () => {
+    expect(["echo $(ls) a", "cat <<E\nb\nE"].map(spentOn)).toEqual([12, 11]);
+  });
+
   it("reads a line that stands in the command twice once", () => {
-    const spentOn = (command: string): number => {
-      const budget = readingBudget(), whole = budget.charactersLeft;
-      looseTexts(command, budget);
-      return whole - budget.charactersLeft;
-    };
     const inner = `$(${"echo a b; ".repeat(20)})`;
     expect(spentOn(`x ${inner} ${inner}; bash`)).toBe(spentOn(`x ${inner} ${"x".repeat(inner.length)}; bash`));
   });

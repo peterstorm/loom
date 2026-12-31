@@ -79,7 +79,7 @@ export type StdinRun = Readonly<{ kind: "data" }> | CodeRun | Readonly<{ kind: "
  *  a `code` run also keeping its `reader`, the opener's pipe-chain group. */
 type HeredocFeed = Exclude<StdinRun, CodeRun> | (CodeRun & Readonly<{ reader: string }>);
 
-const DATA_RUN: Readonly<{ kind: "data" }> = Object.freeze({ kind: "data" });
+export const DATA_RUN: Readonly<{ kind: "data" }> = Object.freeze({ kind: "data" });
 const SHELL_RUN: Readonly<{ kind: "shell" }> = Object.freeze({ kind: "shell" });
 
 const RUN_RANK: Readonly<Record<StdinRun["kind"], number>> = { data: 0, code: 1, shell: 2 };

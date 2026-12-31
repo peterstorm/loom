@@ -567,6 +567,8 @@ type PathScope = Readonly<{
   policy: LeadingDotPolicy;
   /** What is left of the decision's reading (ADR-0199). Every scope of one decision holds the same budget. */
   budget: ReadingBudget;
+  /** What the decision judged so far, and where. Every scope of one decision holds the same record. */
+  judgedTexts: JudgedTexts;
   /** The filesystem port's canonical spelling of an absolute path, read as outside text and asked for once in a decision. */
   canonicalize: (absolutePath: string) => LiteralText;
   /**
@@ -587,6 +589,36 @@ const STATE_COST = 4;
 const PLACE_COST = 16;
 const RESOLVED_LEVEL_COST = 64;
 const SCRIPT_COST = 256;
+
+/** The texts one decision judged as a line (`judgeLine`), each with the directories it was judged in: a relative path in it
+ *  names another file in another directory, so a text is known only where it was judged. */
+type JudgedTexts = Readonly<{
+  note: (text: string, cwds: readonly string[]) => void;
+  /** Was `text` judged in every one of `cwds`? */
+  covers: (text: string, cwds: readonly string[]) => boolean;
+}>;
+
+/** The record of one decision, empty. Comparing the directories is paid from `budget`. */
+function judgedTexts(budget: ReadingBudget): JudgedTexts {
+  const places = new Map<string, Set<readonly string[]>>();
+  return {
+    note: (text, cwds) => {
+      const known = places.get(text);
+      if (known === undefined) places.set(text, new Set([cwds]));
+      else known.add(cwds);
+    },
+    covers: (text, cwds) => {
+      const known = places.get(text);
+      if (known === undefined) return false;
+      const judgedIn = new Set<string>();
+      for (const place of known) {
+        if (!spend(budget, place.length * STATE_COST)) return false;
+        for (const directory of place) judgedIn.add(directory);
+      }
+      return cwds.every((directory) => judgedIn.has(directory));
+    },
+  };
+}
 
 /** How many characters a search for one name passes for the cost of one spelled out. */
 const SEARCHED_PER_CHARACTER = 8;
@@ -841,8 +873,9 @@ type Spelled = Readonly<{ text: string; spliced: ReadonlySet<string> }>;
 /** `text` with `value` for each plain read of `name`, which is paid for before it is written: a long value read often is
  *  longer than the line that holds both by their product. Null past the budget. */
 function splicedInto(text: string, name: string, value: string, budget: ReadingBudget): string | null {
-  const reads = text.match(new RegExp(plainReference(name), "g"))?.length ?? 0;
-  return spend(budget, reads * value.length) ? text.replace(new RegExp(plainReference(name), "g"), () => value) : null;
+  const reference = new RegExp(plainReference(name), "g");
+  const reads = text.match(reference)?.length ?? 0;
+  return spend(budget, reads * value.length) ? text.replace(reference, () => value) : null;
 }
 
 /** `text` with each plain read of a pinned variable replaced by its one
@@ -1494,6 +1527,8 @@ type FedProgram =
 
 /** Code of another interpreter a segment runs: fed to it, or a here-document it reads. */
 type InterpreterCode = Extract<FedProgram, { kind: "code" }>;
+/** A script that a segment runs and nobody could read. */
+type UnreadableScript = Extract<FedProgram, { kind: "unreadable" }>;
 
 /**
  * A program a segment's own words hand an interpreter other than a shell
@@ -1529,6 +1564,19 @@ function scriptLocations(word: string, scope: PathScope): ScriptLocations {
   return { known: scope.cwds.map((cwd) => absoluteUnder(cwd, word)), mayBeElsewhere: scope.cwdUnresolved || scope.cwds.length === 0 };
 }
 
+/** How many of the places where a script could not be read a refusal names. */
+const SHOWN_PLACES = 3;
+
+/** Why a script that may stand somewhere nobody can tell is unread, with what was found in each place it was looked for. */
+function unreadElsewhere(failed: readonly UnreadableScript[]): string {
+  const rest = failed.length - SHOWN_PLACES;
+  return [
+    "the path is completed by the shell at runtime",
+    ...failed.slice(0, SHOWN_PLACES).map(({ path, reason }) => `${path}: ${reason}`),
+    ...(rest > 0 ? [`and ${rest} more place${rest === 1 ? "" : "s"}`] : []),
+  ].join("; ");
+}
+
 /** Read the script a word names, through the port, in every location it may be. None is read past the budget: the
  *  command is then refused for its size. */
 function readScriptWord(word: string, scope: PathScope, filesystem: LiteralFilesystem, kind: "shell" | "code"): readonly FedProgram[] {
@@ -1539,7 +1587,8 @@ function readScriptWord(word: string, scope: PathScope, filesystem: LiteralFiles
     return read.kind === "text" ? { kind, text: read.text, source: location, from: "file" } : { kind: "unreadable", path: location, reason: read.reason };
   });
   if (!mayBeElsewhere) return found;
-  return [...found.filter((one) => one.kind !== "unreadable"), { kind: "unreadable", path: word, reason: "the path is completed by the shell at runtime" }];
+  const failed = found.filter((one) => one.kind === "unreadable");
+  return [...found.filter((one) => one.kind !== "unreadable"), { kind: "unreadable", path: word, reason: unreadElsewhere(failed) }];
 }
 
 /** A path executed as a command (`./x.sh`, `/opt/hook.sh`): its content is a
@@ -1778,9 +1827,6 @@ const isHeredocCode = (body: HeredocBody): body is HeredocCode => body.kind === 
  *  the command line (a body, an executed or fed program) is guard text too. */
 type LineParser = (text: string, depth: number) => ParsedLine;
 
-/** One command's parser, and whether a text of the command was given to it: every text the guard opens is. */
-type CommandParser = Readonly<{ parse: LineParser; wasParsed: (text: string) => boolean }>;
-
 const NO_SPELLINGS: readonly string[] = Object.freeze([]);
 
 /**
@@ -1791,19 +1837,17 @@ const NO_SPELLINGS: readonly string[] = Object.freeze([]);
  * text pays for once. The memo and the decision's `budget` are what is mutable
  * here; the memo lives exactly as long as the command's tree.
  */
-function lineParser(budget: ReadingBudget): CommandParser {
+function lineParser(budget: ReadingBudget): LineParser {
   const parsed = new Map<string, ParsedLine>();
-  const asked = new Set<string>();
   const parse: LineParser = (text, depth) => {
     const key = `${depth}:${text}`;
     const known = parsed.get(key);
     if (known !== undefined) return known;
     const line = parseLine(text, depth, parse, budget);
     parsed.set(key, line);
-    asked.add(text);
     return line;
   };
-  return { parse, wasParsed: (text) => asked.has(text) };
+  return parse;
 }
 
 /** One line at `depth` as written, with its plain spelling beside it. */
@@ -1814,14 +1858,14 @@ function parseLine(text: string, depth: number, parse: LineParser, budget: Readi
   const isPlain = plain.text === text;
   if (!isPlain && !spend(budget, plain.text.length * PARSED_COST)) return { kind: "too-deep", text };
   return {
-    ...parseSpelling(text, depth, parse),
-    plain: isPlain ? null : parseSpelling(plain.text, depth, parse),
+    ...parseSpelling(text, depth, parse, budget),
+    plain: isPlain ? null : parseSpelling(plain.text, depth, parse, budget),
     unreadable: plain.kind === "unreadable" ? plain.spellings : NO_SPELLINGS,
   };
 }
 
 /** One spelling of a line at `depth`, each line nested in it parsed through `parse`. */
-function parseSpelling(text: string, depth: number, parse: LineParser): ParsedText {
+function parseSpelling(text: string, depth: number, parse: LineParser, budget: ReadingBudget): ParsedText {
   const heredocs = splitHeredocs(text);
   // One walk, one cut (loom#286 item 3): the line is cut on its opaque view
   // only, and each segment's known view is the same span of the same walk's
@@ -1830,7 +1874,7 @@ function parseSpelling(text: string, depth: number, parse: LineParser): ParsedTe
   const deeper = (program: string): ParsedLine => parse(program, depth + 1);
   const lookedUp = views.bodies.flatMap(lookedUpPrograms);
   const placed = placeNested(viewedPipeChains(views), views.opaque, views, heredocs.documents);
-  const texts = lineTexts(placed.chains);
+  const texts = lineTexts(placed.chains, budget);
   return {
     kind: "parsed",
     text,
@@ -1876,6 +1920,7 @@ type SegmentJudgment =
 function judgeLine(line: ParsedLine, context: LiteralContext, scope: PathScope): Judged {
   if (line.kind === "blank") return null;
   if (line.kind === "too-deep") return refuseUnparseable(line.text);
+  scope.judgedTexts.note(line.text, scope.cwds);
   return judgeReadings(scopedLine(line, scope), context, scope);
 }
 
@@ -1954,10 +1999,12 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
 
 /** Judge every text that no reading of the typed line opened and that a program on it may run (core/shell-loose-texts), by
  *  what it names literally, in every directory the line is known to reach: nobody knows that it runs, so what it leaves to
- *  its runtime is not held against it, nor a move that nobody can place (`eval "$x"`). */
-function judgeLooseTexts({ line, everywhere }: ScopedLine, parser: CommandParser, context: LiteralContext): Judged {
+ *  its runtime is not held against it, nor a move that nobody can place (`eval "$x"`). One that was judged in only some of
+ *  those directories is judged again: the line may hold another copy of it, which runs elsewhere. */
+function judgeLooseTexts({ line, everywhere }: ScopedLine, parse: LineParser, context: LiteralContext): Judged {
   const scope: PathScope = { ...asScript(everywhere), cwdUnresolved: false };
-  const refused = looseTexts(line.text, scope.budget, parser.wasParsed).find(({ text }) => judgeLine(parser.parse(text, 1), context, scope) !== null);
+  const wasJudged = (text: string): boolean => scope.judgedTexts.covers(text, scope.cwds);
+  const refused = looseTexts(line.text, scope.budget, wasJudged).find(({ text }) => judgeLine(parse(text, 1), context, scope) !== null);
   return refused === undefined ? null : { rule: "unopened-text", segment: commandShown(refused.text), source: refused.source };
 }
 
@@ -2181,6 +2228,7 @@ function pathScope(command: LiteralText, context: LiteralContext, budget: Readin
     },
     policy: leadingDotPolicyOf(command),
     budget,
+    judgedTexts: judgedTexts(budget),
     canonicalize,
     mode: "typed",
   };
@@ -2229,8 +2277,8 @@ const decided = (refusal: Judged): SubagentAuthorityDecision =>
 export function readAuthorityLine(raw: string, observed: SubagentAuthorityContext, budget: ReadingBudget = readingBudget()): AuthorityLine {
   const command = literalText(raw);
   const context = literalFields(observed);
-  const parser = lineParser(budget);
-  const line = parser.parse(command, 0);
+  const parse = lineParser(budget);
+  const line = parse(command, 0);
   const scope = pathScope(command, context, budget);
   const scoped = line.kind === "parsed" ? scopedLine(line, scope) : null;
   const collected = <Found extends Readonly<{ segment: string }>>(reader: LineReader<Found>): readonly Found[] => {
@@ -2242,7 +2290,7 @@ export function readAuthorityLine(raw: string, observed: SubagentAuthorityContex
     decision: () => {
       const judged = scoped === null
         ? judgeLine(line, context, scope)
-        : judgeReadings(scoped, context, scope) ?? judgeLooseTexts(scoped, parser, context);
+        : judgeReadings(scoped, context, scope) ?? judgeLooseTexts(scoped, parse, context);
       return decided(isSpent(budget) ? refuseTooMuch(command) : judged);
     },
     verifyInvocations: () => displayFields(collected(verifyReader(context, budget))),

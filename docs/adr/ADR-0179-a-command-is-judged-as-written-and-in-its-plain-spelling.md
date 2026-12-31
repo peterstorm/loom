@@ -78,11 +78,15 @@ either is refused.**
   word it is glued to. What `xargs` reads counts as a program, unless its command is one that can neither write nor run
   anything under any option.
 - **Under all of this lies a net** (`core/shell-loose-texts.ts`, amended 2026-12-30). Each review found one more route by
-  which a text reaches a shell, and a list of routes is never known to be whole. So a line that holds anything that runs text
-  has each of its other texts judged too: what `echo` and `printf` print, a here-document, a here-string, the value of a
-  variable. A text that would be refused as a command is refused as a text, with a reason of its own. "Judged already" means
-  that the guard opened that very text, by any route, so the net holds no list of them. It judges a text by what it names
-  literally: nobody knows that it runs.
+  which a text reaches a shell, and a list of routes is never known to be whole. So on a line that holds a program known to
+  run texts, in either spelling, the net judges these too: what `echo` and `printf` print, a here-document, a here-string,
+  and the value of a variable. A text that would be refused as a command is refused as a text, with a reason of its own. The
+  net is not whole either. It leaves out the kinds of text that its table below shows to cost too much, and it knows
+  neither every program nor a text that is built at runtime.
+- **A text judged already is not judged again.** For the state-file guard that is the very text, by any route. The authority
+  guard asks also where: the same words name another file in another directory, so it keeps with each text the directories
+  it was judged in, and the net judges the text unless those are all that the line may reach. The net judges a text by what
+  it names literally: nobody knows that it runs.
 - **`printf` is read by its one rule** (`core/shell-printed-text.ts`): the format is used again until no word is left, and
   what it holds between two directives stands between their words. The words were joined with blanks, which hid that each
   may be a line of its own. The escapes that `printf`, `%b` and `echo` decode are decoded.
@@ -145,6 +149,9 @@ judged once in a decision, however many ways the line reaches it.
   allow none that was refused. 43 are the net's own, 1 in 7,800; the others hold a text that does reach a program by a route
   now followed. The median decision costs 17% more in the state-file guard and 11% more in the authority guard. The commands
   that hold nothing the change can touch, 304,000 of them, were left out, and a sample of 12,000 of those changed no answer.
+- The net in both spellings, and a judged text known by where it was judged (2026-12-31), change no answer of either guard over
+  all 335,223 commands, and the median decision costs the same. The price is a refusal of a line that moves first and then
+  hands a shell a text which names a protected path only where the line began: the net asks about that place too.
 - `tests/core/shell-line-lexer.differential.test.ts` holds the readings to real bash: over generated lines, no command
   bash traces is hidden from the state-file guard, the authority guard or the write recorder, by its name or by what it
   names after every other word.

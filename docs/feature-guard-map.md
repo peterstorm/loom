@@ -356,10 +356,12 @@ the State File through the old contract). Design, verified in source:
   the outer line names guarded state, since the quotes inside the text are the inner shell's. What `printf` and `echo`
   print is read as they print it, line breaks and escapes included. A text the guard cannot tell is refused where a shell
   gets it.
-- **A text that no known route opened is judged too, on a line that may run one** (`core/shell-loose-texts.ts`, ADR-0179):
-  what is printed, a here-document, a here-string and the value of a variable, unless it goes to a named file or into a Git
-  or GitHub message. So a route nobody knows fails closed. The refusal shows the text and says to write it to a file, or to
-  give it a call of its own. The subagent authority guard has the same net.
+- **A text that no known route opened is judged too, on a line that holds a program known to run texts**
+  (`core/shell-loose-texts.ts`, ADR-0179): what is printed, a here-document and a here-string, and beside a shell the value
+  of a variable. Such a text is refused when it would be refused as a command, though no route is known. The net is not
+  whole: it leaves out the texts whose refusal cost too many harmless commands, such as what is only written to a file or
+  kept as a Git or GitHub message, and it does not know every program. The refusal shows the text and says to write it to
+  a file, or to give it a call of its own. The subagent authority guard has the same net.
 - **Brace expansion** is read one word at a time, as bash does it (`braceWords`), so a script full of object
   literals is not refused for its size, and a group inside a function body or a group command is expanded:
   `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199). The plain spelling writes the words out
@@ -807,8 +809,8 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   **Residual:** a pass that runs no test before its first edit leaves nothing to judge.
 - **Problem Reports (ADR-0178, loom#331 C5).** An implementation agent that finds a bug it may not fix, a file
   outside its list that must change, or a wrong frozen acceptance test runs `helper report-problem`. The recorder
-  mints a `ProblemReport` fact from its receipt, as it mints an engine run (the agent is told when either call was not
-  recorded and why, `core/unread-receipt.ts`), and the settlement copies the attempt's
+  mints a `ProblemReport` fact from its receipt, as it mints an engine run (where the call is attributed to an agent, that
+  agent is told when either was not recorded and why, `core/unread-receipt.ts`), and the settlement copies the attempt's
   own reports to `problem_reports`, whatever the outcome (`withProblemReports`). No Proof or outcome reads one. An
   open report is a failed start prerequisite of its Wave's gate (`openProblemReportsReason`), and status names it
   with its recovery and its command until the operator runs `helper orchestration answer-report`. A repeat adds

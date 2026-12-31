@@ -261,6 +261,9 @@ describe("a long command is read in time that its length bounds", () => {
     ["here-documents on one line", `cat ${many("<<E ", 2_000)}`],
     ["functions that call one another", `${Array.from({ length: 60 }, (_, k) => `f${k}() { f${k + 1} <<E; f${k + 2} <<E; }`).join("\n")}\nf0 <<E\nx\nE`],
     ["segments that a command prints", `ls ${many("a/$(x)/b ", 1_000)}`],
+    // The search for a program that runs texts read the rest of the line from each of these again.
+    ["the name of a launcher that needs a word behind it", `ls ${many("env ", 60_000)}`],
+    ["the name of a builtin that needs a redirect behind it", `ls ${many("exec ", 60_000)}`],
   ])("%s", (_name, command) => {
     const from = performance.now();
     extractShellWriteTargets(command);
