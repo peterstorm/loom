@@ -714,6 +714,24 @@
       }
     },
     {
+      "id": "project:only-looms-own-cli-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/subagent-authority.test.ts",
+        "--outputFile=../.loom/completion-reports/only-looms-own-cli-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/only-looms-own-cli-repair.xml"
+      }
+    },
+    {
       "id": "project:smoke-payload-repair",
       "scope": "wave",
       "executable": "npm",

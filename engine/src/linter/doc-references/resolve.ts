@@ -11,6 +11,8 @@
  *      under `docs/` may name `core/parse-spec.ts`.
  * In each frame a path with no extension may also name a module file, the way
  * an import specifier does: `machine/ledger` resolves to `machine/ledger.ts`.
+ * A Lua module's member may be written on it (shell/git.locate): the module
+ * file must exist and the source must hold the member.
  * There is no suffix matching: a path such as programs/legacy-panel.ts does
  * not resolve because some file somewhere ends that way — a reference must say
  * where its file is. A path that climbs out of the project resolves to nothing,
@@ -29,6 +31,7 @@
  */
 
 import { posix } from "node:path";
+import { namesAFile } from "./extract";
 import {
   ADR_DIRECTORY,
   type DanglingReason,
@@ -77,13 +80,24 @@ function candidates(path: string, { from, sourceRoots }: ReferenceFrame): readon
 }
 
 /** The extensions a module specifier leaves off: `machine/ledger` names `machine/ledger.ts`. */
-const MODULE_EXTENSIONS: readonly string[] = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const MODULE_EXTENSIONS: readonly string[] = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".lua"];
 
 /** A candidate's spellings: itself, then — when it has no extension — the module file it may name. */
 const spellingsOf = (candidate: string, directory: boolean): readonly string[] =>
   directory || posix.extname(candidate) !== ""
     ? [candidate]
     : [candidate, ...MODULE_EXTENSIONS.map((extension) => `${candidate}${extension}`)];
+
+/**
+ * The Lua module file a candidate names a member of (shell/git.locate), when
+ * the source holds that member, else null. A file beside the module
+ * (shell/git.md) is no member of it.
+ */
+function luaModuleOf(candidate: string, index: ReferenceIndex): string | null {
+  const member = posix.extname(candidate);
+  const module = `${candidate.slice(0, candidate.length - member.length)}.lua`;
+  return !namesAFile(candidate) && index.inSource(member.slice(1)) && index.entryAt(module) === "file" ? module : null;
+}
 
 /** The first candidate, in frame order, holding the kind of entry the reference asks for. */
 function located(tried: readonly string[], directory: boolean, index: ReferenceIndex): string | null {
@@ -163,7 +177,8 @@ export function resolveReference(reference: DocReference, frame: ReferenceFrame,
     case "path": {
       if (reference.path.startsWith("/")) return dangling({ kind: "absolute-path", path: reference.path });
       const tried = candidates(reference.path, frame);
-      const target = located(tried, reference.directory, index);
+      const luaModules = reference.directory ? [] : tried.map((candidate) => luaModuleOf(candidate, index));
+      const target = located(tried, reference.directory, index) ?? luaModules.find((module) => module !== null) ?? null;
       return target === null ? dangling({ kind: "no-such-path", tried }) : anchored(target, reference.anchor, index);
     }
     case "file-name": {
