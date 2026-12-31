@@ -97,11 +97,16 @@ describe("the log", () => {
   beforeEach(() => { dir = canonicalTempDir("loom-screen-stderr-test-"); });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("is made where it is missing, for this user alone, and grows", () => {
+  it("is made where it is missing, and grows", () => {
     const path = join(dir, "agent", "loom-stderr.log");
     appendToLog(path, "one\n");
     appendToLog(path, "two\n");
     expect(readFileSync(path, "utf8")).toBe("one\ntwo\n");
+  });
+
+  it.skipIf(process.platform === "win32")("is for this user alone", () => {
+    const path = join(dir, "loom-stderr.log");
+    appendToLog(path, "one\n");
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
