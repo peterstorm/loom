@@ -327,9 +327,13 @@ describe("enterSessionDirectory", () => {
     expect({ entered, env }).toEqual({ entered: ["/repo"], env: { KEPT: "yes" } });
   });
 
-  it.each(["", ".", "repo"])("refuses %j, which would be looked up from the directory the runtime started in", (directory) => {
+  it.each([
+    ["", "the hook script found no working directory; it may have been removed"],
+    [".", "it is not an absolute path"],
+    ["repo", "it is not an absolute path"],
+  ])("refuses %j, which would be looked up from the directory the runtime started in", (directory, cause) => {
     expect(enterSessionDirectory({ [SESSION_DIRECTORY_VARIABLE]: directory }, () => { throw new Error("entered"); }))
-      .toEqual({ kind: "refused", directory, cause: "it is not an absolute path" });
+      .toEqual({ kind: "refused", directory, cause });
   });
 
   it("says which directory it could not enter, and why, and still takes the name out", () => {

@@ -109,6 +109,14 @@ describe("locateTypeCheckProject", () => {
   });
 });
 
+describe("typeCheckCachePaths", () => {
+  it("names absolute files for a relative cache directory: tsc does not run where the engine does", () => {
+    const { cacheDir, buildInfo } = typeCheckCachePaths("cache", "/p/tsconfig.json");
+    expect(cacheDir).toBe(join(process.cwd(), "cache"));
+    expect(dirname(buildInfo)).toBe(cacheDir);
+  });
+});
+
 describe("askTsc", () => {
   const compiler = (script: string) => {
     const p = project({});

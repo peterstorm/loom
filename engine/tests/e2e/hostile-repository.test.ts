@@ -1,12 +1,13 @@
 /**
- * No hook runs the code of the repository its session is in (ADR-0229). bun runs
- * what a bunfig.toml in its directory preloads and loads the `.env` there, and
+ * No hook lets bun load the configuration of the repository its session is in, be
+ * it for the engine or for what the engine itself starts with bun (ADR-0229). It
+ * runs what a bunfig.toml in its directory preloads and loads the `.env` there, and
  * a hook's directory is that repository, which may be a stranger's. So each hook
  * script starts bun in `/` and names the session's directory, which the launcher
  * enters before it chooses an engine.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -44,9 +45,13 @@ writeFileSync(join(plugin, "engine/src/cli.ts"), `
 `);
 
 // Everything a script looks for before it starts its engine.
-const subagents = join(temp, "subagents");
-mkdirSync(subagents);
-for (const name of ["s.machine", "s.stop-check-note.json"]) writeFileSync(join(subagents, name), "{}");
+function subagentState(name: string): string {
+  const directory = join(temp, `subagents-${name}`);
+  mkdirSync(directory);
+  for (const file of ["s.machine", "s.stop-check-note.json"]) writeFileSync(join(directory, file), "{}");
+  return directory;
+}
+const subagents = subagentState("shared");
 const graph = join(temp, "graph.json");
 writeFileSync(graph, "{}");
 const CALL = JSON.stringify({
@@ -59,18 +64,25 @@ const runInRepository = (command: string, args: readonly string[], { input = CAL
   env: { PATH: process.env.PATH, HOME: process.env.HOME, CLAUDE_PLUGIN_ROOT: plugin, LOOM_STATE_PATH: graph, LOOM_SUBAGENT_DIR: subagents, ...env },
 });
 
+/** A bun that writes down that it was started. */
+const bin = join(temp, "bin");
+mkdirSync(bin);
+const commandPath = (name: string): string => spawnSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
+writeFileSync(join(bin, "bun"), `#!${commandPath("bash")}\necho "$*" >> '${started}'\nexec '${commandPath("bun")}' "$@"\n`);
+chmodSync(join(bin, "bun"), 0o755);
+
 /** The engine under test instead of the one that only writes down its start, with subagent state it may change. */
-const realEngine = (name: string) => {
-  const directory = join(temp, `subagents-of-${name}`);
-  mkdirSync(directory);
-  return { CLAUDE_PLUGIN_ROOT: LOOM_PACKAGE_ROOT, LOOM_SUBAGENT_DIR: directory };
-};
+const realEngine = (name: string) => ({
+  CLAUDE_PLUGIN_ROOT: LOOM_PACKAGE_ROOT, LOOM_SUBAGENT_DIR: subagentState(name), PATH: `${bin}:${process.env.PATH}`,
+});
 
 /** The lines of a script that start bun otherwise than every hook must. */
-const SAYS = /^\s*(?:#|echo\b|debug_log\b|LOOM_WHY=)/;
+const SAYS = /^\s*(?:#|LOOM_WHY=)/;
+/** A line that prints, without the text it prints. */
+const run = (line: string): string => /^\s*(?:echo|debug_log)\b/.test(line) ? line.replaceAll(/"[^"]*"|'[^']*'/g, "") : line;
 const START = `${SESSION_DIRECTORY_VARIABLE}="$(pwd -P)"`;
 const bunLines = (script: string): readonly string[] =>
-  script.split("\n").filter((line) => !SAYS.test(line) && /\bbun\b/.test(line.replaceAll("command -v bun", "")));
+  script.split("\n").filter((line) => !SAYS.test(line) && /\bbun\b/.test(run(line).replaceAll("command -v bun", "")));
 const otherStarts = (script: string): readonly string[] =>
   bunLines(script).filter((line) => !line.includes(`${START} `) || !line.includes('bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts"'));
 
@@ -103,7 +115,8 @@ describe("every script hooks.json runs", () => {
 
   it.each(WIRED)("%s runs nothing of the repository with the real engine either, which works there", (script) => {
     const { stderr } = runInRepository("bash", [join(SCRIPTS, script)], { env: realEngine(script) });
-    expect(stderr).not.toContain("cannot be entered");
+    expect(readFileSync(started, "utf8")).toContain("--cwd=/ ");
+    expect(stderr).not.toMatch(/cannot be entered|reached no verdict|Cannot find module/);
     expect(existsSync(ran)).toBe(false);
   });
 
@@ -113,7 +126,7 @@ describe("every script hooks.json runs", () => {
     expect(texts.flatMap(otherStarts)).toEqual([]);
   });
 
-  it.each(['exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" a b', "bun run x.ts", "  exec bun $ENGINE", "cat | bun ./x.ts", `${START} bun x.ts`])(
+  it.each(['exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" a b', "bun run x.ts", "  exec bun $ENGINE", "cat | bun ./x.ts", 'echo "$stdin" | bun x.ts', `${START} bun x.ts`])(
     "and %j would be another way", (line) => { expect(otherStarts(line)).toEqual([line]); });
 });
 
@@ -130,13 +143,21 @@ it("a type check after an edit runs nothing of the repository, and names its fil
   });
   expect(checked.stdout).toContain("\\nsrc/a.ts\\n  1:14 TS2322");
   expect(existsSync(ran)).toBe(false);
+
+  const asked = spawnSync("bun", ["--cwd=/", "-e", `
+    process.chdir(${JSON.stringify(repository)});
+    const { askTsc, locateTypeCheckProject } = await import(${JSON.stringify(join(LOOM_PACKAGE_ROOT, "engine/src/handlers/type-diagnostics-runner.ts"))});
+    console.log(await askTsc(locateTypeCheckProject(${JSON.stringify(edited)}).value, "--listFilesOnly"));
+  `], { encoding: "utf8" });
+  expect(asked.stdout).toContain(`${edited}\n`);
+  expect(existsSync(ran)).toBe(false);
 }, 60_000);
 
 it("a guard refuses in a directory that has been removed, whatever directory the environment names", () => {
   const removed = join(temp, "removed");
   mkdirSync(removed);
   const { status, stderr } = spawnSync("bash", ["-c", 'cd "$1" && rmdir "$1" && PWD=/ exec bash "$2"', "-", removed, join(SCRIPTS, "rules-gate.sh")], {
-    encoding: "utf8", input: CALL, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...realEngine("removed") },
+    encoding: "utf8", input: CALL, env: { HOME: process.env.HOME, ...realEngine("removed") },
   });
   expect(status).toBe(2);
   // Some shells find no bun from there; in the others the launcher refuses to enter.

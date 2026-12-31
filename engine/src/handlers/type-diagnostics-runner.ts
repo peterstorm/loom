@@ -25,7 +25,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { DomainResult } from "../core/orchestration-contract/identity";
 import {
@@ -113,11 +113,12 @@ export type TypeCheckCachePaths = RunSlotPaths & Readonly<{
   outputFor: (runId: string) => string;
 }>;
 
-/** Where one tsconfig's build info, run slot, memory and run outputs live. */
+/** Where one tsconfig's build info, run slot, memory and run outputs live: absolute, because tsc runs in another directory than the engine. */
 export function typeCheckCachePaths(cacheDir: string, tsconfig: string): TypeCheckCachePaths {
   const key = createHash("sha256").update(tsconfig).digest("hex").slice(0, 16);
-  const at = (suffix: string) => join(cacheDir, `${key}.${suffix}`);
-  return { cacheDir, buildInfo: at("tsbuildinfo"), slot: at("slot"), memory: at("memory.json"), outputFor: (runId) => at(`${runId}.out`) };
+  const directory = resolve(cacheDir);
+  const at = (suffix: string) => join(directory, `${key}.${suffix}`);
+  return { cacheDir: directory, buildInfo: at("tsbuildinfo"), slot: at("slot"), memory: at("memory.json"), outputFor: (runId) => at(`${runId}.out`) };
 }
 
 // ── The real compiler ──────────────────────────────────────────────────
@@ -125,8 +126,8 @@ export function typeCheckCachePaths(cacheDir: string, tsconfig: string): TypeChe
 /**
  * Where tsc runs: never in the project, whose bunfig.toml and `.env` bun would
  * load there (ADR-0229). The config is named by its absolute path, and tsc looks
- * up everything else from the config, so only the paths it prints are relative
- * to this directory.
+ * up everything else from the config, so only the paths of its diagnostics are
+ * relative to this directory.
  */
 const COMPILER_DIR = "/";
 

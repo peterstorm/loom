@@ -28,7 +28,9 @@ export function enterSessionDirectory(env: Record<string, string | undefined>, e
   const directory = env[SESSION_DIRECTORY_VARIABLE];
   delete env[SESSION_DIRECTORY_VARIABLE];
   if (directory === undefined) return { kind: "unnamed" };
-  // A relative one would be looked up from `/`; the scripts name none when theirs has been removed.
+  // In a directory that has been removed, the scripts' `pwd -P` answers nothing.
+  if (directory === "") return { kind: "refused", directory, cause: "the hook script found no working directory; it may have been removed" };
+  // A relative one would be looked up from `/`.
   if (!directory.startsWith("/")) return { kind: "refused", directory, cause: "it is not an absolute path" };
   try {
     enter(directory);

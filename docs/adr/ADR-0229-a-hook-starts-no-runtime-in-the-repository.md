@@ -12,7 +12,7 @@ Accepted (2026-12-31).
 bun runs what a bunfig.toml in its directory preloads, and loads the `.env` there, before the first line of the script
 it was given. Claude Code starts a hook in the session's directory, and every hook script started bun right there. So a
 repository with those two files ran its own code, with the user's rights and outside every permission prompt, from the
-start of a session in it, whether or not a TaskGraph existed. Seen with bun 1.4.5.
+start of a session in it, whether or not a TaskGraph existed. Seen with the pinned bun and with a newer one.
 
 `--config=/dev/null` and `--no-env-file` do not stop it. Starting bun in another directory does.
 
@@ -35,7 +35,7 @@ judge by another TaskGraph or by none. A guard that starts its engine through `g
 scripts name `pwd -P`, not `PWD`: in a directory that has been removed it answers nothing, where `PWD` keeps what the
 parent process said.
 
-**What the engine starts for a hook starts in `/` too**, where that is bun: the project's `tsc` after an edit, which is
+**What the engine itself starts with bun starts in `/` too**: the project's `tsc` after an edit, which is
 given the config's absolute path and prints the same diagnostics from there, and the child that asks a served provider for
 its models, which holds the provider's key.
 
@@ -45,5 +45,9 @@ its models, which holds the provider's key.
 - **Not covered: a command that a person or an Agent types.** `bun …/engine/src/cli.ts helper …` in the runbooks and in
   spawn texts still starts bun where it is typed. The guards recognize those commands by their text, so their form is a
   decision of its own. Until then, do not run Loom's commands in a repository whose bunfig.toml you have not read.
+- Not covered: a TaskGraph pinned to an engine from before this decision. Its hooks start safely, but that engine still
+  runs `tsc` and lists a provider's models from the repository until the graph adopts a newer one.
+- Not covered: the checks a project declares, such as stop checks and test collection. They run its code, in its
+  directory, by design.
 - Not covered: the type check runs the TypeScript in the project's own `node_modules`. A repository that ships a changed
   compiler there has it run at the first TypeScript edit. `LOOM_TYPE_DIAGNOSTICS=off` switches the check off.
