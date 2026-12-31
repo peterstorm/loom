@@ -753,6 +753,19 @@ describe("wire parsers — contracts and report facts round-trip exactly", () =>
     }
   });
 
+  it.each<readonly [string, Readonly<Record<string, unknown>>, string]>([
+    ["a version it does not know", { schemaVersion: 2 }, "schemaVersion must be 1"],
+    ["types of no known kind", { types: { kind: "folder", path: TYPES } }, "types.kind must be file or none"],
+    ["a types file with no path", { types: { kind: "file", path: "" } }, "types.path "],
+    ["no acceptance file", { acceptance: [] }, "acceptance "],
+    ["a domain that is no acceptance file", { supportedDomain: TYPES }, "supportedDomain must be null or one of the acceptance files"],
+    ["a freeze of no known state", { freeze: { state: "thawed" } }, "freeze"],
+    ["revisions that are no list", { revisions: null }, "revisions"],
+  ])("refuses a contract with %s, by the name of the field", (_case, fields, named) => {
+    expect(parseAcceptanceContracts([{ ...contract(), ...fields }]))
+      .toEqual({ ok: false, error: expect.stringContaining(`[0].${named}`) });
+  });
+
   it("refuses an anchor named twice in an acceptance file or a roster entry, as the plan grammar does", () => {
     const twiceInFile = { ...contract(), acceptance: [{ path: ACCEPTANCE, anchors: ["AS-003", "AS-003", "AS-004"] }] };
     expect(parseAcceptanceContracts([twiceInFile])).toMatchObject({
