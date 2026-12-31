@@ -20,6 +20,7 @@ import {
 } from "../src/core/engine-store";
 import { canonicalTaskGraphPath } from "../src/core/engine-owned-paths";
 import { cliMainModule, launchNotice, launchTaskGraphPath, resolveEngineLaunch } from "../src/engine-launch";
+import { SESSION_DIRECTORY_VARIABLE, enterSessionDirectory } from "../src/session-directory";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 
 const REV_A = engineRevisionOf(`sha256:${"a".repeat(64)}`);
@@ -292,7 +293,43 @@ describe("the launcher, end to end", () => {
     expect(result.status).toBe(1);
   });
 
+  it("enters the session's directory a hook names before it looks for the graph, and hands the name to no child", () => {
+    const probe = join(temp("loom-launch-out-"), "probe.json");
+    const store = storeWith(REV_A, [
+      `import { writeFileSync } from "node:fs";`,
+      `writeFileSync(${JSON.stringify(probe)}, JSON.stringify({ cwd: process.cwd(), named: process.env.${SESSION_DIRECTORY_VARIABLE} ?? null }));`,
+    ].join("\n"));
+    const session = project(REV_A);
+    const result = run("/", { LOOM_ENGINE_STORE: store, [SESSION_DIRECTORY_VARIABLE]: session }, ["pre-tool-use", "rules-gate"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(probe, "utf8"))).toEqual({ cwd: session, named: null });
+  });
+
+  it("runs no engine when the session's directory is gone: from / it would judge by another graph", () => {
+    const gone = join(temp("loom-launch-gone-"), "gone");
+    const result = run("/", { [SESSION_DIRECTORY_VARIABLE]: gone }, ["pre-tool-use", "rules-gate"]);
+    expect({ status: result.status, stdout: result.stdout }).toEqual({ status: 1, stdout: "" });
+    expect(result.stderr).toContain(`the session's directory ${JSON.stringify(gone)} cannot be entered`);
+  });
+
   it("names its routed CLI module by package root", () => {
     expect(cliMainModule("/s/abc")).toBe("/s/abc/engine/src/cli-main.ts");
+  });
+});
+
+describe("enterSessionDirectory", () => {
+  it("enters what the environment names, once, and stays where it is when it names nothing", () => {
+    const entered: string[] = [];
+    const enter = (directory: string): void => { entered.push(directory); };
+    const env: Record<string, string | undefined> = { [SESSION_DIRECTORY_VARIABLE]: "/repo", KEPT: "yes" };
+    expect(enterSessionDirectory(env, enter)).toEqual({ kind: "entered", directory: "/repo" });
+    expect(enterSessionDirectory(env, enter)).toEqual({ kind: "unnamed" });
+    expect({ entered, env }).toEqual({ entered: ["/repo"], env: { KEPT: "yes" } });
+  });
+
+  it("says which directory it could not enter, and why, and still takes the name out", () => {
+    const env: Record<string, string | undefined> = { [SESSION_DIRECTORY_VARIABLE]: "/gone" };
+    expect(enterSessionDirectory(env, () => { throw new Error("ENOENT"); })).toEqual({ kind: "refused", directory: "/gone", cause: "ENOENT" });
+    expect(env).toEqual({});
   });
 });

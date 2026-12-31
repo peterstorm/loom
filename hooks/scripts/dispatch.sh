@@ -58,7 +58,7 @@ if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] || ! command -v bun &>/dev/null; then
   exit 0
 fi
 
-cat | bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" subagent-stop dispatch
+cat | LOOM_SESSION_DIRECTORY="$PWD" bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" subagent-stop dispatch
 EXIT_CODE=$?
 END=$(date +%s%N)
 ELAPSED=$(( (END - START) / 1000000 ))

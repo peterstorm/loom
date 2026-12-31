@@ -52,8 +52,10 @@ These resources are shared source. Claude Code consumes them from the plugin. Pi
 `hooks/hooks.json` binds Claude Code lifecycle events to small shell shims under `hooks/scripts/`. Every shim delegates to:
 
 ```bash
-bun engine/src/cli.ts <hook-type> <handler> [arguments]
+LOOM_SESSION_DIRECTORY="$PWD" bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" <hook-type> <handler> [arguments]
 ```
+
+bun starts in `/` because it would run what a bunfig.toml of the repository preloads; the launcher then enters the session's directory ([ADR-0229](adr/ADR-0229-a-hook-starts-no-runtime-in-the-repository.md)).
 
 `engine/src/handler-routes.ts` is the closed routing table (`KNOWN_HANDLERS`). The spawn gates, the direct-edit block and the state guard act only while a State File exists. The routes marked *fail-closed* block when the handler itself crashes (`FAIL_CLOSED_ROUTES`), so a top-level import or stdin failure cannot allow a call by accident. Their shims refuse as well when the engine is killed, hangs or prints no answer (`hooks/scripts/guard-verdict.sh`, [ADR-0226](adr/ADR-0226-a-guard-that-reaches-no-verdict-refuses-the-call.md)).
 

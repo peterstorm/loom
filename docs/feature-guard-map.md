@@ -123,6 +123,9 @@ Fail-closed on crash.
 **`engine/src/cli.ts`** — single entry point. Every hook shim delegates to
 `bun engine/src/cli.ts <hook-type> <handler>`. Facts:
 
+- **It enters the session's directory itself (ADR-0229).** The shims start bun in `/` and name the directory in
+  `LOOM_SESSION_DIRECTORY`; the launcher enters it first, or ends with status 1 when it cannot.
+  *Why:* bun runs what a bunfig.toml in its directory preloads, and a session's repository may be a stranger's.
 - **It is a launcher (ADR-0115).** Before any other engine module loads it reads the
   governing Claude Code State File's pin (`engine-launch.ts`, by the engine's own rule in
   `core/state-file-location.ts`: `LOOM_STATE_PATH` alone when set, else the working

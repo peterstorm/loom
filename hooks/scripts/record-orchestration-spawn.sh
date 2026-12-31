@@ -6,4 +6,4 @@ if [[ -z "${CLAUDE_PLUGIN_ROOT:-}" ]] || ! command -v bun >/dev/null 2>&1; then
   echo "record-orchestration-spawn: runtime unavailable — request correlation failed" >&2
   exit 1
 fi
-exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" post-tool-use record-orchestration-spawn
+LOOM_SESSION_DIRECTORY="$PWD" exec bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" post-tool-use record-orchestration-spawn
