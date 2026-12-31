@@ -9,19 +9,28 @@ import { claudeRunOf, claudeUnable, parseClaudeLine } from "../engine/src/core/c
 import { restoreSpilledOutput } from "../engine/src/handlers/post-tool-use/record-evidence";
 import { cliProgram } from "../engine/src/utils/cli-login";
 import { commonClaudeArgs, type ClaudeRunArguments } from "./claude-worker";
-import { HOOK_SECONDS } from "./cli-child-bridge";
-import { childEnvironment, type CliChildProgram, type CliChildVerdict } from "./cli-child-program";
+import { END_HOOK_SECONDS, HOOK_SECONDS } from "./cli-child-bridge";
+import { childEnvironment, type CliChildProgram, type CliChildSetup, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
 import { questionServer, USER_MAY_TAKE_SECONDS } from "./question-desk";
 
 /** The most `claude` can show its model of what a command prints. Above its limit the model gets a preview of 2 KB. */
 const MOST_SHOWN_CHARS = 128_000;
 
-/** The settings of a run, with the hooks. A reader is shown as much as `claude` can show, since it has read nothing else. */
-function claudeChildSettings(work: JudgedWork, command: string): Readonly<Record<string, unknown>> {
-  const everyCall = Object.freeze([Object.freeze({ hooks: Object.freeze([Object.freeze({ type: "command", command, timeout: HOOK_SECONDS })]) })]);
+/** One hook of `claude`'s settings, for whatever its event is about. */
+const running = (command: string, timeout: number) => Object.freeze([Object.freeze({ hooks: Object.freeze([Object.freeze({ type: "command", command, timeout })]) })]);
+
+/**
+ * The settings of a run, with the hooks. A reader is shown as much as `claude` can show, since it has read nothing else.
+ * Only work that writes has something to repair before it ends (ADR-0216).
+ */
+function claudeChildSettings(work: JudgedWork, { hookCommand, endCommand }: Pick<CliChildSetup, "hookCommand" | "endCommand">): Readonly<Record<string, unknown>> {
+  const everyCall = running(hookCommand, HOOK_SECONDS);
   return Object.freeze({
-    hooks: Object.freeze({ PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall, PermissionRequest: everyCall }),
+    hooks: Object.freeze({
+      PreToolUse: everyCall, PostToolUse: everyCall, PostToolUseFailure: everyCall, PermissionRequest: everyCall,
+      ...(WORK_ALLOWS[work].writes ? { Stop: running(endCommand, END_HOOK_SECONDS) } : {}),
+    }),
     ...(work === "read" ? { bashOutputMaxChars: MOST_SHOWN_CHARS } : {}),
   });
 }
@@ -61,10 +70,11 @@ function verdictOf(end: CliProcessEnd): CliChildVerdict {
 
 export const CLAUDE_CHILD: CliChildProgram = Object.freeze({
   dialect: (root) => claudeDialect(root, restoreSpilledOutput),
-  launch: ({ job: { work, model, effort, systemPrompt, directory }, project, prompt, hookCommand }) => {
+  launch: (setup) => {
+    const { job: { work, model, effort, systemPrompt, directory }, project, prompt } = setup;
     const [systemPromptFile, settingsFile] = [join(directory, "system-prompt.md"), join(directory, "settings.json")];
     writeFileSync(systemPromptFile, systemPrompt, { mode: 0o600 });
-    writeFileSync(settingsFile, JSON.stringify(claudeChildSettings(work, hookCommand)), { mode: 0o600 });
+    writeFileSync(settingsFile, JSON.stringify(claudeChildSettings(work, setup)), { mode: 0o600 });
     return {
       command: cliProgram("claude", process.env),
       args: [...claudeChildArgs({ model, effort, systemPromptFile, settingsFile, project, work }), ...(WORK_ALLOWS[work].asks ? questionArgs(directory) : [])],

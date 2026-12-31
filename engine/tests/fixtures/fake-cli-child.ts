@@ -10,6 +10,8 @@ export type FakeCall = (
   | Readonly<{ does: "search"; pattern: string }>
   /** Through the server the run brings for it. */
   | Readonly<{ does: "ask"; questions: unknown }>
+  /** Only `claude`'s: says this and would end there. What follows it does only when it is held. */
+  | Readonly<{ does: "end"; says: string }>
 ) & Readonly<{
   /** `unasked`: runs it without a hook, as when a hook cannot start. `untold`: does not say how it ended. `mistold`: the hook hears of another end. `dies`: ends itself after it. `limited`: the provider gives it no more after it. `limited unheard`: and then the process that judges it dies. */
   wrong?: "unasked" | "untold" | "mistold" | "dies" | "limited" | "limited unheard";

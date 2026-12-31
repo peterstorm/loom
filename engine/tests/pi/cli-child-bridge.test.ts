@@ -1,12 +1,14 @@
 /** The bridge through the real hook program and socket; only the judge is a plain object. */
 import { spawn } from "node:child_process";
 import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { childHookCommand, openCliChildBridge, type ChildJudge, type CliChildBridge } from "../../../pi/cli-child-bridge";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { childEndCommand, childHookCommand, END_HOOK_SECONDS, openCliChildBridge, type ChildJudge, type CliChildBridge } from "../../../pi/cli-child-bridge";
 import { agyDialect } from "../../src/core/agy-child-tools";
+import { STOP_HOOK_BUDGET_MS } from "../../src/core/affected-stop-check-types";
 import { claudeDialect, parseClaudeTurn } from "../../src/core/claude-child-tools";
-import type { PiChildResult } from "../../src/core/cli-child-dialect";
+import { LET_GO, type EndVerdict, type PiChildResult } from "../../src/core/cli-child-dialect";
 import { childMessages } from "../../src/core/cli-child-record";
 import { restoreSpilledOutput } from "../../src/handlers/post-tool-use/record-evidence";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -20,7 +22,7 @@ afterEach(async () => {
 });
 
 const seen: PiChildResult[] = [];
-const ALLOW: ChildJudge = { before: async () => null, after: async (result) => { seen.push(result); return result; } };
+const ALLOW: ChildJudge = { before: async () => null, after: async (result) => { seen.push(result); return result; }, mayEnd: async () => LET_GO };
 beforeEach(() => { seen.length = 0; });
 
 type Said = Readonly<{ code: number | null; stdout: string; stderr: string }>;
@@ -174,7 +176,120 @@ describe("the bridge", () => {
   });
 });
 
+describe("the end of a claude at the bridge", () => {
+  const STOP = { hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done.", background_tasks: [], session_crons: [], cwd: "/repo" };
+  const HOLD: EndVerdict = { kind: "hold", message: "the test fails" };
+  const HELD: Said = { code: 2, stdout: "", stderr: "the test fails" };
+  const LET_GO_SILENTLY: Said = { code: 0, stdout: "", stderr: "" };
+  const pause = (ms: number) => new Promise((next) => setTimeout(next, ms));
+  let notes: string[];
+  beforeEach(() => {
+    notes = [];
+    vi.spyOn(process.stderr, "write").mockImplementation((line) => { notes.push(String(line)); return true; });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+  /** The end's own command and the calls', at one bridge. */
+  const openBoth = async (judge: ChildJudge) => {
+    bridge = await openCliChildBridge(judge, CLAUDE, dir);
+    const { hookCommand, endCommand } = bridge;
+    return { say: (payload: unknown) => hook(hookCommand, payload), end: (payload: unknown = STOP) => hook(endCommand, payload) };
+  };
+
+  it("is put off with the judge's message, and asked for again each time", async () => {
+    const verdicts = [HOLD, HOLD, LET_GO];
+    const { end } = await openBoth({ ...ALLOW, mayEnd: async () => verdicts.shift()! });
+    expect([await end(), await end(), await end()]).toEqual([HELD, HELD, LET_GO_SILENTLY]);
+    expect(notes).toEqual([]);
+  });
+
+  it("is put off with the whole of a long message", async () => {
+    const message = "a failing test\n".repeat(20_000);
+    const { end } = await openBoth({ ...ALLOW, mayEnd: async () => ({ kind: "hold", message }) });
+    expect(await end()).toEqual({ code: 2, stdout: "", stderr: message });
+    // The bridge of a real run is in bun.
+    expect(await hook(bridge!.endCommand.replace(process.execPath, "bun"), STOP)).toEqual({ code: 2, stdout: "", stderr: message });
+  });
+
+  it("is judged after the end of every call that came before it was recorded", async () => {
+    const order: string[] = [];
+    const { say, end } = await openBoth({
+      ...ALLOW,
+      after: async (result) => { await pause(300); order.push("call"); return result; },
+      mayEnd: async () => { order.push("end"); return LET_GO; },
+    });
+    await say(pre("a"));
+    const reported = say(post("a"));
+    await pause(150);
+    await Promise.all([reported, end()]);
+    expect(order).toEqual(["call", "end"]);
+  });
+
+  it("is let go when the judge breaks, and the operator is told", async () => {
+    const { end } = await openBoth({ ...ALLOW, mayEnd: () => Promise.reject(new Error("broken")) });
+    expect(await end()).toEqual(LET_GO_SILENTLY);
+    expect(notes.join("")).toContain("broken");
+  });
+
+  it.each([
+    ["no JSON", "{"],
+    ["a call's", pre("a")],
+    ["nothing", null],
+  ])("is let go when what asks for it is %s, and nobody is asked", async (_what, payload) => {
+    let asked = false;
+    const { end } = await openBoth({ ...ALLOW, mayEnd: async () => { asked = true; return HOLD; } });
+    expect(await end(payload)).toEqual(LET_GO_SILENTLY);
+    expect(asked).toBe(false);
+    expect(notes).toHaveLength(1);
+  });
+
+  it("is let go once the record has a fault: the run counts for nothing any more", async () => {
+    const { say, end } = await openBoth({ ...ALLOW, mayEnd: async () => HOLD });
+    await say(post("made-up"));
+    expect(await end()).toEqual(LET_GO_SILENTLY);
+    expect(notes.join("")).toContain("was allowed");
+  });
+
+  it("is let go when nobody listens, nobody answers in time, the answer is broken, or the hook cannot start: the opposite of a call", async () => {
+    const nobody = childEndCommand(join(dir, "nobody"));
+    expect(await hook(nobody, STOP)).toMatchObject({ code: 0, stdout: "", stderr: expect.stringContaining("so it may end") });
+    expect((await hook(nobody.replace("cli-child-end-hook.mjs", "gone.mjs"), STOP)).code).toBe(0);
+
+    bridge = await openCliChildBridge({ ...ALLOW, mayEnd: async () => { await pause(900); return HOLD; } }, CLAUDE, dir);
+    expect(await hook(childEndCommand(join(dir, "judge"), 200), STOP)).toMatchObject({ code: 0, stderr: expect.stringContaining("no answer in time") });
+
+    for (const [name, status, said] of [["broken", 200, "{"], ["odd", 200, '{"exit":3,"stdout":"","stderr":""}'], ["refusing", 500, '{"exit":2,"stdout":"","stderr":"no"}']] as const) {
+      const server = createServer((_request, response) => { response.writeHead(status).end(said); });
+      await new Promise<void>((listening) => { server.listen(join(dir, name), listening); });
+      expect((await hook(childEndCommand(join(dir, name)), STOP)).code).toBe(0);
+      expect((await hook(childHookCommand(join(dir, name)), pre("a"))).code).toBe(2);
+      server.close();
+    }
+  });
+
+  it("is waited for when the program is gone meanwhile: a check may still run in its worktree", async () => {
+    let judged = false;
+    let asked = false;
+    const { end } = await openBoth({ ...ALLOW, mayEnd: async () => { asked = true; await pause(400); judged = true; return HOLD; } });
+    const ended = end();
+    while (!asked) await pause(10);
+    await bridge?.close();
+    expect(judged).toBe(true);
+    expect((await ended).code).toBe(0);
+  });
+
+  it("has more time than the checks may take, and claude more than the hook", () => {
+    const waits = Number(/'?(\d+)'?; \[/.exec(childEndCommand("/judge"))?.[1]);
+    expect(waits).toBeGreaterThan(STOP_HOOK_BUDGET_MS);
+    expect(END_HOOK_SECONDS * 1000).toBeGreaterThan(waits);
+  });
+});
+
 describe("the bridge of an agy", () => {
+  it("lets every end go: agy has nothing to ask with", async () => {
+    bridge = await openCliChildBridge({ ...ALLOW, mayEnd: async () => ({ kind: "hold", message: "no" }) }, agyDialect(() => null), dir);
+    expect((await hook(bridge.endCommand, { hookEventName: "Stop" })).code).toBe(0);
+  });
+
   const call = (event: string, more: object = {}) => ({ hookEventName: event, conversationId: "c", stepIdx: 2, toolCall: { name: "run_command", args: { CommandLine: "npm test" } }, ...more });
   const openAgy = async (judge: ChildJudge): Promise<(payload: unknown) => Promise<unknown>> => {
     bridge = await openCliChildBridge(judge, agyDialect(() => null), dir);

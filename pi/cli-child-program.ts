@@ -7,6 +7,7 @@
 import type { ChildDialect } from "../engine/src/core/cli-child-dialect";
 import type { CliChildJob, CliChildReport } from "../engine/src/core/cli-child-report";
 import { programPath } from "../engine/src/utils/cli-login";
+import type { CallHookCommand, EndHookCommand } from "./cli-child-bridge";
 import { planEnvironment, type CliLineShows, type CliProcessEnd, type CliProcessRequest } from "./cli-process";
 
 export type CliChildSetup = Readonly<{
@@ -18,8 +19,9 @@ export type CliChildSetup = Readonly<{
   project: string;
   /** What the program is asked, with all the extension tells the child. */
   prompt: string;
-  /** The command its hooks run. */
-  hookCommand: string;
+  hookCommand: CallHookCommand;
+  /** For a program that asks before it ends. */
+  endCommand: EndHookCommand;
 }>;
 
 /** How the program itself ended: `unable` when it never got to work, which would be so the next time too, with this model or with any. */

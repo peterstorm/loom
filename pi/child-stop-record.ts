@@ -98,7 +98,7 @@ export function forgetChildStop(key: ChildStopKey): readonly string[] {
 }
 
 const MISSING_CAUSES =
-  "its Pi is older than 0.87.0, it ran in another program, its run was aborted, failed or ended first, or its record could not be written";
+  "its Pi is older than 0.87.0, it ran on `agy`, its run was aborted, failed or ended first, or its record could not be written";
 
 /** What the last check came to, after the holds before it. */
 const lastCheck = (holds: HoldCount, came: string): string =>

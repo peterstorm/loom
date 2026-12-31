@@ -2065,7 +2065,8 @@ claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worke
 agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
 ADR-0184, ADR-0186, ADR-0192: cli-task-run, cli-child, cli-child-host — the process in which a `claude` or `agy` stands in for a Pi implementer or reviewer,
 cli-child-program, claude-child-program, agy-child-program — how each is started and how its end reads,
-cli-child-session — this extension in Pi's own runner, cli-child-bridge, cli-child-hook.mjs — each call judged by it); spawn machinery (spawn-{claims,
+cli-child-session — this extension in Pi's own runner, cli-child-bridge, cli-child-ask.mjs, cli-child-hook.mjs — each call judged by it,
+cli-child-end-hook.mjs — and the end of a `claude`, ADR-0216); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission

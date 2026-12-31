@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { parseClaudeTurn } from "../../src/core/claude-child-tools";
 import { toldEnd, type ChildTurn, type PiChildCall, type PiChildResult } from "../../src/core/cli-child-dialect";
-import { childMessages, EMPTY_CHILD_RECORD, isUnjudged, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type JudgedRun } from "../../src/core/cli-child-record";
+import { childMessages, EMPTY_CHILD_RECORD, finishedCall, isUnjudged, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type JudgedRun } from "../../src/core/cli-child-record";
 import { parsePiMessages, piTranscriptToolCalls, piWriteTargets } from "../../../pi/transcript-adapter";
 import { value } from "../fixtures/parse-result";
 
@@ -46,6 +46,23 @@ describe("mayWrite", () => {
 
   it("holds for no command, even one that was allowed: nothing says what else it would do", () => {
     expect(mayWrite(allowed("a"), act("bash", { command: "npm test" }))).toBe(false);
+  });
+});
+
+describe("finishedCall", () => {
+  it("is the call and its result as a Pi child's session holds them, so that a write is found in it", () => {
+    fc.assert(fc.property(fc.stringMatching(/^[a-z]{1,8}\.md$/), fc.string(), fc.boolean(), (name, text, isError) => {
+      const path = `/repo/.claude/specs/${name}`;
+      const wrote: PiChildResult = { ...result("w", text, isError), toolName: "write", input: { path, content: "x" } };
+      const calls = piTranscriptToolCalls(value(parsePiMessages([...finishedCall(wrote), ...finishedCall(result("a"))])), "/repo");
+      expect(calls.map(({ kind }) => kind)).toEqual(["finished", "finished"]);
+      expect(piWriteTargets(calls)).toEqual([path]);
+    }));
+  });
+
+  it("is what the run's own messages say of the same call", () => {
+    const own = value(childMessages(RUN, [made("a"), returned("a", "ok")], ended(allowed("a"), "a")));
+    expect(finishedCall(result("a"))).toEqual(own);
   });
 });
 
@@ -108,6 +125,12 @@ describe("childMessages", () => {
   it("still names the file of a call that nobody judged and that failed", () => {
     const turns = [made("a", "Edit", { file_path: "/repo/a.ts" }), returned("a", "bad input", true), made("b", "Bash", {}), returned("b", "bad input", true)];
     expect(piWriteTargets(piTranscriptToolCalls(value(parsePiMessages(messages(turns, EMPTY_CHILD_RECORD))), "/repo"))).toEqual(["/repo/a.ts"]);
+  });
+
+  it("goes on over a turn that only told the program to go on", () => {
+    const said = (text: string): ChildTurn => ({ kind: "assistant", said: [{ kind: "text", text }] });
+    expect(messages([said("first"), { kind: "returned", results: [] }, made("a"), returned("a", "ok"), said("second")], ended(allowed("a"), "a")).map(({ role }) => role))
+      .toEqual(["assistant", "assistant", "toolResult", "assistant"]);
   });
 
   it("is what settlement reads: every run that agrees parses, and no run with a forged or unjudged call passes", () => {

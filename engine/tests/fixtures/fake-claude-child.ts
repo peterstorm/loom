@@ -6,8 +6,9 @@ import { SERVER_CLIENT, writeFakeProgram } from "./fake-cli-child";
  * the command or writes the file, tells the hook how it ended, and prints the
  * stream the real one prints. Hook feedback goes to the file `FAKE_CHILD_HEARD` names.
  * It holds back an edit or a write below `.claude/` and one outside its folders until the PermissionRequest hook grants it, and refuses it by itself in the mode `dontAsk`.
+ * At each end of its turn it asks the Stop hook, goes on with its next call when that puts the end off, and prints one result line, at the last end.
  * Like the real one it runs a command in a session of its own, and ends it when it is
- * asked to end itself, which takes a while: 2.1.354 needed 1.8 seconds.
+ * asked to end itself, which takes a while: 2.1.354 needed 1.8 seconds. With `FAKE_CHILD_ASKS_LATE` it asks the Stop hook even then.
  * `FAKE_CHILD_BREAKS` ends it before it works: `no-model` as the real one says it, `crash` without a word.
  * `mute` keeps it from ever beginning.
  */
@@ -30,6 +31,7 @@ const hook = (event, payload) => {
 let running = null;
 process.on("SIGTERM", () => setTimeout(() => {
   if (running) process.kill(-running.pid, "SIGKILL");
+  if (process.env.FAKE_CHILD_ASKS_LATE) hook("Stop", {});
   process.exit(143);
 }, 1800));
 const inShell = (command) => new Promise((resolve) => {
@@ -65,8 +67,27 @@ const ownWords = {
   edit: ({ path, from, to }) => ["Edit", { file_path: path, old_string: from, new_string: to }],
   ask: ({ questions }) => ["mcp__loom__ask_user", { questions }],
 };
+let said = "All done.";
+let ends = 0;
+// Whether it may end, having said a last word: the Stop hook is asked each time, and its reason comes back as a user's text.
+const mayEnd = () => {
+  emit({ type: "assistant", message: { model: option("--model"), content: [{ type: "text", text: said }] } });
+  if (hooks.Stop === undefined) return true;
+  if ((ends += 1) > 20) throw new Error("held without an end");
+  const { status, stderr } = hook("Stop", { stop_hook_active: ends > 1, last_assistant_message: said, background_tasks: [], session_crons: [] });
+  if (status !== 2) return true;
+  emit({ type: "user", isSynthetic: true, message: { role: "user", content: [{ type: "text", text: "Stop hook feedback:\\n[" + hooks.Stop[0].hooks[0].command + "]: " + stderr }] } });
+  return false;
+};
+let over = false;
 let at = 0;
 for (const { wrong, ...asked_ } of JSON.parse(readFileSync(process.env.FAKE_CHILD_CALLS, "utf8"))) {
+  if (asked_.does === "end") {
+    said = asked_.says;
+    if (over = mayEnd()) break;
+    said = "All done.";
+    continue;
+  }
   const [tool, input] = ownWords[asked_.does](asked_);
   const id = "toolu_" + (at += 1);
   const call = { tool_name: tool, tool_input: input, tool_use_id: id };
@@ -92,8 +113,8 @@ for (const { wrong, ...asked_ } of JSON.parse(readFileSync(process.env.FAKE_CHIL
     process.exit(1);
   }
 }
-emit({ type: "assistant", message: { model: option("--model"), content: [{ type: "text", text: "All done." }] } });
-emit({ type: "result", subtype: "success", is_error: false, num_turns: 1, result: "All done.", usage: { input_tokens: 5, output_tokens: 2 } });
+while (!over) over = mayEnd();
+emit({ type: "result", subtype: "success", is_error: false, num_turns: 1, result: said, usage: { input_tokens: 5, output_tokens: 2 } });
 `;
 
 /** Write it as `claude` into `dir`, to be put on the PATH. */

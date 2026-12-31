@@ -70,8 +70,17 @@ export type PiChildMessage =
   | Readonly<{ role: "assistant"; content: readonly MessagePart[] }>
   | Readonly<{ role: "toolResult"; toolCallId: string; toolName: string; content: PiChildResult["content"]; isError: boolean }>;
 
-const callPart = ({ toolName, toolCallId, input }: PiChildCall): MessagePart =>
+const callPart = ({ toolName, toolCallId, input }: Omit<PiChildCall, "type">): MessagePart =>
   Object.freeze({ type: "toolCall", id: toolCallId, name: toolName, arguments: input });
+
+/** One finished call as the two messages a Pi child's session holds of it. */
+export const finishedCall = (result: PiChildResult): readonly [PiChildMessage, PiChildMessage] => {
+  const { toolCallId, toolName, content, isError } = result;
+  return Object.freeze([
+    Object.freeze({ role: "assistant", content: Object.freeze([callPart(result)]) }),
+    Object.freeze({ role: "toolResult", toolCallId, toolName, content, isError }),
+  ]);
+};
 
 /** A call nobody judged. It is kept under its own name, so that a file it names is still seen; Pi's Bash always has a command. */
 const unjudgedPart = ({ id, tool, input }: Extract<Said, { kind: "call" }>): MessagePart =>

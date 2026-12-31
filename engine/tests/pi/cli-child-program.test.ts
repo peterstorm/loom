@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_CHILD } from "../../../pi/agy-child-program";
 import { CLAUDE_CHILD } from "../../../pi/claude-child-program";
+import { childEndCommand, childHookCommand, END_HOOK_SECONDS, HOOK_SECONDS } from "../../../pi/cli-child-bridge";
 import type { CliChildProgram } from "../../../pi/cli-child-program";
-import type { JudgedWork } from "../../src/core/cli-backend";
+import { WORK_ALLOWS, type JudgedWork } from "../../src/core/cli-backend";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { committedRepository } from "../fixtures/git-repository";
 
@@ -20,10 +21,23 @@ afterEach(() => rmSync(temp, { recursive: true, force: true }));
 
 const launch = ({ launch: start }: CliChildProgram, work: JudgedWork) => {
   const [project, directory] = [join(temp, "project"), join(temp, "run")];
-  return start({ job: { backend: "claude", work, task: "Do it.", systemPrompt: "You do it.", model: "m", effort: "high", cwd: project, directory }, root: project, project, prompt: "Do it.", hookCommand: "hook" });
+  return start({ job: { backend: "claude", work, task: "Do it.", systemPrompt: "You do it.", model: "m", effort: "high", cwd: project, directory }, root: project, project, prompt: "Do it.", hookCommand: childHookCommand("/judge"), endCommand: childEndCommand("/judge") });
 };
 const serversIn = (path: string): Record<string, unknown> => (JSON.parse(readFileSync(path, "utf8")) as { mcpServers: Record<string, unknown> }).mcpServers;
 const asking = (toolFile: string) => ({ command: "sh", args: ["-c", expect.stringContaining(toolFile)] });
+
+describe("the hooks claude is given", () => {
+  const CALLS = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"];
+  it.each(Object.entries(WORK_ALLOWS))("asks before its end only for work that writes, by a command of its own and with time for the checks: %s", (work, { writes }) => {
+    const { args } = launch(CLAUDE_CHILD, work as JudgedWork);
+    const { hooks } = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8")) as { hooks: Record<string, unknown> };
+    const running = (command: string, timeout: number) => [{ hooks: [{ type: "command", command, timeout }] }];
+    expect(hooks).toEqual({
+      ...Object.fromEntries(CALLS.map((event) => [event, running(childHookCommand("/judge"), HOOK_SECONDS)])),
+      ...(writes ? { Stop: running(childEndCommand("/judge"), END_HOOK_SECONDS) } : {}),
+    });
+  });
+});
 
 describe("the servers a program is given", () => {
   const agyServers = (work: JudgedWork) => {

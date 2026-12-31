@@ -16,7 +16,7 @@ const limitsWith = (silenceMs: number): CliLimits => Object.freeze({ firstAnswer
 
 /**
  * A program says nothing while a command runs, nor while the call after it is
- * judged, for up to 5 minutes. `claude` ends a command after 10 minutes; `agy` lets
+ * judged, for up to 5 minutes, or the end of a `claude`, for up to 6. `claude` ends a command after 10 minutes; `agy` lets
  * it run as long as it takes, as a child of the launcher does, which has no limit at all.
  */
 export const CLI_CHILD_LIMITS: Readonly<Record<CliBackend, CliLimits>> = Object.freeze({ agy: limitsWith(3_600_000), claude: limitsWith(1_200_000) });
