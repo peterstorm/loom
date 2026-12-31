@@ -535,15 +535,17 @@ reads nothing until `docReferences` names what it governs:
   directory above it up to the project root, then each `sourceRoots` entry. A
   path with no extension may name a module file, as an import specifier does.
   There is no suffix matching, and an absolute path is refused because it names
-  one machine's checkout.
+  one machine's checkout. A member may be written on its Lua module
+  (shell/git.locate): the module file must exist and the source hold the member.
 - **A link** resolves as GitHub resolves it. A Markdown target's anchor must be
   one of its GitHub heading slugs or an HTML anchor (`<a id="…">`). A target
   with a fence that never closes has no anchors to check: that is reported once
   for each document that names one, with the fence's line, so fix the target.
 - **A word** (a symbol, a config key, a command) resolves when the project's
   source text holds it as a whole word, or holds every segment of a dotted
-  path. The corpus is the non-comment text of every source, JSON, shell, YAML
-  and TOML file outside tests and fixtures, the names test code declares at the start of a
+  path. The corpus is the non-comment text of every source, Lua, JSON, shell, YAML
+  and TOML file outside tests and fixtures, the types and fields a Lua file's
+  `---@class`, `---@alias`, `---@enum` and `---@field` annotations declare, the names test code declares at the start of a
   line, and every path segment and file stem. Comments are left out so a
   comment cannot keep a deleted name alive. The match is deliberately lenient:
   a word that occurs anywhere resolves, even when it is not the symbol the

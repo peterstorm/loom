@@ -46,6 +46,7 @@ describe("spanReference — the shapes that are references", () => {
     ["engine/src/x.ts:12-30", { kind: "path", path: "engine/src/x.ts", directory: false, anchor: null }],
     ["ledger.json", { kind: "file-name", name: "ledger.json" }],
     ["CONTEXT.md", { kind: "file-name", name: "CONTEXT.md" }],
+    ["health.lua", { kind: "file-name", name: "health.lua" }],
     ["voteReason", { kind: "token", segments: ["voteReason"] }],
     ["planStopCheck()", { kind: "token", segments: ["planStopCheck"] }],
     ["config.docReferences.govern", { kind: "token", segments: ["config", "docReferences", "govern"] }],

@@ -7,8 +7,8 @@
  *   one with a fence that never closes is unreadable, with the line.
  * - **The source text:** the words of the project's source, so a backticked
  *   symbol, string constant or wire field resolves by one check. The corpus
- *   is the non-comment text of every script, JVM, JSON, shell, YAML and TOML
- *   file outside tests and fixtures — minus comments, so a doc cannot be kept
+ *   is the non-comment text of every script, JVM, Lua, JSON, shell, YAML and
+ *   TOML file outside tests and fixtures — minus comments, so a doc cannot be kept
  *   alive by another comment that names the same deleted thing — plus the names test
  *   code DECLARES (`export const TYPESCRIPT_COMPILER_API_SEAMS`), so a doc may
  *   describe a test helper, while a name a test merely uses (a refused
@@ -31,6 +31,7 @@
  */
 
 import { extname, posix } from "node:path";
+import { luaCommentStrippedSource } from "../../core/comment-lexer";
 import { DEFAULT_TEST_FILE_SUFFIXES, isTestFileBySuffixes } from "../../core/test-file-classification";
 import { parseSpec, specParseErrorMessage } from "../../core/parse-spec";
 import { describeMarkdownError, headingsOf, markdown, scanMarkdown } from "../markdown";
@@ -43,6 +44,12 @@ import { ADR_DIRECTORY, type MarkdownAnchors, type ProjectSnapshot, type Referen
 export const C_FAMILY_EXTENSIONS: ReadonlySet<string> = new Set([
   ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".java", ".kt", ".scala",
 ]);
+
+/** Lua source: its comments are dropped by the engine's one Lua lexer (`core/comment-lexer.ts`). */
+const LUA_EXTENSION = ".lua";
+
+/** A Lua test file by its name, wherever it sits: busted, plenary and mini.test specs. */
+const LUA_TEST_FILE = /_(?:spec|test)\.lua$/;
 
 /** Text whose comments are whole lines opening with `#`: scripts, CI workflows, manifests. A JSON file has no comments. */
 const HASH_COMMENT_EXTENSIONS: ReadonlySet<string> = new Set([".sh", ".yml", ".yaml", ".toml"]);
@@ -69,12 +76,13 @@ export type CorpusRole =
  */
 export function corpusRoleOf(path: string): CorpusRole {
   const extension = extname(path);
-  const cFamily = C_FAMILY_EXTENSIONS.has(extension);
-  if (!cFamily && extension !== ".json" && !HASH_COMMENT_EXTENSIONS.has(extension)) return "none";
+  const declares = C_FAMILY_EXTENSIONS.has(extension) || extension === LUA_EXTENSION;
+  if (!declares && extension !== ".json" && !HASH_COMMENT_EXTENSIONS.has(extension)) return "none";
   if (LOCKFILES.has(posix.basename(path))) return "none";
-  const test = TEST_OR_FIXTURE_DIRECTORY.test(path) || isTestFileBySuffixes(path, DEFAULT_TEST_FILE_SUFFIXES);
+  const test = TEST_OR_FIXTURE_DIRECTORY.test(path) || isTestFileBySuffixes(path, DEFAULT_TEST_FILE_SUFFIXES)
+    || LUA_TEST_FILE.test(path);
   if (!test) return "source";
-  return cFamily ? "test-declarations" : "none";
+  return declares ? "test-declarations" : "none";
 }
 
 /**
@@ -89,16 +97,49 @@ export function corpusRoleOf(path: string): CorpusRole {
 const DECLARATION =
   /^[ \t]*(?:(?:export|default|declare|async|abstract|public|private|protected|internal|static|final|sealed|open|data|override)[ \t]+)*(?:function\*?|class|interface|type|enum|const|let|var|val|fun|record|object)[ \t]+([A-Za-z_$][\w$]*)/gm;
 
-/** The names a test file declares at the start of a line. */
-export const declaredNames = (content: string): readonly string[] =>
-  [...content.matchAll(DECLARATION)].flatMap(([, name]) => (name === undefined ? [] : [name]));
+/**
+ * A Lua declaration's name, on a line that begins with the declaration: `local x`,
+ * `local function x`, `function M.x`, `function M:x` and `M.x = …`. A dotted
+ * name declares its last segment; an assignment to a plain name declares nothing.
+ */
+const LUA_DECLARATION =
+  /^[ \t]*(?:(?:local[ \t]+)?function[ \t]+(?:\w+[.:])*|local[ \t]+(?!function\b)|(?:\w+\.)+(?=\w+[ \t]*=(?!=)))([A-Za-z_]\w*)/gm;
+
+/**
+ * A type or field a LuaLS annotation declares: `---@class x.Y`, `---@alias x.Z`,
+ * `---@enum`, `---@field name`. Lua writes its types as comments, so these are
+ * declarations; the types and prose an annotation mentions are not.
+ */
+const LUA_ANNOTATION =
+  /^[ \t]*---[ \t]*@(?:class|alias|enum|field)[ \t]+(?:\([\w, ]+\)[ \t]+)?(?:(?:public|private|protected|package)[ \t]+)?([A-Za-z_][\w.]*)/gm;
+
+/** What `pattern`'s first group holds at each match. */
+const namesAt = (content: string, pattern: RegExp): readonly string[] =>
+  [...content.matchAll(pattern)].flatMap(([, name]) => (name === undefined ? [] : [name]));
+
+/** The names the test file at `path` declares at the start of a line; a Lua file's annotations declare too. */
+export const declaredNames = (path: string, content: string): readonly string[] =>
+  extname(path) === LUA_EXTENSION
+    ? [...namesAt(content, LUA_ANNOTATION), ...namesAt(content, LUA_DECLARATION)]
+    : namesAt(content, DECLARATION);
+
+/** `content` without the lines that open with `marker`. */
+const withoutCommentLines = (content: string, marker: string): string =>
+  content.split("\n").filter((line) => !line.trimStart().startsWith(marker)).join("\n");
+
+/**
+ * A Lua file's text without its comments, then the names its annotations
+ * declare. A file the lexer cannot read with certainty loses only its
+ * whole-line comments: its code still names what the documents name.
+ */
+const luaText = (content: string): string =>
+  [luaCommentStrippedSource(content) ?? withoutCommentLines(content, "--"), ...namesAt(content, LUA_ANNOTATION)].join("\n");
 
 /** A source file's text without its comments; a JSON file has none. */
 export function codeText(path: string, content: string): string {
   const extension = extname(path);
-  if (HASH_COMMENT_EXTENSIONS.has(extension)) {
-    return content.split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n");
-  }
+  if (HASH_COMMENT_EXTENSIONS.has(extension)) return withoutCommentLines(content, "#");
+  if (extension === LUA_EXTENSION) return luaText(content);
   if (!C_FAMILY_EXTENSIONS.has(extension)) return content;
   return sourceSegments(content)
     .filter(({ kind }) => kind !== "comment")
@@ -185,7 +226,7 @@ export function referenceIndex(snapshot: ProjectSnapshot): ReferenceIndex {
       const content = role === "none" ? null : snapshot.read(path);
       if (content === null) continue;
       if (role === "source") collectWords(codeText(path, content), corpus);
-      else for (const name of declaredNames(content)) corpus.add(name);
+      else collectWords(declaredNames(path, content).join("\n"), corpus);
     }
     return corpus;
   });

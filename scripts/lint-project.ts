@@ -61,6 +61,7 @@ import type * as LinterLoader from "../engine/src/linter/loader.ts";
 import type * as ProjectScope from "../engine/src/linter/project-scope.ts";
 import type * as ProjectWalk from "../engine/src/linter/project-walk.ts";
 import type * as DocReferenceRule from "../engine/src/linter/programmatic/no-dangling-doc-reference.ts";
+import type { ReferenceIndex } from "../engine/src/linter/doc-references/types.ts";
 import type { ReasonedPath } from "../engine/src/linter/types.ts";
 import type * as ProgrammaticRules from "../engine/src/linter/programmatic/index.ts";
 import type * as Baselines from "../engine/src/linter/programmatic/baseline.ts";
@@ -417,10 +418,25 @@ function writeBaseline(config: LinterConfig.ProgrammaticConfig): void {
  * engine's decision (`externalNameDrift`); this shell only lists the files the
  * run lints and reads the ones the engine asks for.
  */
-function externalNamesDrift(config: LinterConfig.ProgrammaticConfig): readonly string[] {
+function externalNamesDrift(config: LinterConfig.ProgrammaticConfig, references: ReferenceIndex): readonly string[] {
   const paths = applyExclusions(projectFiles(config), config.exclude ?? []).lint.map(projectPath);
   const read = (path: string): string => readFileSync(join(PROJECT_ROOT, path), "utf-8");
-  return externalNameDrift(config.docReferences ?? null, { paths, read }, authoritativeLintContext(config, PROJECT_ROOT).references);
+  return externalNameDrift(config.docReferences ?? null, { paths, read }, references);
+}
+
+/**
+ * Every entry of the config's subtracting lists that has decayed. The source
+ * roots and the external names are judged against the one reference index the
+ * doc-reference rule resolves with.
+ */
+function configDrift(config: LinterConfig.ProgrammaticConfig): readonly string[] {
+  const { references } = authoritativeLintContext(config, PROJECT_ROOT);
+  const isDirectory = (path: string): boolean => references.entryAt(path) === "directory";
+  return [
+    ...baselineDrift(config),
+    ...scopeDrift(config, projectFiles(config).map(projectPath), isDirectory),
+    ...externalNamesDrift(config, references),
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -555,7 +571,7 @@ for (const [file, result] of lintFiles(files, opts.tier, DEFAULT_RULES_DIR, EXIS
 // unnoticed. Scoping drift is judged against the whole project's files, never
 // a targeted run's subset.
 const driftLines = opts.baselineCheck && opts.tier === "full"
-  ? [...baselineDrift(config), ...scopeDrift(config, projectFiles(config).map(projectPath)), ...externalNamesDrift(config)]
+  ? configDrift(config)
   : [];
 
 // ONE failure predicate for every output mode. A file the linter could not read

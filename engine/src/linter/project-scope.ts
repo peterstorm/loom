@@ -103,10 +103,17 @@ export function scopeOf(relativePath: string, exclusions: Exclusions): ScopeDeci
  * - a declared shell (`impureModules`) is stale unless it names a file that a
  *   pure root would otherwise hold to purity;
  * - a per-file capability grant is stale when its file is gone;
- * - a doc-reference scope entry or source root that matches no file governs,
- *   carves out or frames nothing.
+ * - a doc-reference scope entry that matches no file governs or carves out
+ *   nothing;
+ * - a source root that is no directory of the project frames nothing. It is
+ *   asked of the tree the resolver reads (`isDirectory`), not of `files`: a root
+ *   may hold only source no lint rule reads, such as Lua.
  */
-export function scopeDrift(config: ProgrammaticConfig, files: readonly string[]): readonly string[] {
+export function scopeDrift(
+  config: ProgrammaticConfig,
+  files: readonly string[],
+  isDirectory: (path: string) => boolean,
+): readonly string[] {
   const none = (matches: (file: string) => boolean): boolean => !files.some(matches);
   const pure: PurityScope = { pureModules: config.pureModules ?? [], impureModules: [] };
   return [
@@ -130,12 +137,16 @@ export function scopeDrift(config: ProgrammaticConfig, files: readonly string[])
         .filter((granted) => !files.includes(granted))
         .map((granted) => `boundaries: ${boundary.module} grants ${granted} (no such file — delete the grant)`),
     ]),
-    ...docReferenceDrift(config, none),
+    ...docReferenceDrift(config, none, isDirectory),
   ];
 }
 
-/** The doc-reference scope entries and source roots that match no file. */
-function docReferenceDrift(config: ProgrammaticConfig, none: (matches: (file: string) => boolean) => boolean): readonly string[] {
+/** The doc-reference scope entries that match no file, and the source roots that are no directory. */
+function docReferenceDrift(
+  config: ProgrammaticConfig,
+  none: (matches: (file: string) => boolean) => boolean,
+  isDirectory: (path: string) => boolean,
+): readonly string[] {
   const scope = config.docReferences;
   if (scope === undefined) return [];
   const lists = [["govern", scope.govern], ["plans", scope.plans], ["exclude", scope.exclude]] as const;
@@ -144,7 +155,7 @@ function docReferenceDrift(config: ProgrammaticConfig, none: (matches: (file: st
       .filter(({ path }) => none((file) => isUnderEntry(file, path)))
       .map(({ path }) => `docReferences.${key}: ${path} (matches no file — fix or delete the entry)`)),
     ...scope.sourceRoots
-      .filter((root) => none((file) => file.startsWith(`${root}/`)))
+      .filter((root) => !isDirectory(root))
       .map((root) => `docReferences.sourceRoots: ${root} (holds no file — fix or delete the root)`),
   ];
 }
