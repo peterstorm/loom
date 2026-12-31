@@ -21,6 +21,7 @@ import { argumentValue, unconsumedValueArguments } from "../engine/src/handlers/
 import { readEvidenceLedger } from "../engine/src/machine/ledger";
 import type { EvidenceRecord } from "../engine/src/machine/types";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
+import { workInSessionDirectory } from "../engine/src/session-directory";
 import {
   LEDGER_EPOCH_USAGE,
   parseLedgerEpochQuery,
@@ -71,4 +72,5 @@ function main(argv: readonly string[]): void {
   process.stdout.write(`${renderLedgerEpochView(records.value, query.value).join("\n")}\n`);
 }
 
+workInSessionDirectory(2);
 main(process.argv.slice(2));

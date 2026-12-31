@@ -28,6 +28,7 @@ import {
   stripEnvPrefix,
   type SegmentOp,
 } from "../core/shell-command";
+import { scriptArguments } from "../core/bun-root-start";
 import { plainReading } from "../core/shell-line-lexer";
 import { scanSubstitutions } from "../core/shell-substitution";
 import { headBase, resolvedInterpreter, shellWords, unquote } from "../core/shell-command-head";
@@ -276,18 +277,18 @@ const ONE_SIMPLE_COMMAND = new RegExp(`^(?:${[
 ].map(({ source }) => source).join("|")})*(?:\\n\\s*)?$`);
 
 /**
- * Whether `command` is exactly one bare `bun <engine cli> helper <helper> …`
- * invocation: one simple command (`ONE_SIMPLE_COMMAND`) that starts with `bun`,
- * so nothing is before it, not even an environment prefix (which could point
- * the helper at another TaskGraph). Anything composed around it could print
- * its own last line.
+ * Whether `command` is exactly one bare `bun --cwd=/ <engine cli> helper <helper> …`
+ * invocation, or the same without the option (`scriptArguments`): one simple
+ * command (`ONE_SIMPLE_COMMAND`) that starts with `bun`, so nothing is before
+ * it, not even an environment prefix (which could point the helper at another
+ * TaskGraph). Anything composed around it could print its own last line.
  */
 function isSoleReceiptInvocation(helper: ReceiptHelper, command: string, isEngineCli: IsEngineCli): boolean {
   const text = command.trimStart();
   if (!ONE_SIMPLE_COMMAND.test(text)) return false;
-  const words = shellWords(text).map(unquote);
-  return words[0] === "bun" && words[1] !== undefined && isEngineCli(words[1]) &&
-    words[2] === "helper" && words[3] === helper;
+  const [head, ...args] = shellWords(text).map(unquote);
+  const [cli, kind, name] = scriptArguments(args);
+  return head === "bun" && cli !== undefined && isEngineCli(cli) && kind === "helper" && name === helper;
 }
 
 /**

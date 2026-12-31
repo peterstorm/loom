@@ -495,11 +495,11 @@ describe("printed commands survive any path", () => {
     const ran = spawnSync("bash", ["-c", plan.command], shell);
     expect(ran.status, ran.stderr).toBe(0);
     expect(readFileSync(join(scratch, "argv"), "utf8").split("\n"))
-      .toEqual([PACKAGE_CLI, "helper", "orchestration", "start", "security-verification", "--runs-root", plan.runsRoot, "--run", plan.run, ""]);
+      .toEqual(["--cwd=/", PACKAGE_CLI, "helper", "orchestration", "start", "security-verification", "--runs-root", plan.runsRoot, "--run", plan.run, ""]);
     const imported = spawnSync("bash", ["-c", plan.importCommand], shell);
     expect(imported.status).toBe(0);
     expect(readFileSync(join(scratch, "argv"), "utf8").split("\n"))
-      .toEqual([PACKAGE_CLI, "helper", "security-audit", "verify", "--out", run.out, "--from", plan.run, ""]);
+      .toEqual(["--cwd=/", PACKAGE_CLI, "helper", "security-audit", "verify", "--out", run.out, "--from", plan.run, ""]);
   });
 });
 

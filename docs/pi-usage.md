@@ -347,7 +347,7 @@ A subagent result beginning `Loom refused N of M children of this batch before l
 Use canonical status and resume the registered program:
 
 ```bash
-bun "$LOOM_PLUGIN_ROOT/engine/src/cli.ts" helper orchestration status
+bun --cwd=/ "$LOOM_PLUGIN_ROOT/engine/src/cli.ts" helper orchestration status
 ```
 
 Do not edit `.pi/state/active_task_graph.json` or Run Directory evidence.

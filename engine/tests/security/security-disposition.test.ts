@@ -137,7 +137,7 @@ describe("the decision set", () => {
     // The command runs as printed — the package's own CLI by absolute path —
     // carries every flag the program requires and names the exact file the
     // handler writes.
-    expect(text).toContain(`    bun '/opt/loom/engine/src/cli.ts' helper orchestration start standalone-disposition --runs-root '${paths.runsRoot}' \\`);
+    expect(text).toContain(`    bun --cwd=/ '/opt/loom/engine/src/cli.ts' helper orchestration start standalone-disposition --runs-root '${paths.runsRoot}' \\`);
     expect(text).toContain(`--run 'run.disposition-${METADATA.runId}' < '${paths.inputFile}'`);
     expect(text).toContain(disposition.source.resultDigest);
   });
@@ -150,7 +150,7 @@ describe("the decision set", () => {
       .filter((line) => line.startsWith("    ")).map((line) => line.trim().replace(/ \\$/, "")).join(" ");
     // A real shell splits it back into exactly the intended words.
     const echoed = spawnSync("bash", ["-c", `printf '%s\\n' ${command.replace(/ < /, " ")}`], { encoding: "utf8" });
-    expect(echoed.stdout.split("\n")).toEqual(["bun", "/opt/my plugins/loom/engine/src/cli.ts",
+    expect(echoed.stdout.split("\n")).toEqual(["bun", "--cwd=/", "/opt/my plugins/loom/engine/src/cli.ts",
       "helper", "orchestration", "start", "standalone-disposition",
       "--runs-root", paths.runsRoot, "--run", `run.disposition-${METADATA.runId}`, paths.inputFile, ""]);
   });

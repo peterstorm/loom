@@ -28,7 +28,7 @@ for agent in "$LOOM_DIR"/agents/*.md; do
   if [[ -f "$PI_AGENTS_DIR/$name" ]]; then cp "$PI_AGENTS_DIR/$name" "$before/$name"; fi
 done
 
-bun "$LOOM_DIR/engine/src/cli.ts" helper model-profiles render-pi \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper model-profiles render-pi \
   --agents-dir "$LOOM_DIR/agents" \
   --package-root "$LOOM_DIR" \
   --output "$PI_AGENTS_DIR"

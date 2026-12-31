@@ -186,7 +186,7 @@ describe("the price of a reading", () => {
     ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_041],
     ["a pattern", "cat /a/.*/b*", 1_547],
     ["a line with another spelling", "cat $'a b' # c", 2_861],
-    ["a script", "bash run.sh", 5_721],
+    ["a script", "bash run.sh", 5_503],
     ["a move", "cd a; cat b", 3_845],
     ["a move nobody can place", "cd a; cd $(x); cat b", 7_724],
   ])("to the authority guard: %s", (_what, command, units) => {

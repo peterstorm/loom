@@ -15,7 +15,7 @@ and a test binds it to the traits table the engine routes on.
 ## Before you start
 
 **The CLI path.** Commands on this page are written
-`bun "$LOOM_DIR/engine/src/cli.ts" helper …`, where `LOOM_DIR` is the Loom
+`bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper …`, where `LOOM_DIR` is the Loom
 plugin root (`LOOM_DIR="${CLAUDE_PLUGIN_ROOT}"`, as `commands/loom.md` resolves
 it; [Operations](operations.md) says how to set it in your own shell). The
 lines the engine prints for the next step (`assign`, `nonce`, `status` and
@@ -35,7 +35,7 @@ demonstrated findings do not.
 
 <!-- wire-example: security-audit-start -->
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper security-audit start --out ../audit-run-1 --repo . --profile standard --budget 24 <<'JSON'
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper security-audit start --out ../audit-run-1 --repo . --profile standard --budget 24 <<'JSON'
 { "units": [
     { "refs": { "surface": "http-ingress", "boundary": "api-edge",
                 "subsystem": "auth", "attack_class": "injection" },
@@ -174,7 +174,7 @@ transcript in the run must still hash to it.
    says when the parent spawns it), and import before the next ledger change.
 2. **`status` prints the start command.** When confirmed claims await a bound
    ballot, `status` (and `status --json`, field `verification`) prints the exact
-   `bun '<plugin>/engine/src/cli.ts' helper orchestration start security-verification --runs-root
+   `bun --cwd=/ '<plugin>/engine/src/cli.ts' helper orchestration start security-verification --runs-root
    '<run-dir>/verification-runs' --run 'run.verify-w<wave>-g<generation>-<id>'`
    command with its input on a here-document, and the import command; every
    path, the CLI's included, is absolute and one shell-quoted word. Run them
@@ -200,7 +200,7 @@ transcript in the run must still hash to it.
    resume` drives the run to `done`, publishing `result.json`. Start and resume
    also re-register the audit with the subagent guard's registry.
 4. **Import it.** The import command `status` printed,
-   `bun "$LOOM_DIR/engine/src/cli.ts" helper security-audit verify --out <run-dir> --from <verification-run>`,
+   `bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper security-audit verify --out <run-dir> --from <verification-run>`,
    authenticates the run (registered, under this audit,
    issued against the current ledger and findings), requires `result.json` to
    be byte-identical to the replay of its captured evidence, and requires every
@@ -261,7 +261,7 @@ notice naming why and which policy applies.
   the command that carries it: a hook type followed by one of its routes
   (`subagent-stop dispatch`, from `KNOWN_HANDLERS`) is refused in any command
   that does more than read, and so is a first word for the Loom CLI that is
-  known only at runtime (`bun …/engine/src/cli.ts "$1"`), in a script as on a
+  known only at runtime (`bun --cwd=/ …/engine/src/cli.ts "$1"`), in a script as on a
   typed line. That covers `hooks/scripts/*.sh`, run or sourced, and the smoke
   scripts that drive hook routes: `scripts/smoke-panel-mode.sh`,
   `artifacts/tests/integration-hooks.sh` and
@@ -409,7 +409,7 @@ critic reassignment has archived an earlier one. `assign` prints the minted id:
 
 ```
 assigned <coverage-id> to owner <owner-id> at wave <n>
-nonce: bun '<plugin>/engine/src/cli.ts' helper security-audit nonce --out '<run-dir>' --artifact agents/<owner-id>/artifacts/<file>
+nonce: bun --cwd=/ '<plugin>/engine/src/cli.ts' helper security-audit nonce --out '<run-dir>' --artifact agents/<owner-id>/artifacts/<file>
 ```
 
 The hunter settles under exactly that id — `agentId` and every check's
@@ -522,7 +522,7 @@ of the three for each such unit. Its older attack classes and blocks still read.
 A hunter cannot compute the nonce its receipt is bound to. The parent runs
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper security-audit nonce --out ../audit-run-1 --artifact agents/<owner-id>/artifacts/<file>
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper security-audit nonce --out ../audit-run-1 --artifact agents/<owner-id>/artifacts/<file>
 ```
 
 and hands the output to the hunter: the nonce, and the exact sandbox command —

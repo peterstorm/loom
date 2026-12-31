@@ -125,7 +125,7 @@ Declare invariants in an `## Invariants` section. Each has a tier and names its 
 - **`checkable`** needs a `**Rule file:**`. You write the rule JSON yourself, in the regex rule format of `$LOOM_DIR/lint-rules/README.md`, into the project's one rules directory: `.claude/linter/rules/`, which both harnesses read (`.pi/linter/rules/` only in a Pi-only project that has no `.claude/linter/rules/`; never both). The filename and the JSON `name` field are the same `inv-<n>-<slug>`. The rule is then enforced from the first edit of wave 1. After writing rules, prove they load:
 
   ```bash
-  bun "$LOOM_DIR"/engine/src/cli.ts helper validate-lint-rules
+  bun --cwd=/ "$LOOM_DIR"/engine/src/cli.ts helper validate-lint-rules
   ```
 
   With no argument it validates the project's rules directory. Naming a directory that does not exist is an error.

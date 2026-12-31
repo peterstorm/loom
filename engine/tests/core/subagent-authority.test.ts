@@ -77,6 +77,7 @@ const context = (overrides: Partial<SubagentAuthorityContext> = {}): SubagentAut
   helperOperations: AUTHORITY_HELPER_OPERATIONS,
   hookRoutes: HARNESS_HOOK_ROUTES,
   readOnlyScripts: [READER],
+  typedScripts: [`${LOOM}/engine/src/cli.ts`, READER],
   cdSearchPath: [],
   environment: parseInheritedEnvironment({}),
   filesystem: FAKE_FILESYSTEM,
@@ -1212,6 +1213,8 @@ describe("routine work in a checkout that holds a protected directory (#177)", (
       ["the reader exactly as Loom prints it, every word quoted",
         `'bun' '${READER}' '--packet' '/tmp/claude-subagents/runs/r/contexts/d.json' '--section' 'diff'`],
       ["bun run", `bun run ${READER} --file machines/a.json`],
+      ["bun started in /, as Loom prints it", `'bun' '--cwd=/' '${READER}' '--file' 'machines/a.json'`],
+      ["bun run started in /", `bun --cwd=/ run ${READER} --file machines/a.json`],
       ["a relative script path", "bun scripts/read-context-packet.ts --file machines/a.json"],
       ["the script executed by its path", `${READER} --file machines/a.json`],
       ["a symlinked spelling of the package", "bun /mnt/loom-link/scripts/read-context-packet.ts --file machines/a.json"],
@@ -1223,6 +1226,8 @@ describe("routine work in a checkout that holds a protected directory (#177)", (
 
     it.each([
       ["its output redirected into a protected directory", `bun ${READER} --file x > machines/a.json`],
+      ["a relative script path, which bun started in / looks for there", "bun --cwd=/ scripts/read-context-packet.ts --file machines/a.json"],
+      ["bun started in another directory", `bun --cwd=/repo ${READER} --file machines/a.json`],
       ["another script beside it", `bun ${LOOM}/scripts/sync-machines.ts machines/a.json`],
       ["a script word the shell completes at runtime", 'bun "$S" --file machines/a.json'],
       ["a script word that is a glob", `bun ${LOOM}/scripts/read-*.ts machines/a.json`],

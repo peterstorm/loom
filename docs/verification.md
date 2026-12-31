@@ -281,9 +281,9 @@ Shells and generic dispatchers are not allowlisted. Traversal, duplicate/reserve
 While a TaskGraph exists, direct writes to `.loom/verification-manifest.json` are blocked. Write the JSON to an unguarded temporary file and pass it through the helper, before Task population:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
 # replace an installed manifest, still before population:
-bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest --replace < /tmp/loom-verification-manifest.json
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest --replace < /tmp/loom-verification-manifest.json
 ```
 
 `helper write-verification-manifest` writes to the project of the governing TaskGraph, whose Task roster must be empty. Where no TaskGraph exists, it writes to the root of the Git repository the command runs in ([ADR-0224](adr/ADR-0224-a-manifest-can-be-installed-where-no-taskgraph-is.md)); a TaskGraph it cannot read is an error, not an absence. It compares authority, not bytes: a manifest that parses to the installed authority is an unchanged replay, however it is formatted. It refuses a different (or invalid) existing manifest unless called with `--replace`, which stages and atomically renames the new manifest into place, and it refuses every change after Task population, with or without the flag ([ADR-0065](adr/ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md)). It also warns, without refusing, about any check or runner whose executable does not resolve here (a path from its cwd that does not exist, or a bare name not on `PATH`), so a missing dependency or a typo surfaces at install and not when the first Task runs it.
@@ -291,8 +291,8 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest --replace <
 **A project's first manifest.** `helper suggest-verification-manifest [--preset <id>]` prints a whole manifest made from the project's own test runner, found as for [the affected runner](#declaring-the-affected-runner): the whole suite as the check `project:tests`, with a report a critical repair can select, and the `affectedRunner`. Its stdout is the manifest alone, ready for the helper:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper suggest-verification-manifest > /tmp/loom-verification-manifest.json
-bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper suggest-verification-manifest > /tmp/loom-verification-manifest.json
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
 ```
 
 An undetected runner is an error, never a guess. [`/review-and-fix`](../skills/review-and-fix/SKILL.md) does this when it repairs a critical in a project without a manifest.
@@ -378,7 +378,7 @@ Enrolling a check makes it selectable for critical remediation. It does not esta
 The stop checks below belong to a Task. The Change Gate runs the same kind of checks over any diff, with no TaskGraph ([ADR-0162](adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)):
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper change-check --fix
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper change-check --fix
 ```
 
 Run it from the repository. A change to a module that most of the project imports affects most of its tests, so run it in the background when it may outlast one Bash call. It judges everything that differs from the base, committed or not. The base is the merge base of HEAD and `--base <ref>`; without the flag, of HEAD and the main branch (main or master, the copy on origin first).
@@ -471,7 +471,7 @@ Whenever any implementation agent stops, claimant or not, the engine runs the te
 While an implementer still holds its context, it can ask the engine which of the lines it changed its tests do not answer ([ADR-0071](adr/ADR-0071-the-task-mutation-check-names-surviving-mutants-before-the-stop.md)). The implementation brief tells it to, with the exact command and the package path filled in:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper mutation-check --task T5
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper mutation-check --task T5
 ```
 
 The brief asks for one Bash call with a 600000 ms timeout, after the Task's tests pass and before its final verification run.
@@ -498,7 +498,7 @@ The brief asks for one Bash call with a 600000 ms timeout, after the Task's test
 The Wave Gate's [owner verification](#owner-verification-blocks-a-wave-gate) also runs at the stop of a Task that writes an owned family, so a matrix test that misses a sibling or lets a mutant of the owner survive is answered while the implementer still holds its context, not after the gate ([ADR-0092](adr/ADR-0092-owner-verification-runs-at-the-stop-of-a-task-that-writes-the-family.md)). The implementation brief of a Task that owes it carries the command, filled in:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper owner-check --task T5
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper owner-check --task T5
 ```
 
 The brief asks for one Bash call with a 600000 ms timeout, after the Task's tests pass and before its final verification run. It is a separate command from `helper mutation-check`, with its own 480 s deadline, because an owner's mutants do not fit beside the Task's own.
@@ -539,7 +539,7 @@ A stop can proceed although a check did not decide, or although one failed: at i
 
 ```text
 - openStopChecks (never blocking):
-  - T5 Task mutation check: undecided, it never ran — nothing later decides it; run bun …/engine/src/cli.ts helper mutation-check --task 'T5'
+  - T5 Task mutation check: undecided, it never ran — nothing later decides it; run bun --cwd=/ …/engine/src/cli.ts helper mutation-check --task 'T5'
   - T6 affected tests: undecided, the affected runner timed out — only the Wave's own checks can still run these tests
   - T6: its stops were held 2 time(s), and what is listed above is still open
 ```
@@ -638,7 +638,7 @@ Who owes I6, the three steps and what each gap means are in [Task fails I6](oper
 An implementation agent often finds something it may not repair. It states it with a command, because the engine does not read its final message ([ADR-0178](adr/ADR-0178-an-agents-problem-report-is-typed-and-answered.md)). The implementation brief prints the command with the Task's id:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper report-problem --task T5 --kind bug \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper report-problem --task T5 --kind bug \
   --file src/orders/total.ts --line 42 --statement 'the discount is applied twice; apply it once'
 ```
 
@@ -855,7 +855,7 @@ diff -u --label a/tests/ledger.test.ts --label b/tests/ledger.test.ts \
 A patch of several files is their diffs one after the other. `git diff` output works too. Read the patch, then apply and record it:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper revise-contract \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper revise-contract \
   --contract CT-1 --reason "AS-003 asserted the wrong error variant" --apply /tmp/fix/ct-1.patch
 ```
 

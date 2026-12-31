@@ -17,7 +17,7 @@ fixes it, so the same failure does not come back in another shape (ADR-0083).
 **Inside a Loom run** (a TaskGraph exists), read what the engine recorded first:
 
 ```bash
-bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" helper retro-facts [--wave <N>]
+bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" helper retro-facts [--wave <N>]
 ```
 
 It prints, per Wave, the gate runs, reopenings, plan edits (added and withdrawn Tasks included), legacy Forward Fixes, retries, escalations, remediations,
@@ -101,14 +101,14 @@ direct-edit guard admits exactly this: a Markdown file directly in the repositor
 Inside a Loom run, record it so the run can complete:
 
 ```bash
-bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" helper record-retro --file .claude/retros/<name>.md [--wave <N>]
+bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" helper record-retro --file .claude/retros/<name>.md [--wave <N>]
 ```
 
 `complete-orchestration` refuses until a whole-run retro is recorded. A run with nothing to learn from (a
 one-Wave spike, say) may skip it, with a reason the audit keeps:
 
 ```bash
-bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" helper record-retro --skip --reason "<why this run needs no retro>"
+bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" helper record-retro --skip --reason "<why this run needs no retro>"
 ```
 
 A whole-run retro after per-Wave ones reads them and the digests instead of redoing them, and adds what only

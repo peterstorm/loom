@@ -363,7 +363,7 @@ function usage(): HookResult {
   return {
     kind: "error",
     message: [
-      "Usage: bun cli.ts helper orchestration <operation> [flags]",
+      "Usage: bun --cwd=/ <path>/cli.ts helper orchestration <operation> [flags]",
       "",
       "  <run-directory> is a bare run id or a full path to that direct child of",
       "  --runs-root. start creates it, and restart/recover-orphan create --new-run; the runs-root must exist.",

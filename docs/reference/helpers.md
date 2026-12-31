@@ -35,7 +35,7 @@ These helpers print what the engine already knows. Use them before a mutating op
 `status` answers “where is the graph”; `inspect` answers “what state is this run in, and is it recoverable or stale?”. It is a pure read — it advances nothing.
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root <root> --run <run-directory> [--json]
 ```
 
@@ -55,7 +55,7 @@ For a standalone review, `inspect` also takes `--lineage` (with the three `--dis
 ## Which model reviews best?
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper review-backends [--repo <directory>] [--json]
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper review-backends [--repo <directory>] [--json]
 ```
 
 It reads every run in the `reviews` folder of `.claude` and `.pi` in each worktree of the repository (by default the one you are in) and prints a row per model and, under it, one per reviewer:
@@ -77,7 +77,7 @@ It reads every run in the `reviews` folder of `.claude` and `.pi` in each worktr
 Before revising a contract, or to see which acceptance testcases are still allowed to fail, print the Contract Status:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper contract-status
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper contract-status
 ```
 
 It takes no arguments. For each Acceptance Contract, in TaskGraph order, it prints:
@@ -97,7 +97,7 @@ A TaskGraph without contracts prints the single line `no Acceptance Contracts`. 
 Before dispatching a Task, or when a stop check keeps an Agent working and you want to see why, print the Stop-Check Plan for that Task. It covers both the Acceptance Stop Check and the Affected-Test Stop Check:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper stop-check-plan --task T2
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper stop-check-plan --task T2
 ```
 
 It takes exactly one argument, `--task <id>`. When the check is on, it prints:
@@ -142,7 +142,7 @@ The plan is `planStopChecks`, the one pure function both live checks decide from
 Use this before dispatching a Task, while its attempt is live, or after it fails with `proof:red-then-green-unproven:<gap>`. It prints the Red-Then-Green Status for that Task: whether the Task owes I6, how settlement splits its files, what the live attempt shows so far, and what the frozen Proof stores.
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper red-then-green-status --task T1
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper red-then-green-status --task T1
 ```
 
 It takes exactly one argument, `--task <id>`. The output has four parts, always in this order.
@@ -208,10 +208,10 @@ Use this when a red-then-green (I6) result, or a `red #3` / `green #5` reference
 
 ```bash
 # List the session's epochs, with each epoch's fact count.
-bun "$LOOM_DIR/scripts/ledger-epoch.ts" --session <session-id>
+bun --cwd=/ "$LOOM_DIR/scripts/ledger-epoch.ts" --session <session-id>
 
 # Print one attempt's facts, numbered as I6 settlement numbers them.
-bun "$LOOM_DIR/scripts/ledger-epoch.ts" --session <session-id> --agent <agent-id> --type <agent-type>
+bun --cwd=/ "$LOOM_DIR/scripts/ledger-epoch.ts" --session <session-id> --agent <agent-id> --type <agent-type>
 ```
 
 `--agent` and `--type` are given together or not at all. The session id is the Claude Code session that dispatched the Task (`CLAUDE_CODE_SESSION_ID` in the orchestrator's Bash commands).

@@ -144,6 +144,7 @@ export function observeSubagentAuthorityContext(
     helperOperations: AUTHORITY_HELPER_OPERATIONS,
     hookRoutes: HARNESS_HOOK_ROUTES,
     readOnlyScripts: LOOM_COMMANDS.readOnlyScripts.flatMap(pathSpellings),
+    typedScripts: LOOM_COMMANDS.typedScripts.flatMap(pathSpellings),
     cdSearchPath: parseCdSearchPath(process.env[CD_SEARCH_VARIABLE]),
     environment: parseInheritedEnvironment(process.env),
     filesystem: GUARD_FILESYSTEM,

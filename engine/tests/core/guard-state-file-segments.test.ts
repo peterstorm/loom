@@ -27,6 +27,7 @@ const refusal = (command: string): string => {
 describe("the commands loom#400 reports", () => {
   it.each([
     ["a helper, then a state read", `${CLI} helper orchestration add-task --task T9 --reason "split" && ${READ}`],
+    ["a helper as Loom prints it, then a state read", `${CLI.replace("bun ", "bun --cwd=/ ")} helper orchestration add-task --task T9 --reason "split" && ${READ}`],
     ["a background helper writing to scratch, beside a state read", `nohup ${START} > /tmp/s/out 2> /tmp/s/err & ${READ}`],
     ["an nvim test run redirected to scratch, beside a state read", `nvim -l tests/run.lua > /tmp/s/out.txt 2>&1; ${READ}`],
     ["sed with | as its delimiter on a test file", "sed -i 's|a|b|' tests/foo_spec.lua"],

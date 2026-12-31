@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DEFAULT_RULES_DIR, projectAt } from "../config";
+import { BUN_IN_ROOT } from "../core/bun-root-start";
 import { loadProjectConfig } from "../linter/loader";
 import { lintCoverage, messageOf, sessionReminder, type CoverageReminder, type ProjectCoverage } from "../linter/index";
 import { parseCoverageIgnoreList, renderCoverageIgnoreList, type CoverageIgnoreList, type IgnoreListParse } from "../core/lint-coverage-ignore";
@@ -78,8 +79,8 @@ const LOOM_ROOT = resolve(DEFAULT_RULES_DIR, "..");
 
 /** The commands a reminder offers, spelled for this Loom installation. */
 const COMMANDS = Object.freeze({
-  init: `bun ${join(LOOM_ROOT, "scripts", "lint-project.ts")} --init`,
-  ignore: `bun ${join(LOOM_ROOT, "engine", "src", "cli.ts")} helper lint-coverage ignore --reason "<why>"`,
+  init: `${BUN_IN_ROOT} ${join(LOOM_ROOT, "scripts", "lint-project.ts")} --init`,
+  ignore: `${BUN_IN_ROOT} ${join(LOOM_ROOT, "engine", "src", "cli.ts")} helper lint-coverage ignore --reason "<why>"`,
 });
 
 /** The session-start reminder for the project `directory` sits in, or null

@@ -80,7 +80,7 @@ const handler: HookHandler = async (stdin, args) => {
   if (args.length > 0) {
     return {
       kind: "error",
-      message: "Usage: bun cli.ts helper repair-task-graph (set LOOM_STATE_PATH to target another graph)",
+      message: "Usage: bun --cwd=/ <path>/cli.ts helper repair-task-graph (set LOOM_STATE_PATH to target another graph)",
     };
   }
   if (stdin.trim() !== "") {

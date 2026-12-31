@@ -7,8 +7,9 @@
  * a hunter — is working in the repository under orchestration or audit, never
  * in the Loom package. So a printed command names the executing package's own
  * `cli.ts` by absolute path, as one shell-quoted word, and runs unchanged from
- * any directory; a printed path (the sandbox script, a lens document) is
- * absolute for the same reason.
+ * any directory, whose own configuration bun never reads (`bun-root-start`); a
+ * printed path (the sandbox script, a lens document) is absolute for the same
+ * reason.
  *
  * The package root is parsed once (`parseLoomPackageRoot`), and `loomCommands`
  * is the one place a spelling is built from it: a renderer receives the
@@ -20,6 +21,7 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
+import { BUN_IN_ROOT } from "./bun-root-start";
 import type { SECURITY_VERIFICATION_PROGRAM } from "./orchestration-contract/programs";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import type { SecurityAgentId } from "./security-audit-contract";
@@ -122,14 +124,22 @@ export type LoomCommands = Readonly<{
    *  Context Packet readers, so the subagent authority guard runs every one as
    *  a read, whatever paths it names. */
   readOnlyScripts: readonly string[];
+  /** The scripts that are typed in another repository, by absolute path: bun is
+   *  started in `/` for them, and none of them works there. Each goes back to
+   *  the directory it was typed in, or is given absolute paths alone. So the
+   *  subagent authority guard takes that `/` for no path the command reaches. */
+  typedScripts: readonly string[];
 }>;
 
 /** The package's read-only scripts, under `scripts/`. */
 export const READ_ONLY_SCRIPTS = ["read-context-packet.ts", "read-context-section.ts", "ledger-epoch.ts"] as const;
 
+/** The package's scripts that are typed in another repository. */
+const TYPED_SCRIPTS = ["engine/src/cli.ts", "scripts/lint-project.ts", ...READ_ONLY_SCRIPTS.map((script) => `scripts/${script}`)] as const;
+
 /** The printed commands and paths of the Loom package at `root`. */
 export function loomCommands(root: LoomPackageRoot): LoomCommands {
-  const helper = `bun ${quoteShellArgument(`${root}/engine/src/cli.ts`)} helper`;
+  const helper = `${BUN_IN_ROOT} ${quoteShellArgument(`${root}/engine/src/cli.ts`)} helper`;
   return Object.freeze({
     mutationCheck: (taskId: string) => `${helper} mutation-check --task ${quoteShellArgument(taskId)}`,
     ownerCheck: (taskId: string) => `${helper} owner-check --task ${quoteShellArgument(taskId)}`,
@@ -145,5 +155,6 @@ export function loomCommands(root: LoomPackageRoot): LoomCommands {
     sandboxScript: asSandboxScript(`${root}/scripts/security-sandbox.sh`),
     securityLens: (lens: SecurityLens) => `${root}/references/security-lenses/${lens}`,
     readOnlyScripts: Object.freeze(READ_ONLY_SCRIPTS.map((script) => `${root}/scripts/${script}`)),
+    typedScripts: Object.freeze(TYPED_SCRIPTS.map((script) => `${root}/${script}`)),
   });
 }

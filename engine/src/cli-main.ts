@@ -107,7 +107,7 @@ function parseInitStateArgs(args: string[]): { skipBrainstorm: boolean; skipClar
     else if (args[i] === "--output" && args[i + 1]) output = args[++i];
   }
   if (!specDir || !output) {
-    process.stderr.write("Usage: bun cli.ts init-state [--skip-brainstorm] [--skip-clarify] [--skip-specify] [--skip-plan-alignment] [--skip-plan-design-review] --spec-dir <dir> --output <path>\n");
+    process.stderr.write("Usage: bun --cwd=/ <path>/cli.ts init-state [--skip-brainstorm] [--skip-clarify] [--skip-specify] [--skip-plan-alignment] [--skip-plan-design-review] --spec-dir <dir> --output <path>\n");
     process.exit(1);
   }
   return { skipBrainstorm, skipClarify, skipSpecify, skipPlanAlignment, skipPlanDesignReview, specDir, output };
@@ -150,7 +150,7 @@ async function main() {
 
   if (!hookType || !handlerName) {
     if (hookType === "init-state") initializeState(process.argv.slice(3));
-    process.stderr.write("Usage: bun cli.ts <hook-type> <handler-name> [extra-args...]\n");
+    process.stderr.write("Usage: bun --cwd=/ <path>/cli.ts <hook-type> <handler-name> [extra-args...]\n");
     process.exit(1);
   }
 

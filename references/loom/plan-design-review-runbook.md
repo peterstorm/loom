@@ -18,7 +18,7 @@ RUNS_ROOT=".claude/reviews/standalone-review-runs"
 mkdir -p "$RUNS_ROOT"
 RUN_DIR="$(mktemp -d "$RUNS_ROOT/run.XXXXXXXXXX")"
 printf '%s\n' "$RUN_DIR"
-bun "{LOOM_DIR}/engine/src/cli.ts" helper orchestration start standalone-review \
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper orchestration start standalone-review \
   --runs-root "$RUNS_ROOT" \
   --run "$RUN_DIR" <<'JSON'
 {"kind":"plan-design","files":[".claude/plans/{date_slug}.md"],"dryRun":false}
@@ -32,7 +32,7 @@ Keep the printed Run Directory and substitute it, and the runs root, in the late
 Do exactly what [`/review-pr` step 4](../../commands/review-pr.md#4-execute-returned-actions) says: spawn each returned `spawn-batch`, then run
 
 ```bash
-bun "{LOOM_DIR}/engine/src/cli.ts" helper orchestration resume \
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper orchestration resume \
   --runs-root ".claude/reviews/standalone-review-runs" --run "<run-dir>"
 ```
 
@@ -45,7 +45,7 @@ Triage them with the user and publish the complete ordered decisions with the `s
 ## 4. Accept the review
 
 ```bash
-bun "{LOOM_DIR}/engine/src/cli.ts" helper accept-plan-design-review \
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper accept-plan-design-review \
   --runs-root ".claude/reviews/standalone-review-runs" --run "<run-dir>"
 ```
 

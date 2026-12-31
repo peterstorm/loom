@@ -68,6 +68,7 @@ import type * as Baselines from "../engine/src/linter/programmatic/baseline.ts";
 import type * as BaselineConfig from "../engine/src/linter/programmatic/baseline-config.ts";
 import type { BaselineOwner } from "../engine/src/linter/programmatic/baseline.ts";
 import type * as StarterConfig from "../engine/src/linter/starter-config.ts";
+import type * as SessionDirectory from "../engine/src/session-directory.ts";
 import type * as BoundaryRule from "../engine/src/linter/programmatic/no-cross-boundary-imports.ts";
 
 // ---------------------------------------------------------------------------
@@ -94,6 +95,7 @@ const { importsOfFile }: typeof BoundaryRule =
   await import(join(LOOM_ROOT, "engine/src/linter/programmatic/no-cross-boundary-imports.ts"));
 const { CLAUDE_PROJECT_RULES_DIR, PI_PROJECT_RULES_DIR, PROJECT_RULES_LAYOUTS, projectRulesLayout }: typeof LinterConfig =
   await import(join(LOOM_ROOT, "engine/src/linter/programmatic/config.ts"));
+const { workInSessionDirectory }: typeof SessionDirectory = await import(join(LOOM_ROOT, "engine/src/session-directory.ts"));
 const { findProjectRoot }: typeof ProjectRoot = await import(join(LOOM_ROOT, "engine/src/linter/project-root.ts"));
 const { authoritativeLintContext, loadProjectConfig }: typeof LinterLoader = await import(join(LOOM_ROOT, "engine/src/linter/loader.ts"));
 const { scopeOf, scopeDrift }: typeof ProjectScope =
@@ -110,6 +112,8 @@ const { configWithBaselines, recordedBaselines }: typeof BaselineConfig =
 // ---------------------------------------------------------------------------
 // Detect project root and rules directory
 // ---------------------------------------------------------------------------
+
+workInSessionDirectory(2);
 
 /**
  * The project root: the engine's `findProjectRoot` from the working directory

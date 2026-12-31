@@ -28,7 +28,7 @@ The decompose agent's completion does not advance the phase. `current_phase` sta
 The stop has already admitted or refused the reply, so this step is needed only to re-check a reply against the run as it is now (after a plan or test edit, say):
 
 ```bash
-echo "$DECOMPOSE_OUTPUT" | bun {LOOM_DIR}/engine/src/cli.ts helper validate-task-graph --decompose-payload -
+echo "$DECOMPOSE_OUTPUT" | bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper validate-task-graph --decompose-payload -
 ```
 
 It runs the stop's own admission, read-only, against the run's TaskGraph: the same shape rules, plan bindings, plan obligations and repository observation, under the frozen manifest's test-file suffixes. On admission it prints the digest the stop captures (one line, 64 hex digits) and writes nothing; on refusal it names every defect. `populate-task-graph` (4d) runs the same admission again, so nothing can be skipped. `--fix` is refused with `--decompose-payload`: a decompose payload is never repaired. A plan with contracts also needs `.loom/verification-manifest.json` to carry a project check that writes a JUnit report before population.
@@ -38,7 +38,7 @@ It runs the stop's own admission, read-only, against the run's TaskGraph: the sa
 - Errors about the *task graph* (an omitted or unknown field, unknown agent, wave ordering, a waiver that disagrees with a path's class, an LC machine file "not in any task's file_list", a plan obligation with no Task, a declared file without its pinning test, or a judged path written in an earlier Wave than its judge) → **re-spawn decompose-agent** with the refusal's `## Refused decomposition` block appended verbatim. Decompose can fix these. A judged-path refusal that the plan's own phase order forces (the plan builds the judged code in one phase and measures it in a later one) is a plan problem: loop back to Phase 3 as below.
 - Errors about the *plan or its artifacts* (missing `**Machine file:**` / `**Tier:**` / `**Rule file:**` lines, "Model declaration problem" / near-miss headings, AuthoredDag or rule file missing or malformed, the run's recorded plan unreadable) → decompose can never fix these; re-spawning it just loops. **Loop back to Phase 3** with the same mechanics as the plan-alignment loop-back:
   ```bash
-  bun {LOOM_DIR}/engine/src/cli.ts helper set-phase --phase architecture --clear-artifact plan-alignment
+  bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper set-phase --phase architecture --clear-artifact plan-alignment
   rm -f .claude/specs/{date_slug}/plan-alignment.md
   ```
   Re-spawn architecture-agent with the refusal's errors appended as additional context.
@@ -48,7 +48,7 @@ It runs the stop's own admission, read-only, against the run's TaskGraph: the sa
 The output declares `spec_trace_version: 2`, and every Task carries both `spec_contributions` (partial traceability) and `spec_anchors` (Requirement Completion Claims). If the decompose agent left out a likely Requirement, ask the helper for suggestions:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper suggest-spec-anchors "task description" .claude/specs/{date_slug}/spec.md
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper suggest-spec-anchors "task description" .claude/specs/{date_slug}/spec.md
 ```
 
 It prints suggested anchors with confidence scores:
@@ -79,14 +79,14 @@ cat > /tmp/loom-verification-manifest.json <<'JSON'
   "checks": []
 }
 JSON
-bun {LOOM_DIR}/engine/src/cli.ts helper write-verification-manifest < /tmp/loom-verification-manifest.json
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper write-verification-manifest < /tmp/loom-verification-manifest.json
 ```
 
 - The empty `checks` array configures **no project verification**. It is not a passing test, build or typecheck setup. Replace it with the operator-approved fixed executable and argument arrays. Never copy a model-authored shell string into the manifest.
 - Every `required-file` report path must be Git-ignored before install (add `.loom/completion-reports/` to `.gitignore`). The helper refuses otherwise and names the paths: a report the stop checks write during a Task's attempt would be judged as that Task's out-of-scope write.
 - Keep an existing operator manifest; do not replace it with this example.
 - Direct Bash, Edit and Write access to `.loom/verification-manifest.json` is blocked once the State File is active. The helper is the only way to install it. It installs only while the TaskGraph that `init-state` created is still empty.
-- **An affected runner when any Task requires new tests.** Population refuses a roster in which a Task owes red-then-green (new tests required) under a manifest with no schema-2 `affectedRunner`: only engine runs of that runner prove I6. Run `bun {LOOM_DIR}/engine/src/cli.ts helper suggest-affected-runner` for the runner the repository's own test setup points to, show it to the user, and include it in the manifest you install. Any runner that writes a JUnit or Vitest/Jest JSON report works.
+- **An affected runner when any Task requires new tests.** Population refuses a roster in which a Task owes red-then-green (new tests required) under a manifest with no schema-2 `affectedRunner`: only engine runs of that runner prove I6. Run `bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper suggest-affected-runner` for the runner the repository's own test setup points to, show it to the user, and include it in the manifest you install. Any runner that writes a JUnit or Vitest/Jest JSON report works.
 - An installed manifest that differs only in formatting is accepted unchanged. When the plan needs a different manifest (a schema-2 `affectedRunner` for an owned invariant, say), get the user's approval and re-run the helper with `--replace`; without the flag it refuses and names the flag. Never ask the user to copy a file over the protected path.
 - The manifest is immutable once Tasks are populated, `--replace` included ([ADR-0065](../../docs/adr/ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md)). With no manifest installed, population freezes the engine default, which holds only the reserved checks.
 
@@ -99,7 +99,7 @@ gh issue create --title "Plan: {title}" --body "$(cat .claude/plans/{date_slug}.
 **B. State File:** populate `.claude/state/active_task_graph.json` with the Tasks through the helper:
 
 ```bash
-echo "$DECOMPOSE_OUTPUT" | bun {LOOM_DIR}/engine/src/cli.ts helper populate-task-graph --issue ISSUE_NUMBER --repo OWNER/REPO
+echo "$DECOMPOSE_OUTPUT" | bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper populate-task-graph --issue ISSUE_NUMBER --repo OWNER/REPO
 ```
 
 It refuses a payload whose digest is not the admitted `decompose_capture`, refuses `--fix`, runs the stop's admission again, freezes the verification manifest, installs the Tasks and Waves with `github_issue`, `spec_file`, `plan_file` and `current_wave: 1`, and moves `current_phase` from `decompose` to `execute` in the same write. It refuses any phase other than `decompose` (first population) or `execute` (re-population). Relay the Project Verification Coverage it reports: `configured` with its check ids, or `not-configured` (`engine-default` or `empty-operator-manifest`).

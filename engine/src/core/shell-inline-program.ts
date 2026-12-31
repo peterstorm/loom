@@ -145,7 +145,7 @@ type OptionGrammar = Exclude<InlineGrammar, { program: "applet" }>;
 
 const PROGRAM: Program = { kind: "program" };
 const VALUE: Value = { kind: "value", next: true, opens: true };
-/** A value that names no file, whatever it holds: an awk separator or assignment. */
+/** A value that names no file, whatever it holds: an awk separator or assignment, a runtime's directory. */
 const TEXT_VALUE: Value = { kind: "value", next: true, opens: false };
 const ATTACHED_VALUE: Value = { kind: "value", next: false, opens: true };
 const FILE: File = { kind: "file", everywhere: true };
@@ -198,7 +198,8 @@ const JAVASCRIPT: InlineGrammar = {
   letters: { e: PROGRAM, p: { kind: "print" }, r: VALUE, C: VALUE, i: INTERACTIVE },
   words: {
     "--eval": PROGRAM, "--print": { kind: "print" },
-    ...each(VALUE, ["--require", "--import", "--preload", "--conditions", "--loader", "--experimental-loader", "--env-file", "--cwd"]),
+    ...each(VALUE, ["--require", "--import", "--preload", "--conditions", "--loader", "--experimental-loader", "--env-file"]),
+    "--cwd": TEXT_VALUE,
     "--interactive": INTERACTIVE,
   },
   subcommands: ["run", "repl"],

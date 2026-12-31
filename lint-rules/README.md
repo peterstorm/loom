@@ -96,7 +96,7 @@ A file in the project rules directory with the rule's `name` and `"enabled": fal
 - Express the defect as a regex that matches one line, and scope it with `extensions`.
 - Write a `fixHint` that says what to do: "Replace `var` with `const`, or `let` if it is reassigned", not "Don't do this".
 - A rule that should ship with Loom goes in `lint-rules/`; a project's own rule goes in its rules directory.
-- Prove the file loads: `bun <loom-plugin-dir>/engine/src/cli.ts helper validate-lint-rules <project-rules-dir>`. A directory that does not exist is an error, never "no rules".
+- Prove the file loads: `bun --cwd=/ <loom-plugin-dir>/engine/src/cli.ts helper validate-lint-rules <project-rules-dir>`. A directory that does not exist is an error, never "no rules".
 
 Plan invariants marked checkable (`INV-N`) are written as project rules by the Loom architecture phase, with the same `inv-<n>-<slug>` as filename and `name`; see [`references/executable-models.md`](../references/executable-models.md).
 
@@ -203,7 +203,7 @@ The parse is strict: an unknown key (at the top level, in a boundary, an exempti
 `switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`, `no-wire-cast`, `no-unread-failure` and `max-function-lines` apply without configuration, and `no-dangling-doc-reference` applies as soon as `docReferences` is written, so the sites that predate them in an existing codebase would block the next edit to each file (or, for `max-function-lines`, the next Wave Gate that touches it). Record them once:
 
 ```bash
-bun <loom-plugin-dir>/scripts/lint-project.ts --write-baseline
+bun --cwd=/ <loom-plugin-dir>/scripts/lint-project.ts --write-baseline
 ```
 
 This writes the seven `…Baseline` lists, keyed relative to the project root. A baselined site costs nothing until it is converted; a new site is held to the rule. A copy across two files has two entries, one per file, and an entry names the copied tokens, so editing one side of a baselined copy makes it a new copy that is reported again. A long function's entry names the function, not its line or length: it stays excused when it moves or grows, and is stale once it is renamed or brought under the limit.
