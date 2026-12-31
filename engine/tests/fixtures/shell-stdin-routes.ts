@@ -57,8 +57,8 @@ export const STDIN_ROUTES: readonly (readonly [name: string, line: (text: string
   PRODUCERS.flatMap(([printed, prints]) => JOINTS.flatMap(([joint, join]) => CONSUMERS.map(([reader, { before, command }]) =>
     [`${printed}, ${joint}, to ${reader}`, (text: string) => `${before}${join(prints(text), command)}`] as const)));
 
-/** Texts that each guard refuses when typed, spelled with quotes only the shell further in takes off, a name that does not
- *  stand first, and a helper's words; the paths are those of `PROTECTED_DIR_CONTEXT` seen from /protected. */
+/** Texts that a guard refuses when they are typed. Quotes stand inside the paths, which only the shell that gets the text
+ *  takes off; those of the authority guard are paths of `PROTECTED_DIR_CONTEXT` seen from /protected. */
 export const REFUSED_BY_STATE: readonly string[] = [`rm -rf ".claude"/state`, `echo x > .cl"aude"/state/active_task_graph.json`];
 export const REFUSED_BY_AUTHORITY: readonly string[] = [`rm d"i"r/x`, "loom helper security-audit finalize"];
 /** Texts that both allow. */

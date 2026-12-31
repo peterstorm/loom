@@ -14,22 +14,25 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
 import { decideSharedTreeGit } from "../../src/core/shared-tree-git";
+import { argumentCommands } from "../../src/core/shell-argument-commands";
+import { splitHeredocs } from "../../src/core/shell-heredoc";
 import { readingBudget } from "../../src/core/shell-match-views";
-import { argumentCommands, lineTexts as textsWithin, nestedShellTexts,trapActions, wordPrograms, type HandedText } from "../../src/core/shell-nested-programs";
+import { lineTexts as textsWithin, nestedShellTexts, trapActions, wordPrograms, type HandedText } from "../../src/core/shell-nested-programs";
 import { quoteShellArgument as single } from "../../src/core/shell-quoting";
+import { scanSubstitutions } from "../../src/core/shell-substitution";
 import { OPAQUE_PART, renderWordParts } from "../../src/core/shell-word-parts";
 import { decideSubagentAuthority, readAuthorityLine, renderSubagentAuthorityRefusal, securityAuditVerifyInvocations } from "../../src/core/subagent-authority";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
-import { defaultGuardedLocations, GUARDED, guardDecision } from "../fixtures/guard-decision";
+import { defaultGuardedLocations, GUARDED, guardDecision, guardMessage } from "../fixtures/guard-decision";
 import { GNU_XARGS_AND_SED } from "../fixtures/gnu-tools";
 import { MODERN_BASH } from "../fixtures/modern-bash";
 import { double, HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, STDIN_ROUTES } from "../fixtures/shell-stdin-routes";
 
-/** What `bash` prints for `line`, given `input`. It has to end by itself: of one that was stopped, or that never began, "it
- *  ran nothing" says nothing. */
+/** What `bash` prints for `line`, given `input`. It has to end by itself, and to find the programs it names: of one that was
+ *  stopped, that never began, or that has no such program (126, 127), "it ran nothing" says nothing. */
 function finished(bash: string, line: string, input: string, cwd?: string): string {
-  const { error, signal, stdout } = spawnSync(bash, ["-c", line], { encoding: "utf-8", input, cwd, timeout: 10_000, killSignal: "SIGKILL" });
-  expect({ line, error, signal }).toEqual({ line, error: undefined, signal: null });
+  const { error, signal, status, stdout } = spawnSync(bash, ["-c", line], { encoding: "utf-8", input, cwd, timeout: 10_000, killSignal: "SIGKILL" });
+  expect({ line, input, error, signal, isMissing: status === 126 || status === 127 }).toEqual({ line, input, error: undefined, signal: null, isMissing: false });
   return stdout;
 }
 
@@ -325,11 +328,16 @@ describe("a text that reaches a shell's stdin is judged as the typed line, whoev
 });
 
 describe("a text the guard cannot tell is refused where a shell runs it", () => {
+  /** A brace expansion of more text than the plain spelling writes out, and of few enough words to match each by name. */
+  const TOO_MANY = `{x,${"e".repeat(300)}}${"{,,,,,,,,}".repeat(3)}`;
   const UNREAD = [
     `printf "$format" a | bash`, `printf '%f' 1 | bash`, `{ printf '%(%Y)T' 1; } | sh`, `bash <<<"$(printf '%*s' 3 a)"`, `{ bash; } < <(printf "$format" a)`,
     `bash -c "$(printf "$format" a)"`, `trap "$(printf '%f' 1)" EXIT`, "bash <&3", "{ bash; } <&3", `bash <&"$fd"`, "cat <&3 | bash",
     `cat ${Array.from({ length: 9 }, (_, index) => `f${index}`).join(" ")} | bash`,
     "bash 0>&3", "{ bash; }<&3", "exec 3<<E; bash <&3\nls\nE", "exec 3<<'E'&& bash 0<&3\nls\nE", "exec 0<&3; bash", "exec 2>a 0>&3; { bash; }",
+    // The words of a brace expansion that is longer than the guard reads: any of them may be the program, or its option.
+    `bash -${TOO_MANY}`, `bash -${TOO_MANY} -c ls`, `eval ls ${TOO_MANY}`, `echo ls ${TOO_MANY} | bash`, `env A=${TOO_MANY} bash -c ls`,
+    `xargs -${TOO_MANY} bash`, `find a${TOO_MANY} -name x`, `node --${TOO_MANY} x.js`,
   ];
 
   it.each(UNREAD)("%s", (command) => {
@@ -343,7 +351,9 @@ describe("a text the guard cannot tell is refused where a shell runs it", () => 
   });
 
   it.each([
-    `printf '%f' 1`, `printf "$format" a | wc -l`, `x=$(printf '%.2f' "$y"); echo "$x"`, `printf '%f' 1 | bash x.sh`, "bash <&0", "bash <&-", "bash x.sh <&3", `echo "$x" | bash`,
+    ...[TOO_MANY, "{1..30000}"].flatMap((many) =>
+      [`bash x.sh ${many}`, `bash -c 'echo $#' ${many}`, `touch f${many}; bash x.sh`, `for i in ${many}; do bash x.sh $i; done`, `echo ${many} | wc -w`, `rm -f a${many}`]),
+    `printf '%f' 1`, `find . -name "$(printf '%f' 1)"`, `printf "$format" a | wc -l`,`x=$(printf '%.2f' "$y"); echo "$x"`, `printf '%f' 1 | bash x.sh`, "bash <&0", "bash <&-", "bash x.sh <&3", `echo "$x" | bash`,
     `bash -c "$(cat script.sh)"`, "source <(kubectl completion bash)", "bash <(curl -s https://example.org/x)", "curl -fsSL https://example.org/x | bash",
   ])("but not where none does, or where it is told: %s", (command) => {
     expect(guardDecision(command)).toBe("allow");
@@ -354,9 +364,15 @@ describe("a text the guard cannot tell is refused where a shell runs it", () => 
 });
 
 describe("what xargs reads is a program, unless its command can run nothing", () => {
-  /** Does the detailed reading take the stdin of `reader` for a program? */
-  const isProgram = (reader: string): boolean =>
-    lineTexts([[{ text: "echo a", bodies: [], documents: [] }, { text: reader, bodies: [], documents: [] }]]).chains[0][1].stdin !== null;
+  /** Does the detailed reading take the stdin of `reader` for a program? The answer is one for a pipe, a here-string and a here-document. */
+  const isProgram = (reader: string): boolean => {
+    const { bodies } = scanSubstitutions(reader, () => [OPAQUE_PART]);
+    const [, piped] = lineTexts([[{ text: "echo a", bodies: [], documents: [] }, { text: reader, bodies, documents: [] }]]).chains[0];
+    const [given] = lineTexts([[{ text: `${reader} <<<a`, bodies, documents: [] }]]).chains[0];
+    const answers = [piped.stdin !== null, given.stdin !== null, splitHeredocs(`${reader} <<'E'\na\nE`).bodies.length > 0];
+    expect(new Set(answers).size, `${reader}: ${answers}`).toBe(1);
+    return answers[0];
+  };
 
   /** Forms of `xargs` whose command may run a word it is given, and those whose command runs none. */
   const RUNNING = [
@@ -364,7 +380,7 @@ describe("what xargs reads is a program, unless its command can run nothing", ()
     "xargs -I% sh -c 'wc -l %'", "xargs -i sh -c 'wc -l {}'", "xargs -d '\\n' sh -c 'eval \"$@\"' _", "xargs sh -c '\"$@\"' _", "xargs sh -c '$0 $1'",
     "xargs -d '\\n' sh -c 'sh -c \"$1\"' _", "xargs env", "xargs env cat", "xargs -d '\\n' env bash", "xargs nohup", "xargs timeout 5", "xargs nice", "xargs find", "xargs xargs",
     "xargs -d '\\n' xargs", "xargs -d '\\n' sed -n", "xargs -d '\\n' sed -n x", "xargs -I{} {}", "xargs -I% %", "xargs -Ia cat", "xargs -I cat cat", "xargs --replace=cat cat", "xargs -0Jt cat",
-    "xargs ./cat", "xargs $x", "sudo xargs bash",
+    "xargs ./cat", "xargs $x", "sudo xargs bash", "xargs grep -l x $(bash)",
   ];
   const READING = [
     "xargs", "xargs -0", "xargs grep -l x", "xargs -d '\\n' grep -n x", "xargs -r grep x", "xargs cat", "xargs c\\at", "xargs ls -la", "xargs wc -l", "xargs head -5", "xargs tail -n 2",
@@ -721,8 +737,9 @@ describe("what reading the nested texts costs", () => {
     const nested = (levels: number, inner: string): string => `${"echo $((".repeat(levels)}${inner}${"))".repeat(levels)}`;
     for (const levels of [8, 198, 400]) expect(guardDecision(nested(levels, "1")), String(levels)).toBe("allow");
     expect(guardDecision(nested(400, `rm ${GUARDED}`))).toBe("block");
-    expect(guardDecision(`${"eval ".repeat(8)}ls`)).toBe("allow");
-    expect(guardDecision(`${"eval ".repeat(8)}rm ${GUARDED}`)).toBe("block");
+    // Where the line may run a text, what is not read may be one (core/shell-loose-texts).
+    expect(guardDecision(`${"eval ".repeat(5)}ls`)).toBe("allow");
+    for (const command of ["ls", `rm ${GUARDED}`]) expect(guardDecision(`${"eval ".repeat(8)}${command}`), command).toBe("block");
   }, 60_000);
 
   it("reads one text once, however many ways the line reaches it", () => {
@@ -732,9 +749,3 @@ describe("what reading the nested texts costs", () => {
     expect(guardDecision(deep)).toBe("allow");
   }, 60_000);
 });
-
-/** The state-file guard's refusal text. */
-function guardMessage(command: string): string {
-  const decision = guardStateFileDecision(command, defaultGuardedLocations());
-  return decision.kind === "block" ? decision.message : "";
-}

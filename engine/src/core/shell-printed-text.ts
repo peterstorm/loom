@@ -156,10 +156,16 @@ const NOT_EXPANDED = /"(?:[^"\\]|\\[^])*"|\$?'(?:[^'\\]|\\[^])*'|\\[^]/g;
 const isCompleted = (word: string): boolean =>
   hasRuntimePart(word.replace(NOT_EXPANDED, (unit) => (unit.startsWith('"') ? unit.replace(/\\[^]/g, "") : "")));
 
+/** Where the format stands: behind `-v name` or `-vname`, each time it is given, and behind `--`. */
+function formatAt(words: readonly string[]): number {
+  let at = 0;
+  for (let option = withoutQuotes(words[at] ?? ""); option.startsWith("-v"); option = withoutQuotes(words[at] ?? "")) at += option === "-v" ? 2 : 1;
+  return withoutQuotes(words[at] ?? "") === "--" ? at + 1 : at;
+}
+
 function printfPrints(words: readonly string[]): readonly Printed[] {
-  // `-v name` prints into a variable. What it would print is still judged.
-  const start = words[0] === "-v" ? 2 : 0;
-  const [format, ...args] = words.slice(words[start] === "--" ? start + 1 : start);
+  // What is printed into a variable (`-v`) is judged like what is shown.
+  const [format, ...args] = words.slice(formatAt(words));
   if (format === undefined) return [];
   if (args.length > 0 && isCompleted(format)) return [unread("the shell completes its format")];
   const pieces = formatPieces(withoutQuotes(format));

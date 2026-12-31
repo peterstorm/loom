@@ -16,11 +16,18 @@
  * kind of move, each toward-allow one beside the neutral respelling it now
  * equals (ADR-0117 for loom#286 item 1, ADR-0120 for item 2, ADR-0125 for
  * loom#314: a typed glyph is the literal character it is).
+ *
+ * No test can say that no other command moved toward allow: once recorded, the
+ * golden holds only what the guards answer now. So list the moves against the
+ * golden of the base branch (`tests/fixtures/guard-differential/moves.ts` says
+ * how) before a new golden is accepted, and pin and explain here each one the
+ * script calls toward allow: an allowed command, or fewer verification runs.
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { commandLine, directoryChangeCorpus, PAST_THE_SPELLING_CAP } from "../fixtures/guard-differential/corpus";
 import { golden, goldenChunks, guardDecisions, guardVerdicts, parseGolden } from "../fixtures/guard-differential/verdicts";
+import { verdictMoves } from "../fixtures/guard-differential/verdict-moves";
 import { REPLACEMENT, RESERVED_UNIT } from "../fixtures/word-tags";
 
 const GOLDEN = golden();
@@ -40,6 +47,27 @@ describe("the golden's one parser (shared with the recorder)", () => {
     ["an entry with a field no verdict records", [{ ...ENTRY, extra: "x" }]],
   ])("refuses %s", (_label, malformed) => {
     expect(() => parseGolden(JSON.stringify(malformed))).toThrow();
+  });
+});
+
+describe("the list of verdicts that moved between two goldens", () => {
+  const entry = (command: string, state: string, subagent: readonly string[], verify: string) => ({ command, state, subagent, verify });
+  const BEFORE = [
+    entry("same", "block 1", ["allow 1"], "0 1"), entry("other text", "block 1", ["rule 1"], "1 1"), entry("refused", "allow 1", ["allow 1"], "0 1"),
+    entry("allowed", "block 1", ["rule 1", "rule 1"], "0 1"), entry("another rule", "block 1", ["rule 1"], "1 1"), entry("unverified", "block 1", ["rule 1"], "2 1"), entry("gone", "block 1", [], "0 1"),
+  ];
+
+  it("names each guard and context that moved, and which moves are toward allow", () => {
+    expect(verdictMoves(BEFORE, [
+      BEFORE[0], entry("other text", "block 2", ["rule 2"], "1 2"), entry("refused", "block 1", ["allow 1"], "1 1"),
+      entry("allowed", "block 1", ["rule 1", "allow 1"], "0 1"), entry("another rule", "block 1", ["other 1"], "1 1"),
+      entry("unverified", "block 1", ["rule 1"], "1 1"), entry("new", "allow 1", ["allow 1"], "0 1"),
+    ])).toEqual([
+      { command: "refused", places: ["state: allow -> block", "verify runs: 0 -> 1"], isTowardAllow: false },
+      { command: "allowed", places: ["authority 1: rule -> allow"], isTowardAllow: true },
+      { command: "another rule", places: ["authority 0: rule -> other"], isTowardAllow: false },
+      { command: "unverified", places: ["verify runs: 2 -> 1"], isTowardAllow: true },
+    ]);
   });
 });
 
@@ -131,6 +159,51 @@ describe("a substitution behind a move that failed", () => {
     const moved = COMMAND.replace("||", ";");
     expect(decisionKinds(COMMAND)).toEqual({ state: "block", subagent: ["unopened-text", "authority-path-write", "unopened-text"] });
     expect(decisionKinds(moved).subagent.slice(0, 2)).toEqual(["authority-path-write", "authority-path-write"]);
+  });
+});
+
+/**
+ * A redirect is parsed once (`redirectIn`, ADR-0179), so its operand is neither an argument nor a command. The golden
+ * commands here moved toward allow with that, and no others did. Bash agrees with each: it opens the operand.
+ *
+ * - The operand of `>|` was read as an argument, since the operators known to stand alone left `>|` out. An argument that the
+ *   shell completes may be the name of a helper or an operation, so the command was refused, or counted as a verification
+ *   run, for the name of its output file. With `>` it never was, and `>|` differs from it only under `noclobber`.
+ * - A `<` before a command was skipped without its operand, so `< .` was read as the builtin `.`. A line that sources a file
+ *   may rebind each name, so its `cd` was no longer the builtin, and the `/tmp` of `CDPATH=/tmp cd` a path it may write.
+ */
+describe("the operand of a redirect", () => {
+  const goldenCommand = (start: string): string => {
+    const found = GOLDEN.map(({ command }) => command).filter((command) => command.startsWith(start));
+    expect(found, start).toHaveLength(1);
+    return found[0] ?? "";
+  };
+  const answers = (command: string) => ({ ...decisionKinds(command), verify: guardDecisions(command).verify.length });
+
+  it.each<[start: string, subagent: readonly string[]]>([
+    // `node` runs the code `x`, and its output goes to a file named `"$@"`.
+    ["node -e $(echo x) x\"$(cat <<'EOF'\nlog\nEOF\n)\" >| '\"$@\"' ||", ["allow", "authority-path-write", "allow"]],
+    // A program that lies in a run is started, which writes nothing there, and its output goes into the pipe of `<(…)`.
+    ["command ${PWD+'/mnt/alias-of-run-1/x'} \"$@\" >| <(", ["allow", "authority-path-write", "allow"]],
+    // These are refused as before, and no word of theirs may be `security-audit verify`.
+    ["( cd & cd && env \"`false`\"", ["authority-path-write", "authority-path-write", "authority-path-write"]],
+    ["bun /opt/loom/engine/src/cli.ts subagent-stop '`cat f`' \"${PWD?$D}\" >|", ["harness-hook-entrypoint", "authority-path-write", "harness-hook-entrypoint"]],
+    ["timeout 5 \"$(command '~/x')\" <(cat f) $(printf .loom) >|", ["authority-helper-operation", "authority-helper-operation", "authority-helper-operation"]],
+    ["{ set -o physical || awk '{print $1}'; }; ( bun cli.ts helper", ["authority-helper-operation", "authority-helper-operation", "authority-helper-operation"]],
+    ["exec \"$(cat <<'EOF'\nlog\nEOF\n)\"x∗y \"$(ln -s", ["authority-helper-operation", "authority-helper-operation", "authority-helper-operation"]],
+  ])("behind `>|` is a file, as it is behind `>`: %j", (start, subagent) => {
+    const command = goldenCommand(start);
+    expect(command).toContain(">|");
+    expect(answers(command)).toMatchObject({ subagent, verify: 0 });
+    expect(decisionsRespelled(command, ">|", ">")).toBe(decisionsRespelled(command.split(">|").join(">"), ">|", ">"));
+  });
+
+  it("before a command is a stdin, and never the builtin `.`", () => {
+    const command = goldenCommand("(tee `sed -i s/a/b/ ");
+    expect(answers(command)).toEqual({ state: "block", subagent: ["allow", "authority-path-write", "allow"], verify: 0 });
+    expect(decisionsRespelled(command, "< .)", "< f)")).toBe(decisionsRespelled(command.replace("< .)", "< f)"), "< .)", "< f)"));
+    // On a line that does rebind a name, the same `cd` is still not trusted.
+    expect(answers(`hash -p ./x cd; ${command}`).subagent).toEqual(["authority-path-write", "authority-path-write", "authority-path-write"]);
   });
 });
 

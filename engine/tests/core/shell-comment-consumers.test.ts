@@ -7,11 +7,14 @@ import { describe, expect, it } from "vitest";
 import { attestedBashRefusal, placeAttestedScope } from "../../src/core/attestation-writes";
 import { splitHeredocs } from "../../src/core/shell-heredoc";
 import { plainReading } from "../../src/core/shell-line-lexer";
+import { looseTexts } from "../../src/core/shell-loose-texts";
+import { readingBudget } from "../../src/core/shell-match-views";
 import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
 import { subagentAuthorityBlock } from "../../src/handlers/pre-tool-use/guard-subagent-authority";
 import { attributeExit, classifyTestCommandDetailed } from "../../src/machine/extract-evidence";
 import { piStructuredTestResult } from "../../../pi/transcript-adapter";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
+import { growth, LINEAR_AT_MOST } from "../fixtures/growth";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
 
 /** The refusal both harnesses give a subagent: the Claude hook and the Pi gate call this one function. */
@@ -253,25 +256,36 @@ it("a here-document that no function of the text runs is data", () => {
 });
 
 describe("a long command is read in time that its length bounds", () => {
-  const many = (text: string, count: number): string => text.repeat(count);
-  it.each([
-    ["one word", `echo ${many("Ab9+", 25_000)} | base64 -d > out`],
-    ["arithmetic in arithmetic", `echo ${many("$((", 80)}1${many("))", 80)}`],
-    ["subshells in what looks like arithmetic", `echo ${many("$((echo ", 80)}x${many(") )", 80)}`],
-    ["here-documents on one line", `cat ${many("<<E ", 2_000)}`],
-    ["functions that call one another", `${Array.from({ length: 60 }, (_, k) => `f${k}() { f${k + 1} <<E; f${k + 2} <<E; }`).join("\n")}\nf0 <<E\nx\nE`],
-    ["segments that a command prints", `ls ${many("a/$(x)/b ", 1_000)}`],
-    // The search for a program that runs texts read the rest of the line from each of these again.
-    ["the name of a launcher that needs a word behind it", `ls ${many("env ", 60_000)}`],
-    ["the name of a builtin that needs a redirect behind it", `ls ${many("exec ", 60_000)}`],
-  ])("%s", (_name, command) => {
-    const from = performance.now();
+  const readByAll = (command: string): void => {
     extractShellWriteTargets(command);
     guardDecision(`${command}\nls .claude/state`);
     authority(command);
-    // Each once took from 8 seconds to longer than anyone waited; now well under one.
-    expect(performance.now() - from).toBeLessThan(8_000);
-  });
+  };
+
+  // Each once took longer than its length explains.
+  it.each<[string, size: number, line: (size: number) => string]>([
+    ["one word", 12_000, (size) => `echo ${"Ab9+".repeat(size)} | base64 -d > out`],
+    ["here-documents on one line", 4_000, (size) => `cat ${"<<E ".repeat(size)}`],
+    ["functions that call one another", 240, (size) => `${Array.from({ length: size }, (_, k) => `f${k}() { f${k + 1} <<E; f${k + 2} <<E; }`).join("\n")}\nf0 <<E\nx\nE`],
+    ["segments that a command prints", 1_000, (size) => `ls ${"a/$(x)/b ".repeat(size)}`],
+  ])("%s", (_name, size, line) => {
+    expect(growth(readByAll, line(size / 4), line(size))).toBeLessThan(LINEAR_AT_MOST);
+  }, 240_000);
+
+  // A level is read again at each level around it, up to 200 of them. These doubled with every level: 2 ** 60 times as long.
+  it.each<[string, line: (levels: number) => string]>([
+    ["arithmetic in arithmetic", (levels) => `echo ${"$((".repeat(levels)}1${"))".repeat(levels)}`],
+    ["subshells in what looks like arithmetic", (levels) => `echo ${"$((echo ".repeat(levels)}x${") )".repeat(levels)}`],
+  ])("%s", (_name, line) => {
+    expect(growth(readByAll, line(20), line(80))).toBeLessThan(4 ** 4);
+  }, 240_000);
+
+  // From each of these names, the search for a program that runs texts looked for its word in all the rest of the line. It is
+  // timed by itself: in a whole decision the guards' own work hides it.
+  it.each(["env ", "exec "])("the search for a program that needs a word behind it: %s", (name) => {
+    const search = (command: string): void => { looseTexts(command, readingBudget()); };
+    expect(growth(search, `ls ${name.repeat(10_000)}`, `ls ${name.repeat(40_000)}`)).toBeLessThan(LINEAR_AT_MOST);
+  }, 240_000);
 });
 
 /** Arithmetic that runs a substitution although single quotes stand around it. No reader follows one

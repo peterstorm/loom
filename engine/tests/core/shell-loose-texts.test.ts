@@ -1,20 +1,21 @@
 /**
- * The net under both Bash guards (core/shell-loose-texts, ADR-0179): with the
- * detailed answer to "who runs its stdin" taken away, a text that names what a
- * guard protects is still refused wherever a program on the line may run it.
+ * The net under both Bash guards (core/shell-loose-texts, ADR-0179). With the
+ * detailed answer to "who runs its stdin" taken away, a text that a guard refuses
+ * as a command is still refused on every route to a stdin, and on routes that no
+ * detailed answer follows; and what the net leaves alone is pinned.
  *
  * The mock stands for a route the detailed reading does not know. Everything
- * else of the guards is the code as it runs.
+ * else of the guards is the code as it runs. `shell-detailed-reading.test.ts` is
+ * the mirror: the same routes with the net taken away.
  */
 import { describe, expect, it, vi } from "vitest";
-import { guardStateFileDecision } from "../../src/core/guard-state-file";
 import { MAX_SUBSTITUTION_DEPTH } from "../../src/core/shell-heredoc";
 import { looseTexts } from "../../src/core/shell-loose-texts";
 import { readingBudget } from "../../src/core/shell-match-views";
 import { quoteShellArgument as single } from "../../src/core/shell-quoting";
 import { decideSubagentAuthority, readAuthorityLine, renderSubagentAuthorityRefusal, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
-import { PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
-import { defaultGuardedLocations, guardDecision } from "../fixtures/guard-decision";
+import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
+import { guardDecision, guardMessage } from "../fixtures/guard-decision";
 import { HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, STDIN_ROUTES } from "../fixtures/shell-stdin-routes";
 
 vi.mock("../../src/core/shell-heredoc", async (original) => ({
@@ -26,7 +27,8 @@ vi.mock("../../src/core/shell-heredoc", async (original) => ({
 const inside: SubagentAuthorityContext = { ...PROTECTED_DIR_CONTEXT, cwd: "/protected" };
 const state = (command: string): string => guardDecision(command);
 const authority = (command: string, context = inside): string => decideSubagentAuthority(command, context).kind;
-const texts = (command: string): readonly string[] => looseTexts(command, readingBudget()).map(({ text }) => text);
+const literalTexts = (found: ReturnType<typeof looseTexts>): readonly string[] => found.flatMap((one) => (one.kind === "literal" ? [one.text] : []));
+const texts = (command: string): readonly string[] => literalTexts(looseTexts(command, readingBudget()));
 
 /** Routes that no detailed answer of either guard follows. */
 const UNKNOWN_ROUTES: readonly (readonly [name: string, line: (text: string) => string])[] = [
@@ -35,6 +37,7 @@ const UNKNOWN_ROUTES: readonly (readonly [name: string, line: (text: string) => 
   ["an exported variable that a shell runs", (text) => `export x=${single(text)}; bash -c 'eval "$x"'`],
   ["a variable set for one shell", (text) => `x=${single(text)} bash -c 'eval "$x"'`],
   ["a variable that printf sets", (text) => `printf -v x '%s' ${single(text)}; eval "$x"`],
+  ["a variable that printf sets, its name in the option", (text) => `printf -vx '%s' ${single(text)}; eval "$x"`],
   ["a part of an array", (text) => `x=(ls ${single(text)}); eval "\${x[1]}"`],
   ["a loop over texts", (text) => `for x in ls ${single(text)}; do eval "$x"; done`],
   ["the words of the line", (text) => `set -- ${single(text)}; eval "$1"`],
@@ -80,26 +83,42 @@ describe("a text that no detailed answer follows is refused where a program on t
 
   it("says what stands on the line, where, and how to write the command instead", () => {
     const line = `x='rm -rf ".claude"/state'; bash -c "$x"`;
-    const blocked = guardStateFileDecision(line, defaultGuardedLocations());
-    const message = blocked.kind === "block" ? blocked.message : "";
+    const message = guardMessage(line);
     expect(message).toContain("BLOCKED: A text on this line names loom-guarded state, and a program on the line may run it.");
     expect(message).toContain(`The text, the value of a variable: ${JSON.stringify(`rm -rf ".claude"/state`)}`);
     expect(message).toContain("a Bash call of its own");
-    const refused = decideSubagentAuthority(`x='loom helper security-audit finalize'; bash -c "$x"`, PROTECTED_DIR_CONTEXT);
-    expect(refused).toEqual({
-      kind: "refuse", refusal: { rule: "unopened-text", segment: "loom helper security-audit finalize", source: "the value of a variable" },
-    });
+  });
+
+  it.each([
+    ["loom helper security-audit finalize", "authority-helper-operation"], ["loom helper revise-contract x", "parent-only-helper"], ["claude -p hi", "nested-harness"],
+    ["bun /x/engine/src/cli.ts subagent-stop", "harness-hook-entrypoint"], [`rm -rf ${PROTECTED.replace("dir", 'd"i"r')}`, "authority-path-write"],
+  ])("names the rule that refuses the text as a command: %s", (text, asCommand) => {
+    const refused = decideSubagentAuthority(`x=${single(text)}; bash -c "$x"`, PROTECTED_DIR_CONTEXT);
+    expect(refused).toEqual({ kind: "refuse", refusal: { rule: "unopened-text", segment: text, source: "the value of a variable", asCommand } });
     const shown = refused.kind === "refuse" ? renderSubagentAuthorityRefusal(refused.refusal, PROTECTED_DIR_CONTEXT) : "";
     expect(shown).toContain("Rule: unopened-text");
+    expect(shown).toContain(`The rule \`${asCommand}\` refuses it as a command`);
     expect(shown).toContain("a program on the line may run it");
     expect(shown).toContain("a Bash call of its own");
+  });
+
+  it("says that it did not read what is nested too deeply, for both guards", () => {
+    const line = `${"x $(".repeat(MAX_SUBSTITUTION_DEPTH + 1)}ls${")".repeat(MAX_SUBSTITUTION_DEPTH + 1)}; bash`;
+    expect(guardMessage(line)).toContain("a command nested in this line: it is nested too deeply");
+    expect(authority(line, PROTECTED_DIR_CONTEXT)).toBe("refuse");
+  });
+
+  it("says that a brace expansion left words out, for both guards", () => {
+    const line = `echo {x,${"e".repeat(300)}}${"{,,,,,,,,}".repeat(3)} | ./filter | bash`;
+    expect(guardMessage(line)).toContain("a brace expansion: it has more words than the guard reads");
+    expect(decideSubagentAuthority(line, PROTECTED_DIR_CONTEXT)).toMatchObject({ kind: "refuse", refusal: { rule: "unread-program", source: "a brace expansion" } });
   });
 });
 
 describe("what the net leaves alone", () => {
-  /** What each guard refuses to run and does not see on a line that only holds it as text. */
+  /** A command that the state-file guard refuses, and one that the authority guard does. */
   const [removal, operation] = [`rm -rf ".claude"/state`, "loom helper security-audit finalize"];
-  /** `line` holds a text and a program that may run one; it is allowed for both guards' texts. */
+  /** Lines that hold such a command only as text, where nothing runs it. */
   it.each<[string, (text: string) => string]>([
     ["no program on the line runs a text", (text) => `echo '${text}'`],
     ["no program on the line runs a text, in a here-document", (text) => `cat <<'E'\n${text}\nE`],
@@ -251,16 +270,32 @@ describe("looseTexts", () => {
   it("finds what is printed, given and kept, each text once, with where it stands", () => {
     const line = "echo a b; printf '%s-%s' c d; cat <<<'e f'; x='g h' y=i ls; export z='j k'; cat <<'E'\nl m\nE\necho a b; echo ' '; cat <<<'a b' <'n o'; bash";
     expect(looseTexts(line, readingBudget())).toEqual([
-      { text: "a b", source: "what echo prints" }, { text: "c-d", source: "what printf prints" }, { text: "e f", source: "a here-string" },
-      { text: "g h", source: "the value of a variable" }, { text: "j k", source: "the value of a variable" }, { text: "l m\n", source: "a here-document" },
-    ]);
+      ["a b", "what echo prints"], ["c-d", "what printf prints"], ["e f", "a here-string"],
+      ["g h", "the value of a variable"], ["j k", "the value of a variable"], ["l m\n", "a here-document"],
+    ].map(([text, source]) => ({ kind: "literal", text, source })));
   });
 
   it("finds them at every depth, and no deeper than the guards read", () => {
     expect(texts(`echo $(echo 'a b'); bash -c "echo 'c d' | x"; cat <<E\n$(echo 'e f')\nE\nsh`)).toEqual(expect.arrayContaining(["a b", "c d", "e f"]));
-    const nested = (depth: number): string => `${"x $(".repeat(depth)}echo 'a b'${")".repeat(depth)}; bash`;
     expect(texts(nested(MAX_SUBSTITUTION_DEPTH))).toContain("a b");
-    expect(texts(nested(MAX_SUBSTITUTION_DEPTH + 1))).toEqual([]);
+  });
+
+  const nested = (depth: number, runner = "bash"): string => `${"x $(".repeat(depth)}echo 'a b'${")".repeat(depth)}; ${runner}`;
+
+  it("says that it did not read what is nested more deeply, wherever the line may run a text", () => {
+    const tooDeep = [{ kind: "unread", source: "a command nested in this line", reason: "it is nested too deeply" }];
+    for (const runner of ["bash", "python3"]) expect(looseTexts(nested(MAX_SUBSTITUTION_DEPTH + 1, runner), readingBudget())).toEqual(tooDeep);
+    // The program may stand in what is not read.
+    expect(looseTexts(nested(MAX_SUBSTITUTION_DEPTH + 1, "ls").replace("echo", "bash"), readingBudget())).toEqual(tooDeep);
+    expect(looseTexts(nested(MAX_SUBSTITUTION_DEPTH + 1, "ls"), readingBudget())).toEqual([]);
+  });
+
+  it("says that it did not read the rest of a brace expansion, where words are printed or kept", () => {
+    const rest = [{ kind: "unread", source: "a brace expansion", reason: "it has more words than the guard reads, or others in another bash" }];
+    const unread = (line: string) => looseTexts(line, readingBudget()).filter(({ kind }) => kind === "unread");
+    const many = "{1..99}{1..99}{1..99}";
+    for (const line of [`set -- ${many}; eval "$1"`, `x=(${many}); eval "$x"`, `f() { eval "$1"; }; f ${many}`, `echo ${many} | ./filter | bash`]) expect(unread(line), line).toEqual(rest);
+    for (const line of [`touch ${many}; bash x.sh`, `set -- ${many}; ls`, `echo ${many} > f; bash x.sh`, `set -- ${many}; python3 x.py`, "set -- {1..99}; eval \"$1\""]) expect(unread(line), line).toEqual([]);
   });
 
   it("shows a text without what a program further in takes off it", () => {
@@ -286,7 +321,7 @@ describe("looseTexts", () => {
     const budget = readingBudget(), whole = budget.charactersLeft;
     looseTexts(line, budget);
     expect(whole - budget.charactersLeft).toBeGreaterThan(60_000);
-    expect(looseTexts(`${line}; printf '%50000d' 1`, { charactersLeft: 60_000 }).map(({ text }) => text.length)).toEqual([60_000]);
+    expect(literalTexts(looseTexts(`${line}; printf '%50000d' 1`, { charactersLeft: 60_000 })).map(({ length }) => length)).toEqual([60_000]);
   });
 
   it("finds an option of env and a redirect of exec behind the first of them only within their command", () => {

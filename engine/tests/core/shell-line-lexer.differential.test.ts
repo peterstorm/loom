@@ -42,7 +42,7 @@ import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
 import { decideSubagentAuthority } from "../../src/core/subagent-authority";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { GUARDED, guardDecision } from "../fixtures/guard-decision";
-import { COMMAND_BRACES, MODERN_BASH } from "../fixtures/modern-bash";
+import { COMMAND_BRACES, MODERN_BASH, THEN_AFTER_CONDITION } from "../fixtures/modern-bash";
 import { markedLine } from "../fixtures/shell-line-grammar";
 
 const RUNS = Number(process.env.LOOM_SHELL_DIFFERENTIAL_RUNS ?? "200");
@@ -169,7 +169,6 @@ describe.skipIf(MODERN_BASH === null || process.platform === "win32")("no comman
     ["a regular expression whose group holds a `#`", "[[ a =~ x|( #) ]]; echo M0_", ["M0_"]],
     ["a command named `[[`", "x=1 [[ || ((1 #)); echo M0_", ["M0_"]],
     ["a `case` with no arm", "case x in esac # it's\necho M0_", ["M0_"]],
-    ["a condition with no `;` before its `then`", "if [[ a ]] then [[ a =~ x|( #) ]]; echo M0_; fi", ["M0_"]],
     ["a counting loop's header", "for ((i=0;i<1;i++)) do [[ a =~ x|( #) ]]; echo M0_; done", ["M0_"]],
     ["a function whose `()` stands apart", "f () { [[ a =~ x|( #) ]]; echo M0_; }; f", ["M0_"]],
     ["patterns spelled like reserved words", "case x in a|case) :;; case) :;; x) echo M0_;;& if) :;; esac # it's\necho M1_", ["M0_", "M1_"]],
@@ -191,6 +190,13 @@ describe.skipIf(MODERN_BASH === null || process.platform === "win32")("no comman
     expect(ran).toEqual(expect.arrayContaining([...markers]));
     if (COMMAND_BRACES) expect(markers).toEqual(ran);
     expectSeen(line, ran);
+  });
+
+  it("reads what bash runs after a condition with no `;` before its `then`", () => {
+    const line = "if [[ a ]] then [[ a =~ x|( #) ]]; echo M0_; fi";
+    // To a bash that wants the `;` it is a syntax error, and runs nothing.
+    expect(bashRun(line).markers).toEqual(THEN_AFTER_CONDITION ? ["M0_"] : []);
+    expectSeen(line, ["M0_"]);
   });
 
   it.skipIf(!COMMAND_BRACES).each([

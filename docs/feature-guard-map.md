@@ -358,10 +358,11 @@ the State File through the old contract). Design, verified in source:
   gets it.
 - **A text that no known route opened is judged too, on a line that holds a program known to run texts**
   (`core/shell-loose-texts.ts`, ADR-0179): what is printed, a here-document and a here-string, and beside a shell the value
-  of a variable. Such a text is refused when it would be refused as a command, though no route is known. The net is not
-  whole: it leaves out the texts whose refusal cost too many harmless commands, such as what is only written to a file or
-  kept as a Git or GitHub message, and it does not know every program. The refusal shows the text and says to write it to
-  a file, or to give it a call of its own. The subagent authority guard has the same net.
+  of a variable. Such a text is refused when it would be refused as a command, though no route is known, and so is a line
+  nested too deeply to look for one in. The net is not whole: it leaves out the texts whose refusal cost too many harmless
+  commands, such as what is only written to a file or kept as a Git or GitHub message, and it does not know every program.
+  The refusal shows the text and says to write it to a file, or to give it a call of its own. The subagent authority guard
+  has the same net, and its refusal names the rule that the text breaks as a command.
 - **Brace expansion** is read one word at a time, as bash does it (`braceWords`), so a script full of object
   literals is not refused for its size, and a group inside a function body or a group command is expanded:
   `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199). The plain spelling writes the words out
@@ -417,8 +418,9 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
 | `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment; THE one answer to what a command does with its stdin (`stdinUse`), for a here-document and for every other route | the heredoc inline-program gap; a loop that reads and evals known to run a here-document, and not a here-string or a pipe |
 | `shell-inline-program.ts` | THE one table of interpreters and the one reading of an invocation (`readInterpreter`): every program it may run (`ProgramSource`: inline, file, module, stdin), by its own option grammar (`InlineGrammar`; ADR-0150, ADR-0209); where shells or versions differ, each way is followed | `perl -lne`, `python3 -Sc`, `bash -ec`, `perl -e a -e b` read as no program: friction on a brace regex, and code never judged (#315); three lists of interpreters and a second flag scan for stdin (#388) |
-| `shell-brace-expansion.ts` | the words bash makes of one word's braces, in bash's order (`braceExpansion`), for the plain spelling (ADR-0179) | an operation read from the word as typed, while a path was matched in every spelling of its braces |
+| `shell-brace-expansion.ts` | the words bash makes of one word's braces, in bash's order (`braceExpansion`), for the plain spelling; both readings of a word of which bash 5.3 and older versions make different ones (ADR-0179) | an operation read from the word as typed, while a path was matched in every spelling of its braces |
 | `shell-nested-programs.ts` | THE one answer to which texts a line hands to a program that runs them (`lineTexts`), each as that program receives it: per segment, from its words and on its stdin, and those no one segment runs (a trap's action, what passes through a group or a loop). `nestedShellTexts` is its projection for a guard to which places are nothing (ADR-0179) | a path split by quotes refused when typed and allowed inside `bash -c '…'`: one guard descended, the other read the text as words; then two lists of what a pipe or a here-string feeds a shell, and a shorter one for a compound than for a command |
+| `shell-argument-commands.ts` | the commands that `xargs` and `find` start from their own words (`argumentCommands`), and whether the one `xargs` starts runs nothing of what it is given (`givesOnlyArguments`), which `stdinUse` asks for every route (ADR-0179) | `xargs grep` read as a program from a here-document and as data from a pipe |
 | `shell-printed-text.ts` | what `echo` and `printf` print of their words (`printedBy`): a format is parsed into its pieces once and used again until no word is left; what it cannot tell is `unread` with the reason (ADR-0179) | the words of a `printf` joined with blanks where its format puts each on a line of its own |
 | `shell-loose-texts.ts` | the net under the readings above (`looseTexts`): every text of a line that no reading opened, on a line where a program may run it (ADR-0179) | a list of routes to a shell that each review found one more of |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory, and the budget one decision reads within (`ReadingBudget`) | guards missing brace/class/parameter spellings of a path |

@@ -15,15 +15,16 @@
  * And what no one segment runs (`later`): the action of a trap, and what goes
  * to a shell through a group, a subshell, a loop or a branch.
  *
- * `nestedShellTexts` is every literal shell text of it, for a guard to which the
- * place of a segment is nothing.
+ * `nestedShellTexts` is every shell text of it, literal or `unread`, for a guard
+ * that does not ask where a segment stands.
  *
  * Each text is what the receiving shell reads: the quotes of the outer word are
  * gone and those inside the text are not, so `bash -c 'rm "a"/b'` hands on
  * `rm "a"/b`. What reaches a stdin has one answer (`stdinTexts`), for a command
  * and for a compound, from every form of redirect and from a pipe; and what a
- * command writes into a pipe has one too (`writtenTexts`). A text the guard
- * cannot tell is handed on as `unread`, never left out.
+ * command writes into a pipe has one too (`writtenTexts`). A text on one of
+ * these routes that the guard cannot tell is handed on as `unread`. Only where
+ * the reading budget ends is one left out, and a guard refuses for that.
  *
  * Not here: a here-document that a shell on its opener line reads
  * (core/shell-heredoc), the script file that a shell's own words name
@@ -33,14 +34,15 @@
  * Pure.
  */
 
+import { quotedCommands } from "./shell-argument-commands";
+import { standsForLeftOut } from "./shell-brace-expansion";
 import {
   analyzeCommandHead,
-  commandName,
+  commandAsSplit,
   commandWords,
   envSplitText,
   pipeChains,
   placeBodies,
-  resolvedCommand,
   unquote,
   withoutDefinition,
   withoutQuotes,
@@ -49,7 +51,6 @@ import {
   type SegmentWithBodies,
 } from "./shell-command-head";
 import {
-  DATA_RUN,
   functionNames,
   functionsRun,
   heredocsAsLines,
@@ -60,77 +61,15 @@ import {
   type Functions,
   type HeredocDocument,
   type StdinRun,
-  type StdinUse,
 } from "./shell-heredoc";
 import { receivedPrograms, scriptWords, segmentCommand, type SegmentCommand } from "./shell-inline-program";
 import { spend, type ReadingBudget } from "./shell-match-views";
-import { namesLongOption } from "./option-words";
 import { isPrinter, printedBy } from "./shell-printed-text";
 import { redirectOperands, type RedirectOperand } from "./shell-redirects";
 import { renderedOffsets, scanSubstitutions, type RenderedBodies } from "./shell-substitution";
 import { holdsAnyTag, OPAQUE_PART } from "./shell-word-parts";
-import { READ_ONLY_STATE_COMMANDS } from "./tool-vocabulary";
 
 // ── From the command's own words ─────────────────────────────────────────────
-
-/** The long options of GNU `xargs` that must have a value; `--replace`, `--max-lines` and `--eof` take one only after `=`. */
-const XARGS_VALUE_OPTIONS: readonly string[] = ["arg-file", "delimiter", "max-args", "max-chars", "max-procs", "process-slot-var"];
-/**
- * A bundle of short `xargs` options whose last letter needs a value it does not
- * hold (`-n`, `-0n`): the first letter that may take one is the last of all.
- * GNU's `-i`, `-l` and `-e` take only a value fused to them; `-J`, `-R` and
- * `-S` are BSD's.
- */
-const XARGS_VALUE_BUNDLE = /^-[^adEILnPsJRSeil-]*[adEILnPsJRS]$/;
-
-/** Does this option of `xargs` take the next word as its value? */
-function takesNextWord(option: string): boolean {
-  if (!option.startsWith("--")) return XARGS_VALUE_BUNDLE.test(option);
-  return option !== "--" && !option.includes("=") && namesLongOption(option, XARGS_VALUE_OPTIONS);
-}
-
-/** The command `xargs` runs: its words after its own options and their values. */
-function xargsCommand(args: readonly string[]): readonly string[] {
-  for (let index = 0; index < args.length; index++) {
-    const word = unquote(args[index]);
-    if (!word.startsWith("-")) return args.slice(index);
-    if (takesNextWord(word)) index++;
-  }
-  return [];
-}
-
-/** `find` actions that run the words after them as a command, up to `;`/`+`. */
-const FIND_EXEC_ACTIONS: ReadonlySet<string> = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
-
-/** The commands `xargs` or `find -exec` runs, each as its words; none for another program. */
-export function argumentCommands(head: string, args: readonly string[]): readonly (readonly string[])[] {
-  if (head === "xargs") {
-    const command = xargsCommand(args);
-    return command.length > 0 ? [command] : [];
-  }
-  if (head !== "find") return [];
-  const commands: string[][] = [];
-  for (let index = 0; index < args.length; index++) {
-    if (!FIND_EXEC_ACTIONS.has(args[index])) continue;
-    const command: string[] = [];
-    for (index++; index < args.length && !/^(?:\\?;|\+)$/.test(args[index]); index++) command.push(args[index]);
-    if (command.length > 0) commands.push(command);
-  }
-  return commands;
-}
-
-/** The command a segment runs behind its wrappers, its words as bash splits them, or null when it runs none. */
-export function commandAsSplit(segment: string): Readonly<{ head: string; args: readonly string[] }> | null {
-  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
-  return analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
-}
-
-/** The commands `xargs` or `find -exec` runs, their words with the quotes the head judgment no longer sees:
- *  `xargs bash -c "echo \"it's\"; …"` hands on one program word. */
-export function quotedCommands(segment: string): readonly string[] {
-  const command = commandAsSplit(segment);
-  return command === null ? [] : argumentCommands(command.head, command.args).map((words) => words.join(" "));
-}
 
 /** The programs a segment's own words hand to a shell, or to a launcher that runs them as a command. */
 export function wordPrograms(segment: string): readonly string[] {
@@ -211,6 +150,13 @@ export function placeNested<Segment extends Pick<PlacedSegment, "text" | "start"
   return { chains: placed.map((chain) => chain.map((segment) => ({ ...segment, documents: owned[next++] }))), unplaced };
 }
 
+/** A text that a line hands to a shell of its own, or one the guard cannot tell. A file is not read here. */
+export type ShellText = Exclude<HandedText, { kind: "file" }>;
+
+/** The words of a brace expansion that nobody can tell, for its length or because bash versions differ: any at all, so any program. */
+export const LEFT_OUT_WORDS: ShellText =
+  Object.freeze({ kind: "unread", source: "a brace expansion", reason: "it has more words than the guard reads, or others in another bash" });
+
 const literalFrom = (source: string) => (text: string): HandedText => ({ kind: "literal", text, source });
 const fileNamed = (word: string): HandedText => ({ kind: "file", word });
 const isShown = (one: HandedText): boolean => one.kind !== "literal" || one.text.trim() !== "";
@@ -260,6 +206,7 @@ function printedWords(command: string, budget: ReadingBudget): readonly HandedTe
  * depth it holds, so each reading is paid for from `budget`.
  */
 function printedIn(body: string, depth: number, budget: ReadingBudget): readonly HandedText[] {
+  if (standsForLeftOut(body)) return [LEFT_OUT_WORDS];
   if (depth > MAX_SUBSTITUTION_DEPTH) return [{ kind: "unread", source: "the output of a substitution", reason: "it is nested too deeply" }];
   if (!spend(budget, body.length)) return [];
   const inner = scanSubstitutions(body, () => [OPAQUE_PART]).bodies;
@@ -353,30 +300,6 @@ const stdinTexts = (reader: Site | null, producers: readonly Site[]): readonly H
 /** Who runs what comes on stdin: a shell, another interpreter, or nobody. */
 type StdinReader = StdinRun["kind"];
 
-const NO_USE = Object.freeze<StdinUse>({ run: DATA_RUN, reads: false, executes: false });
-
-/** An option of `xargs` that gives, or may give, the text it replaces by what it reads. */
-const XARGS_REPLACE_OPTION = /^(?:-[^-]*[IJi]|--r)/;
-
-/**
- * Is this an `xargs` whose command runs nothing of what it is given, whatever
- * that is (`xargs grep -l x`)? Only a program that neither writes nor runs under
- * any use is one (`READ_ONLY_STATE_COMMANDS`), by its exact name, and `echo`,
- * which `xargs` runs by itself. The words that are read may be an option of the
- * command (`xargs bash` reads `-c`), a part of its program (`xargs -I{} sh -c 'wc
- * {}'`) or, where they replace a part of its name, the command.
- */
-function givesOnlyArguments(command: string): boolean {
-  const xargs = commandAsSplit(command);
-  if (xargs?.head !== "xargs") return false;
-  const given = xargsCommand(xargs.args);
-  if (given.length === 0) return true;
-  const options = xargs.args.slice(0, xargs.args.length - given.length).map(withoutQuotes);
-  const name = commandName(given[0]);
-  return READ_ONLY_STATE_COMMANDS.has(name)
-    && !(options.some((option) => XARGS_REPLACE_OPTION.test(option)) && options.some((option) => name.includes(option.at(-1) ?? "")));
-}
-
 /**
  * Who runs the stdin of each command of a line, by the answer here-documents
  * have (core/shell-heredoc): the command itself, a function it calls, or, where
@@ -384,7 +307,7 @@ function givesOnlyArguments(command: string): boolean {
  * eval "$l"`). Which variable goes from the one to the other is not followed.
  */
 function stdinReaders(sites: readonly Site[]): readonly StdinReader[] {
-  const uses = sites.map(({ command, bodies }) => (givesOnlyArguments(command) ? NO_USE : stdinUse(command, bodies)));
+  const uses = sites.map(({ command, bodies }) => stdinUse(command, bodies));
   const functions: Functions = { names: functionNames(sites.map(({ text }) => text).join("\n")), run: () => runTogether(uses) };
   const isReadTextRun = uses.some(({ executes }) => executes);
   return sites.map(({ command }, at) =>
@@ -404,6 +327,14 @@ function readsPrinted(command: string): boolean {
   return wordPrograms(command).some(holdsAnyTag) || scripts.some(isOutput);
 }
 
+/** May the words that a brace expansion left out name what this command runs: behind a wrapper, before the script of any
+ *  interpreter, or as an action of `find`? */
+function runsLeftOut({ command, bodies }: Site): boolean {
+  if (!bodies.some(standsForLeftOut)) return false;
+  const { head, reading } = segmentCommand(command);
+  return head === "find" || isOutput(head) || (reading !== null && scriptWords(reading).some(isOutput));
+}
+
 /**
  * What each command of a chain runs where it stands. A pipe carries what was
  * written since a program of the same family last read its own from it: that one
@@ -413,7 +344,7 @@ function readsPrinted(command: string): boolean {
 function chainTexts(sites: readonly Site[], readers: readonly StdinReader[]): readonly SegmentTexts[] {
   return sites.map((site, index) => {
     const reader = readers[index];
-    const printed = readsPrinted(site.command) ? site.printed() : [];
+    const printed = readsPrinted(site.command) || runsLeftOut(site) ? site.printed() : [];
     return {
       programs: [...wordPrograms(site.command), ...printed.flatMap((one) => (one.kind === "literal" ? [one.text] : []))],
       printed: printed.flatMap((one) => (one.kind === "literal" ? [] : [one])),
@@ -479,9 +410,6 @@ export function lineTexts(line: CutLine, budget: ReadingBudget): LineTexts {
     later: [...sites.flatMap(trapTexts), ...compoundTexts(chains, readers)],
   };
 }
-
-/** A text that a line hands to a shell of its own, or one the guard cannot tell. A file is not read here. */
-export type ShellText = Exclude<HandedText, { kind: "file" }>;
 
 /** Every text a line hands to a shell of its own, now or later, each literal text once, as far as `budget` goes (`lineTexts`). */
 export function nestedShellTexts(line: CutLine, budget: ReadingBudget): readonly ShellText[] {

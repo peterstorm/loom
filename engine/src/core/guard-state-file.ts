@@ -73,9 +73,11 @@
  * here-string: core/shell-nested-programs) is judged as a line too, one level
  * deeper, whether or not this line names guarded state: the quotes inside that
  * text are the inner shell's, and only its own reading takes them off. What the
- * outer line's reading refuses stays refused. A text that names guarded state
- * and that no reading opened blocks too, on a line that may run one
- * (`judgeLooseTexts`): a route nobody knows fails closed.
+ * outer line's reading refuses stays refused. Under this lies a net for the
+ * routes nobody knows (`judgeLooseTexts`): where a program on the line is known
+ * to run texts, a printed, given or kept text blocks too if it would as a
+ * command, and so does what was not read. The net is not whole
+ * (core/shell-loose-texts says what it leaves out).
  *
  * One decision reads its command within one budget (`ReadingBudget`,
  * core/shell-match-views, ADR-0199), and a command that costs more is blocked
@@ -582,15 +584,18 @@ function decide(line: LiteralText, scope: GuardScope): HookResult {
 }
 
 /** The judgment of every text that no reading of the line opened and that a program on it may run
- *  (core/shell-loose-texts): one that names guarded state is judged as the line it would be. */
+ *  (core/shell-loose-texts): one that names guarded state is judged as the line it would be, and what was not read may name
+ *  it. */
 function judgeLooseTexts(line: LiteralText, scope: GuardScope): HookResult {
-  const refused = looseTexts(line, scope.budget, scope.wasJudged)
-    .find(({ text }) => scope.guardedState(text) && decideAt(text, 1, scope).kind === "block");
-  return refused === undefined ? { kind: "allow" } : looseBlock(refused);
+  for (const one of looseTexts(line, scope.budget, scope.wasJudged)) {
+    if (one.kind === "unread") return unreadBlock(one.source, one.reason);
+    if (scope.guardedState(one.text) && decideAt(one.text, 1, scope).kind === "block") return looseBlock(one);
+  }
+  return { kind: "allow" };
 }
 
 /** The block for a line that holds such a text. */
-const looseBlock = ({ text, source }: LooseText): HookResult => ({
+const looseBlock = ({ text, source }: Extract<LooseText, { kind: "literal" }>): HookResult => ({
   kind: "block",
   message: [
     "BLOCKED: A text on this line names loom-guarded state, and a program on the line may run it.",
@@ -606,7 +611,7 @@ const looseBlock = ({ text, source }: LooseText): HookResult => ({
 const MAY_HIDE_A_NAME = /['"\\]|[^\s(;|&]\$\(|\)[^\s);|&]|[^\s(;|&]`|`[^\s);|&]/;
 
 /** May a text name guarded state, itself or in a text nested in it? One that names none and hides nothing is not opened,
- *  so what only nests deeply costs little and is not refused for its depth. */
+ *  so what only nests deeply costs little and is not refused for its depth, on a line that runs no text (`judgeLooseTexts`). */
 const mayNameGuarded = (text: string, scope: GuardScope): boolean => MAY_HIDE_A_NAME.test(text) || scope.guardedState(text);
 
 /** The decision for guard text at a nesting depth: the line at 0, and each

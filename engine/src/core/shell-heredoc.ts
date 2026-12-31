@@ -24,6 +24,7 @@
 
 import { match } from "ts-pattern";
 import { append } from "./append";
+import { givesOnlyArguments } from "./shell-argument-commands";
 import { findClosingBacktick, findClosingParen, scanSubstitutions } from "./shell-substitution";
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
 import { analyzeCommandHead, headBase, resolvedCommand, withoutDefinition, withoutQuotes } from "./shell-command-head";
@@ -79,7 +80,7 @@ export type StdinRun = Readonly<{ kind: "data" }> | CodeRun | Readonly<{ kind: "
  *  a `code` run also keeping its `reader`, the opener's pipe-chain group. */
 type HeredocFeed = Exclude<StdinRun, CodeRun> | (CodeRun & Readonly<{ reader: string }>);
 
-export const DATA_RUN: Readonly<{ kind: "data" }> = Object.freeze({ kind: "data" });
+const DATA_RUN: Readonly<{ kind: "data" }> = Object.freeze({ kind: "data" });
 const SHELL_RUN: Readonly<{ kind: "shell" }> = Object.freeze({ kind: "shell" });
 
 const RUN_RANK: Readonly<Record<StdinRun["kind"], number>> = { data: 0, code: 1, shell: 2 };
@@ -119,13 +120,14 @@ export type HeredocBody = Readonly<{ kind: "shell"; text: string }> | HeredocCod
 /**
  * What a command, resolved through its wrapper chain, does with its stdin
  * (`segment`, as written, is where it stands). `xargs` turns stdin lines into
- * command arguments, so it runs them as a shell does. An interpreter answers by
+ * command arguments, so it runs them as a shell does, unless its command runs
+ * nothing of what it is given (`givesOnlyArguments`). An interpreter answers by
  * its one reading (`readInterpreter`): a shell's program, another
  * interpreter's code, or data — which its inline program may still run. awk's
  * inline program is no command line and is not followed.
  */
 function stdinRun({ head, args }: Readonly<{ head: string; args: readonly string[] }>, segment: string, depth: number): StdinRun | "executes-variable" {
-  if (head === "xargs") return SHELL_RUN;
+  if (head === "xargs") return givesOnlyArguments(segment) ? DATA_RUN : SHELL_RUN;
   const reading = readInterpreter(head, args);
   if (reading === null) return DATA_RUN;
   const { family } = reading;

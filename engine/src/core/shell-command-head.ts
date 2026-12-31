@@ -29,7 +29,7 @@
  */
 
 import { append } from "./append";
-import { READ_ONLY_STATE_COMMANDS } from "./tool-vocabulary";
+import { COMMAND_WRAPPERS, READ_ONLY_STATE_COMMANDS } from "./tool-vocabulary";
 import { isReadOnlyAwkInvocation } from "./read-only-awk";
 import { FILTER_INERT_ENVIRONMENT, isReadOnlyFilterInvocation } from "./read-only-filters";
 import { GH_INERT_ENVIRONMENT, isReadOnlyGhInvocation } from "./read-only-gh";
@@ -456,20 +456,6 @@ export const headBase = (token: string): string => {
   return base.length > 0 && base !== "." && base !== ".." ? base : token;
 };
 
-/** Prefix wrappers that merely adjust the environment/priority of the command
- *  they launch. Unwrapped so `sudo bash << EOF`, `timeout 5 bash << EOF`, and
- *  `env -u FOO bash << EOF` are judged by the interpreter they actually run
- *  — a quoted body fed to any of those is still a script. The set is CLOSED
- *  and modest; an unknown wrapper is treated as not-an-interpreter
- *  (documented residual, same class as the multi-hop `cd` residual in
- *  config). `xargs` is deliberately NOT here: xargs turns stdin lines into
- *  command ARGUMENTS (an executed side of the body), and the group scan
- *  treats it as a script feed directly. */
-const WRAPPER_HEADS = new Set([
-  "sudo", "command", "builtin", "exec", "timeout", "nice", "nohup",
-  "setsid", "stdbuf", "taskset", "ionice", "chrt", "watch", "env", "time",
-]);
-
 /** Wrapper options that CONSUME the next token, so it must not be mistaken
  *  for the wrapped command (`sudo -u root bash`, `timeout -s KILL 5 bash`).
  *  BOOLEAN flags are deliberately ABSENT from this table: `sudo -S` (read
@@ -481,7 +467,7 @@ const WRAPPER_HEADS = new Set([
  *  guard exists to close (round-3 reviewer, upheld by the refutation panel).
  *  Boolean flags instead take the plain flag-skip below, leaving the
  *  wrapped command to be resolved as usual. A wrapper with no value-taking
- *  option (`command`, `builtin`, `setsid`, `nohup`) has no row: WRAPPER_HEADS
+ *  option (`command`, `builtin`, `setsid`, `nohup`) has no row: `COMMAND_WRAPPERS`
  *  is the closed set of wrappers, and a missing row means "consumes nothing". */
 const WRAPPER_FLAG_ARGS: Readonly<Record<string, readonly string[]>> = {
   sudo: ["-u", "-g", "-C", "-p", "-T", "-R", "-r", "-D"],
@@ -560,7 +546,7 @@ function directoryOption(head: string, word: string, next: string | undefined): 
  *  value as a command line. */
 function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
   const head = headBase(commandName(tokens[0] ?? ""));
-  if (!WRAPPER_HEADS.has(head)) return null;
+  if (!COMMAND_WRAPPERS.has(head)) return null;
   const consume = WRAPPER_FLAG_ARGS[head] ?? [];
   const directories: (string | null)[] = [];
   let i = 1;
@@ -683,6 +669,12 @@ export type AnalyzedCommand<Cut extends WordCut> = CutCommand<Cut> & Readonly<{ 
 export function resolvedCommand<Cut extends WordCut>(command: CutCommand<Cut>): (CutCommand<Cut> & Pick<ResolvedCommand, "directories">) | null {
   const resolved = resolvedInterpreter(command.head, command.args);
   return resolved === null ? null : { cut: command.cut, ...resolved };
+}
+
+/** The command a segment runs behind its wrappers, its words as bash splits them, or null when it runs none. */
+export function commandAsSplit(segment: string): Readonly<{ head: string; args: readonly string[] }> | null {
+  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
+  return analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
 }
 
 /** A `NAME=value` word: an assignment — before the head, a prefix of the command. */

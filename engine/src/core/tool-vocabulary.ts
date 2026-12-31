@@ -123,3 +123,17 @@ export const READ_ONLY_STATE_COMMANDS: ReadonlySet<string> = frozenSet([
   "cksum", "b2sum", "sha224sum", "sha384sum", "sha512sum",
   "pgrep", "pidof",
 ]);
+
+/** Prefix wrappers that merely adjust the environment/priority of the command
+ *  they launch. Unwrapped so `sudo bash << EOF`, `timeout 5 bash << EOF`, and
+ *  `env -u FOO bash << EOF` are judged by the interpreter they actually run
+ *  — a quoted body fed to any of those is still a script. The set is CLOSED
+ *  and modest; an unknown wrapper is treated as not-an-interpreter
+ *  (documented residual, same class as the multi-hop `cd` residual in
+ *  config). `xargs` is deliberately NOT here: xargs turns stdin lines into
+ *  command ARGUMENTS, so who runs a stdin says itself when those may be a
+ *  program (`stdinUse`, core/shell-heredoc). */
+export const COMMAND_WRAPPERS: ReadonlySet<string> = frozenSet([
+  "sudo", "command", "builtin", "exec", "timeout", "nice", "nohup",
+  "setsid", "stdbuf", "taskset", "ionice", "chrt", "watch", "env", "time",
+]);

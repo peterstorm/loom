@@ -6,6 +6,7 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { WORDS_LEFT_OUT } from "../../src/core/shell-brace-expansion";
 import { plainReading, readingSteps } from "../../src/core/shell-line-lexer";
 import { markedLine } from "../fixtures/shell-line-grammar";
 
@@ -216,12 +217,16 @@ describe("what a reading may cost", () => {
     const group = (options: number): string => `{${"abcdefgh,".repeat(options)}i}`;
     const manyWords = group(40).repeat(2);
     // A cut leaves room for a few words more, so what is asked for behind it is a quarter of the whole room.
-    const isCut = (line: string): boolean => spelled(`${line}; echo x/${group(40)}${group(20)}`).endsWith("$(:)");
+    const isCut = (line: string): boolean => spelled(`${line}; echo x/${group(40)}${group(20)}`).endsWith(WORDS_LEFT_OUT);
     // A redirect takes one word, and a path behind a variable stays one: neither is written out, and both were spelled.
     for (const kept of [`ls > ${manyWords}`, `ls $dir/${manyWords}`]) {
       expect(spelled(kept), kept).toBe(kept);
       expect([isCut(kept), isCut(Array.from({ length: 4 }, () => kept).join("; "))], kept).toEqual([false, true]);
     }
+    // One of which words were left out stays only where each of them begins with a path: `-c` may be among them.
+    const long = `ls $dir/${group(100).repeat(3)}`;
+    expect(spelled(long)).toBe(long);
+    expect(spelled(`ls {$dir/a,-c}${group(100).repeat(3)}`).endsWith(WORDS_LEFT_OUT)).toBe(true);
   });
 
   it("counts a step for each character it reads", () => expect(["", "ls", "ls -l"].map(readingSteps)).toEqual([0, 2, 5]));

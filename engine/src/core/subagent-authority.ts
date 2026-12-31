@@ -158,6 +158,7 @@ import { plainReading, type PlainReading } from "./shell-line-lexer";
 import {
   analyzeCommandHead,
   ASSIGNMENT_WORD,
+  commandAsSplit,
   commandNamesRebound,
   commandWords,
   evaluatedWords,
@@ -197,7 +198,8 @@ import {
   type HeredocCode,
 } from "./shell-heredoc";
 import { inlinePrograms, scriptWords, segmentCommand, type InterpreterReading, type SegmentCommand } from "./shell-inline-program";
-import { argumentCommands, commandAsSplit, lineTexts, placeNested, quotedCommands, type HandedText, type SegmentTexts } from "./shell-nested-programs";
+import { argumentCommands, quotedCommands } from "./shell-argument-commands";
+import { lineTexts, placeNested, type HandedText, type SegmentTexts } from "./shell-nested-programs";
 import { LOOSE_TEXT_ADVICE, looseTexts } from "./shell-loose-texts";
 import { redirectOperands } from "./shell-redirects";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
@@ -378,9 +380,9 @@ type ParentOnlyHelper = (typeof PARENT_ONLY_HELPERS)[number];
 export type HelperOperationSplit = Readonly<{ known: ReadonlySet<string>; readOnly: ReadonlySet<string> }>;
 export type AuthorityHelperOperations = Readonly<Record<AuthorityHelper, HelperOperationSplit>>;
 
-/** A refusal as the guard judged it: each text is guard text, a tag still its
+/** The refusal of a command as the guard judged it: each text is guard text, a tag still its
  *  reserved code unit. Never leaves the guard; `SubagentAuthorityRefusal` does. */
-type JudgedRefusal =
+type CommandRefusal =
   | Readonly<{ rule: "authority-helper-operation"; segment: string; helper: AuthorityHelper | "unresolved"; operation: string | null }>
   | Readonly<{ rule: "parent-only-helper"; segment: string; helper: ParentOnlyHelper }>
   | Readonly<{ rule: "authority-path-write"; segment: string; path: string }>
@@ -389,14 +391,17 @@ type JudgedRefusal =
   | Readonly<{ rule: "too-much-to-read"; segment: string }>
   /** `reader` is given a text that the line does not tell (`HandedText`), so it may be any command. */
   | Readonly<{ rule: "unread-program"; segment: string; reader: "shell" | "interpreter"; source: string; reason: string }>
-  /** A text (`segment`, from `source`) that no reading of the line opened would be refused if it ran, and a program on the
-   *  line may run it (core/shell-loose-texts). */
-  | Readonly<{ rule: "unopened-text"; segment: string; source: string }>
   | Readonly<{ rule: "composed-problem-report"; segment: string }>
   | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string }>
   | Readonly<{ rule: "nested-harness"; segment: string; harness: string }>
   | Readonly<{ rule: "interpreter-authority-code"; segment: string; reason: string }>
   | Readonly<{ rule: "unreadable-script"; segment: string; path: string; reason: string }>;
+
+/** The refusal of a text (`segment`, from `source`) that no reading of the line opened: the rule `asCommand` refuses it as a
+ *  command, and a program on the line may run it (core/shell-loose-texts). */
+type LooseTextRefusal = Readonly<{ rule: "unopened-text"; segment: string; source: string; asCommand: CommandRefusal["rule"] }>;
+
+type JudgedRefusal = CommandRefusal | LooseTextRefusal;
 
 /**
  * A refusal as the subagent is shown it: the judged refusal through one
@@ -1488,12 +1493,12 @@ function scopedLine(line: ParsedText, inherited: PathScope): ScopedLine {
   };
 }
 
-type Judged = JudgedRefusal | null;
+type Judged = CommandRefusal | null;
 
-const refuseUnparseable = (segment: string): JudgedRefusal =>
+const refuseUnparseable = (segment: string): CommandRefusal =>
   ({ rule: "unparseable-authority-command", segment });
 
-const refuseTooMuch = (command: string): JudgedRefusal => ({ rule: "too-much-to-read", segment: commandShown(command) });
+const refuseTooMuch = (command: string): CommandRefusal => ({ rule: "too-much-to-read", segment: commandShown(command) });
 
 /** Shell text a segment executes as a program of its own — `bash -c '…'`,
  *  `eval …`, `xargs <command…>`, `find … -exec <command…> ;` — and the
@@ -1914,7 +1919,7 @@ type SegmentFacts = Readonly<{
 /** A segment is refused on its own (an authority helper operation, or a
  *  program it executes), or yields the facts its pipe-chain is judged on. */
 type SegmentJudgment =
-  | Readonly<{ kind: "refused"; refusal: JudgedRefusal }>
+  | Readonly<{ kind: "refused"; refusal: CommandRefusal }>
   | Readonly<{ kind: "judged"; facts: SegmentFacts }>;
 
 function judgeLine(line: ParsedLine, context: LiteralContext, scope: PathScope): Judged {
@@ -1949,7 +1954,7 @@ const nestedBodies = ({ line, everywhere, chains }: ScopedLine): readonly Readon
  *  held for the segments after it, and never dropped. */
 function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: LiteralContext): Judged {
   let unreadable: Judged = null;
-  const refusing = (found: JudgedRefusal): JudgedRefusal => found.rule === "harness-hook-entrypoint" ? found : unreadable ?? found;
+  const refusing = (found: CommandRefusal): CommandRefusal => found.rule === "harness-hook-entrypoint" ? found : unreadable ?? found;
   // What the line does to the shell reaches its nested bodies too (`T=/tmp; echo $(rm -rf $T/x)`).
   for (const { body, scope } of nestedBodies({ line, everywhere, chains })) {
     const judged = judgeLine(body, context, scope);
@@ -2000,12 +2005,17 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
 /** Judge every text that no reading of the typed line opened and that a program on it may run (core/shell-loose-texts), by
  *  what it names literally, in every directory the line is known to reach: nobody knows that it runs, so what it leaves to
  *  its runtime is not held against it, nor a move that nobody can place (`eval "$x"`). One that was judged in only some of
- *  those directories is judged again: the line may hold another copy of it, which runs elsewhere. */
-function judgeLooseTexts({ line, everywhere }: ScopedLine, parse: LineParser, context: LiteralContext): Judged {
+ *  those directories is judged again: the line may hold another copy of it, which runs elsewhere. What was not read is
+ *  refused, as where a shell is known to get it. */
+function judgeLooseTexts({ line, everywhere }: ScopedLine, parse: LineParser, context: LiteralContext): JudgedRefusal | null {
   const scope: PathScope = { ...asScript(everywhere), cwdUnresolved: false };
   const wasJudged = (text: string): boolean => scope.judgedTexts.covers(text, scope.cwds);
-  const refused = looseTexts(line.text, scope.budget, wasJudged).find(({ text }) => judgeLine(parse(text, 1), context, scope) !== null);
-  return refused === undefined ? null : { rule: "unopened-text", segment: commandShown(refused.text), source: refused.source };
+  for (const one of looseTexts(line.text, scope.budget, wasJudged)) {
+    if (one.kind === "unread") return { rule: "unread-program", segment: commandShown(line.text), reader: "shell", source: one.source, reason: one.reason };
+    const judged = judgeLine(parse(one.text, 1), context, scope);
+    if (judged !== null) return { rule: "unopened-text", segment: commandShown(one.text), source: one.source, asCommand: judged.rule };
+  }
+  return null;
 }
 
 /** Judge every program `segment` of a line is fed: shell text as lines of
@@ -2259,7 +2269,7 @@ export type AuthorityLine = Readonly<{
 
 /** A judgment as the decision it answers: no refusal is the guard's no-opinion
  *  `allow`, and a refusal is shown (`displayFields`). */
-const decided = (refusal: Judged): SubagentAuthorityDecision =>
+const decided = (refusal: JudgedRefusal | null): SubagentAuthorityDecision =>
   (refusal === null ? ALLOW : { kind: "refuse", refusal: displayFields(refusal) });
 
 /**
@@ -2635,11 +2645,13 @@ const unreadProgram = ({ segment, reader, source, reason }: Extract<SubagentAuth
   "Write the commands out on the line, or put them in a script file and run that.",
 ].join("\n");
 
-/** The refusal of a command that holds a text a program on it may run: the text, where it stands, and how to have it read. */
-const unopenedText = ({ segment, source }: Extract<SubagentAuthorityRefusal, { rule: "unopened-text" }>): string => [
-  "BLOCKED by loom guard-subagent-authority (ADR-0179): a text on this line would change audit or orchestration authority, and a program on the line may run it.",
+/** The refusal of a command that holds a text a program on it may run: the text, where it stands, the rule that refuses it as
+ *  a command, and how to have it read. */
+const unopenedText = ({ segment, source, asCommand }: Extract<SubagentAuthorityRefusal, { rule: "unopened-text" }>): string => [
+  "BLOCKED by loom guard-subagent-authority (ADR-0179): a text on this line is refused as a command, and a program on the line may run it.",
   "Rule: unopened-text",
   `The text, ${source}: ${JSON.stringify(segment)}`,
+  `The rule \`${asCommand}\` refuses it as a command.`,
   LOOSE_TEXT_ADVICE,
 ].join("\n");
 

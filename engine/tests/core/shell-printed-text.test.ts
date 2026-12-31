@@ -67,6 +67,18 @@ describe.skipIf(MODERN_BASH === null)("a text it gives is what bash prints", () 
   });
 });
 
+describe("what printf puts in a variable is its format and words, behind its options", () => {
+  const OPTIONS: readonly (readonly string[])[] = [["-v", "x"], ["-vx"], ["'-vx'"], ['"-v"', "x"], ["-v", "x", "--"], ["-vx", "--"], ["-vy", "-v", "x"], ["-v", "y", "-vx"]];
+
+  it.each(OPTIONS.map((options) => [options.join(" "), options] as const))("printf %s", (_name, options) => {
+    expect(texts("printf", ...options, "'rm %s;'", "a", "b")).toEqual(["rm a;rm b;"]);
+  });
+
+  it.skipIf(MODERN_BASH === null)("as bash has it", () => {
+    expect(bashPrints(OPTIONS.map((options) => `x=; builtin printf ${options.join(" ")} 'rm %s;' a b; builtin printf %s "$x"`))).toEqual(OPTIONS.map(() => "rm a;rm b;"));
+  });
+});
+
 describe("printf uses its format again until no word is left", () => {
   it.each([
     ["each word on a line of its own", ["'%s\\n'", "true", "'rm a'"], "true\nrm a\n"],
