@@ -28,9 +28,18 @@ import { guardDecision } from "../fixtures/guard-decision";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 import { talliedResult } from "../fixtures/task-mutation";
 
+/** An installation at a path the shell has to quote. */
+const QUOTED = loomCommandsAt("/home/o'brien/.claude/plugins/loom");
+
+/** The guard's answer to a command of the running package, or of `QUOTED` where that one runs. */
+function authorityBlock(command: string) {
+  const observed = observeSubagentAuthorityContext("/repo");
+  return subagentAuthorityBlock(command, { ...observed, typedScripts: [...observed.typedScripts, ...QUOTED.typedScripts] });
+}
+
 const COMMANDS = [
   LOOM_COMMANDS.mutationCheck("T1"),
-  loomCommandsAt("/home/o'brien/.claude/plugins/loom").mutationCheck("T12"),
+  QUOTED.mutationCheck("T12"),
   `cd /repo && ${LOOM_COMMANDS.mutationCheck("T1")}`,
 ];
 
@@ -75,7 +84,11 @@ afterEach(() => {
 
 describe("the Task mutation check's command under the guards", () => {
   it.each(COMMANDS)("guard-subagent-authority lets an implementer run %s", (command) => {
-    expect(subagentAuthorityBlock(command, observeSubagentAuthorityContext("/repo"))).toBeNull();
+    expect(authorityBlock(command)).toBeNull();
+  });
+
+  it("guard-subagent-authority refuses the command of an installation that is not the running one", () => {
+    expect(subagentAuthorityBlock(QUOTED.mutationCheck("T12"), observeSubagentAuthorityContext("/repo"))).not.toBeNull();
   });
 
   it("guard-subagent-authority still refuses the same CLI aimed at a hook route", () => {
@@ -121,12 +134,12 @@ describe("the mutation-check route", () => {
 describe("the Task owner check's command (ADR-0092), under the same guards and ledger", () => {
   const OWNER_COMMANDS = [
     LOOM_COMMANDS.ownerCheck("T1"),
-    loomCommandsAt("/home/o'brien/.claude/plugins/loom").ownerCheck("T12"),
+    QUOTED.ownerCheck("T12"),
     `cd /repo && ${LOOM_COMMANDS.ownerCheck("T1")}`,
   ];
 
   it.each(OWNER_COMMANDS)("guard-subagent-authority and the State File guard let an implementer run %s", (command) => {
-    expect(subagentAuthorityBlock(command, observeSubagentAuthorityContext("/repo"))).toBeNull();
+    expect(authorityBlock(command)).toBeNull();
     expect(guardDecision(command)).toBe("allow");
   });
 
