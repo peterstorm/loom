@@ -122,6 +122,7 @@ import {
 } from "./child-write-grant";
 import { createPiChildHold } from "./child-hold";
 import { shutdownPiSession } from "./session-shutdown";
+import { createScreenStderr } from "./screen-stderr";
 import { createPiEvidenceRecorder } from "./evidence-recorder";
 import { createPiOrderFeedback, withRecorderNotices } from "./write-order-feedback";
 import { loomCommands } from "../engine/src/core/loom-cli-command";
@@ -296,6 +297,7 @@ export default function (
     productionOrderFeedbackPorts(loomCommands(PACKAGE_ROOT)),
   );
   const childHold = createPiChildHold(childWriteGrants);
+  const screenStderr = createScreenStderr(join(resolvePiAgentDirectory(process.env, homedir()), "loom-stderr.log"));
 
   // ─── Evidence Recorder (tool_result, AD-8) ────────────────────────────
   // A granted child records its own tool calls into the PARENT session's
@@ -620,6 +622,8 @@ export default function (
   // ─── Session Lifecycle ────────────────────────────────────────────────
 
   pi.on("session_start", async (_event, ctx) => {
+    // First, so that what the rest of the start reports is off the screen too.
+    screenStderr.start(ctx.ui);
     // ADR-0067: republish the parent marker with this session's id, so every
     // child launched from it names the session it belongs to.
     markPiParentEnvironment(ctx.sessionManager.getSessionId() ?? null);
@@ -674,13 +678,17 @@ export default function (
   registerLoomEmissionReadiness(pi);
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    await shutdownPiSession(childSessionKey(ctx), {
-      parentSessions,
-      childWriteGrants,
-      emissionLaunchBridge,
-      reviewWitnesses,
-      durableClaimReleases: piDurableClaimReleasePorts,
-    });
+    try {
+      await shutdownPiSession(childSessionKey(ctx), {
+        parentSessions,
+        childWriteGrants,
+        emissionLaunchBridge,
+        reviewWitnesses,
+        durableClaimReleases: piDurableClaimReleasePorts,
+      });
+    } finally {
+      screenStderr.end();
+    }
   });
 
   // ─── Resume Context (before_agent_start) ──────────────────────────────
