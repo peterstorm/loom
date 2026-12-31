@@ -92,6 +92,9 @@ const withoutSpans = (text: string, spans: readonly CodeSpan[]): string =>
 const FILE_EXTENSION =
   /\.(?:md|mdx|ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|jsonl|sh|bash|zsh|yml|yaml|toml|txt|java|kt|kts|scala|rs|py|go|lua|html|css|scss|sql|xml|gradle|lock|nix|csv|svg|png)$/i;
 
+/** Does a path or name end in a file's extension, rather than in a word after a dot? */
+export const namesAFile = (name: string): boolean => FILE_EXTENSION.test(name);
+
 /** A `scheme:` prefix: a URL, `node:fs`, `mailto:`. */
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
@@ -156,9 +159,9 @@ export function spanReference(located: Located): DocReference | null {
   const { text } = located;
   if (text === "" || /\s/.test(text) || SCHEME.test(text) || PLACEHOLDER.test(text)) return null;
   if (NOT_A_PROJECT_NAME.test(text) || HEX_RUN.test(text) || DOCUMENT_ID.test(text)) return null;
-  if (MEDIA_TYPE.test(text) && !FILE_EXTENSION.test(text)) return null;
+  if (MEDIA_TYPE.test(text) && !namesAFile(text)) return null;
   const withoutLine = text.replace(LINE_SUFFIX, "");
-  const pathShaped = withoutLine.includes("/") || withoutLine.includes("#") || FILE_EXTENSION.test(withoutLine);
+  const pathShaped = withoutLine.includes("/") || withoutLine.includes("#") || namesAFile(withoutLine);
   return pathShaped ? pathReference(located, withoutLine) : tokenReference(located);
 }
 

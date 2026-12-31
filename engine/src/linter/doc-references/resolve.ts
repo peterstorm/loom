@@ -31,6 +31,7 @@
  */
 
 import { posix } from "node:path";
+import { namesAFile } from "./extract";
 import {
   ADR_DIRECTORY,
   type DanglingReason,
@@ -87,14 +88,15 @@ const spellingsOf = (candidate: string, directory: boolean): readonly string[] =
     ? [candidate]
     : [candidate, ...MODULE_EXTENSIONS.map((extension) => `${candidate}${extension}`)];
 
-/** A Lua module and one member of the table it returns: shell/git.locate. */
-const LUA_MEMBER = /^(.*\/[\w-]+)\.([A-Za-z_]\w*)$/;
-
-/** The Lua module file a candidate names a member of, when the source holds that member, else null. */
+/**
+ * The Lua module file a candidate names a member of (shell/git.locate), when
+ * the source holds that member, else null. A file beside the module
+ * (shell/git.md) is no member of it.
+ */
 function luaModuleOf(candidate: string, index: ReferenceIndex): string | null {
-  const [, module, member] = LUA_MEMBER.exec(candidate) ?? [];
-  if (module === undefined || member === undefined || !index.inSource(member)) return null;
-  return index.entryAt(`${module}.lua`) === "file" ? `${module}.lua` : null;
+  const member = posix.extname(candidate);
+  const module = `${candidate.slice(0, candidate.length - member.length)}.lua`;
+  return !namesAFile(candidate) && index.inSource(member.slice(1)) && index.entryAt(module) === "file" ? module : null;
 }
 
 /** The first candidate, in frame order, holding the kind of entry the reference asks for. */

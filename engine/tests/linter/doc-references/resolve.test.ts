@@ -72,6 +72,8 @@ describe("a path resolves in named frames, nearest first", () => {
     expect(resolve(path("lua/plugin/shell/git.locate"))).toEqual({ ok: true, value: { via: "entry", path: "lua/plugin/shell/git.lua" } });
     expect(resolve(path("lua/plugin/shell/git.retired"))).toMatchObject({ ok: false, error: { kind: "no-such-path" } });
     expect(resolve(path("lua/plugin/shell/gone.locate"))).toMatchObject({ ok: false, error: { kind: "no-such-path" } });
+    // A file beside the module is not its member, though the source holds the word `json`.
+    expect(resolve(path("lua/plugin/shell/git.json"))).toMatchObject({ ok: false, error: { kind: "no-such-path" } });
     // A directory is never a module.
     expect(resolve(path("lua/plugin/shell/git.locate/"))).toMatchObject({ ok: false, error: { kind: "no-such-path" } });
     // A TypeScript module's member is written another way: only Lua's `require` value is spelled so.
