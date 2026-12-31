@@ -1,6 +1,6 @@
 # Verification
 
-What Loom runs to check a Task or a Wave, and how an operator configures it: the verification manifest, critical-repair checks, the three stop checks, implementation attempts and their settlement, owner verification at the Wave Gate, the distill pass, and Acceptance Contracts with their skeletons. The read-only views of this state are in [Helpers](reference/helpers.md#read-only-helpers).
+What Loom runs to check a Task or a Wave, and how an operator configures it: the verification manifest, critical-repair checks, the Change Gate, the five stop checks, implementation attempts and their settlement, Problem Reports, owner verification at the Wave Gate, the distill pass, and Acceptance Contracts with their skeletons. The read-only views of this state are in [Helpers](reference/helpers.md#read-only-helpers).
 
 ## The verification manifest
 
@@ -406,7 +406,7 @@ Run it from the repository. A change to a module that most of the project import
 
 ## Stop checks
 
-When an implementation agent stops, the engine runs up to five checks before it settles the Task, in this order: the Acceptance Stop Check, the Affected-Test Stop Check, the Task mutation check, the Task owner check and the lint of the changed files. Each can keep the same agent working. None is completion evidence, and on Pi each only reports. The lint is also judged again at settlement, on both harnesses. To see what the first two would run for a Task, print its [Stop-Check Plan](reference/helpers.md#what-will-the-stop-checks-run-at-a-tasks-stop).
+When an implementation agent stops, the engine runs up to five checks before it settles the Task, in this order: the Acceptance Stop Check, the Affected-Test Stop Check, the Task mutation check, the Task owner check and the lint of the changed files. Each can keep the same agent working — on Claude Code through the SubagentStop hook, and on Pi (from Pi 0.87.0) inside the child's own process ([below](#stop-checks-of-a-pi-child)); the parent's re-check on Pi, and runs on older Pi or `claude`/`agy` children, report only. None is completion evidence. The lint is also judged again at settlement, on both harnesses. To see what the first two would run for a Task, print its [Stop-Check Plan](reference/helpers.md#what-will-the-stop-checks-run-at-a-tasks-stop).
 
 ### Acceptance Stop Check (claimants)
 

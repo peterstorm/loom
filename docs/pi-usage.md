@@ -14,7 +14,7 @@ Through the shared engine:
 - exact model and Skill request policy;
 - immutable Run Directories and exact-byte capture of Agent results;
 - scoped phase and panel artifact writes, and Task-bound implementation writes;
-- an emission tool for reviewers and refutation verifiers on the qualified route ([Emission activation](#emission-activation-readiness-errors-and-retry-budget)).
+- an emission tool for reviewers, refutation verifiers, and architecture judges on the qualified route ([Emission activation](#emission-activation-readiness-errors-and-retry-budget)).
 
 Two limits: Pi children run without the live phase gate of a [Guarded Skill Machine](../machines/README.md#known-residual-limits), and an interactive phase Agent supports Pi's standard dialogs but not custom TUI components.
 

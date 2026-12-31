@@ -85,10 +85,11 @@ This map states no sizes: every change moves them, and the tree itself answers.
 | `/spec-check` | Read-only implementation-vs-requirements audit | reads | No |
 | `/brainstorming`, `/specify`, `/clarify` | Requirements-only phases | only under `/loom` | No |
 | `/lint-project` | Set up + run the two-tier linter | No | No |
+| `/retro [--wave <N>]` | Retrospective from engine-recorded friction | reads | No |
 
 Skip flags are explicit lifecycle bypasses recorded in the State File at `init-state`
 (`--skip-specify` implies brainstorm+specify+clarify). `--complete`/`--abort` are
-deliberately **not** implemented flags: completion goes through `helper orchestration
+deliberately **not** implemented flags: completion goes through `helper
 complete-orchestration` after the final Wave Gate; abandonment through the guarded
 cleanup helper. *(docs — verified against phase-init and the operations doc.)*
 
@@ -1432,7 +1433,7 @@ per-mechanism *why it works* and *what remains*.
 | `guard-state-file` | bash | crash ⇒ block | State File, evidence/bindings, machine defs |
 | `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority; an attesting attempt's scope; an implementation attempt's Git writes in the project |
 | `record-evidence` | post | never blocks | ledger facts; the in-flight I6 notice (ADR-0124) |
-| `lint-file` | post | blocks on a violation, an engine error or a dead engine (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
+| `lint-file` | post | blocks on a violation, an engine error or a dead engine (immediate tier) | edit-time rule enforcement; the full tier runs at Task stop/settlement (ADR-0164), in the Change Gate (ADR-0162), and at the Wave Gate |
 | `type-diagnostics` | post | advisory | type-check feedback in-loop |
 | `mark-subagent-active` | start | records | machine binding, attempt binding |
 | `record-orchestration-spawn` | post | records | correlator ↔ request authority |

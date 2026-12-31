@@ -1,6 +1,6 @@
 # Lint Rules Reference
 
-Loom's linter runs declarative JSON regex rules and programmatic TypeScript rules after every edit and at the Wave Gate. This file is the reference for the rule schema, the project configuration and every shipped rule.
+Loom's linter runs declarative JSON regex rules and programmatic TypeScript rules after every edit, at every Task's stop and settlement, in the Change Gate, at the Wave Gate, and in whole-project scans (`lint-project`). This file is the reference for the rule schema, the project configuration and every shipped rule.
 
 - Setting up and running the linter in a project: the `lint-project` skill (`skills/lint-project/SKILL.md`).
 - The runner's scope, options, exit codes and how the rules directory is found: [`runner.md`](../skills/lint-project/references/runner.md).
@@ -605,10 +605,10 @@ A file with no marker is not Fugue-generated and is ignored. A malformed marker 
 | Tier | When | Rules |
 |------|------|-------|
 | `immediate` | After every edit (Claude Code PostToolUse, Pi tool result) | Regex rules, plus the programmatic rules marked immediate above |
-| `full` | At the Wave Gate and in `lint-project` | Every rule |
+| `full` | At every Task's stop and settlement ([ADR-0164](../docs/adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)), in the Change Gate ([ADR-0162](../docs/adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)), at the Wave Gate, and in `lint-project` | Every rule |
 
 - Regex rules are tested line by line: `^` and `$` anchor to the line, and the matched line is reported.
-- Both hook tiers are touch-scoped: the edit hook lints the file that was edited and the Wave Gate lints the Wave's `files_modified`, so enabling a rule with a backlog does not block unrelated edits. `lint-project` is not touch-scoped: it lints the whole project, and a backlog fails it until it is fixed or baselined.
+- Hook and gate tiers are touch-scoped: the edit hook lints the file that was edited, Task stop/settlement and the Change Gate lint changed files, and the Wave Gate lints the Wave's `files_modified`, so enabling a rule with a backlog does not block unrelated edits. `lint-project` is not touch-scoped: it lints the whole project, and a backlog fails it until it is fixed or baselined.
 - The linter fails closed: a malformed rule, a refused config, an exceeded deadline or a crash blocks the edit and shows the error.
 - Type errors are not a lint tier. A separate advisory check runs the project's incremental `tsc` after an edit and never blocks; see [Advisory type diagnostics](../docs/operations.md#advisory-type-diagnostics).
 
