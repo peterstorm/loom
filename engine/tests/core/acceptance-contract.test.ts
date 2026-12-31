@@ -746,6 +746,13 @@ describe("wire parsers — contracts and report facts round-trip exactly", () =>
     expect(parseAcceptanceContracts([{ ...contract(), freeze: { state: "frozen", wave: 1, paths: [], roster: ROSTER } }])).toMatchObject({ ok: false });
   });
 
+  it.each(["id", "title", "statement", "contractTask"])("refuses a contract whose %s is no text, by the name of the field", (field) => {
+    for (const value of [7, null, ""]) {
+      expect(parseAcceptanceContracts([{ ...contract(), [field]: value }]), JSON.stringify(value))
+        .toEqual({ ok: false, error: expect.stringContaining(`[0].${field} `) });
+    }
+  });
+
   it("refuses an anchor named twice in an acceptance file or a roster entry, as the plan grammar does", () => {
     const twiceInFile = { ...contract(), acceptance: [{ path: ACCEPTANCE, anchors: ["AS-003", "AS-003", "AS-004"] }] };
     expect(parseAcceptanceContracts([twiceInFile])).toMatchObject({
