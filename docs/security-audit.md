@@ -261,10 +261,18 @@ notice naming why and which policy applies.
   the command that carries it: a hook type followed by one of its routes
   (`subagent-stop dispatch`, from `KNOWN_HANDLERS`) is refused in any command
   that does more than read, and so is a first word for the Loom CLI that is
-  known only at runtime (`bun …/cli.ts "$1"`), in a script as on a typed line.
-  That covers `hooks/scripts/*.sh`, run or sourced. `echo`, `grep`, a commit
-  message or a test filter that mentions a route stays allowed. A parent-only
-  helper operation is refused the same way, whatever command carries it.
+  known only at runtime (`bun …/engine/src/cli.ts "$1"`), in a script as on a
+  typed line. That covers `hooks/scripts/*.sh`, run or sourced, and the smoke
+  scripts that drive hook routes: `scripts/smoke-panel-mode.sh`,
+  `artifacts/tests/integration-hooks.sh` and
+  `artifacts/tests/smoke-deterministic-core.sh` are the parent session's or CI's
+  to run, not a subagent's. The Loom CLI is `loom`, or a path that ends in
+  `engine/src/cli.ts`, as written or where its link leads, unless the
+  `engine/package.json` there names another package. Another project's CLI may
+  be given any word (`node dist/cli.js "$FILE"`, a package manager's shim).
+  `echo`, `grep`, a commit message or a test filter that mentions a route stays
+  allowed. A parent-only helper operation is refused the same way, whatever
+  command carries it.
 - **Authority paths.** A write or redirection onto a registered run's authority
   entries, onto the run directory itself or an ancestor of it, or into a
   protected directory (the subagent directory, which holds the run registry and

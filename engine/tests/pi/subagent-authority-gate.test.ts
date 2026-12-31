@@ -401,6 +401,11 @@ describe("parity with the Claude Code adapter", () => {
     expect(await decided("echo subagent-stop dispatch")).toBeUndefined();
   });
 
+  it("Pi leaves another project's CLI its own words", async () => {
+    for (const command of ["node dist/cli.js \"$FILE\"", "for f in *.json; do node dist/cli.js \"$f\"; done", "exec node \"$basedir/../tsx/dist/cli.mjs\" \"$@\""])
+      expect(await piBashAuthorityDecision(bash(command), SUBAGENT(), AS_SUBAGENT), command).toBeUndefined();
+  });
+
   it("both harnesses refuse exactly the same subagent commands, with the same text", async () => {
     for (const command of matrix()) {
       const pi = await piBashAuthorityDecision(bash(command), SUBAGENT(), AS_SUBAGENT);

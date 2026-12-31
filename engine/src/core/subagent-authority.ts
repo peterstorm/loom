@@ -151,6 +151,7 @@ import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
+import { isRecord } from "./plain-record";
 import { substitutionViews } from "./shell-substitution";
 import type { SegmentOp } from "./shell-command";
 import { plainReading, type PlainReading } from "./shell-line-lexer";
@@ -171,6 +172,7 @@ import {
   unquote,
   viewedPipeChains,
   withoutDefinition,
+  withoutQuotes,
   withoutReservedWords,
 } from "./shell-command-head";
 import {
@@ -208,6 +210,7 @@ import {
   segmentWords,
   wordPrograms,
   type SegmentCommand,
+  type SplitCommand,
 } from "./shell-nested-programs";
 import { codeTokens, wordPieces, type PathPiece, type WordOrigin } from "./shell-path-pieces";
 import {
@@ -502,7 +505,7 @@ function loomCliArguments(head: string, args: readonly string[], mode: ScopeMode
 }
 
 /** Is the word a path to the CLI's entry point? */
-const namesCliEntry = (word: string): boolean => CLI_ENTRY.test(headBase(unquote(word)));
+const namesCliEntry = (word: string): boolean => CLI_ENTRY.test(headBase(withoutQuotes(word)));
 
 /** A simple command that hands its own words to another, as a function that runs its arguments does (`within_limit bun
  *  …/cli.ts helper …`), read as the Loom CLI invocation those words are. Null when none of them names the CLI. */
@@ -1618,13 +1621,60 @@ function packageRunnerTarget(head: string, args: readonly string[]): string | nu
   return subcommandRunner ? args.slice(1).find((arg) => !arg.startsWith("-")) ?? null : null;
 }
 
-/** Where a simple command names the CLI it starts: its head, or a word after the runtime that runs it, whatever command
- *  carries both. -1 when it starts none, or names it only at runtime. */
-function cliEntryAt(words: NonEmpty<string>, scope: PathScope): number {
-  if (words[0] === "loom" || namesCliEntry(words[0])) return 0;
+/** Where a simple command names the CLI it starts, by a word `isEntry` knows: its head, or a word after the runtime that
+ *  runs it, whatever command carries both. -1 when it starts none, or names it only at runtime. */
+function cliEntryAt({ head, written, args }: SplitCommand, isEntry: (word: string) => boolean): number {
+  if (head === "loom" || isEntry(written)) return 0;
+  const words = [head, ...args];
   const runtime = words.findIndex((word) => JS_RUNTIMES.has(headBase(unquote(word))));
   if (runtime === -1) return -1;
-  return words.findIndex((word, index) => index > runtime && (boundSpellings(word, scope) ?? []).some(namesCliEntry));
+  return words.findIndex((word, index) => index > runtime && isEntry(word));
+}
+
+/** Where a Loom package keeps its CLI: the end of the path, after any root, one known only at runtime too. */
+const LOOM_CLI_PATH = /(?<![\w.-])engine\/src\/cli\.ts$/;
+/** The name in the manifest of the package that CLI is in (`engine/package.json`). */
+const LOOM_ENGINE_PACKAGE = "loom-hooks";
+
+/** The name a package manifest gives, or null when the text gives none. */
+function packageNameIn(manifest: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(manifest);
+    return isRecord(parsed) && typeof parsed["name"] === "string" ? parsed["name"] : null;
+  } catch {
+    // unread-failure: a manifest that is no JSON names no package, and its reader then takes the path for Loom's
+    return null;
+  }
+}
+
+/** May the package with this manifest be Loom's engine? One that cannot be read, or gives no name, may. */
+function mayBeLoomEngine(manifest: ScriptRead): boolean {
+  const name = manifest.kind === "text" ? packageNameIn(manifest.text) : null;
+  return name === null || name === LOOM_ENGINE_PACKAGE;
+}
+
+/** Is the file at this absolute path a Loom package's CLI? By where it is, or its link leads, unless the package there
+ *  gives another name. Nothing is looked at past the budget: the command is then refused for its size. */
+function isLoomCliAt(place: string, scope: PathScope, filesystem: LiteralFilesystem): boolean {
+  const cli = spend(scope.budget, PLACE_COST) ? [scope.canonicalize(place), place].find((path) => LOOM_CLI_PATH.test(path)) : undefined;
+  return cli !== undefined && spend(scope.budget, SCRIPT_COST) && mayBeLoomEngine(filesystem.readScript(absoluteUnder(cli, "../../package.json")));
+}
+
+/**
+ * May the word be a path to a LOOM package's CLI, and not another project's
+ * file of that name? A path the line gives in full is looked up in each
+ * directory the line may run in (`isLoomCliAt`). One completed at runtime is
+ * judged by its readable end: `$ROOT/engine/src/cli.ts` may be Loom's,
+ * `$DIR/cli.js` is not taken for it.
+ */
+function mayNameLoomCli(word: string, scope: PathScope, filesystem: LiteralFilesystem): boolean {
+  const paths = (boundSpellings(word, scope) ?? []).filter(namesCliEntry).map(withoutQuotes);
+  const inFull = paths.filter((path) => !hasRuntimePart(path));
+  return (inFull.length > 0 ? inFull : paths).some((path) => {
+    if (scriptLocations(path, scope) === null && LOOM_CLI_PATH.test(normalize(path))) return true;
+    const places = scriptLocations(path, { ...scope, cwdUnresolved: false }) ?? [];
+    return places.some((place) => isLoomCliAt(place, scope, filesystem));
+  });
 }
 
 /**
@@ -1632,11 +1682,12 @@ function cliEntryAt(words: NonEmpty<string>, scope: PathScope): number {
  * judged, never the command that carries it: a function of
  * `hooks/scripts/guard-verdict.sh`, a function that runs its arguments and the
  * CLI all take the same words. So a hook type followed by one of its routes
- * counts anywhere in the command. After the CLI's entry point the type alone
- * counts, and so does a first word that only the running command knows, in a
- * script as on a typed line: that script would invoke whatever its caller says.
+ * counts anywhere in the command. After a CLI's entry point the type alone
+ * counts. After LOOM's own (`mayNameLoomCli`) so does a first word that only
+ * the running command knows, in a script as on a typed line: that script would
+ * invoke whatever its caller says. Another project's CLI may be given any word.
  */
-function hookEntrypointOf({ hookRoutes }: LiteralContext, segment: string, scope: PathScope): Readonly<{ route: string | null }> | null {
+function hookEntrypointOf({ hookRoutes, filesystem }: LiteralContext, segment: string, scope: PathScope): Readonly<{ route: string | null }> | null {
   const command = commandAsSplit(segment);
   if (command === null) return null;
   /** Every text the word may be, as far as the line says; literal text is only itself, and costs nothing to read. */
@@ -1652,14 +1703,16 @@ function hookEntrypointOf({ hookRoutes }: LiteralContext, segment: string, scope
     if (type !== undefined && following.some((spelling) => hookRoutes.get(type)?.has(spelling))) return { route: type };
   }
 
-  const entry = cliEntryAt(words, scope);
+  const entry = cliEntryAt(command, (word) => (boundSpellings(word, scope) ?? []).some(namesCliEntry));
   const first = entry === -1 ? loomCliArguments(command.head, command.args, scope.mode)?.[0] : words[entry + 1];
   const type = first === undefined ? undefined : spellingsOf(first).find((spelling) => hookRoutes.has(spelling));
   if (type !== undefined) return { route: type };
-  if (entry === -1) return null;
-  const spelled = pinnedStaticSpelling(first, segmentBindings(scope).pinnedValue, scope.budget);
+  const loom = entry === -1 ? -1 : cliEntryAt(command, (word) => mayNameLoomCli(word, scope, filesystem));
+  if (loom === -1) return null;
+  const given = words[loom + 1];
+  const spelled = pinnedStaticSpelling(given, segmentBindings(scope).pinnedValue, scope.budget);
   // `xargs` adds words from its input, after the others or in place of any of them.
-  const known = words.slice(0, entry).includes("xargs") ? spelled === "helper" : first === undefined || spelled !== null;
+  const known = words.slice(0, loom).includes("xargs") ? spelled === "helper" : given === undefined || spelled !== null;
   return known ? null : { route: null };
 }
 

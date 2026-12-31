@@ -147,10 +147,18 @@ export function launchedCommands(head: string, args: readonly string[]): readonl
   return commands;
 }
 
-/** The command a segment runs behind its wrappers, its words as bash splits them, or null when it runs none. */
-export function commandAsSplit(segment: string): Readonly<{ head: string; args: readonly string[] }> | null {
+/** A command behind its wrappers, its words as bash splits them. `head` is the program's name; `written` is the word that
+ *  names it, with its path, or the name again where the wrapper made the word itself (`env -S`). */
+export type SplitCommand = Readonly<{ head: string; written: string; args: readonly string[] }>;
+
+/** The command a segment runs, or null when it runs none. */
+export function commandAsSplit(segment: string): SplitCommand | null {
   const analyzed = analyzeCommandHead(segment, "as-bash-splits");
-  return analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
+  if (analyzed === null) return null;
+  const { head, args } = resolvedCommand(analyzed) ?? analyzed;
+  // A wrapper takes words from the front: the program's own word stands right before its arguments.
+  const written = [analyzed.head, ...analyzed.args].at(-1 - args.length) ?? head;
+  return { head, args, written: headBase(withoutQuotes(written)) === head ? written : head };
 }
 
 /** The commands `xargs` or `find -exec` runs, their words with the quotes the head judgment no longer sees:

@@ -12,12 +12,14 @@ import {
   decideProtectedPathWrite,
   decideSubagentAuthority,
   parseInheritedEnvironment,
+  readAuthorityLine,
   securityAuditVerifyInvocations,
   renderSubagentAuthorityRefusal,
   type SubagentAuthorityContext,
   type SubagentFilesystemView,
   type SubagentAuthorityRefusal,
 } from "../../src/core/subagent-authority";
+import { isSpent } from "../../src/core/shell-match-views";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES, SECURITY_AUDIT_RUN_FILES } from "../../src/core/audit-run-authority";
 import { AUTHORITY_HELPER_OPERATIONS, HARNESS_HOOK_ROUTES } from "../../src/handlers/pre-tool-use/subagent-authority-operations";
 import { SECURITY_AUDIT_OPERATIONS } from "../../src/handlers/helpers/security-audit-operations";
@@ -625,6 +627,171 @@ describe("fence normalisations (F)", () => {
       ["the word xargs puts in its place", `cat routes | xargs -I{} bun ${CLI} {}`],
     ])("%s, known only at runtime, may be a hook route", (_name, line) => {
       for (const decided of bothWays(line)) expect(decided).toMatchObject(refusedAs(null));
+    });
+
+    it.each([
+      ["a relative path in the engine", { cwd: `${LOOM}/engine` }, "bun src/cli.ts \"$1\""],
+      ["a relative path in the CLI's own directory", { cwd: `${LOOM}/engine/src` }, "./cli.ts \"$1\""],
+      ["a relative path in the package", { cwd: LOOM }, "bun engine/src/cli.ts \"$1\""],
+      ["a relative path after cd into the engine", {}, `cd ${LOOM}/engine && bun src/cli.ts "$1"`],
+      ["a relative path after cd into the engine, in two steps", {}, `cd ${LOOM} && cd engine && bun run src/cli.ts "$1"`],
+      ["a relative path where one directory of two is the engine", {}, `cd ${LOOM}/engine; cd "$X"; bun src/cli.ts "$1"`],
+      ["a path that turns back on itself", {}, `bun ${LOOM}/engine/dist/../src/cli.ts "$1"`],
+      ["a root that ends in its own slash", {}, "bun \"${ROOT}engine/src/cli.ts\" \"$1\""],
+      ["a root and a path in quotes of their own", {}, "bun \"$ROOT\"'/engine/src/cli.ts' \"$1\""],
+      ["a root a command prints", {}, "bun \"$(dirname \"$0\")/../../engine/src/cli.ts\" \"$@\""],
+      ["its path as the command", {}, `${LOOM}/engine/src/cli.ts "$1"`],
+      ["its path as the command, in quotes", {}, `"${LOOM}/engine/src/cli.ts" "$1"`],
+      ["its path as the command, under a root known at runtime", {}, "\"$R/engine/src/cli.ts\" \"$1\""],
+      ["its path as the command, bound on the line", {}, `CLI=${LOOM}/engine/src/cli.ts; "$CLI" "$1"`],
+      ["its path behind wrappers", {}, `env X=1 timeout 5 ${LOOM}/engine/src/cli.ts "$1"`],
+      ["its path in a word env splits", {}, `env -S '${LOOM}/engine/src/cli.ts "$1"'`],
+      ["the loom command", {}, "loom \"$1\" \"$2\""],
+      ["a link of another name to it", { filesystem: { ...FAKE_FILESYSTEM, canonicalize: (path: string) => path === "/repo/dist/cli.js" ? `${LOOM}/engine/src/cli.ts` : path } }, "node dist/cli.js \"$1\""],
+      ["another project's CLI before Loom's", {}, `node dist/cli.js run bun ${LOOM}/engine/src/cli.ts "$1"`],
+    ])("knows the Loom CLI by where it is: %s", (_name, overrides, line) => {
+      expect(decide(line, context(overrides))).toMatchObject(refusedAs(null));
+    });
+
+    it.each([
+      ["a file handed to it", "node dist/cli.js \"$FILE\""],
+      ["each file of a loop", "for f in *.json; do node dist/cli.js \"$f\"; done"],
+      ["a wrapper script", "exec node dist/cli.js \"$@\""],
+      ["pnpm's shim", "exec node \"$basedir/../tsx/dist/cli.mjs\" \"$@\""],
+      ["pnpm's shim over its own store", "exec \"$basedir/node\" \"$basedir/../../../.pnpm/tsx@4.20.0/node_modules/tsx/dist/cli.mjs\" \"$@\""],
+      ["npm's shim that is the CLI itself", "./node_modules/.bin/../tsx/dist/cli.mjs \"$1\""],
+      ["bun", "bun ./tools/cli.ts \"$1\""],
+      ["bun run", "bun run src/cli.ts \"$1\""],
+      ["deno", "deno run -A main/cli.ts \"$1\""],
+      ["npx", "npx tsx src/cli.ts \"$1\""],
+      ["pnpm", "pnpm exec tsx packages/tool/cli.ts \"$1\""],
+      ["yarn", "yarn node dist/cli.js \"$1\""],
+      ["a glob", "node dist/cli.js src/*.ts"],
+      ["a substitution", "node dist/cli.js $(git ls-files)"],
+      ["the words xargs reads", "git ls-files | xargs node dist/cli.js"],
+      ["the word xargs puts in its place", "git ls-files | xargs -I{} node dist/cli.js {}"],
+      ["a function that runs its arguments", "within_limit node dist/cli.js \"$1\""],
+      ["an entry named by a variable the line binds", "CLI=dist/cli.js; node \"$CLI\" \"$1\""],
+      ["an entry in an unknown directory", "node \"$DIR/cli.js\" \"$@\""],
+      ["an entry known only at runtime", "node \"$CLI\" \"$@\""],
+      ["another directory that ends in the same letters", "bun my-engine/src/cli.ts \"$1\""],
+      ["an absolute path elsewhere", "bun /srv/other/src/cli.ts \"$1\""],
+      ["a relative path after a cd elsewhere", "cd /srv/other && bun src/cli.ts \"$1\""],
+    ])("leaves another project's CLI its own words: %s", (_name, line) => {
+      for (const decided of bothWays(line)) expect(decided).toEqual({ kind: "allow" });
+    });
+
+    describe("a package that keeps its CLI where Loom does is asked its name", () => {
+      const OTHER = "/srv/other";
+      const named = (manifest: string | null, links: Readonly<Record<string, string>> = {}): Partial<SubagentAuthorityContext> => ({
+        filesystem: {
+          canonicalize: (path) => links[path] ?? FAKE_FILESYSTEM.canonicalize(path),
+          readScript: (path) => path === `${OTHER}/engine/package.json` && manifest !== null ? { kind: "text", text: manifest } : FAKE_FILESYSTEM.readScript(path),
+        },
+      });
+      const ANOTHER = "{ \"name\": \"@other/engine\" }";
+
+      it.each([
+        ["by its path", `for c in a b; do bun ${OTHER}/engine/src/cli.ts "$c"; done`],
+        ["after cd into it", `cd ${OTHER}/engine && bun src/cli.ts "$1"`],
+        ["after cd to its root", `cd ${OTHER} && bun engine/src/cli.ts "$1"`],
+        ["by a root the line binds", `R=${OTHER}; bun "$R/engine/src/cli.ts" "$1"`],
+        ["as the command itself", `${OTHER}/engine/src/cli.ts "$1"`],
+      ])("allows another project's: %s", (_name, line) => {
+        expect(decide(line, context(named(ANOTHER)))).toEqual({ kind: "allow" });
+      });
+
+      it.each([
+        ["Loom's own name", "{ \"name\": \"loom-hooks\" }"],
+        ["no manifest", null],
+        ["a manifest that is no JSON", "{ name:"],
+        ["a manifest without a name", "{}"],
+        ["a name that is no text", "{ \"name\": 1 }"],
+        ["a manifest that is no record", "[]"],
+      ])("refuses it on %s", (_name, manifest) => {
+        expect(decide(`bun ${OTHER}/engine/src/cli.ts "$1"`, context(named(manifest)))).toMatchObject(refusedAs(null));
+      });
+
+      it("asks the package a link leads to, not the one it is in", () => {
+        const linked = named(ANOTHER, { [`${OTHER}/engine/src/cli.ts`]: `${LOOM}/engine/src/cli.ts` });
+        expect(decide(`bun ${OTHER}/engine/src/cli.ts "$1"`, context(linked))).toMatchObject(refusedAs(null));
+      });
+
+      it("refuses when one of the directories the line may run in is Loom's", () => {
+        expect(decide(`cd ${OTHER} || cd ${LOOM}; bun engine/src/cli.ts "$1"`, context(named(ANOTHER)))).toMatchObject(refusedAs(null));
+      });
+
+      it("refuses when one of the roots the line binds is Loom's", () => {
+        expect(decide(`for r in ${OTHER} ${LOOM}; do bun "$r/engine/src/cli.ts" "$1"; done`, context(named(ANOTHER)))).toMatchObject(refusedAs(null));
+      });
+
+      it("refuses where the directory is known only at runtime", () => {
+        for (const line of ["cd \"$X\" && bun engine/src/cli.ts \"$1\"", "bun \"$X/engine/src/cli.ts\" \"$1\"", "bun ~other/engine/src/cli.ts \"$1\""])
+          expect(decide(line, context(named(ANOTHER))), line).toMatchObject(refusedAs(null));
+      });
+
+      it("looks at no further place once its budget is spent", () => {
+        const line = `${Array.from({ length: 5 }, (_, index) => `cd d${index}`).join("; ")}; bun engine/src/cli.ts "$1"`;
+        /** What was asked of the filesystem when nothing was left to spend. */
+        const askedWhenSpent = (charactersLeft: number) => {
+          const budget = { charactersLeft };
+          const asked = { places: 0, manifests: 0, placesInAll: 0, manifestsInAll: 0 };
+          const spent = (): number => (isSpent(budget) ? 1 : 0);
+          const filesystem: SubagentFilesystemView = {
+            canonicalize: (path) => { asked.places += spent(); asked.placesInAll++; return path; },
+            readScript: () => { asked.manifests += spent(); asked.manifestsInAll++; return { kind: "text", text: ANOTHER }; },
+          };
+          readAuthorityLine(line, context({ filesystem }), budget).decision();
+          return { ...asked, left: budget.charactersLeft };
+        };
+        const PLENTY = 10_000_000;
+        const whole = askedWhenSpent(PLENTY);
+        expect(whole).toMatchObject({ places: 0, manifests: 0, manifestsInAll: 32 });
+        const cost = PLENTY - whole.left;
+        for (let budget = 0; budget < cost; budget += Math.ceil(cost / 400)) {
+          const asked = askedWhenSpent(budget);
+          // The place that spends the last of it is still resolved, and is the last.
+          expect(asked.places, `places on ${budget}`).toBeLessThanOrEqual(1);
+          expect(asked.manifests, `manifests on ${budget}`).toBe(0);
+        }
+      });
+
+      it("refuses a named hook type there too", () => {
+        expect(decide(`bun ${OTHER}/engine/src/cli.ts subagent-stop dispatch`, context(named(ANOTHER)))).toMatchObject(refusedAs("subagent-stop"));
+      });
+    });
+
+    it("runs a package manager's whole shim over a file called cli.mjs", () => {
+      const shim = [
+        "#!/bin/sh",
+        "basedir=$(dirname \"$(echo \"$0\" | sed -e 's,\\\\,/,g')\")",
+        "case `uname` in",
+        "    *CYGWIN*|*MINGW*|*MSYS*)",
+        "        if command -v cygpath > /dev/null 2>&1; then",
+        "            basedir=`cygpath -w \"$basedir\"`",
+        "        fi",
+        "    ;;",
+        "esac",
+        "if [ -z \"$NODE_PATH\" ]; then",
+        "  export NODE_PATH=\"/repo/node_modules/.pnpm/node_modules\"",
+        "else",
+        "  export NODE_PATH=\"/repo/node_modules/.pnpm/node_modules:$NODE_PATH\"",
+        "fi",
+        "if [ -x \"$basedir/node\" ]; then",
+        "  exec \"$basedir/node\"  \"$basedir/../tsx/dist/cli.mjs\" \"$@\"",
+        "else",
+        "  exec node  \"$basedir/../tsx/dist/cli.mjs\" \"$@\"",
+        "fi",
+      ].join("\n");
+      const at = "/repo/node_modules/.bin/tsx";
+      const ctx = context({ filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => path === at ? { kind: "text", text: shim } : FAKE_FILESYSTEM.readScript(path) } });
+      for (const command of ["node_modules/.bin/tsx src/run.ts", "bash node_modules/.bin/tsx src/run.ts", "for f in *.ts; do node_modules/.bin/tsx \"$f\"; done"])
+        expect(decide(command, ctx), command).toEqual({ kind: "allow" });
+    });
+
+    it("refuses a named hook type and route after any entry", () => {
+      for (const line of ["node dist/cli.js subagent-stop dispatch", "exec node \"$basedir/../tsx/dist/cli.mjs\" subagent-stop dispatch", "node \"$CLI\" subagent-stop dispatch"])
+        for (const decided of bothWays(line)) expect(decided, line).toMatchObject(refusedAs("subagent-stop"));
     });
 
     it("a script that hands its own words to the CLI, whatever words it is given", () => {
