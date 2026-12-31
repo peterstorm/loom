@@ -396,9 +396,14 @@ describe("parity with the Claude Code adapter", () => {
 
   it("Pi refuses a hook route whatever command carries it, and allows its mention", async () => {
     const decided = (command: string) => piBashAuthorityDecision(bash(command), SUBAGENT(), AS_SUBAGENT);
-    for (const command of ["ask_engine subagent-stop dispatch", "bun engine/src/cli.ts \"$1\" \"$2\""])
+    for (const command of ["ask_engine subagent-stop dispatch", "bun engine/src/cli.ts \"$1\" \"$2\"", "cd \"$X/engine\" && bun src/cli.ts \"$1\""])
       expect(await decided(command), command).toMatchObject({ block: true, reason: expect.stringContaining("harness-hook-entrypoint") });
     expect(await decided("echo subagent-stop dispatch")).toBeUndefined();
+  });
+
+  it("Pi leaves another project's CLI its own words", async () => {
+    for (const command of ["node dist/cli.js \"$FILE\"", "for f in *.json; do node dist/cli.js \"$f\"; done", "cd \"$(dirname \"$0\")/..\" && bun src/cli.ts \"$@\"", "exec node \"$basedir/../tsx/dist/cli.mjs\" \"$@\""])
+      expect(await piBashAuthorityDecision(bash(command), SUBAGENT(), AS_SUBAGENT), command).toBeUndefined();
   });
 
   it("both harnesses refuse exactly the same subagent commands, with the same text", async () => {
