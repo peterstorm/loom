@@ -115,19 +115,24 @@ describe("the Waves that build a contract before any gate judges it", () => {
     ({ ...task(id, wave, [`src/${id}.ts`]), spec_contributions: [...anchors] });
   const wired = task("T9", 7, ["src/main.ts"], ["AS-001"]);
 
-  it("run from the first Wave that claims or contributes to what it covers to the first due Wave", () => {
+  it("are each Wave that claims or contributes to what it covers before the first due Wave, once and ascending", () => {
     const later = task("T10", 8, ["src/late.ts"], ["AS-002"]);
-    expect(unjudgedWaves(INGRESS_CONTRACT, [T1, contributing("T2", 2, ["AS-001"]), wired, later])).toEqual({ builtFrom: 2, judgedFrom: 7 });
+    const tasks = [T1, contributing("T5", 10, ["AS-002"]), contributing("T4", 4, ["AS-002"]), contributing("T2", 2, ["AS-001"]),
+      contributing("T3", 2, ["AS-002"]), contributing("T6", 3, ["FR-009"]), wired, later];
+    expect(unjudgedWaves(INGRESS_CONTRACT, { tasks })).toEqual({ waves: [2, 4], judgedFrom: 7 });
   });
 
   it("are none when its first building Wave is judged, and none while nobody claims what it covers", () => {
-    expect(unjudgedWaves(INGRESS_CONTRACT, [T1, contributing("T2", 2, ["FR-009"]), wired])).toBeNull();
-    expect(unjudgedWaves(INGRESS_CONTRACT, [T1, contributing("T2", 2, ["AS-001"])])).toBeNull();
+    expect(unjudgedWaves(INGRESS_CONTRACT, { tasks: [T1, contributing("T2", 2, ["FR-009"]), wired] })).toBeNull();
+    expect(unjudgedWaves(INGRESS_CONTRACT, { tasks: [T1, contributing("T2", 2, ["AS-001"])] })).toBeNull();
   });
 
-  it("never start at the contract Task, which writes the tests", () => {
+  it("hold no contract Task's contribution, which is the tests it writes, for this contract or another", () => {
     const writer = { ...T1, spec_contributions: ["AS-001", "AS-002"] };
-    expect(unjudgedWaves(INGRESS_CONTRACT, [writer, wired])).toBeNull();
+    expect(unjudgedWaves(INGRESS_CONTRACT, { tasks: [writer, wired] })).toBeNull();
+    const second = contributing("T2", 2, ["AS-001"]);
+    expect(unjudgedWaves(INGRESS_CONTRACT, { tasks: [writer, second, wired] })).toEqual({ waves: [2], judgedFrom: 7 });
+    expect(unjudgedWaves(INGRESS_CONTRACT, { acceptance_contracts: [INGRESS_CONTRACT, { contractTask: "T2" }], tasks: [writer, second, wired] })).toBeNull();
   });
 
   it("once frozen, end where every Requirement some test names is due, not where one of them is", () => {
@@ -138,10 +143,10 @@ describe("the Waves that build a contract before any gate judges it", () => {
       freeze: { state: "frozen", wave: 1, paths: frozenPaths(INGRESS, "a"), roster: [entry(first), ...rest.map(entry)] },
     });
     const tasks = [T1, task("T2", 2, ["src/a.ts"], ["AS-001"]), task("T3", 5, ["src/b.ts"], ["AS-002"])];
-    expect(unjudgedWaves(frozen(["AS-001", "AS-002"]), tasks)).toEqual({ builtFrom: 2, judgedFrom: 5 });
-    expect(unjudgedWaves(frozen(["AS-001", "AS-002"], ["AS-001"]), tasks)).toBeNull();
+    expect(unjudgedWaves(frozen(["AS-001", "AS-002"]), { tasks })).toEqual({ waves: [2], judgedFrom: 5 });
+    expect(unjudgedWaves(frozen(["AS-001", "AS-002"], ["AS-001"]), { tasks })).toBeNull();
     // A test naming a Requirement nobody claims is never required.
-    expect(unjudgedWaves(frozen(["AS-001", "AS-002"]), tasks.slice(0, 2))).toBeNull();
+    expect(unjudgedWaves(frozen(["AS-001", "AS-002"]), { tasks: tasks.slice(0, 2) })).toBeNull();
   });
 });
 
@@ -153,6 +158,7 @@ describe("the operator lines", () => {
   });
 
   it("name the Waves nothing judges", () => {
-    expect(renderUnjudgedWaves({ builtFrom: 2, judgedFrom: 7 })).toBe("built from Wave 2, but no gate requires an acceptance test to pass before Wave 7");
+    expect(renderUnjudgedWaves({ waves: [2], judgedFrom: 7 })).toBe("built in Wave 2, but no gate requires an acceptance test to pass before Wave 7");
+    expect(renderUnjudgedWaves({ waves: [2, 4], judgedFrom: 7 })).toBe("built in Waves 2, 4, but no gate requires an acceptance test to pass before Wave 7");
   });
 });

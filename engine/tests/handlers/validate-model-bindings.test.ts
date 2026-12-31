@@ -928,6 +928,7 @@ describe("populate-task-graph enforces model bindings (the state-write funnel)",
       plan_title: "t",
       spec_file: canonicalSpecBeside(planFile),
       plan_file: planFile,
+      late_contracts: [],
       tasks: [{
         id: "T1", description: "impl", agent: "code-implementer-agent", wave: 1,
         // Owns every canonical Requirement and owes no red-then-green, so population

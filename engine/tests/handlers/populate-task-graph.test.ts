@@ -196,7 +196,7 @@ function decomposeJson(planFile: string): string {
 function decomposePayloadText(planFile: string, specFile: string): string {
   return JSON.stringify({
     spec_trace_version: 2,
-    plan_title: "t",
+    plan_title: "t", late_contracts: [],
     spec_file: specFile,
     plan_file: planFile,
     tasks: [{ id: "T9", description: "impl", agent: "code-implementer-agent", wave: 1, depends_on: [], spec_anchors: [...CANONICAL_CLAIMS], spec_contributions: [], verification_policy: NO_I6_VERIFICATION, plan_context: "", file_list: ["src/other.ts"], ...NO_OBLIGATIONS, }],
@@ -710,7 +710,7 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
     writeManifest(dir, runnerManifestDocument());
     const forged = JSON.stringify({
       spec_trace_version: 2,
-      plan_title: "t",
+      plan_title: "t", late_contracts: [],
       spec_file: canonicalSpecBeside(plan),
       plan_file: plan,
       tasks: [{
@@ -752,7 +752,7 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
     const statePath = writeState(dir, plan, []);
     const legacy = JSON.stringify({
       spec_trace_version: 2,
-      plan_title: "legacy policy",
+      plan_title: "legacy policy", late_contracts: [],
       spec_file: "spec.md",
       plan_file: plan,
       tasks: [{
@@ -778,7 +778,7 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
     const statePath = writeState(dir, plan, []);
     const forgedProvenance = JSON.stringify({
       spec_trace_version: 2,
-      plan_title: "forged policy provenance",
+      plan_title: "forged policy provenance", late_contracts: [],
       spec_file: "spec.md",
       plan_file: plan,
       tasks: [{
@@ -812,7 +812,7 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
     const statePath = writeState(dir, plan, []);
     const missing = JSON.stringify({
       spec_trace_version: 2,
-      plan_title: "t",
+      plan_title: "t", late_contracts: [],
       spec_file: "spec.md",
       plan_file: plan,
       tasks: [{
@@ -834,7 +834,7 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
     const statePath = writeState(dir, plan, []);
     const malformed = JSON.stringify({
       spec_trace_version: 2,
-      plan_title: "t",
+      plan_title: "t", late_contracts: [],
       spec_file: "spec.md",
       plan_file: plan,
       tasks: [{
@@ -859,7 +859,7 @@ describe("populate-task-graph — decompose stdin cannot mint execution state", 
         const statePath = writeState(dir, plan, []);
         const payload = JSON.stringify({
           spec_trace_version: 2,
-          plan_title: "property trace",
+          plan_title: "property trace", late_contracts: [],
           spec_file: canonicalSpecBeside(plan),
           plan_file: plan,
           tasks: [
@@ -1092,7 +1092,7 @@ describe("populate-task-graph — engine-derived Requirement content hashes", ()
     const statePath = writeState(dir, plan, [], { spec_file: specFile });
     const decompose = JSON.stringify({
       spec_trace_version: 2,
-      plan_title: "t",
+      plan_title: "t", late_contracts: [],
       spec_file: specFile ?? "spec.md",
       plan_file: plan,
       tasks: [{
@@ -1164,7 +1164,7 @@ describe("populate-task-graph — engine-derived Requirement content hashes", ()
     const forged = "f".repeat(64);
     const result = await populate(JSON.stringify({
       spec_trace_version: 2,
-      plan_title: "t",
+      plan_title: "t", late_contracts: [],
       spec_file: specFile,
       plan_file: plan,
       tasks: [{
@@ -1225,7 +1225,7 @@ describe("populate-task-graph — one spec_file precedence", () => {
     const statePath = writeState(dir, plan, [], { spec_file: specFile });
     const decompose = JSON.stringify({
       spec_trace_version: 2,
-      plan_title: "t",
+      plan_title: "t", late_contracts: [],
       spec_file: specFile,
       plan_file: plan,
       tasks: [{
@@ -1281,7 +1281,7 @@ describe("populate-task-graph — Acceptance Contracts", () => {
 
   const contractDecompose = (planFile: string): string => JSON.stringify({
     spec_trace_version: 2,
-    plan_title: "t",
+    plan_title: "t", late_contracts: [],
     spec_file: canonicalSpecBeside(planFile),
     plan_file: planFile,
     tasks: [
@@ -1357,8 +1357,34 @@ describe("populate-task-graph — Acceptance Contracts", () => {
 
     expect(result).toMatchObject({
       kind: "passthrough",
-      systemMessage: expect.stringContaining("CT-1: built from Wave 2, but no gate requires an acceptance test to pass before Wave 3."),
+      systemMessage: expect.stringContaining("CT-1: built in Wave 2, but no gate requires an acceptance test to pass before Wave 3."),
     });
+  });
+
+  it("refuses a contract two Waves build before any gate can test it until late_contracts says why, then keeps the reason (ADR-0227)", async () => {
+    const dir = tempDir();
+    const plan = contractPlan(dir);
+    const statePath = writeState(dir, plan, [], { current_phase: "decompose" });
+    writeManifest(dir, reportingManifest());
+    const late = JSON.parse(contractDecompose(plan)) as { late_contracts: unknown; tasks: Record<string, unknown>[] };
+    const green = late.tasks.find(({ id }) => id === "T2")!;
+    const part = (id: string, wave: number, depends_on: readonly string[]) =>
+      ({ ...green, id, wave, depends_on, spec_anchors: [], spec_contributions: ["AS-001"], file_list: [`src/payload-${id}.ts`] });
+    late.tasks.push(part("T8", 2, ["T1"]), part("T9", 3, ["T8"]));
+    Object.assign(green, { wave: 4, depends_on: ["T1", "T9"] });
+    const before = stateBytes(statePath);
+
+    const refused = await populate(JSON.stringify(late), []);
+    expect(refused).toMatchObject({ kind: "error", message: expect.stringContaining("Complete one of the Requirements it covers in Wave 3 or earlier") });
+    expect((JSON.parse(stateBytes(statePath)) as TaskGraph).tasks).toEqual((JSON.parse(before) as TaskGraph).tasks);
+
+    const reason = "The broker it runs against is delivered in Wave 4";
+    const admitted = await populate(JSON.stringify({ ...late, late_contracts: [{ contract: "CT-1", reason }] }), []);
+    expect(admitted, admitted.kind === "error" ? admitted.message : "").toMatchObject({
+      kind: "passthrough",
+      systemMessage: expect.stringContaining(`CT-1: built in Waves 2, 3, but no gate requires an acceptance test to pass before Wave 4 (reason: ${reason}).`),
+    });
+    expect((JSON.parse(stateBytes(statePath)) as TaskGraph).acceptance_contracts).toMatchObject([{ id: "CT-1", lateReason: reason }]);
   });
 
   /** The contract plan with a File Structure whose `**Export bindings:**`
@@ -1440,7 +1466,7 @@ describe("populate-task-graph — owned Invariants reach population", () => {
 
   const ownedDecompose = (planFile: string): string => JSON.stringify({
     spec_trace_version: 2,
-    plan_title: "t",
+    plan_title: "t", late_contracts: [],
     spec_file: canonicalSpecBeside(planFile),
     plan_file: planFile,
     tasks: [{
@@ -1491,7 +1517,7 @@ describe("populate-task-graph — owned Invariants reach population", () => {
 describe("population refusal carries the runner to declare (loom#198, Cause 3)", () => {
   const hintDecompose = (planFile: string, task: Readonly<Record<string, unknown>>): string => JSON.stringify({
     spec_trace_version: 2,
-    plan_title: "t",
+    plan_title: "t", late_contracts: [],
     spec_file: canonicalSpecBeside(planFile),
     plan_file: planFile,
     tasks: [task],

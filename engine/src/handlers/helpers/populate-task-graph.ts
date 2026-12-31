@@ -339,6 +339,8 @@ function populationCommand(
     ...(issue === undefined ? {} : { issue }),
     ...(repo === undefined ? {} : { repo }),
     contracts: plan.models.contracts,
+    // Admission held these to the late contracts, one reason each.
+    lateContracts: decompose.late_contracts,
     // Validated by checkPlanModelBindings (exemptions included), so the
     // locked transform stamps Owner Obligations from proven plan data.
     invariants: plan.models.invariants,

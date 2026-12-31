@@ -79,7 +79,7 @@ The transition that replaces a TaskGraph's Tasks with the roster decompose autho
 _Avoid_: Populate hook policy, task merge, graph initializer
 
 **Decompose Admission**:
-The one judgement of a decompose agent's reply, run when the agent stops, again at **TaskGraph Population**, and read-only by `validate-task-graph --decompose-payload`: every field of every Task answered and no other, waivers agreeing with their paths' classes, the plan's bindings, every **Plan Obligation** answered, every **Pinning Test** in scope, every file that references a **Removal** in scope. It judges the run's recorded plan, names every defect at once and never fills, strips or repairs. A recorded plan or a repository it cannot read makes it unavailable, the engine's failure rather than a defect (ADR-0129).
+The one judgement of a decompose agent's reply, run when the agent stops, again at **TaskGraph Population**, and read-only by `validate-task-graph --decompose-payload`: every field of every Task answered and no other, waivers agreeing with their paths' classes, the plan's bindings, every **Plan Obligation** answered, every **Late Contract** explained, every **Pinning Test** in scope, every file that references a **Removal** in scope. It judges the run's recorded plan, names every defect at once and never fills, strips or repairs. A recorded plan or a repository it cannot read makes it unavailable, the engine's failure rather than a defect (ADR-0129).
 _Avoid_: Validation (bare), fix-up, normalization
 
 **Decompose Capture**:
@@ -291,6 +291,10 @@ _Avoid_: TaskGraph, specification database, LLM requirement summary; for the rec
 **Acceptance Contract**:
 A plan's `CT-N` declaration made executable: a declarations-only types file (or none, with a reason) and dedicated acceptance test files, written before any implementation and frozen once observed failing. Each testcase is named after the Requirement it decides; that name prefix is the only attribution.
 _Avoid_: Contract (alone — collides with **Wire Contract** and the orchestration contract), spec test, golden test
+
+**Late Contract**:
+An **Acceptance Contract** that two or more **Waves** build toward before the first **Wave Gate** that can require one of its tests. A decomposition states a reason for each in `late_contracts`, and is refused without it (ADR-0227).
+_Avoid_: Untested contract, unjudged contract
 
 **Skeleton**:
 An engine-written file at a not-yet-existing path a plan binds to an **Acceptance Contract**, declaring each bound export with its frozen type and a body that throws unimplemented. Completion refuses a bound export that is deleted, renamed, retyped or still unimplemented. A "contract stub" is the Skeleton written when the contract's own Task stops.

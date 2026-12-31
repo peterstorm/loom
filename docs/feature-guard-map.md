@@ -1959,7 +1959,7 @@ wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* — the shared bash grammar (see §4.4) ·
 owner-verification/* — obligations, coverage, import graph, per-language readers (Java syntax and reach), a file's syntax problem, mutation plan, outcome, verdict, integrity ·
-acceptance-contract/* — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend ·
+acceptance-contract/* — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend, late contracts ·
 orchestration-contract/* — the shared kernel: identity, rosters, artifacts, effects, publication, actions
 
 **Added between a28b6d6a and deb8c369** (read from their own source headers, not the

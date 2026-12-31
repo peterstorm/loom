@@ -11,6 +11,7 @@ Fill `{LOOM_DIR}/commands/templates/phase-decompose.md` with `{feature_descripti
 - every field of every Task answered (`[]` or `""` for none) and no other field;
 - each verification waiver agreeing with its paths' classes;
 - the executable-model bindings;
+- a reason in `late_contracts` for each contract two or more Waves build toward before a gate can require one of its tests ([ADR-0227](../../docs/adr/ADR-0227-a-contract-built-untested-for-two-waves-needs-a-reason.md));
 - one ADR Task per plan `AD-N`, and the pipeline's codegen and node Tasks;
 - the test that pins each declared file scheduled with it, or waived as a typed pair.
 
@@ -64,7 +65,7 @@ Once Tasks are populated, correct a wrong Completion Claim or Contribution with 
 
 ## 4c. User approval
 
-Present the plan summary: spec path, plan path, the task breakdown with agents, the wave schedule, and that a GitHub Issue will be created. Ask: "Proceed with this plan?"
+Present the plan summary: spec path, plan path, the task breakdown with agents, the wave schedule, each `late_contracts` entry with its reason, and that a GitHub Issue will be created. Ask: "Proceed with this plan?"
 
 ## 4d. Create the artifacts
 

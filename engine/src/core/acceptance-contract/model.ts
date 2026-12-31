@@ -162,9 +162,15 @@ export type AcceptanceContract = Readonly<{
    *  owed: a contract that declares no seams, one whose seams were all named when it froze, and one whose
    *  deferred check has passed. A State File written before deferral existed has none, and loads unchanged. */
   runtimeSeamDeferral?: RuntimeSeamDeferral;
+  /** Why two or more Waves build toward the contract before any gate can require one of its tests (ADR-0227).
+   *  Absent when the plan gave no reason: the contract was not late, or its graph is older than the rule. */
+  lateReason?: string;
   freeze: AcceptanceFreeze;
   revisions: readonly ContractRevision[];
 }>;
+
+/** A decomposition's reason for one Late Contract: the contract's id, and why no earlier Wave can complete a Requirement it covers. */
+export type LateContractReason = Readonly<{ contract: string; reason: string }>;
 
 /** The Task fields contract derivation reads. */
 export type ContractTaskView = Readonly<{
