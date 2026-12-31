@@ -325,6 +325,19 @@ describe("typeDiagnosticsAdvisory against a real tsc", () => {
     expect(isAlive(owner.pid)).toBe(false);
   }, 90_000);
 
+  it("gives that build a process group of its own, so what ends the hook's group does not end it", async () => {
+    const p = project({ "src/a.ts": "export const a = 1;\n" }, "none");
+    write(p.root, { "node_modules/typescript/lib/tsc.js": "setTimeout(() => {}, 60_000);\n" });
+    await typeDiagnosticsAdvisory(p.file("src/a.ts"), { ...p.options, deadlineMs: 1 });
+    const { pid }: { pid: number } = JSON.parse(readFileSync(p.paths.slot, "utf-8"));
+    try {
+      expect(isAlive(-pid)).toBe(true);
+    } finally {
+      process.kill(pid, "SIGKILL");
+    }
+    await waitForExit(pid, 10_000);
+  }, 30_000);
+
   it.each<[string, RegExp]>([
     ["process.stderr.write('boom'); process.exit(7);\n", /could not run: tsc exited with 7: boom/],
     ["process.stderr.write('TypeError: x is undefined'); process.exit(1);\n", /could not run: tsc exited with 1 without diagnostics: TypeError: x is undefined/],
