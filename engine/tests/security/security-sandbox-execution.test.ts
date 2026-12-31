@@ -291,9 +291,12 @@ describe("bounded local execution", () => {
       const forged = parseOk(
         runSandbox(dirs, ["--", "sh", "-c", `${forge(FORGED)}; ${forge(PREVIOUS_FORGED)}; ${forge(LEGACY_FORGED)}; exit 0`]).stdout ?? "",
       );
-      // The footprint differs with what the command left behind; every
-      // ENFORCEMENT fact must be the one the identical honest run reports.
-      const facts = ({ scratchBytes: _scratchBytes, ...rest }: typeof genuine) => rest;
+      // The footprint differs with what the command left behind, and the host
+      // may mount or unmount something between the two runs: of that count, what
+      // the forged lines claim is that it is zero. Every ENFORCEMENT fact must
+      // be the one the identical honest run reports.
+      const facts = ({ scratchBytes: _scratchBytes, unremountedMounts, ...rest }: typeof genuine) =>
+        ({ ...rest, everyMountRemounted: unremountedMounts === 0 });
       expect(facts(forged)).toEqual(facts(genuine));
       expect(forged.targetReadOnly).toBe(true);
       expect(forged.homeReadOnly).toBe(true);
