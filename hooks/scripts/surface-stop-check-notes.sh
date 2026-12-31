@@ -18,4 +18,4 @@ if [[ -z "${CLAUDE_PLUGIN_ROOT:-}" ]] || ! command -v bun >/dev/null 2>&1; then
   echo '{"systemMessage":"Loom stop-check notes not surfaced: runtime unavailable (CLAUDE_PLUGIN_ROOT unset or bun not on PATH)"}'
   exit 0
 fi
-LOOM_SESSION_DIRECTORY="$PWD" exec bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" post-tool-use surface-stop-check-notes
+LOOM_SESSION_DIRECTORY="$(pwd -P)" exec bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" post-tool-use surface-stop-check-notes

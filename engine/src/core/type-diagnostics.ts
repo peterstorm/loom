@@ -101,8 +101,8 @@ const CONTINUATION = /^\s+\S/;
 
 type Parsed = Readonly<{ located: readonly TypeDiagnostic[]; global: readonly GlobalTypeDiagnostic[] }>;
 
-/** Parse `tsc --pretty false` output. Relative paths resolve against `projectDir`. Total. */
-export function parseTscOutput(output: string, projectDir: string): Parsed {
+/** Parse `tsc --pretty false` output. Relative paths resolve against `compilerDir`, where tsc ran. Total. */
+export function parseTscOutput(output: string, compilerDir: string): Parsed {
   const located: TypeDiagnostic[] = [];
   const global: GlobalTypeDiagnostic[] = [];
   let last: { list: "located" | "global"; index: number } | null = null;
@@ -115,7 +115,7 @@ export function parseTscOutput(output: string, projectDir: string): Parsed {
       const columnNumber = Number(column);
       if (lineNumber < 1 || columnNumber < 1) { last = null; continue; }
       located.push({
-        file: isAbsolute(file) ? resolve(file) : resolve(projectDir, file),
+        file: isAbsolute(file) ? resolve(file) : resolve(compilerDir, file),
         line: lineNumber,
         column: columnNumber,
         code: Number(code),
@@ -162,13 +162,13 @@ const withDetail = (reason: string, output: string): string => {
  * with those codes, but a crashing Node process exits 1 too, and treating
  * that as "clean" would silently reset memory and say nothing.
  */
-export function outcomeOfTscExit(exit: TscExit, output: string, projectDir: string): FinishedTypeCheck {
+export function outcomeOfTscExit(exit: TscExit, output: string, compilerDir: string): FinishedTypeCheck {
   if (exit.code === 0) {
-    const parsed = parseTscOutput(output, projectDir);
+    const parsed = parseTscOutput(output, compilerDir);
     return { kind: "completed", diagnostics: parsed.located, global: parsed.global };
   }
   if (exit.code === 1 || exit.code === 2) {
-    const parsed = parseTscOutput(output, projectDir);
+    const parsed = parseTscOutput(output, compilerDir);
     return parsed.located.length === 0 && parsed.global.length === 0
       ? { kind: "failed", reason: withDetail(`tsc exited with ${exit.code} without diagnostics`, output) }
       : { kind: "completed", diagnostics: parsed.located, global: parsed.global };

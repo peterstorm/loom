@@ -6,7 +6,7 @@
  * enters before it chooses an engine.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -53,10 +53,26 @@ const CALL = JSON.stringify({
   session_id: "s", agent_id: "a1", cwd: `${repository}/.claude/worktrees/agent-a1`, tool_name: "Bash", tool_input: { command: "ls", file_path: "/x/a.ts" },
 });
 
-const runInRepository = (command: string, args: readonly string[]) => spawnSync(command, args, {
-  cwd: repository, encoding: "utf8", input: CALL,
-  env: { PATH: process.env.PATH, HOME: process.env.HOME, CLAUDE_PLUGIN_ROOT: plugin, LOOM_STATE_PATH: graph, LOOM_SUBAGENT_DIR: subagents },
+type Run = Readonly<{ input?: string; env?: Readonly<Record<string, string>> }>;
+const runInRepository = (command: string, args: readonly string[], { input = CALL, env = {} }: Run = {}) => spawnSync(command, args, {
+  cwd: repository, encoding: "utf8", input,
+  env: { PATH: process.env.PATH, HOME: process.env.HOME, CLAUDE_PLUGIN_ROOT: plugin, LOOM_STATE_PATH: graph, LOOM_SUBAGENT_DIR: subagents, ...env },
 });
+
+/** The engine under test instead of the one that only writes down its start, with subagent state it may change. */
+const realEngine = (name: string) => {
+  const directory = join(temp, `subagents-of-${name}`);
+  mkdirSync(directory);
+  return { CLAUDE_PLUGIN_ROOT: LOOM_PACKAGE_ROOT, LOOM_SUBAGENT_DIR: directory };
+};
+
+/** The lines of a script that start bun otherwise than every hook must. */
+const SAYS = /^\s*(?:#|echo\b|debug_log\b|LOOM_WHY=)/;
+const START = `${SESSION_DIRECTORY_VARIABLE}="$(pwd -P)"`;
+const bunLines = (script: string): readonly string[] =>
+  script.split("\n").filter((line) => !SAYS.test(line) && /\bbun\b/.test(line.replaceAll("command -v bun", "")));
+const otherStarts = (script: string): readonly string[] =>
+  bunLines(script).filter((line) => !line.includes(`${START} `) || !line.includes('bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts"'));
 
 beforeEach(() => { for (const path of [ran, started]) rmSync(path, { force: true }); });
 
@@ -85,11 +101,44 @@ describe("every script hooks.json runs", () => {
     expect(existsSync(ran)).toBe(false);
   });
 
-  it("starts bun in no other way", () => {
-    const starts = readdirSync(SCRIPTS).flatMap((script) => readFileSync(join(SCRIPTS, script), "utf8").split("\n")
-      .filter((line) => !line.trimStart().startsWith("#") && /\bbun (?:["'-]|\$\{?CLAUDE)/.test(line))
-      .map((line) => `${script}: ${line.trim()}`));
-    expect(starts.length).toBeGreaterThan(0);
-    expect(starts.filter((line) => !line.includes(`${SESSION_DIRECTORY_VARIABLE}="$PWD" `) || !line.includes('bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/'))).toEqual([]);
+  it.each(WIRED)("%s runs nothing of the repository with the real engine either, which works there", (script) => {
+    const { stderr } = runInRepository("bash", [join(SCRIPTS, script)], { env: realEngine(script) });
+    expect(stderr).not.toContain("cannot be entered");
+    expect(existsSync(ran)).toBe(false);
   });
+
+  it("starts bun in no other way", () => {
+    const texts = readdirSync(SCRIPTS).map((script) => readFileSync(join(SCRIPTS, script), "utf8"));
+    expect(texts.flatMap(bunLines).length).toBeGreaterThan(0);
+    expect(texts.flatMap(otherStarts)).toEqual([]);
+  });
+
+  it.each(['exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" a b', "bun run x.ts", "  exec bun $ENGINE", "cat | bun ./x.ts", `${START} bun x.ts`])(
+    "and %j would be another way", (line) => { expect(otherStarts(line)).toEqual([line]); });
+});
+
+it("a type check after an edit runs nothing of the repository, and names its files as before", () => {
+  mkdirSync(join(repository, "node_modules"));
+  symlinkSync(join(LOOM_PACKAGE_ROOT, "engine/node_modules/typescript"), join(repository, "node_modules/typescript"), "dir");
+  writeFileSync(join(repository, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, types: [], noEmit: true }, include: ["src"] }));
+  mkdirSync(join(repository, "src"));
+  const edited = join(repository, "src/a.ts");
+  writeFileSync(edited, "export const a: number = 'x';\n");
+  const checked = runInRepository("bash", [join(SCRIPTS, "type-diagnostics.sh")], {
+    input: JSON.stringify({ session_id: "s", cwd: repository, tool_name: "Edit", tool_input: { file_path: edited } }),
+    env: { ...realEngine("type-check"), LOOM_TYPE_DIAGNOSTICS_CACHE: join(temp, "type-check-cache") },
+  });
+  expect(checked.stdout).toContain("\\nsrc/a.ts\\n  1:14 TS2322");
+  expect(existsSync(ran)).toBe(false);
+}, 60_000);
+
+it("a guard refuses in a directory that has been removed, whatever directory the environment names", () => {
+  const removed = join(temp, "removed");
+  mkdirSync(removed);
+  const { status, stderr } = spawnSync("bash", ["-c", 'cd "$1" && rmdir "$1" && PWD=/ exec bash "$2"', "-", removed, join(SCRIPTS, "rules-gate.sh")], {
+    encoding: "utf8", input: CALL, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...realEngine("removed") },
+  });
+  expect(status).toBe(2);
+  // Some shells find no bun from there; in the others the launcher refuses to enter.
+  expect(stderr).toMatch(/\[loom\] rules-gate (?:cannot run|reached no verdict)/);
 });

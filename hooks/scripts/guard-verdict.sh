@@ -113,7 +113,7 @@ loom_ask_engine() {
 
   # The shell below hands a signal on. This one only has to live to say what happened.
   trap : HUP INT TERM
-  LOOM_ANSWER="$(LOOM_SESSION_DIRECTORY="$PWD" loom_run_within_limit bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" "$1" "$2")"
+  LOOM_ANSWER="$(LOOM_SESSION_DIRECTORY="$(pwd -P)" loom_run_within_limit bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" "$1" "$2")"
   status=$?
   if [ "$status" -eq 0 ]; then
     # Whether the object parses is Claude Code's to find: "onFailure" refuses if not.

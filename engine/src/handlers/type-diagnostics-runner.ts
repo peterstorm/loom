@@ -122,6 +122,14 @@ export function typeCheckCachePaths(cacheDir: string, tsconfig: string): TypeChe
 
 // ── The real compiler ──────────────────────────────────────────────────
 
+/**
+ * Where tsc runs: never in the project, whose bunfig.toml and `.env` bun would
+ * load there (ADR-0229). The config is named by its absolute path, and tsc looks
+ * up everything else from the config, so only the paths it prints are relative
+ * to this directory.
+ */
+const COMPILER_DIR = "/";
+
 /** The project's own tsc, run once under a deadline. Never throws. */
 export const runTsc: RunTypeCheck = async (run) => {
   try {
@@ -131,7 +139,7 @@ export const runTsc: RunTypeCheck = async (run) => {
       child = spawn(
         process.execPath,
         [run.project.tscPath, "--noEmit", "-p", run.project.tsconfig, "--incremental", "--tsBuildInfoFile", run.buildInfo, "--pretty", "false"],
-        { cwd: run.project.projectDir, stdio: ["ignore", outputFd, outputFd], detached: true },
+        { cwd: COMPILER_DIR, stdio: ["ignore", outputFd, outputFd], detached: true },
       );
     } finally {
       closeSync(outputFd);
@@ -153,7 +161,7 @@ export const runTsc: RunTypeCheck = async (run) => {
     }
     if (ended.kind === "deadline") return { kind: "failed", reason: `tsc did not start within ${run.deadlineMs}ms` };
     if (ended.kind === "spawn-error") return { kind: "failed", reason: ended.message };
-    return outcomeOfTscExit({ code: ended.code, signal: ended.signal }, readFileSync(run.output, "utf-8"), run.project.projectDir);
+    return outcomeOfTscExit({ code: ended.code, signal: ended.signal }, readFileSync(run.output, "utf-8"), COMPILER_DIR);
   } catch (error: unknown) {
     return { kind: "failed", reason: error instanceof Error ? error.message : String(error) };
   }
@@ -168,14 +176,14 @@ const QUESTION_DEADLINE_MS = 5 * 60_000;
  * not taken yet, which cuts a long listing short with exit 0. What it says on
  * stderr goes to a second file: a warning is no part of the answer.
  */
-export async function askTsc({ tscPath, tsconfig, projectDir }: TypeCheckProject, question: "--listFilesOnly" | "--showConfig"): Promise<string> {
+export async function askTsc({ tscPath, tsconfig }: TypeCheckProject, question: "--listFilesOnly" | "--showConfig"): Promise<string> {
   const directory = mkdtempSync(join(tmpdir(), "loom-tsc-answer-"));
   const paths = { answer: join(directory, "stdout"), complaint: join(directory, "stderr") };
   const answerFd = openSync(paths.answer, "wx", 0o600);
   const complaintFd = openSync(paths.complaint, "wx", 0o600);
   try {
     const child = spawn(process.execPath, [tscPath, question, "-p", tsconfig],
-      { cwd: projectDir, stdio: ["ignore", answerFd, complaintFd], timeout: QUESTION_DEADLINE_MS });
+      { cwd: COMPILER_DIR, stdio: ["ignore", answerFd, complaintFd], timeout: QUESTION_DEADLINE_MS });
     const { code, signal } = await new Promise<{ code: number | null; signal: string | null }>((settle, refuse) => {
       child.once("error", refuse);
       child.once("exit", (exitCode, exitSignal) => settle({ code: exitCode, signal: exitSignal }));

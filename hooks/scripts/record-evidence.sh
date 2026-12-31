@@ -29,4 +29,4 @@ if [[ -z "${CLAUDE_PLUGIN_ROOT:-}" ]] || ! command -v bun &>/dev/null; then
   exit 0
 fi
 
-LOOM_SESSION_DIRECTORY="$PWD" exec bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" post-tool-use record-evidence
+LOOM_SESSION_DIRECTORY="$(pwd -P)" exec bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" post-tool-use record-evidence

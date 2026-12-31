@@ -131,13 +131,16 @@ describe("askTsc", () => {
   it("throws when the compiler cannot start, and leaves no file behind either way", async () => {
     const temp = scratch("loom-ask-tsc-");
     const saved = process.env.TMPDIR;
+    const runtime = process.execPath;
     process.env.TMPDIR = temp;
     try {
       const project = compiler('process.stdout.write("{}");');
       expect(await askTsc(project, "--showConfig")).toBe("{}");
-      await expect(askTsc({ ...project, projectDir: join(temp, "gone") }, "--showConfig")).rejects.toThrow("ENOENT");
+      process.execPath = join(temp, "gone");
+      await expect(askTsc(project, "--showConfig")).rejects.toThrow("ENOENT");
       expect(readdirSync(temp).filter((name) => name.startsWith("loom-tsc-answer-"))).toEqual([]);
     } finally {
+      process.execPath = runtime;
       if (saved === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = saved;
     }

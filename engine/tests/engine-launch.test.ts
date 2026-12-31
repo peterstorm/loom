@@ -327,6 +327,11 @@ describe("enterSessionDirectory", () => {
     expect({ entered, env }).toEqual({ entered: ["/repo"], env: { KEPT: "yes" } });
   });
 
+  it.each(["", ".", "repo"])("refuses %j, which would be looked up from the directory the runtime started in", (directory) => {
+    expect(enterSessionDirectory({ [SESSION_DIRECTORY_VARIABLE]: directory }, () => { throw new Error("entered"); }))
+      .toEqual({ kind: "refused", directory, cause: "it is not an absolute path" });
+  });
+
   it("says which directory it could not enter, and why, and still takes the name out", () => {
     const env: Record<string, string | undefined> = { [SESSION_DIRECTORY_VARIABLE]: "/gone" };
     expect(enterSessionDirectory(env, () => { throw new Error("ENOENT"); })).toEqual({ kind: "refused", directory: "/gone", cause: "ENOENT" });

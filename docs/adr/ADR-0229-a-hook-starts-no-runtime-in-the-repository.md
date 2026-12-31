@@ -31,14 +31,19 @@ the variable out of its environment. By then bun reads no configuration any more
 materialized engine included, finds the directory it always did.
 
 A directory that cannot be entered ends the engine with status 1 and the reason. It never goes on from `/`, where it would
-judge by another TaskGraph or by none. A guard then refuses the call.
+judge by another TaskGraph or by none. A guard that starts its engine through `guard-verdict.sh` then refuses the call. The
+scripts name `pwd -P`, not `PWD`: in a directory that has been removed it answers nothing, where `PWD` keeps what the
+parent process said.
 
-The child that asks a served provider for its models starts in `/` too: it holds the provider's key.
+**What the engine starts for a hook starts in `/` too**, where that is bun: the project's `tsc` after an edit, which is
+given the config's absolute path and prints the same diagnostics from there, and the child that asks a served provider for
+its models, which holds the provider's key.
 
 ## Consequences
-- `tests/e2e/hostile-repository.test.ts` runs every script of `hooks.json` in such a repository, and refuses a script that
-  starts bun in any other way.
+- `tests/e2e/hostile-repository.test.ts` runs every script of `hooks.json` in such a repository, with the real engine and a
+  type check among them, and refuses a script that starts `bun` by name in any other way.
 - **Not covered: a command that a person or an Agent types.** `bun …/engine/src/cli.ts helper …` in the runbooks and in
   spawn texts still starts bun where it is typed. The guards recognize those commands by their text, so their form is a
   decision of its own. Until then, do not run Loom's commands in a repository whose bunfig.toml you have not read.
-- Not covered: type diagnostics run the TypeScript in the project's own `node_modules`, which is the project's code anyway.
+- Not covered: the type check runs the TypeScript in the project's own `node_modules`. A repository that ships a changed
+  compiler there has it run at the first TypeScript edit. `LOOM_TYPE_DIAGNOSTICS=off` switches the check off.

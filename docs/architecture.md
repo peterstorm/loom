@@ -52,7 +52,7 @@ These resources are shared source. Claude Code consumes them from the plugin. Pi
 `hooks/hooks.json` binds Claude Code lifecycle events to small shell shims under `hooks/scripts/`. Every shim delegates to:
 
 ```bash
-LOOM_SESSION_DIRECTORY="$PWD" bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" <hook-type> <handler> [arguments]
+LOOM_SESSION_DIRECTORY="$(pwd -P)" bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" <hook-type> <handler> [arguments]
 ```
 
 bun starts in `/` because it would run what a bunfig.toml of the repository preloads; the launcher then enters the session's directory ([ADR-0229](adr/ADR-0229-a-hook-starts-no-runtime-in-the-repository.md)).
