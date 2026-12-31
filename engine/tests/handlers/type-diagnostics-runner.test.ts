@@ -109,6 +109,14 @@ describe("locateTypeCheckProject", () => {
   });
 });
 
+describe("typeCheckCachePaths", () => {
+  it("names absolute files for a relative cache directory: tsc does not run where the engine does", () => {
+    const { cacheDir, buildInfo } = typeCheckCachePaths("cache", "/p/tsconfig.json");
+    expect(cacheDir).toBe(join(process.cwd(), "cache"));
+    expect(dirname(buildInfo)).toBe(cacheDir);
+  });
+});
+
 describe("askTsc", () => {
   const compiler = (script: string) => {
     const p = project({});
@@ -131,13 +139,16 @@ describe("askTsc", () => {
   it("throws when the compiler cannot start, and leaves no file behind either way", async () => {
     const temp = scratch("loom-ask-tsc-");
     const saved = process.env.TMPDIR;
+    const runtime = process.execPath;
     process.env.TMPDIR = temp;
     try {
       const project = compiler('process.stdout.write("{}");');
       expect(await askTsc(project, "--showConfig")).toBe("{}");
-      await expect(askTsc({ ...project, projectDir: join(temp, "gone") }, "--showConfig")).rejects.toThrow("ENOENT");
+      process.execPath = join(temp, "gone");
+      await expect(askTsc(project, "--showConfig")).rejects.toThrow("ENOENT");
       expect(readdirSync(temp).filter((name) => name.startsWith("loom-tsc-answer-"))).toEqual([]);
     } finally {
+      process.execPath = runtime;
       if (saved === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = saved;
     }
@@ -313,6 +324,19 @@ describe("typeDiagnosticsAdvisory against a real tsc", () => {
     await waitForExit(owner.pid, 60_000);
     expect(isAlive(owner.pid)).toBe(false);
   }, 90_000);
+
+  it("gives that build a process group of its own, so what ends the hook's group does not end it", async () => {
+    const p = project({ "src/a.ts": "export const a = 1;\n" }, "none");
+    write(p.root, { "node_modules/typescript/lib/tsc.js": "setTimeout(() => {}, 60_000);\n" });
+    await typeDiagnosticsAdvisory(p.file("src/a.ts"), { ...p.options, deadlineMs: 1 });
+    const { pid }: { pid: number } = JSON.parse(readFileSync(p.paths.slot, "utf-8"));
+    try {
+      expect(isAlive(-pid)).toBe(true);
+    } finally {
+      process.kill(pid, "SIGKILL");
+    }
+    await waitForExit(pid, 10_000);
+  }, 30_000);
 
   it.each<[string, RegExp]>([
     ["process.stderr.write('boom'); process.exit(7);\n", /could not run: tsc exited with 7: boom/],

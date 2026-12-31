@@ -108,6 +108,8 @@ const probeChildOutput = z.discriminatedUnion("kind", [
 /** One child-process listing, before its refusal text is scrubbed. */
 function spawnListing(url: string, apiKey: string, timeoutMs: number): RouteProbe {
   const child = spawnSync(process.execPath, ["-e", PROBE_CHILD], {
+    // Never in the repository: bun would run what its bunfig.toml preloads, with the key at hand (ADR-0229).
+    cwd: "/",
     encoding: "utf-8",
     env: { LOOM_SERVED_PROBE_URL: url, LOOM_SERVED_PROBE_KEY: apiKey, LOOM_SERVED_PROBE_TIMEOUT_MS: String(timeoutMs) },
     // The child's own fetch timeout fires first; this bound only stops a child that never exits.
