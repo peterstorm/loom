@@ -156,7 +156,7 @@ This also holds for a child that runs on `claude`. A child on `agy` cannot be ke
 
 On an older Pi, and on `agy`, the child ends unchecked. The parent then runs the checks and reports them, and its note says that the child left no word that it checked itself. For a phase agent it says so only beside a refusal.
 
-A launcher that returns a child's last text must not look for it before a hold. Pi's JSON and RPC output shows a hold as an `entry_appended` event whose entry has the `customType` `loom-stop-check`, not as a `message_end`.
+A launcher that returns a child's last text must not look for it before a hold. Pi's JSON and RPC output shows a hold as an `entry_appended` event whose entry has the `customType` `loom-stop-check`, not as a `message_end`. The stream of a child on `claude` has no such event. There a hold is a `user` message whose text begins with `Stop hook feedback`.
 
 ## Interactive phase Agents
 

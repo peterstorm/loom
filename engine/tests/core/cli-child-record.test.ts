@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { parseClaudeTurn } from "../../src/core/claude-child-tools";
 import { toldEnd, type ChildTurn, type PiChildCall, type PiChildResult } from "../../src/core/cli-child-dialect";
-import { childMessages, EMPTY_CHILD_RECORD, finishedCall, isUnjudged, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type JudgedRun } from "../../src/core/cli-child-record";
+import { childMessages, EMPTY_CHILD_RECORD, isUnjudged, judgedMessages, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type JudgedRun } from "../../src/core/cli-child-record";
 import { parsePiMessages, piTranscriptToolCalls, piWriteTargets } from "../../../pi/transcript-adapter";
 import { value } from "../fixtures/parse-result";
 
@@ -49,20 +49,34 @@ describe("mayWrite", () => {
   });
 });
 
-describe("finishedCall", () => {
-  it("is the call and its result as a Pi child's session holds them, so that a write is found in it", () => {
-    fc.assert(fc.property(fc.stringMatching(/^[a-z]{1,8}\.md$/), fc.string(), fc.boolean(), (name, text, isError) => {
-      const path = `/repo/.claude/specs/${name}`;
-      const wrote: PiChildResult = { ...result("w", text, isError), toolName: "write", input: { path, content: "x" } };
-      const calls = piTranscriptToolCalls(value(parsePiMessages([...finishedCall(wrote), ...finishedCall(result("a"))])), "/repo");
-      expect(calls.map(({ kind }) => kind)).toEqual(["finished", "finished"]);
-      expect(piWriteTargets(calls)).toEqual([path]);
-    }));
+describe("judgedMessages", () => {
+  /** A judged call: `refused` by Loom, `denied` by the program itself after Loom allowed it, or run. */
+  const step = fc.record({
+    how: fc.constantFrom("ran", "failed", "refused", "denied"),
+    path: fc.constantFrom("/repo/.claude/specs/a.md", "/repo/.claude/specs/b.md", "/repo/src/one.ts", null),
+    text: fc.string({ maxLength: 8 }),
   });
 
-  it("is what the run's own messages say of the same call", () => {
-    const own = value(childMessages(RUN, [made("a"), returned("a", "ok")], ended(allowed("a"), "a")));
-    expect(finishedCall(result("a"))).toEqual(own);
+  it("is what the parent is told of the same judged calls, so both see every write, a refused one too", () => {
+    fc.assert(fc.property(fc.array(step, { maxLength: 8 }), (steps) => {
+      let record: ChildRecord = EMPTY_CHILD_RECORD;
+      const turns = steps.flatMap(({ how, path, text }, at) => {
+        const id = `c${at}`;
+        const act = path === null ? { toolName: "bash", input: { command: "npm test" } } : { toolName: "write", input: { path, content: "x" } };
+        record = withJudgement(record, { type: "tool_call", toolCallId: id, ...act }, how === "refused" ? text : null);
+        const failed = how !== "ran";
+        if (how === "ran" || how === "failed") {
+          record = withResult(record, { type: "tool_result", toolCallId: id, ...act, content: [{ type: "text", text }], isError: failed, details: undefined }, toldEnd(failed, text));
+        }
+        return [path === null ? made(id) : made(id, "Write", { file_path: path, content: "x" }), returned(id, text, failed)];
+      });
+      const callsIn = (messages: readonly unknown[]) => piTranscriptToolCalls(value(parsePiMessages(messages)), "/repo");
+      const [child, parent] = [judgedMessages(record), value(childMessages(RUN, turns, record))].map(callsIn);
+      expect(piWriteTargets(child!)).toEqual(piWriteTargets(parent!));
+      expect(piWriteTargets(child!)).toEqual(steps.flatMap(({ path }) => path ?? []));
+      // Of a call the program refused by itself no hook hears, so the child alone does not know how it ended.
+      expect(child).toEqual(parent!.map((call, at) => steps[at]!.how === "denied" ? expect.objectContaining({ kind: "unfinished" }) : call));
+    }), { numRuns: 300 });
   });
 });
 

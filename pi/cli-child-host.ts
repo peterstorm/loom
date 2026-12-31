@@ -48,7 +48,7 @@ function projectOf(root: string, work: CliChildJob["work"]): string | null {
 const within = (work: CliChildJob["work"], judge: ChildJudge, stopping: AbortSignal): ChildJudge => Object.freeze({
   ...judge,
   before: async (call) => outsideWork(call, work) ?? judge.before(call),
-  mayEnd: async () => stopping.aborted ? LET_GO : judge.mayEnd(),
+  mayEnd: async (calls) => stopping.aborted ? LET_GO : judge.mayEnd(calls),
 });
 
 /** What cannot even be set up is the program's failure, so that a retry goes elsewhere. */

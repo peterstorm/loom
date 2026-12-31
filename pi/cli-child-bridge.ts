@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { match } from "ts-pattern";
 import { STOP_HOOK_BUDGET_MS } from "../engine/src/core/affected-stop-check-types";
 import { SILENT_HOOK, type AskedPermission, type ChildDialect, type EndedCall, type EndVerdict, type HookAnswer, type PiChildCall, type PiChildResult } from "../engine/src/core/cli-child-dialect";
-import { EMPTY_CHILD_RECORD, isUnjudged, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord } from "../engine/src/core/cli-child-record";
+import { EMPTY_CHILD_RECORD, isUnjudged, judgedMessages, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type PiChildMessage } from "../engine/src/core/cli-child-record";
 import type { DomainResult } from "../engine/src/core/orchestration-contract/identity";
 import { quoteShellArgument } from "../engine/src/core/shell-quoting";
 import { describeCause } from "../engine/src/utils/describe-cause";
@@ -27,8 +27,8 @@ export type ChildJudge = Readonly<{
   before: (call: PiChildCall) => Promise<string | null>;
   /** The result as a Pi child would have been given it. */
   after: (result: PiChildResult) => Promise<PiChildResult>;
-  /** Whether the child may end, over the calls it finished. */
-  mayEnd: () => Promise<EndVerdict>;
+  /** Whether the child may end, over every call it was judged for (`judgedMessages`). */
+  mayEnd: (calls: readonly PiChildMessage[]) => Promise<EndVerdict>;
 }>;
 
 /** The command a program's hooks run for its calls. Without an answer it refuses. Made only by `childHookCommand`. */
@@ -134,18 +134,47 @@ function judging(judge: ChildJudge, dialect: ChildDialect): Judging {
   return Object.freeze({ record: () => record, answer });
 }
 
-/** Lets the program end, with the reason nobody checked it for the operator. */
+/** Lets the program end without a check, and tells the operator why there was none. */
 function letGoUnchecked(reason: string): HookAnswer {
   process.stderr.write(`loom(cli child): this child may end unchecked, so its parent alone judges it: ${reason}\n`);
   return SILENT_HOOK;
 }
 
 /** Answers the hook before the end from `judge`. A run whose record has a fault counts for nothing, so nothing of it is worth a repair. */
-async function answerEnd({ mayEnd }: ChildJudge, { ends }: ChildDialect, { fault }: ChildRecord, payload: unknown): Promise<HookAnswer> {
+async function answerEnd({ mayEnd }: ChildJudge, { ends }: ChildDialect, record: ChildRecord, payload: unknown): Promise<HookAnswer> {
   if (ends === null || !ends.isEnd(payload)) return letGoUnchecked("its hook asked for no end Loom knows");
-  if (fault !== null) return letGoUnchecked(fault);
-  const verdict = await mayEnd();
+  if (record.fault !== null) return letGoUnchecked(record.fault);
+  const verdict = await mayEnd(judgedMessages(record));
   return verdict.kind === "hold" ? ends.hold(verdict.message) : SILENT_HOOK;
+}
+
+/** Works that may go on after whoever asked for them is gone. */
+type Outstanding = Readonly<{
+  add: <T>(work: Promise<T>) => Promise<T>;
+  /** Waits until each is over, however that came out, or until the time is up. */
+  over: (withinMs: number) => Promise<void>;
+}>;
+
+function outstandingWorks(): Outstanding {
+  const works = new Set<Promise<unknown>>();
+  return Object.freeze({
+    add: (work) => {
+      works.add(work);
+      const over = (): void => { works.delete(work); };
+      work.then(over, over);
+      return work;
+    },
+    over: async (withinMs) => {
+      const waiting = new AbortController();
+      try {
+        // unread-failure: the wait is broken off only by the lines below, once it is of no use.
+        await Promise.race([Promise.allSettled(works), delay(withinMs, undefined, { signal: waiting.signal }).catch(() => undefined)]);
+      } finally {
+        // A timer that is left would keep this process alive until it runs out.
+        waiting.abort();
+      }
+    },
+  });
 }
 
 /** `directory` takes the socket. */
@@ -159,9 +188,9 @@ export async function openCliChildBridge(judge: ChildJudge, dialect: ChildDialec
   const end = (request: IncomingMessage): Promise<HookAnswer> =>
     bodyOf(request).then((payload) => next(() => answerEnd(judge, dialect, record(), payload))).catch((cause: unknown) => letGoUnchecked(describeCause(cause)));
 
-  let ending: Promise<unknown> = Promise.resolve();
+  const ends = outstandingWorks();
   const server = createServer((request, response) => {
-    const answered = request.url === "/end" ? ending = end(request) : call(request);
+    const answered = request.url === "/end" ? ends.add(end(request)) : call(request);
     void answered.then((said) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(said)));
   });
   const socketPath = join(directory, "judge");
@@ -174,7 +203,7 @@ export async function openCliChildBridge(judge: ChildJudge, dialect: ChildDialec
     // The check of an end may run the project's tests: they would go on in the worktree without this process.
     close: async () => {
       await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
-      await Promise.race([ending, delay(END_JUDGE_SECONDS * 1000)]);
+      await ends.over(END_JUDGE_SECONDS * 1000);
     },
   });
 }

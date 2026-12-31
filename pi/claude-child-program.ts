@@ -9,7 +9,7 @@ import { claudeRunOf, claudeUnable, parseClaudeLine } from "../engine/src/core/c
 import { restoreSpilledOutput } from "../engine/src/handlers/post-tool-use/record-evidence";
 import { cliProgram } from "../engine/src/utils/cli-login";
 import { commonClaudeArgs, type ClaudeRunArguments } from "./claude-worker";
-import { END_HOOK_SECONDS, HOOK_SECONDS } from "./cli-child-bridge";
+import { END_HOOK_SECONDS, HOOK_SECONDS, type CallHookCommand, type EndHookCommand } from "./cli-child-bridge";
 import { childEnvironment, type CliChildProgram, type CliChildSetup, type CliChildVerdict } from "./cli-child-program";
 import type { CliProcessEnd } from "./cli-process";
 import { questionServer, USER_MAY_TAKE_SECONDS } from "./question-desk";
@@ -17,14 +17,19 @@ import { questionServer, USER_MAY_TAKE_SECONDS } from "./question-desk";
 /** The most `claude` can show its model of what a command prints. Above its limit the model gets a preview of 2 KB. */
 const MOST_SHOWN_CHARS = 128_000;
 
-/** One hook of `claude`'s settings, for whatever its event is about. */
-const running = (command: string, timeout: number) => Object.freeze([Object.freeze({ hooks: Object.freeze([Object.freeze({ type: "command", command, timeout })]) })]);
+/** One hook of `claude`'s settings that runs `Command`, for whatever its event is about. */
+type Running<Command extends CallHookCommand | EndHookCommand> = readonly Readonly<{ hooks: readonly Readonly<{ type: "command"; command: Command; timeout: number }>[] }>[];
+const running = <Command extends CallHookCommand | EndHookCommand>(command: Command, timeout: number): Running<Command> =>
+  Object.freeze([Object.freeze({ hooks: Object.freeze([Object.freeze({ type: "command" as const, command, timeout })]) })]);
+
+/** Which command answers which event. The two fail in opposite ways, so neither may stand in the other's place. */
+export type ClaudeChildHooks = Readonly<Record<"PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest", Running<CallHookCommand>> & { Stop?: Running<EndHookCommand> }>;
 
 /**
  * The settings of a run, with the hooks. A reader is shown as much as `claude` can show, since it has read nothing else.
  * Only work that writes has something to repair before it ends (ADR-0216).
  */
-function claudeChildSettings(work: JudgedWork, { hookCommand, endCommand }: Pick<CliChildSetup, "hookCommand" | "endCommand">): Readonly<Record<string, unknown>> {
+function claudeChildSettings(work: JudgedWork, { hookCommand, endCommand }: Pick<CliChildSetup, "hookCommand" | "endCommand">): Readonly<{ hooks: ClaudeChildHooks; bashOutputMaxChars?: number }> {
   const everyCall = running(hookCommand, HOOK_SECONDS);
   return Object.freeze({
     hooks: Object.freeze({

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AGY_CHILD } from "../../../pi/agy-child-program";
-import { CLAUDE_CHILD } from "../../../pi/claude-child-program";
+import { CLAUDE_CHILD, type ClaudeChildHooks } from "../../../pi/claude-child-program";
 import { childEndCommand, childHookCommand, END_HOOK_SECONDS, HOOK_SECONDS } from "../../../pi/cli-child-bridge";
 import type { CliChildProgram } from "../../../pi/cli-child-program";
 import { WORK_ALLOWS, type JudgedWork } from "../../src/core/cli-backend";
@@ -36,6 +36,17 @@ describe("the hooks claude is given", () => {
       ...Object.fromEntries(CALLS.map((event) => [event, running(childHookCommand("/judge"), HOOK_SECONDS)])),
       ...(writes ? { Stop: running(childEndCommand("/judge"), END_HOOK_SECONDS) } : {}),
     });
+  });
+
+  it("cannot be swapped: without an answer the hook of a call refuses, and the hook of an end lets go", () => {
+    const running = <Command,>(command: Command) => [{ hooks: [{ type: "command" as const, command, timeout: 1 }] }];
+    const [call, end] = [childHookCommand("/judge"), childEndCommand("/judge")];
+    const right: Pick<ClaudeChildHooks, "PreToolUse" | "Stop"> = { PreToolUse: running(call), Stop: running(end) };
+    // @ts-expect-error -- the command of a call at the end
+    const atEnd: Pick<ClaudeChildHooks, "Stop"> = { Stop: running(call) };
+    // @ts-expect-error -- the command of an end at a call
+    const atCall: Pick<ClaudeChildHooks, "PreToolUse"> = { PreToolUse: running(end) };
+    expect([atEnd.Stop, atCall.PreToolUse]).toEqual([right.PreToolUse, right.Stop]);
   });
 });
 

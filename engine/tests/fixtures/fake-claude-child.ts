@@ -8,7 +8,7 @@ import { SERVER_CLIENT, writeFakeProgram } from "./fake-cli-child";
  * It holds back an edit or a write below `.claude/` and one outside its folders until the PermissionRequest hook grants it, and refuses it by itself in the mode `dontAsk`.
  * At each end of its turn it asks the Stop hook, goes on with its next call when that puts the end off, and prints one result line, at the last end.
  * Like the real one it runs a command in a session of its own, and ends it when it is
- * asked to end itself, which takes a while: 2.1.354 needed 1.8 seconds. With `FAKE_CHILD_ASKS_LATE` it asks the Stop hook even then.
+ * asked to end itself, which takes a while: 2.1.354 needed 1.8 seconds. With `FAKE_CHILD_ASKS_LATE` it asks the Stop hook even then, and writes what that said to the file it names.
  * `FAKE_CHILD_BREAKS` ends it before it works: `no-model` as the real one says it, `crash` without a word.
  * `mute` keeps it from ever beginning.
  */
@@ -31,7 +31,10 @@ const hook = (event, payload) => {
 let running = null;
 process.on("SIGTERM", () => setTimeout(() => {
   if (running) process.kill(-running.pid, "SIGKILL");
-  if (process.env.FAKE_CHILD_ASKS_LATE) hook("Stop", {});
+  if (process.env.FAKE_CHILD_ASKS_LATE) {
+    const { status, stdout, stderr } = hook("Stop", {});
+    writeFileSync(process.env.FAKE_CHILD_ASKS_LATE, JSON.stringify({ status, stdout, stderr }));
+  }
   process.exit(143);
 }, 1800));
 const inShell = (command) => new Promise((resolve) => {

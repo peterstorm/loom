@@ -462,7 +462,7 @@ describe("an implementer whose own check fails before it ends (ADR-0216)", () =>
     const [asked, gone] = [at("asked"), at("gone")];
     const ended = work([writing("src/one.ts", "broken\n"), running(`echo > ${asked}; until [ -e ${gone} ]; do sleep 0.05; done`)]);
     while (!existsSync(asked)) await new Promise((next) => setTimeout(next, 25));
-    // The run is over for its parent: the TaskGraph is gone before the child's end.
+    // Without the TaskGraph the child's own check has nothing to read, so it fails.
     renameSync(GRAPH(), gone);
     const { report, end } = await ended;
     expect(report.kind).toBe("messages");
@@ -483,14 +483,18 @@ describe("an implementer whose own check fails before it ends (ADR-0216)", () =>
 
   it("is not checked any more once the parent has asked it to end", async () => {
     const stop = new AbortController();
-    const asked = at("asked");
-    const undoLate = applyEnvOverlayUntilRestored({ FAKE_CHILD_ASKS_LATE: "1" });
+    const [asked, answered] = [at("asked"), at("answered")];
+    const undoLate = applyEnvOverlayUntilRestored({ FAKE_CHILD_ASKS_LATE: answered });
     try {
       const ended = work([writing("src/one.ts", "broken\n"), running(`echo > ${asked}; sleep 60`)], { signal: stop.signal });
       while (!existsSync(asked)) await new Promise((next) => setTimeout(next, 25));
       stop.abort();
-      expect((await ended).end.stopped).toBe("aborted");
+      const { end } = await ended;
+      expect(end.stopped).toBe("aborted");
+      expect(end.stderr).not.toContain("may end unchecked");
     } finally { undoLate(); }
+    // It did ask, and Loom answered: a hook that reaches nobody says so.
+    expect(readFileSync(answered, "utf8")).toBe(JSON.stringify({ status: 0, stdout: "", stderr: "" }));
     expect(holds()).toBe(0);
     expect(childFiles()).toEqual([]);
   });

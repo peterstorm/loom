@@ -92,9 +92,9 @@ would ask it.**
   would keep a child working with nobody there who could let it go. So the end has a hook program of its own
   (`pi/cli-child-end-hook.mjs`), a type of its own for its command, and an answer that is no part of what a call is told. No
   judge, no answer in time, an answer that makes no sense and a hook that cannot start all end with 0.
-- **It is judged over every call before it.** The end waits its turn in the one queue of the calls. The host keeps each call
-  that ended, with its result, in the session the extension reads, as a Pi child's session does. A phase agent is judged
-  over the writes in it.
+- **It is judged over every call before it.** The end waits its turn in the one queue of the calls. The host then puts every
+  call it judged, a refused one too, in the session the extension reads, as a Pi child's session does (`judgedMessages`). It
+  makes them as it makes the messages for the parent, so both judge a phase agent over the same writes.
 - **What is not held.** A run whose record of calls has a fault counts for nothing, so nothing of it is repaired. A child
   whose parent asked it to end is let go. Work that only reads gets no such hook.
 - **The time.** The host may take 360 s for an end, more than the budget of the checks, and `claude` waits 420 s for the

@@ -7,7 +7,7 @@
 
 import { DefaultResourceLoader, ExtensionRunner, getAgentDir, SessionManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { LET_GO, type EndVerdict, type PiChildResult } from "../engine/src/core/cli-child-dialect";
-import { finishedCall } from "../engine/src/core/cli-child-record";
+import type { PiChildMessage } from "../engine/src/core/cli-child-record";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { startAgentRun, type AgentStart } from "./agent-start-call";
 import { CHILD_HOLD_MESSAGE } from "./child-stop-record";
@@ -39,7 +39,7 @@ async function loadRunner(cwd: string, extension: ExtensionFactory, history = Se
   return new ExtensionRunner(extensions, runtime, cwd, history, undefined as unknown as ConstructorParameters<typeof ExtensionRunner>[4]);
 }
 
-/** What Pi would send its model next. Loom's extension reads the session itself, so nothing is made up here. */
+/** An empty stand-in for what Pi would send its model next: the runner has to be given one, and Loom's extension never reads it. */
 const NO_PREVIEW: Awaited<ReturnType<Parameters<Runner["emitBoundary"]>[1]>> = Object.freeze({ contextEntries: [], contextMessages: [], llmMessages: [], pendingMessages: [], canContinue: true });
 
 /**
@@ -56,9 +56,29 @@ async function mayEnd(runner: Runner): Promise<EndVerdict> {
   return goesOn && message !== undefined ? Object.freeze({ kind: "hold", message }) : LET_GO;
 }
 
-/** `history` is the session the extension reads, and holds what a Pi child's would: each call that ended, with its result. */
-const judgeOf = (runner: Runner, history: SessionManager): ChildJudge => Object.freeze({
-  mayEnd: () => mayEnd(runner),
+/**
+ * Brings `history` up to the messages it is given, for a session that only takes more: a
+ * call's result comes behind it when it was not known the time before. No two messages
+ * are alike, since each names its call.
+ */
+function sessionOver(history: SessionManager): (messages: readonly PiChildMessage[]) => void {
+  const held = new Set<string>();
+  return (messages) => {
+    for (const message of messages) {
+      const text = JSON.stringify(message);
+      if (held.has(text)) continue;
+      held.add(text);
+      history.appendMessage(message as unknown as Parameters<SessionManager["appendMessage"]>[0]);
+    }
+  };
+}
+
+/** `holds` fills the session the extension reads when it judges the end; nothing reads it before. */
+const judgeOf = (runner: Runner, holds: (messages: readonly PiChildMessage[]) => void): ChildJudge => Object.freeze({
+  mayEnd: (calls) => {
+    holds(calls);
+    return mayEnd(runner);
+  },
   before: async (call) => {
     try {
       const said = await runner.emitToolCall({ ...call, input: { ...call.input } });
@@ -70,9 +90,7 @@ const judgeOf = (runner: Runner, history: SessionManager): ChildJudge => Object.
   after: async (result) => {
     const rewritten = await runner.emitToolResult({ ...result, input: { ...result.input }, content: result.content.map((part) => ({ ...part })) } as Parameters<Runner["emitToolResult"]>[0]);
     const content = rewritten?.content?.flatMap((part) => part.type === "text" ? [Object.freeze({ type: "text" as const, text: part.text })] : []);
-    const judged = Object.freeze<PiChildResult>({ ...result, content: content ?? result.content, isError: rewritten?.isError ?? result.isError });
-    for (const message of finishedCall(judged)) history.appendMessage(message as unknown as Parameters<SessionManager["appendMessage"]>[0]);
-    return judged;
+    return Object.freeze<PiChildResult>({ ...result, content: content ?? result.content, isError: rewritten?.isError ?? result.isError });
   },
 });
 
@@ -92,7 +110,7 @@ export async function openCliChildSession({ cwd, prompt, systemPrompt }: AgentSt
     throw new Error(textOfContent(rejected.content));
   }
   return Object.freeze({
-    judge: judgeOf(runner, history),
+    judge: judgeOf(runner, sessionOver(history)),
     notes: Object.freeze(messages.map(({ content }) => textOfContent(content))),
     close: async () => { await runner.emit({ type: "session_shutdown", reason: "quit" }); },
   });

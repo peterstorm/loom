@@ -561,7 +561,7 @@ A Pi child judges its own stop before it ends, from Pi 0.87.0 ([ADR-0216](adr/AD
   - how often the child was held, when it was;
   - why its last check did not decide, or how it failed;
   - that it ended after a hold before it was checked again;
-  - that it left no word, with the possible causes: an older Pi, a child on `agy`, a run that was aborted, failed or ended first, or a record that could not be written.
+  - that it left no word, with the possible causes: an older Pi, a child on `agy`, a run that was aborted, failed or ended first, a hook before the end of a `claude` that got no answer from the process that judges the child, or a record that could not be written.
 
   A child that was judged and never held adds nothing.
 
