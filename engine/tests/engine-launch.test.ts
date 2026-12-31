@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { locateDeclaredTaskGraph } from "../src/config";
+import { BUN_IN_ROOT } from "../src/core/bun-root-start";
 import { engineRevisionOf } from "../src/core/engine-revision-pin";
 import {
   ENGINE_LAUNCHER_ROOT_VARIABLE,
@@ -20,7 +21,7 @@ import {
 } from "../src/core/engine-store";
 import { canonicalTaskGraphPath } from "../src/core/engine-owned-paths";
 import { cliMainModule, launchNotice, launchTaskGraphPath, resolveEngineLaunch } from "../src/engine-launch";
-import { SESSION_DIRECTORY_VARIABLE, enterSessionDirectory } from "../src/session-directory";
+import { SESSION_DIRECTORY_VARIABLE } from "../src/session-directory";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 
 const REV_A = engineRevisionOf(`sha256:${"a".repeat(64)}`);
@@ -312,33 +313,24 @@ describe("the launcher, end to end", () => {
     expect(result.stderr).toContain(`the session's directory ${JSON.stringify(gone)} cannot be entered`);
   });
 
+  it("enters the directory a command was typed in, and says so when the shell names none", () => {
+    const probe = join(temp("loom-launch-out-"), "probe.json");
+    const store = storeWith(REV_A, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(probe)}, process.cwd());`);
+    const typed = project(REV_A);
+    // The PWD is another program's: the shell corrects it.
+    const env = { ...process.env, PI_CODING_AGENT: "", PI_CODING_AGENT_DIR: "", LOOM_ENGINE_STORE: store, PWD: "/" };
+    const command = `${BUN_IN_ROOT} '${CLI}' helper orchestration status`;
+    const result = spawnSync("bash", ["--norc", "-c", command], { cwd: typed, encoding: "utf8", input: "", env });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(probe, "utf8")).toBe(typed);
+
+    rmSync(probe);
+    const nameless = spawnSync("bash", ["--norc", "-c", `unset PWD; ${command}`], { cwd: typed, encoding: "utf8", input: "", env });
+    expect({ status: nameless.status, stdout: nameless.stdout, ran: existsSync(probe) }).toEqual({ status: 1, stdout: "", ran: false });
+    expect(nameless.stderr).toContain(`name the directory in ${SESSION_DIRECTORY_VARIABLE}`);
+  });
+
   it("names its routed CLI module by package root", () => {
     expect(cliMainModule("/s/abc")).toBe("/s/abc/engine/src/cli-main.ts");
-  });
-});
-
-describe("enterSessionDirectory", () => {
-  it("enters what the environment names, once, and stays where it is when it names nothing", () => {
-    const entered: string[] = [];
-    const enter = (directory: string): void => { entered.push(directory); };
-    const env: Record<string, string | undefined> = { [SESSION_DIRECTORY_VARIABLE]: "/repo", KEPT: "yes" };
-    expect(enterSessionDirectory(env, enter)).toEqual({ kind: "entered", directory: "/repo" });
-    expect(enterSessionDirectory(env, enter)).toEqual({ kind: "unnamed" });
-    expect({ entered, env }).toEqual({ entered: ["/repo"], env: { KEPT: "yes" } });
-  });
-
-  it.each([
-    ["", "the hook script found no working directory; it may have been removed"],
-    [".", "it is not an absolute path"],
-    ["repo", "it is not an absolute path"],
-  ])("refuses %j, which would be looked up from the directory the runtime started in", (directory, cause) => {
-    expect(enterSessionDirectory({ [SESSION_DIRECTORY_VARIABLE]: directory }, () => { throw new Error("entered"); }))
-      .toEqual({ kind: "refused", directory, cause });
-  });
-
-  it("says which directory it could not enter, and why, and still takes the name out", () => {
-    const env: Record<string, string | undefined> = { [SESSION_DIRECTORY_VARIABLE]: "/gone" };
-    expect(enterSessionDirectory(env, () => { throw new Error("ENOENT"); })).toEqual({ kind: "refused", directory: "/gone", cause: "ENOENT" });
-    expect(env).toEqual({});
   });
 });

@@ -76,7 +76,7 @@ describe("renderSpawnTaskText", () => {
   it("delivers the section command only to the spec-check invoker and the security verifier", () => {
     for (const role of ["spec-check-invoker", "security-verifier-agent"] as const) {
       expect(renderSpawnTaskText(facts({ authority: authority({ role }) }))).toContain(
-        `LOOM_CONTEXT_SECTION_COMMAND: 'bun' '/pkg/scripts/read-context-section.ts' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
+        `LOOM_CONTEXT_SECTION_COMMAND: 'bun' '--cwd=/' '/pkg/scripts/read-context-section.ts' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
     }
     expect(renderSpawnTaskText(facts())).not.toContain("LOOM_CONTEXT_SECTION_COMMAND");
   });
@@ -92,7 +92,7 @@ describe("renderSpawnTaskText", () => {
     expect(descriptor).toBeGreaterThan(0);
     expect(reader).toBeGreaterThan(descriptor);
     // The packet's file name is its digest, which covers the request, role and Skill (ADR-0187).
-    expect(text).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' '${contextPacketReaderPath("/pkg")}' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
+    expect(text).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' '--cwd=/' '${contextPacketReaderPath("/pkg")}' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
     expect(text).toContain("A failed command says what was wrong: copy it again, or correct what you appended, and go on.");
     expect(text).toContain("its frozen schema and rubric govern your final output.\n");
     expect(text.endsWith("tool-primary instruction")).toBe(true);
@@ -105,7 +105,7 @@ describe("renderSpawnTaskText", () => {
     expect(v1).toContain("This is an issued schema-1 reviewer request.");
     const v3 = renderSpawnTaskText(facts({ reviewer: { version: 3 } }));
     // The packet's path ends the command, so what the reader finds after it was appended (loom#511).
-    expect(v3).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' '${contextPacketReaderPath("/pkg")}' '--purpose' 'standalone-successor' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
+    expect(v3).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' '--cwd=/' '${contextPacketReaderPath("/pkg")}' '--purpose' 'standalone-successor' '--packet' '/run/dir/contexts/${DIGEST}.json'\n`);
     expect(v3).toContain("This is an explicitly issued standalone successor v3 request.");
     // Every label `predecessorContextLabel` gives an archived attempt, a restarted slot's included (ADR-0204).
     expect(v3).toContain("Browse an exact predecessor-context:ROLE[:restart-N][:attempt-2] using --archive LABEL");
@@ -160,7 +160,7 @@ describe("renderSpawnTaskText", () => {
       const packageRoot = `/pkg/${name}`;
       const text = renderSpawnTaskText(facts({ packageRoot, reviewer: { version: 2, readObligation: null } }));
       const quoted = `'${contextPacketReaderPath(packageRoot).replaceAll("'", "'\\''")}'`;
-      expect(text).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' ${quoted} '--packet' `);
+      expect(text).toContain(`LOOM_CONTEXT_READ_COMMAND: 'bun' '--cwd=/' ${quoted} '--packet' `);
     }), { numRuns: 100 });
   });
 });

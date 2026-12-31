@@ -19,7 +19,7 @@ hunter's `agentId`, every check's `agent_id`, and its scratch and artifact paths
 
 A hunter cannot compute the nonce its sandbox receipt is bound to. The parent
 runs
-`bun "$LOOM_DIR/engine/src/cli.ts" helper security-audit nonce --out <run> --artifact agents/<owner-id>/artifacts/<file>`
+`bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper security-audit nonce --out <run> --artifact agents/<owner-id>/artifacts/<file>`
 (`LOOM_DIR` is the Loom plugin root; `assign` prints the line filled in) —
 issued only for an owner with a unit in flight, never for an artifact an
 archived attempt cited — and the hunter runs the printed command verbatim,

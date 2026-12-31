@@ -11,6 +11,9 @@ Accepted (2026-12-24). Part of loom#331 (row C5). Amends three decisions:
 Amended (2026-12-29): a failing test the Task may not change is named, at the stop and at settlement. See the end.
 Amended (2026-12-30): a receipt the recorder cannot read is told to the agent. See the end.
 
+Amended by [ADR-0230](ADR-0230-a-typed-loom-command-starts-no-runtime-in-the-repository.md): the command begins with
+`bun --cwd=/`; the form without it is still recorded.
+
 ## Context
 Implementation agents are told to stop and report what they may not repair: a bug in code that is not theirs, a file
 outside their list that must change, a frozen acceptance test that is wrong. The report was a sentence in their final

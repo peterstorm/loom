@@ -104,7 +104,7 @@ When the design contains one of the following, read the named section of `{loom_
 After writing a checkable invariant's rule file, prove every rule loads. A rule that fails to load would block every edit in wave 1:
 
 ```bash
-bun "{loom_dir}/engine/src/cli.ts" helper validate-lint-rules
+bun --cwd=/ "{loom_dir}/engine/src/cli.ts" helper validate-lint-rules
 ```
 
 Two things the operator must install before Tasks are populated; say so in the plan when the project lacks them:

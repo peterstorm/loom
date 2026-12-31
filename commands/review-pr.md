@@ -67,7 +67,7 @@ Pass only the parsed arguments:
 
 <!-- wire-example: standalone-review-start -->
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration start standalone-review \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration start standalone-review \
   --runs-root "$RUNS_ROOT" \
   --run "$RUN_DIR" <<'JSON'
 {"kind":"all","files":null,"dryRun":false}
@@ -89,7 +89,7 @@ before any reviewer runs:
   ([ADR-0022](../docs/adr/ADR-0022-engine-observed-standalone-read-coverage.md)).
 
 When `start` refuses the branch's change for size, let the engine cut it with
-`bun "$LOOM_DIR/engine/src/cli.ts" helper branch-review`. It prints the start
+`bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper branch-review`. It prints the start
 input of each part, cut to bring files together with those they import
 ([ADR-0217](../docs/adr/ADR-0217-parts-of-a-split-review-are-cut-along-imports.md)).
 Start each in a fresh run of its own, with its `files` unchanged; when the user
@@ -166,7 +166,7 @@ its reason, and compare `git status` before and after the batch yourself.
 After a complete batch:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration resume \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration resume \
   --runs-root "$RUNS_ROOT" \
   --run "$RUN_DIR"
 ```
@@ -187,7 +187,7 @@ Do not publish anything just because the review finished.
 ## 5. Report only canonical results
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root "$RUNS_ROOT" --run "$RUN_DIR"
 ```
 

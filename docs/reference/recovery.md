@@ -12,7 +12,7 @@ A modern implementation Task gets exactly two semantic attempts ([Implementation
 # Consume the escalation: append one escalation-remediated receipt and return
 # the Task to a fresh attempt 1 (operator repaired the environment, re-scoped
 # the Task, or otherwise sanctioned a new proving round).
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration remediate \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration remediate \
   --task <task-id> \
   --receipt <exact-terminal-escalation-receipt-id> \
   --reason "<why a fresh attempt is now sanctioned>"
@@ -21,7 +21,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration remediate \
 # when the declared artifacts already carry the completed work
 # (populate-task-graph --force reset, reopened Wave). An anchor-only repair
 # needs no attestation: amend-spec-trace keeps implementation proof.
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration attest \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration attest \
   --task <task-id> \
   --reason "<why the work is known to be already present>"
 ```
@@ -39,7 +39,7 @@ An escalation ends a reopen scope (`--needs tests`, `comments` or `refactor`): t
 A TaskGraph populated before engine-run test evidence existed admits an agent's own test commands, so a project whose runner Loom reads no report from (mocha, say) can never show a qualifying I6 red: its Tasks fail with `red-missing` (`untrustedOnly: true`) on both attempts. Once the frozen manifest declares an `affectedRunner` that writes a JUnit report, adopt engine-run evidence:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-engine-run-tests \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-engine-run-tests \
   --reason "<why: e.g. the project runner writes no report the recorder reads>"
 ```
 
@@ -50,7 +50,7 @@ It refuses outside execute, while any implementation attempt is reserved or a su
 A Wave Gate blocks when a completion check is stopped at its time limit ([ADR-0200](../adr/ADR-0200-a-check-that-ran-out-of-time-decided-nothing.md)). Free the machine and resume first. When the check is stopped again and does not hang, its limit is too short. Raise it, then resume the same run:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration raise-time-limit \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration raise-time-limit \
   --check <check-id> --timeout-ms <new limit> \
   --reason "<why: e.g. a passing suite takes 620 s>"
 ```
@@ -72,7 +72,7 @@ To see the guard's own error, run in that terminal, in the project's directory, 
 
 ```bash
 echo '{"session_id":"check","tool_name":"Bash","tool_input":{"command":"true"}}' \
-  | bun "$LOOM_DIR/engine/src/cli.ts" pre-tool-use <guard>; echo "status $?"
+  | bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" pre-tool-use <guard>; echo "status $?"
 ```
 
 Status 0, or status 2 with a reason that speaks of the call, is a working guard. A stack trace or any other status is the fault. Otherwise put the plugin directory back on a revision that works, run `bun install` there when a module is missing, or start Claude Code with `LOOM_ENGINE_STORE=off` when only the stored engine of a pinned graph is broken.
@@ -96,7 +96,7 @@ The refusal still applies whenever an invocation runs another engine: under Pi, 
 When the plugin checkout changed (a pull, a merge, a branch switch) and the run was refused, either restore the engine the run was pinned to, or continue on the running one:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-engine-revision \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-engine-revision \
   --reason "continue on main after the fix for #196"
 ```
 
@@ -114,7 +114,7 @@ An engine update can change the canonical bytes of a skeleton. One example is [A
 2. If a Wave Gate run is live, end it (the refresh refuses while one is live, because the gate froze the workspace it judges):
 
    ```bash
-   bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
+   bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
      --run <runId> --runs-root .claude/reviews/wave-gate-runs \
      --reason "skeletons rewritten in the adopted engine's canonical bytes"
    ```
@@ -122,7 +122,7 @@ An engine update can change the canonical bytes of a skeleton. One example is [A
 3. Rewrite the skeletons:
 
    ```bash
-   bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration refresh-skeletons
+   bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration refresh-skeletons
    ```
 
    It takes no arguments and requires no active subagent (checked before and under the lock). It prints one line per skeleton:
@@ -138,7 +138,7 @@ An engine update can change the canonical bytes of a skeleton. One example is [A
 The TaskGraph names its Phase Artifacts (`spec_file`, `plan_file`, `phase_artifacts`) project-relative, resolved against the TaskGraph Project Boundary. A graph written before that rule may hold an absolute path from the checkout it was written in, for example an architecture agent that wrote its plan as `/Users/<user>/dev/<repo>/.claude/plans/….md` ([ADR-0107](../adr/ADR-0107-phase-artifacts-are-stored-project-relative-and-relocated-by-an-audited-edit.md)). When the run moves to another worktree or machine, that path names nothing there, and `helper orchestration brief` refuses, naming the field and the relocation:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration relocate-phase-artifacts \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration relocate-phase-artifacts \
   --from /Users/<user>/dev/<repo> \
   --reason "run handed from the laptop to the workstation mid-Wave"
 ```
@@ -160,11 +160,11 @@ A run replays the results it recorded: resuming it after an engine fix shows the
 Use this when a Wave Gate Finding, critical or advisory, must be fixed in a Task that is already `implemented`: abandon the gate run, reopen the Task, and dispatch it again.
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
   --runs-root ".claude/reviews/wave-gate-runs" --run "<run-id>" --reason "fix comment-analyzer-1 first"
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
   --wave 2 --task T4 --finding T4:comment-analyzer-1 --reason "the comment contradicts the code"
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration brief --task T4
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration brief --task T4
 ```
 
 `reopen-task` is the engine operation that makes an `implemented` Task of the active Wave dispatchable again ([ADR-0045](../adr/ADR-0045-an-implemented-task-is-reopened-through-one-engine-operation.md)). Under the TaskGraph lock it requires all of the following:
@@ -186,7 +186,7 @@ It then applies the transition a Contract Revision uses. The abandoned run's rev
 When new or strengthened test rows close the Finding (a surviving mutant, an uncovered case), add `--needs tests` ([ADR-0093](../adr/ADR-0093-a-reopen-names-what-the-finding-needs.md)):
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
   --wave 2 --task T4 --no-finding T4 --reason "INV-3's boundary mutant survives" --needs tests
 ```
 
@@ -199,7 +199,7 @@ The scope lasts through a retry, which is measured from the same baseline, so a 
 When the Finding is about a comment in an implementation file (a stale or wrong header or doc comment), add `--needs comments` and name the runs root of the run that reviewed the Task ([ADR-0149](../adr/ADR-0149-a-comments-only-reopening-owes-comment-only-implementation-changes.md)):
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
   --wave 4 --task T61 --finding T61:comment-analyzer-1 --reason "the header misdescribes the module" \
   --needs comments --runs-root .claude/reviews/wave-gate-runs
 ```
@@ -213,7 +213,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
 A Task reopened with the default `--needs implementation` for a comment Finding owes the I6 order, which a comment edit cannot show: its attempt settles `retry-required` with `proof:red-then-green-unproven`. A Task reopened with `--needs comments` or `--needs refactor` whose attempt escalated is in the same place once it is remediated: the escalation ended its scope, and its fresh attempt is a full re-implementation. Re-scope its pending reopening in place, keeping its attempt history, failure and owed retry:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-reopening \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-reopening \
   --wave 4 --task T61 --needs comments --runs-root .claude/reviews/wave-gate-runs \
   --reason "T61:comment-analyzer-1: header comment fix only"
 ```
@@ -225,7 +225,7 @@ It requires what `reopen-task` requires of the Wave (the execute Phase, no live 
 When the Finding asks for a change to implementation files that keeps their behaviour (a type narrowing, a switch made exhaustive, a renamed local, a comment beside such a change), add `--needs refactor` ([ADR-0151](../adr/ADR-0151-a-refactor-reopening-owes-a-green-baseline-not-a-red.md)):
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration reopen-task \
   --wave 4 --task T25 --finding T25:type-design-analyzer-2 --reason "narrow the status union" --needs refactor
 ```
 
@@ -240,7 +240,7 @@ No `--runs-root`: it is refused with `--needs refactor`. Each named Task stores 
 A Task reopened with the default `--needs implementation` for a behaviour-preserving Finding owes the I6 order, which such a change cannot show: its attempt settles `retry-required` with `proof:red-then-green-unproven` (often `implementation-write-missing` or `red-missing`). Re-scope its pending reopening to a refactor in place, keeping its attempt history, failure and owed retry:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-reopening \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-reopening \
   --wave 4 --task T25 --needs refactor \
   --reason "T25:type-design-analyzer-2: behaviour-preserving narrowing"
 ```
@@ -252,7 +252,7 @@ It requires what the comments re-scope requires of the Wave and the Task, reads 
 A scoped attempt can show that its Finding needs more than the scope allows: a `--needs tests` attempt writes the missing test, and the test exposes a real bug that only a production change fixes. Its attempt settles `retry-required`, and the settlement report names the command. Widen the reopening before dispatching the retry ([ADR-0189](../adr/ADR-0189-a-scoped-reopening-widens-without-spending-an-attempt.md)):
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-reopening \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-reopening \
   --wave 11 --task T89 --needs implementation \
   --reason "the new test shows a duplicate provide is never refused"
 ```
@@ -286,7 +286,7 @@ Use this when status lists an entry under `problemReports`, or a Wave Gate refus
    To leave the repair to a Task that has not started yet, hand it the report ([ADR-0193](../adr/ADR-0193-a-problem-report-is-handed-to-the-task-that-repairs-it.md)):
 
    ```bash
-   bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration hand-report \
+   bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration hand-report \
      --report problem-0123456789abcdef --task T9 --reason "T9 rewrites the ledger"
    ```
 
@@ -295,7 +295,7 @@ Use this when status lists an entry under `problemReports`, or a Wave Gate refus
 3. Answer it:
 
    ```bash
-   bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration answer-report \
+   bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration answer-report \
      --report problem-0123456789abcdef --as fixed --reason "reopened T4; the discount is applied once"
    ```
 
@@ -309,7 +309,7 @@ Use this at a Wave Gate's advisory pause, or after abandoning the run to fix som
 
 <!-- wire-example: advisory-disposition -->
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration disposition <<'JSON'
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration disposition <<'JSON'
 {"dispositions":[{"finding":"T4:comment-analyzer-1","decision":"fixed","reason":"reopening T4 to fix it"},{"finding":"T4:code-reviewer-2","decision":"deferred","reason":"the retry policy belongs to T9","target":"T9"}]}
 JSON
 ```
@@ -328,7 +328,7 @@ In a later review round the default changes ([ADR-0190](../adr/ADR-0190-a-later-
 
 <!-- wire-example: advisory-disposition -->
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration disposition <<'JSON'
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration disposition <<'JSON'
 {"dispositions":[{"finding":"T3:code-reviewer-4","decision":"fixed","reason":"a real race","instruction":"yes, fix the race before we go on"}],"remaining":{"decision":"deferred","reason":"round 2: wording and fixture tidying"}}
 JSON
 ```
@@ -347,7 +347,7 @@ A disposition never breaks a carried acceptance ([ADR-0091](../adr/ADR-0091-a-fr
 Use this when a pending Task's `file_list` cannot satisfy its policy, most often a Task that owes red-then-green with no test file in its list (its attempt can only fail I6 with `no-test-files`), or when a pending Task must give a file up or take one on. Do not use `populate-task-graph --force`, which resets every Task.
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-task \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration rescope-task \
   --task T8 --add-file tests/unit-test/t8.test.ts --reason "T8 owes I6 but listed no test file"
 ```
 
@@ -375,7 +375,7 @@ The Task's Proof is re-derived for the new list, recorded skeleton outcomes of r
 Use this when one pending Task of the active Wave must run after another, for example a benchmark after the code it measures. Do not order Tasks with operator notes; the engine does not read them.
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration add-dependency \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration add-dependency \
   --task T12 --on T25 [--on <task-id>]... --reason "T12 benchmarks the code T25 changes"
 ```
 
@@ -392,7 +392,7 @@ A dependency in the same Wave is satisfied once that Task has settled its implem
 Use this when the plan bound an export that the design cannot implement, so the Task's completion fails `proof:declared-artifact-contract-violated` on that export every attempt. The usual case is `still-unimplemented`: for example, a `static final` constant bound for state that is built per instance. Do not use `populate-task-graph --force`, which resets every Task ([ADR-0105](../adr/ADR-0105-an-export-binding-is-amended-in-place-by-an-audited-plan-edit.md)).
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration amend-export-binding \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration amend-export-binding \
   --task T12 --file src/main/java/com/acme/orchestrator/StatusComposer.java --export status --drop \
   --reason "status is per-replica: each context builds its own query, so no static constant can implement it"
 ```
@@ -424,7 +424,7 @@ Repeating an applied request changes nothing. Re-population drops the audit and 
 Use this when the active Wave needs a Task decompose did not plan. The common case is a judgement that fails on sealed code: a Task of the active Wave judges code a completed Wave wrote (a budget, benchmark or acceptance test), and its attempt failed because that code breaches the judgement. Neither `reopen-task` (active Wave only) nor `reopen-completed-wave` (drifted bytes only) applies, and the judge cannot change code outside its own file list. Add a Task that takes the sealed code, and make the judge wait for it ([ADR-0086](../adr/ADR-0086-a-task-joins-the-active-wave-through-a-plan-edit.md)):
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration add-task \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration add-task \
   --sealed-file dags/direct-sales/leads/lead-scoring/dag.ts --sealed-file lib/lead-snapshot/recompute.ts \
   --before T12 \
   --description "Bring per-request and recompute memory under the spec budgets" \
@@ -448,7 +448,7 @@ It appends a pending Task with the next free Task id, its `--depends-on` edges a
 To withdraw an added Task before it was ever dispatched (for example, to correct its text), run:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration withdraw-task \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration withdraw-task \
   --task T24 --reason "re-adding with corrected text"
 ```
 
@@ -463,7 +463,7 @@ It requires the same active, open Wave, a Task an earlier `task-added` edit appe
 Use this when a Task an engine before [ADR-0146](../adr/ADR-0146-a-task-added-inside-a-red-window-carries-the-red-window-waiver.md) added to a Wave inside an Acceptance Contract's red window still carries `regression: required`, while its Wave siblings carry `{"kind":"waived","reason":"acceptance-red-window"}`. Its attempt fails `proof:regression-tests-failed` or `proof:untrusted-regression-tests-failed` on the contract's pending acceptance testcases, which later Waves turn green, and its retry would fail the same way. A dispatched Task cannot be withdrawn and added again. On a graph pinned to the older engine, adopt the running engine first ([The engine changed under a live orchestration](#the-engine-changed-under-a-live-orchestration)), then run:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-red-window-waivers
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration adopt-red-window-waivers
 ```
 
 It takes no argument: the Tasks are decided from the TaskGraph. It applies to every Task a `task-added` edit appended that is `pending`, is not armed for attestation, still owes a required regression, and sits inside a red window. Each gets the waiver and the pending Proof that policy derives (`regression-test-pass` gone; a tests-only scope owes `test-files-pass` instead, ADR-0106). Every other field stays, including its attempt history, `failure_reason`, `retry_count` and the retry it is owed, so its next attempt is judged under the waiver. A Task never dispatched becomes exactly the record `add-task` now writes. A populated Task, an authored waiver, a settled Task and an attesting Task are never touched. When nothing is owed, it reports so and writes nothing. An owed adoption refuses outside execute, while a Wave Gate run other than an abandoned run's tombstone holds the Wave, while an implementation is reserved, and while a subagent is active, all without changing state. It writes no audit record: the waiver's engine-only reason is the trace. Then re-render the Task's brief with `helper orchestration brief --task <id>` before dispatching it.
@@ -477,7 +477,7 @@ A completed Wave may be reopened only through Loom's independent immutable Revie
 cat > /tmp/reopen-wave-3.json <<'JSON'
 {"runId":"<completed-run-id>","wave":3,"authorityDigest":"<completed-authority-digest>","taskIds":["T19","T22"]}
 JSON
-bun "$LOOM_DIR/engine/src/cli.ts" helper reopen-completed-wave \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper reopen-completed-wave \
   --runs-root ".claude/reviews/wave-gate-runs" < /tmp/reopen-wave-3.json
 ```
 
@@ -501,7 +501,7 @@ Legacy graphs without `spec_trace_version` remain readable and auditable. To upg
 Then run the sanctioned atomic helper (use `.pi/state/...` through Loom's normal `LOOM_STATE_PATH` under Pi):
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper upgrade-spec-trace \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper upgrade-spec-trace \
   < /path/to/exact-trace-ownership.json
 ```
 
@@ -510,12 +510,12 @@ The helper uses StateManager's lock, validates the resulting v2 graph through th
 By default the helper refuses while protected `active_wave_gate` authority exists. Normally, resume and finish that registered Wave Gate until the engine archives it and clears active authority. If the run is blocked specifically because its legacy Requirement scope is wrong, finishing it is impossible. Use this explicit retirement sequence instead, substituting the exact `runsRoot` and `runId` stored in `active_wave_gate`:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
   --runs-root "<exact-protected-runsRoot>" \
   --run "<exact-protected-active-runId>" \
   --reason "legacy Requirement scope prevents this Wave Gate from completing"
 
-bun "$LOOM_DIR/engine/src/cli.ts" helper upgrade-spec-trace \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper upgrade-spec-trace \
   --retire-abandoned-run \
   < /path/to/exact-trace-ownership.json
 ```
@@ -529,7 +529,7 @@ On success, one immutable `SpecTraceWaveGateRetirement` audit preserves the old 
 When the specification itself must change mid-run (a Requirement rewritten, added or withdrawn), write the new text to a file outside the spec and run:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper amend-spec --from /path/to/proposed-spec.md --reason "<why the spec changes>"
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper amend-spec --from /path/to/proposed-spec.md --reason "<why the spec changes>"
 ```
 
 Under the TaskGraph lock it requires a trace v2 graph, the Wave-reopening precondition (execute Phase, no live Wave Gate, no executing Task, attempt or subagent), both the current and the proposed text to parse into a Spec Index, and no Task that has not completed still claiming or contributing to an id the change withdraws. Move such a claim first with `amend-spec-trace`. It records a `spec-amended` audit in `spec_amendments` with the reason, both Spec Index observations, the rewritten, added and withdrawn ids, and the completed claims it changed. It refuses, too, when the spec changed outside `amend-spec` since the last amendment. It re-anchors the rewritten claims of every Task that has not completed to the new text, retires the current Wave's review authority and spec-check, and then writes the new bytes to `spec_file`. A rewritten claim of a completed Task is judged again by the next Wave Gate's spec-check, as a row of that Wave, and its completion re-anchors it. A withdrawn completed claim stays completed-claim drift until `amend-spec-trace` drops it. Assign an added Requirement with `amend-spec-trace`. If the command stopped after recording the audit but before writing the bytes, running it again writes only the bytes ([ADR-0087](../adr/ADR-0087-the-spec-is-amended-by-an-audited-operation.md)).
@@ -539,7 +539,7 @@ Under the TaskGraph lock it requires a trace v2 graph, the Wave-reopening precon
 A populated v2 graph whose Completion Claims or Contributions are wrong (a Requirement claimed by the wrong Task, a missing Contribution) is corrected in place, not by `populate-task-graph --force`. Re-population resets every Task to `pending` and discards all settled implementation, review and refutation results; an amendment keeps them. Prepare the same exact-roster JSON as the legacy upgrade, every Task once in protected order (each Distill Task too, with two empty arrays), then:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper amend-spec-trace \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper amend-spec-trace \
   < /path/to/exact-trace-ownership.json
 ```
 

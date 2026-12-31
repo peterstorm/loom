@@ -42,7 +42,7 @@ Keep the printed path and substitute it for `<panel-run-dir>` in every later cal
 Fill `phase-arch-interview.md` with `{interview_file_path}` = `<panel-run-dir>/interview.md` and spawn `arch-interviewer-agent` (under Pi with `loom_interactive_subagent`). When it completes, require that exact file to be non-empty (`test -s`), then validate and canonicalize the digest:
 
 ```bash
-bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract interview \
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract interview \
   < "<panel-run-dir>/interview.md" \
   > "<panel-run-dir>/interview.json"
 ```
@@ -63,7 +63,7 @@ Read the lens fragments from `{LOOM_DIR}/references/panel-lenses.md`. Choose N d
 Before any designer spawns, write `<panel-run-dir>/manifest.json` with `run_id`, `interview_file`, `interview_json` and a `candidates` array. Each candidate entry has `lens`, `path` (`<panel-run-dir>/candidates/candidate-<lens>.md`) and the bare `filename`. Build the JSON with `jq -n` and `--arg`, not string concatenation, then validate it at once:
 
 ```bash
-bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract manifest \
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract manifest \
   --runs-root ".claude/specs/{date_slug}/panel-runs" \
   --manifest "<panel-run-dir>/manifest.json" \
   --designers "<N>"
@@ -76,7 +76,7 @@ Stop on failure. From here on this manifest is the only authority for the candid
 Get the ordered criteria from the helper; never derive them by hand. It needs no candidate files, so run it now:
 
 ```bash
-bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract criteria \
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract criteria \
   --runs-root ".claude/specs/{date_slug}/panel-runs" \
   --manifest "<panel-run-dir>/manifest.json" \
   --designers "<N>"
@@ -102,7 +102,7 @@ The Panel Program owns dispatch order, retries and LLM Profiles. Build its journ
 Pipe it to:
 
 ```bash
-bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-program architecture
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper panel-program architecture
 ```
 
 The first returned action is the designer `spawn-batch`. After every spawn or engine operation, append its canonical `spawn-outcome` or `engine-outcome` event to `events` and replay the whole document; execute only the newly returned action. Completion order does not matter. The program allows one retry per failed designer and returns it as the next action. Stop on `blocked`; never advance a stage by hand.
@@ -127,14 +127,14 @@ When the Panel Program returns the `architecture-judge` operation, start the jud
 Pipe it, with `designers` = `<N>`, to:
 
 ```bash
-bun "{LOOM_DIR}/engine/src/cli.ts" helper orchestration start architecture-panel \
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper orchestration start architecture-panel \
   --runs-root "<panel-run-dir>/judge-runs" --run "<panel-run-dir>/judge-runs/<panel-run-id>"
 ```
 
 It returns a `spawn-batch`. Spawn every request with its `task` exactly as printed, one entry of `spawnChunks` per message, in order. When they have all finished, continue the run:
 
 ```bash
-bun "{LOOM_DIR}/engine/src/cli.ts" helper orchestration resume \
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper orchestration resume \
   --runs-root "<panel-run-dir>/judge-runs" --run "<panel-run-dir>/judge-runs/<panel-run-id>"
 ```
 
@@ -148,7 +148,7 @@ Never write a judge's task or a verdict file yourself.
 ## Step 7: Aggregate (no agent)
 
 ```bash
-bun "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract aggregate \
+bun --cwd=/ "{LOOM_DIR}/engine/src/cli.ts" helper panel-contract aggregate \
   --runs-root ".claude/specs/{date_slug}/panel-runs" \
   --manifest "<panel-run-dir>/manifest.json" \
   --designers "<N>" \

@@ -124,7 +124,8 @@ Fail-closed on crash.
 `bun engine/src/cli.ts <hook-type> <handler>`. Facts:
 
 - **It enters the session's directory itself (ADR-0229).** The shims start bun in `/` and name the directory in
-  `LOOM_SESSION_DIRECTORY`; the launcher enters it first, or ends with status 1 when it cannot.
+  `LOOM_SESSION_DIRECTORY`; the launcher enters it first, or ends with status 1 when it cannot. A command that is
+  typed starts bun there too (`core/bun-root-start.ts`, ADR-0230), and the launcher enters the shell's `PWD`.
   *Why:* bun runs what a bunfig.toml in its directory preloads, and a session's repository may be a stranger's.
 - **It is a launcher (ADR-0115).** Before any other engine module loads it reads the
   governing Claude Code State File's pin (`engine-launch.ts`, by the engine's own rule in

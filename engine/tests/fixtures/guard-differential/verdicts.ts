@@ -69,6 +69,7 @@ const context = (overrides: Partial<SubagentAuthorityContext>): SubagentAuthorit
   helperOperations: AUTHORITY_HELPER_OPERATIONS,
   hookRoutes: HARNESS_HOOK_ROUTES,
   readOnlyScripts: [`${LOOM}/scripts/read-context-packet.ts`],
+  typedScripts: [`${LOOM}/engine/src/cli.ts`, `${LOOM}/scripts/read-context-packet.ts`],
   cdSearchPath: [],
   environment: parseInheritedEnvironment({}),
   filesystem: FILESYSTEM,

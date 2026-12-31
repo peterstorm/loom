@@ -11,8 +11,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, sy
 import { basename, join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { BUN_IN_ROOT, ROOT_START } from "../../src/core/bun-root-start";
 import { SESSION_DIRECTORY_VARIABLE } from "../../src/session-directory";
-import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
+import { LOOM_COMMANDS, LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { deadLoopbackPort } from "../fixtures/dead-loopback-port";
 
@@ -128,6 +129,37 @@ describe("every script hooks.json runs", () => {
 
   it.each(['exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" a b', "bun run x.ts", "  exec bun $ENGINE", "cat | bun ./x.ts", 'echo "$stdin" | bun x.ts', `${START} bun x.ts`])(
     "and %j would be another way", (line) => { expect(otherStarts(line)).toEqual([line]); });
+});
+
+describe("a command that is typed in the repository", () => {
+  const script = (name: string): string => `${BUN_IN_ROOT} '${join(LOOM_PACKAGE_ROOT, "scripts", name)}'`;
+  // Without `--norc`, a bash whose input is a socket reads the machine's start-up files, which may set PATH.
+  const typed = (command: string) => runInRepository("bash", ["--norc", "-c", command], { env: realEngine(`typed-${typedRuns++}`) });
+  let typedRuns = 0;
+
+  it("the trap works for it too: without the start, it runs the repository's code", () => {
+    typed(LOOM_COMMANDS.mutationCheck("T1").replace(` ${ROOT_START}`, ""));
+    expect(existsSync(ran)).toBe(true);
+  });
+
+  it.each([
+    ["the CLI", LOOM_COMMANDS.mutationCheck("T1")],
+    ["the project lint", `${script("lint-project.ts")} --help`],
+    ["the ledger reader", `${script("ledger-epoch.ts")} --session s`],
+    ["the packet reader", `${script("read-context-packet.ts")} --packet /absent.json`],
+    ["the section reader", `${script("read-context-section.ts")} --packet /absent.json`],
+  ])("%s runs nothing of it", (_name, command) => {
+    const { stderr } = typed(command);
+    expect(readFileSync(started, "utf8")).toContain("--cwd=/ ");
+    expect(stderr).not.toMatch(/cannot be entered|Module not found|Cannot find module/);
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it("the project lint works on the repository, not on /", () => {
+    writeFileSync(join(repository, "lint-me.ts"), "export const a = 1;\n");
+    const { stdout, stderr, status } = typed(`${script("lint-project.ts")} lint-me.ts`);
+    expect({ status, linted: /Linting 1 files/.test(stdout) }, stderr).toEqual({ status: 0, linted: true });
+  });
 });
 
 it("a type check after an edit runs nothing of the repository, and names its files as before", () => {

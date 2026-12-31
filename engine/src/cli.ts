@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 /**
  * Single CLI entry point for all loom hooks and helpers, and the engine
- * launcher (ADR-0115). All bash shims call:
- * `bun --cwd=/ cli.ts <hook-type> <handler-name> [extra-args...]`, and name the
- * session's directory, which is entered first (`session-directory.ts`, ADR-0229).
+ * launcher (ADR-0115). All bash shims, and everyone who types a command, call:
+ * `bun --cwd=/ <path>/cli.ts <hook-type> <handler-name> [extra-args...]`. The
+ * directory they are in is entered first (`session-directory.ts`, ADR-0229, ADR-0230).
  *
  * Before any other engine module loads, the launcher picks the engine this
  * invocation runs: a TaskGraph pinned to revision R runs the copy of the
@@ -23,14 +23,9 @@
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ENGINE_LAUNCHER_ROOT_VARIABLE, cliMainModule, launchNotice, resolveEngineLaunch } from "./engine-launch";
-import { enterSessionDirectory } from "./session-directory";
+import { workInSessionDirectory } from "./session-directory";
 
-const session = enterSessionDirectory(process.env, (directory) => process.chdir(directory));
-if (session.kind === "refused") {
-  // Never on from `/`: the engine would judge by another directory's TaskGraph.
-  process.stderr.write(`[loom] the session's directory ${JSON.stringify(session.directory)} cannot be entered: ${session.cause}\n`);
-  process.exit(1);
-}
+workInSessionDirectory(1);
 
 const OWN_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const launch = resolveEngineLaunch({ env: process.env, cwd: () => process.cwd(), ownRoot: OWN_ROOT, args: process.argv.slice(2) });

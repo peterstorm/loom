@@ -58,7 +58,7 @@ takes the bare run id or the full path of that direct child of the runs root.
 <!-- wire-example: standalone-review-start -->
 ```bash
 mkdir -p ".claude/reviews/review-and-fix-runs"
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-review \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-review \
   --runs-root ".claude/reviews/review-and-fix-runs" \
   --run "<fresh-review-run-id>" <<'JSON'
 {"kind":"all","files":null,"dryRun":false}
@@ -83,7 +83,7 @@ bytes themselves. On another harness, hand them to the engine with
 Then resume until `done`:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration resume \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration resume \
   --runs-root ".claude/reviews/review-and-fix-runs" \
   --run "<same-review-run-id>"
 ```
@@ -116,7 +116,7 @@ Take counts and Finding details from the engine's inspection, never from
 arithmetic of your own:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
   --runs-root ".claude/reviews/review-and-fix-runs" \
   --run "<same-review-run-id>"
 ```
@@ -132,7 +132,7 @@ report before triage. Name every round's review run, oldest first and this one
 last; each earlier round's plan records its review Run Directory:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
   --runs-root ".claude/reviews/review-and-fix-runs" --convergence \
   --round "<first-review-run-id>" --round "<earlier-review-run-id>" ... --round "<this-review-run-id>"
 ```
@@ -193,8 +193,8 @@ this fix:
 
 ```bash
 git check-ignore -q .loom/completion-reports/tests.xml || printf '\n.loom/completion-reports/\n' >> .gitignore
-bun ${LOOM_DIR}/engine/src/cli.ts helper suggest-verification-manifest > /tmp/loom-verification-manifest.json &&
-  bun ${LOOM_DIR}/engine/src/cli.ts helper write-verification-manifest < /tmp/loom-verification-manifest.json
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper suggest-verification-manifest > /tmp/loom-verification-manifest.json &&
+  bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper write-verification-manifest < /tmp/loom-verification-manifest.json
 ```
 
 - It enrols the whole suite as `project:tests`, the check to select, and the
@@ -218,7 +218,7 @@ Before stopping or implementing, get the engine's exact source and complete
 ordered advisory inventory:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration inspect \
   --runs-root ".claude/reviews/review-and-fix-runs" \
   --run "<same-review-run-id>" --lineage
 ```
@@ -258,7 +258,7 @@ declare `convergence`; the engine adds it.
 `entries` covers the whole inventory; `[]` is legal only for an empty one.
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-disposition \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-disposition \
   --runs-root ".claude/reviews/review-and-fix-runs" \
   --run "<fresh-policy-run-id>" < /path/to/declared-policy.json
 ```
@@ -300,7 +300,7 @@ Then run the Change Gate over the fix, from the repository, after the last edit
 must then fail without the repair.
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper change-check --base HEAD
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper change-check --base HEAD
 ```
 
 It can outlast one Bash call, so run it in the background. Exit 0 passed, 2
@@ -326,7 +326,7 @@ For a source with zero surviving criticals:
 
 <!-- wire-example: remediation-start -->
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start remediation \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration start remediation \
   --runs-root ".claude/reviews/review-and-fix-runs" \
   --run "<fresh-remediation-run-id>" <<'JSON'
 {
@@ -450,7 +450,7 @@ than only in this session, so the next operator reading the runs root can tell
 which of the two is live:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
   --runs-root ".claude/reviews/review-and-fix-runs" \
   --run "<blocked-run-id>" --superseded-by "<fresh-run-id>" \
   --reason "<why it was replaced>"
@@ -487,7 +487,7 @@ A fix is new code that nobody has read. After the commit, ask the engine whether
 the branch is reviewed as it stands:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper branch-review
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper branch-review
 ```
 
 - **Exit 0**: every changed file was read as it is now, and no critical is left
@@ -497,7 +497,7 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper branch-review
   fresh run, and drive it to `done` as in Phase 1:
 
   ```bash
-  bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-review \
+  bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration start standalone-review \
     --runs-root ".claude/reviews/review-and-fix-runs" \
     --run "<fresh-fix-review-run-id>" <<'JSON'
   <the printed input>

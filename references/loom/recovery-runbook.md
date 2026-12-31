@@ -13,8 +13,8 @@ Read by the `/loom` orchestrator before it does any of the following:
 ## Status is the authority
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration status          # human
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration status --json   # machine
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration status          # human
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration status --json   # machine
 ```
 
 Both forms render one value, so they cannot disagree. Status reports the active Phase and Wave, the five-way Task partition, failed proof obligations, test readiness, Review Run roster gaps and evidence failures, the Finding counts, Refutation Panel need, completion-suite readiness with `projectVerificationCoverage`, Wave Gate completion eligibility, exactly one typed next action, and every reason behind it. It reads stored results and never runs a verification command.
@@ -47,7 +47,7 @@ When a Wave Gate is blocked by critical findings, your own Edit and Write are bl
 A note on an Agent result headed "Loom refused to write the TaskGraph", or a write refused with "This TaskGraph is pinned to Loom engine revision …", means a hook ran an engine other than the one the TaskGraph is pinned to. Usually the plugin checkout changed and the pinned engine has no materialized copy. Tell the user. With their approval, continue on the running engine (or have them restore the pinned one):
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-engine-revision --reason "<why this engine>"
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-engine-revision --reason "<why this engine>"
 ```
 
 Adoption materializes the running engine, so the graph's hooks keep running it after later pulls. Then re-read status. For a Task whose settlement was refused, its Task keeps its reservation, which the next dispatch reclaims as `unclaimed` once its start window has passed and no implementation agent on the graph could still be serving it; the reclaim records its reason (`helper retro-facts` lists it). Then dispatch it again from its brief. The full contract is in `docs/reference/recovery.md` (The engine changed under a live orchestration).
@@ -57,7 +57,7 @@ Adoption materializes the running engine, so the graph's hooks keep running it a
 The Wave Gate is blocked with "stopped at its time limit", and a resume on a free machine was stopped too. Find out whether the check hangs: a hang is a defect to fix, not a limit to raise. If it only needs longer, ask the user for the new limit. With their approval, run the command the message prints, then resume the same run:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration raise-time-limit \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration raise-time-limit \
   --check <check-id> --timeout-ms <new limit> --reason "<why it needs longer>"
 ```
 
@@ -68,7 +68,7 @@ The limit can only be raised, and holds for the rest of the run. Repeating it ch
 After an engine update changes the canonical skeleton bytes (for example ADR-0138: a TypeScript skeleton quotes its strings as the acceptance tests do; ADR-0153: it is laid out as the repository's Biome or Prettier configuration prints it), or the formatter configuration itself changes, skeletons the earlier engine wrote keep its bytes until a Task holding them registers. A project formatter check in the completion suite can reject them, and no Task may edit them. Tell the user. With their approval, after `adopt-engine-revision`, abandon a live Wave Gate run if there is one, then rewrite them:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration refresh-skeletons
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration refresh-skeletons
 ```
 
 It takes no arguments. It refuses while a subagent is active or a Wave Gate run is live, rewrites only skeletons whose bytes still equal their record, and holds every other one by name. A second run changes nothing. Then start a fresh Wave Gate. The full contract is in `docs/reference/recovery.md` (Rewriting skeletons after an engine update).
@@ -78,7 +78,7 @@ It takes no arguments. It refuses while a subagent is active or a Wave Gate run 
 A brief refused with "`plan_file` … was recorded under another checkout" means the TaskGraph names its spec or plan by an absolute path from the checkout it was written in. Tell the user. With their approval, re-anchor the paths under this checkout:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration relocate-phase-artifacts \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration relocate-phase-artifacts \
   --from <root of the former checkout> --reason "<why the run moved>"
 ```
 
@@ -89,7 +89,7 @@ It refuses while a Wave Gate run is live (abandon it first), and when a path lie
 A pending Task that owes red-then-green but lists no test file can only fail I6 with `no-test-files`; its agent reports that instead of finishing. Do not spend its retry and do not re-populate. With the user's approval, add the test file it needs (or move a file between pending Tasks) in place:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-task \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-task \
   --task <task-id> --add-file <test path> [--add-file <path>]... [--add-sealed-file <path>]... [--remove-file <path>]... [--delete-file <path>]... [--waive-file <path>]... \
   --reason "<why the Task's file list changes>"
 ```
@@ -101,7 +101,7 @@ A file a completed Wave sealed joins only through `--add-sealed-file`. A Task wh
 A Task reopened in full (`reopen-task` without `--needs`, or `--needs implementation`) for a Finding about a comment settles `retry-required` with `proof:red-then-green-unproven`: a comment edit changes no behaviour, so it shows no red. Do not spend its retry on a cosmetic test, and do not attest. With the user's approval, re-scope its pending reopening to comments only, naming the runs root of the run that reviewed it:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
   --wave <N> --task <task-id> --needs comments \
   --runs-root "<runs root of the reviewing run>" --reason "<the comment Finding>"
 ```
@@ -113,7 +113,7 @@ The attempt then owes implementation changes that touch only comments since the 
 A Task reopened in full for a Finding that asks for a behaviour-preserving change (a type narrowing, an exhaustive switch, a renamed local) settles `retry-required` with `proof:red-then-green-unproven`: a change that preserves behaviour shows no red. Do not spend its retry faking a red or writing a test that only asserts the new shape, and do not attest. With the user's approval, re-scope its pending reopening to a refactor:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
   --wave <N> --task <task-id> --needs refactor --reason "<the Finding>"
 ```
 
@@ -124,7 +124,7 @@ The attempt then owes a trusted green run of the Task's test files before its fi
 A Task reopened with `--needs tests`, `comments` or `refactor` settles `retry-required`, and its report says that the Finding needs a change the scope forbids (a new test exposed a real bug, say). Do not dispatch the retry under the same scope: it cannot succeed either. With the user's approval, widen the reopening:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
   --wave <N> --task <task-id> --needs implementation --reason "<what the implementation must change>"
 ```
 
@@ -139,7 +139,7 @@ An escalation ends a `--needs comments`, `--needs refactor` or `--needs tests` s
 With the user's approval, make the order an engine-enforced dependency instead of an operator note:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration add-dependency \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration add-dependency \
   --task <task-id> --on <task-id> [--on <task-id>]... --reason "<why it must wait>"
 ```
 
@@ -150,7 +150,7 @@ Status then withholds the Task until its dependencies settle, and names it as bl
 The plan bound an export that the design cannot satisfy. A typical case is a `static final` constant for state that is built per instance. Every attempt of the Task then fails `proof:declared-artifact-contract-violated` on that export, usually as `still-unimplemented`. Do not spend the retry on it, and do not re-populate. With the user's approval, correct the binding in place:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration amend-export-binding \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration amend-export-binding \
   --task <task-id> --file <bound path> --export <name> --drop \
   --reason "<why the design cannot implement the binding>"
 ```
@@ -164,7 +164,7 @@ The usual case: a Task of the active Wave whose tests judge code an earlier, com
 With the user's approval, add a Task to the active Wave that takes the breaching files, and make the judge wait for it:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration add-task \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration add-task \
   --sealed-file <path a completed Wave wrote> [--file <open path>]... --before <judge-task-id> \
   --description "<what the Task changes>" --reason "<the failed judgement, with its measured values>"
 ```
@@ -178,7 +178,7 @@ Then return to the Phase 5 loop: status owes the new Task's dispatch (render it 
 A Task added to a Wave inside an Acceptance Contract's red window carries the engine-only regression waiver `acceptance-red-window`, as its populated siblings do. An older engine added such Tasks with `regression: required`: their attempts fail `proof:regression-tests-failed` or `proof:untrusted-regression-tests-failed` on the contract's pending acceptance testcases, which later Waves turn green. Never spend the retry on that, and never relax the acceptance tests. With the user's approval, after `adopt-engine-revision` if the graph is pinned to the older engine, run:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-red-window-waivers
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration adopt-red-window-waivers
 ```
 
 It takes no arguments. It gives every such pending added Task the waiver and the Proof it derives, and keeps its attempt history and owed retry. It refuses while a subagent is active, an implementation is reserved or a Wave Gate run is live, and changes nothing when nothing is owed. Then re-render the Task's brief and dispatch it. The full contract is in `docs/reference/recovery.md` (Bringing an added Task under the red-window rule).
@@ -188,7 +188,7 @@ It takes no arguments. It gives every such pending added Task the waiver and the
 An implementation agent stated a problem its Task may not repair, and status lists it under `problemReports` with its recovery and its answer command. Judge it, and act on it through the recovery status prints. Then answer it; ask the user before you dismiss or file one:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration answer-report \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration answer-report \
   --report <report-id> --as <fixed|dismissed|filed> --reason "<what was done, or why not>"
 ```
 
@@ -202,7 +202,7 @@ Approval is refused until every advisory the request issued has a decision that 
 
 <!-- wire-example: advisory-disposition -->
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
 {"dispositions":[{"finding":"T3:code-reviewer-2","decision":"deferred","reason":"T9 owns the retry policy","target":"T9"}]}
 JSON
 ```
@@ -221,10 +221,10 @@ SPEC_CHECK_OVERRIDE: reason for override
 SPEC_CHECK_CRITICAL_COUNT: 0
 SPEC_CHECK_HIGH_COUNT: 0
 SPEC_CHECK_MEDIUM_COUNT: 1
-SPEC_CHECK_VERDICT: PASSED' | bun {LOOM_DIR}/engine/src/cli.ts helper store-spec-check
+SPEC_CHECK_VERDICT: PASSED' | bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper store-spec-check
 
 # Review-findings override (for example, a false critical downgraded to advisory)
-echo 'ADVISORY: original finding — reason for downgrade' | bun {LOOM_DIR}/engine/src/cli.ts helper store-review-findings --task T1
+echo 'ADVISORY: original finding — reason for downgrade' | bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper store-review-findings --task T1
 ```
 
 `N` is the run's current Wave. The helper refuses a footer without `SPEC_CHECK_WAVE` or without the `SPEC_CHECK_OVERRIDE` reason, and assumes neither.
@@ -268,7 +268,7 @@ Everything else is driven by hooks.
 When the engine reports a corrupt graph and names `repair-task-graph`, run:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper repair-task-graph
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper repair-task-graph
 ```
 
 Set `LOOM_STATE_PATH` only when repairing a non-default graph. The helper refuses if repair would drop findings or audit data, and leaves the State File read-only. Do not redirect `validate-task-graph --fix` into the guarded State File; the guard blocks it.
@@ -278,7 +278,7 @@ Set `LOOM_STATE_PATH` only when repairing a non-default graph. The helper refuse
 `/loom --complete` is not a flag. After the final Wave Gate reports `done`, run `/retro` for the whole run; it writes the retro under `.claude/retros/` and records it with `helper record-retro --file <path>`. Only when the user agrees the run needs no retro, record a skip with `helper record-retro --skip --reason "<why>"`. Then retire the orchestration:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper complete-orchestration
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper complete-orchestration
 ```
 
 It refuses, naming each reason, unless every Task is `completed`, no Wave Gate run is active, and a whole-run retro is recorded (ADR-0083). On success it archives the graph beside the live one as `completed_task_graph-<issue>-<stamp>.json` and removes the live graph. Every Loom guard then lifts, so a later `/review-and-fix` can run in the same checkout.
@@ -288,7 +288,7 @@ It refuses, naming each reason, unless every Task is `completed`, no Wave Gate r
 `/loom --abort` is not a flag. Only when the user explicitly confirms abandoning an unfinished run, tear it down with the helper; a direct `rm` of the State File is blocked:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper cleanup-state
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper cleanup-state
 ```
 
 It keeps no copy. Keep the specs, plans and review Run Directories as audit and recovery evidence, and close or keep the GitHub Issue as the user prefers. The hooks deactivate once the State File is gone.

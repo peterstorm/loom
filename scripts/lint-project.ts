@@ -8,7 +8,10 @@
  * config.json. Rules that do not apply to tests exclude them per rule.
  *
  * Usage:
- *   bun /path/to/loom/scripts/lint-project.ts [options] [file patterns...]
+ *   bun --cwd=/ /path/to/loom/scripts/lint-project.ts [options] [file patterns...]
+ *
+ * `--cwd=/` keeps bun from running the project's bunfig.toml; the script then
+ * works in the directory it was typed in (ADR-0230).
  *
  * Options:
  *   --init          Turn every rule family on: infer boundaries, the pure core,
@@ -39,7 +42,7 @@
  * rules directory is told so (stderr, or `coverage: "no-setup"` in --json)
  * without failing.
  *
- * Examples:
+ * Examples (`lint-project.ts` for its path, without the option):
  *   bun lint-project.ts                    # Lint every lintable file in the project
  *   bun lint-project.ts packages/core/     # Lint specific directory (exclusions still apply)
  *   bun lint-project.ts --init             # Setup linter config
@@ -68,6 +71,7 @@ import type * as Baselines from "../engine/src/linter/programmatic/baseline.ts";
 import type * as BaselineConfig from "../engine/src/linter/programmatic/baseline-config.ts";
 import type { BaselineOwner } from "../engine/src/linter/programmatic/baseline.ts";
 import type * as StarterConfig from "../engine/src/linter/starter-config.ts";
+import type * as SessionDirectory from "../engine/src/session-directory.ts";
 import type * as BoundaryRule from "../engine/src/linter/programmatic/no-cross-boundary-imports.ts";
 
 // ---------------------------------------------------------------------------
@@ -94,6 +98,7 @@ const { importsOfFile }: typeof BoundaryRule =
   await import(join(LOOM_ROOT, "engine/src/linter/programmatic/no-cross-boundary-imports.ts"));
 const { CLAUDE_PROJECT_RULES_DIR, PI_PROJECT_RULES_DIR, PROJECT_RULES_LAYOUTS, projectRulesLayout }: typeof LinterConfig =
   await import(join(LOOM_ROOT, "engine/src/linter/programmatic/config.ts"));
+const { workInSessionDirectory }: typeof SessionDirectory = await import(join(LOOM_ROOT, "engine/src/session-directory.ts"));
 const { findProjectRoot }: typeof ProjectRoot = await import(join(LOOM_ROOT, "engine/src/linter/project-root.ts"));
 const { authoritativeLintContext, loadProjectConfig }: typeof LinterLoader = await import(join(LOOM_ROOT, "engine/src/linter/loader.ts"));
 const { scopeOf, scopeDrift }: typeof ProjectScope =
@@ -110,6 +115,8 @@ const { configWithBaselines, recordedBaselines }: typeof BaselineConfig =
 // ---------------------------------------------------------------------------
 // Detect project root and rules directory
 // ---------------------------------------------------------------------------
+
+workInSessionDirectory(2);
 
 /**
  * The project root: the engine's `findProjectRoot` from the working directory

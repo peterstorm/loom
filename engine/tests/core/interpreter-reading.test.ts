@@ -277,6 +277,10 @@ describe("whether stdin is a program or data", () => {
     for (const option of options) expect([option, stdinOf(`${head} ${option} value`)]).toEqual([option, "program"]);
   });
 
+  it.each(["--cwd=/", "--cwd /"])("bun %s: a directory is no script, and its script leaves stdin to be data", (option) => {
+    expect(stdinOf(`bun ${option} x.ts`)).toBe("data");
+  });
+
   it.each(["-F", "-v", "-i", "-l", "--field-separator", "--assign", "--include", "--load"])("awk %s: a value is no program", (option) => {
     expect(readingOf(`gawk ${option} value 'a'`)?.sources).toEqual([INLINE_A]);
   });

@@ -4,7 +4,7 @@ Run the linter with the one shipped runner, `scripts/lint-project.ts`, from
 any directory inside the project:
 
 ```bash
-bun ${CLAUDE_PLUGIN_ROOT}/scripts/lint-project.ts
+bun --cwd=/ ${CLAUDE_PLUGIN_ROOT}/scripts/lint-project.ts
 ```
 
 This is the only runner: the edit hooks and the Wave Gate lint the files they

@@ -14,7 +14,7 @@
  * later, so the whole chain is one trust unit). Every segment of a chain that
  * references a guarded path must be one of:
  *
- *   - a whitelisted helper invocation (`bun <path>/cli.ts helper <name>`,
+ *   - a whitelisted helper invocation (`bun --cwd=/ <path>/cli.ts helper <name>`,
  *     matched token-by-token at the segment head — a helper name in an echo
  *     argument, comment, or file path never matches). The helper vouches only
  *     for its OWN segment, and never for a protected-dir (ledger / machine
@@ -161,6 +161,7 @@ import type { HookResult } from "../types";
 import { findSubstitutions, scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
 import { displayText, holdsAnyTag, literalFields, literalText, tagAt, wordParts, type LiteralFields, type LiteralText, type WordPart } from "./shell-word-parts";
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
+import { scriptArguments } from "./bun-root-start";
 import { stripComment, stripEnvPrefix } from "./shell-command";
 import {
   analyzeCommandHead,
@@ -270,7 +271,8 @@ function blockFor(chain: readonly string[], segment: string, advice: string | nu
 
 /**
  * The engine helper a simple-command segment invokes, or null. The only
- * documented invocation shape is `bun <path>/cli.ts helper <name>` — matched
+ * documented invocation shape is `bun --cwd=/ <path>/cli.ts helper <name>`, or
+ * the same without the option (`scriptArguments`) — matched
  * word-by-word at the segment HEAD (after comment/env-prefix stripping), so a
  * helper name appearing anywhere else in the segment (echo argument, comment,
  * path component) never matches. The words are the shell's (`shellWords`),
@@ -278,15 +280,13 @@ function blockFor(chain: readonly string[], segment: string, advice: string | nu
  * an allowlist admits only what every reading of the line agrees on.
  */
 function engineHelperOf(segment: string): string | null {
-  const tokens = shellWords(stripEnvPrefix(stripComment(segment).trim())).slice(0, 4).map(unquote);
-  if (tokens.some((token) => /\s/.test(token))) return null;
-  const head = tokens[0] ?? "";
+  const [head = "", ...args] = shellWords(stripEnvPrefix(stripComment(segment).trim())).slice(0, 5).map(unquote);
+  const [cli = "", kind, name] = scriptArguments(args);
+  if ([head, cli, kind, name].some((token) => token !== undefined && /\s/.test(token))) return null;
   const headBase = head.slice(head.lastIndexOf("/") + 1);
   if (headBase !== "bun") return null;
-  const cli = tokens[1] ?? "";
   if (cli !== "cli.ts" && !cli.endsWith("/cli.ts")) return null;
-  if (tokens[2] !== "helper") return null;
-  return tokens[3] ?? null;
+  return kind === "helper" ? name ?? null : null;
 }
 
 /** Does this simple-command segment ACTUALLY invoke a whitelisted helper (`engineHelperOf`)? */
