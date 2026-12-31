@@ -74,7 +74,7 @@ export function captureDecomposition(payload: string, statePath = process.env.LO
  */
 export function singleTaskPayload(plan: string, taskFields: Readonly<Record<string, JsonValue>> = { depends_on: [] }) {
   return {
-    spec_trace_version: 2, plan_title: "t", spec_file: canonicalSpecBeside(plan), plan_file: plan,
+    spec_trace_version: 2, plan_title: "t", spec_file: canonicalSpecBeside(plan), plan_file: plan, late_contracts: [],
     tasks: [{
       id: "T1", description: "implement", agent: "code-implementer-agent", wave: 1,
       spec_anchors: ["FR-001", "FR-002", "AS-001", "AS-002"], spec_contributions: [],

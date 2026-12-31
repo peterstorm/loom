@@ -78,6 +78,7 @@ const task = (id: string, overrides: Readonly<Record<string, unknown>> = {}) => 
 const payload = (plan: string, tasks: readonly Readonly<Record<string, unknown>>[]): string => JSON.stringify({
   spec_trace_version: 2,
   plan_title: "admission",
+  late_contracts: [],
   spec_file: canonicalSpecBeside(plan),
   plan_file: plan,
   tasks: tasks.map((entry, index) => (index === 0 ? { ...entry, spec_anchors: CLAIMS } : entry)),

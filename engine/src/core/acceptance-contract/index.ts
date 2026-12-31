@@ -46,6 +46,7 @@ export {
   type FrozenPathDigest,
   type FrozenPathObservation,
   type FrozenPathObservations,
+  type LateContractReason,
   type PlanContract,
   type RuntimeSeam,
   type RuntimeSeamDeferral,
@@ -139,6 +140,12 @@ export {
   type GateAcceptanceFacts,
   type UnjudgedWaves,
 } from "./trend";
+export {
+  isLate,
+  lateContractProblems,
+  parseLateContractReasons,
+  renderLateContractProblem,
+} from "./late-contract";
 export {
   pendingFreezeAdvisories,
   renderPendingFreezeAdvisories,

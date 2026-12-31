@@ -119,6 +119,7 @@ It is a gate, not a phase: `current_phase` does not change. Skip it with `--skip
 - declared files, and test policy waivers that agree with each path's class (a `documentation-only` waiver covers only documents);
 - spec anchors;
 - executable lifecycle/pipeline/invariant bindings from the plan;
+- for each contract two or more Waves build toward before a gate can require one of its tests, a reason in `late_contracts`, and no reason for any other contract ([ADR-0227](adr/ADR-0227-a-contract-built-untested-for-two-waves-needs-a-reason.md));
 - one ADR Task per plan `AD-N`, the pipeline codegen Task and one Task per pipeline node;
 - for each declared file a test references, one of those tests in the same Task or an earlier Wave, or a typed `pinning_waivers` pair;
 - for each symbol or string-literal member a Task deletes or renames (`removed_symbols`), every other file of its language family that spells it in the Task or a Task it depends on, declared deleted, or a typed waiver ([ADR-0133](adr/ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md), [ADR-0143](adr/ADR-0143-a-removal-travels-with-the-files-that-reference-it.md)).

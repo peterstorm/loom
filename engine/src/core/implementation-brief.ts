@@ -47,7 +47,17 @@ import { invariantRoles, type OwnedInvariant } from "./plan-paths";
 import { renderSettledTypesNotice } from "./settled-types-notice";
 import { contractTaskIdsOf, duePaths, owesInWave, type TaskOwnerDuty } from "./owner-verification/obligations";
 import type { OwnerObligation } from "./owner-verification/types";
-import { ANCHOR_RULE_BRIEF, contractRole, coveredAnchors, frozenPaths, type AcceptanceContract, type RuntimeSeam } from "./acceptance-contract";
+import {
+  ANCHOR_RULE_BRIEF,
+  contractRole,
+  coveredAnchors,
+  frozenPaths,
+  isLate,
+  renderUnjudgedWaves,
+  unjudgedWaves,
+  type AcceptanceContract,
+  type RuntimeSeam,
+} from "./acceptance-contract";
 import { redThenGreenDuty } from "./implementation-application";
 import { deriveImplementationRetryDisposition } from "./implementation-retry";
 import { frozenRedThenGreenEra, testFileTaskOfProof, testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
@@ -815,6 +825,16 @@ function bystanderBlock(contract: AcceptanceContract, task: Task): string {
     redWindowGuidance(taskVerificationPolicy(task).regression);
 }
 
+/** What a claimant or a Task in the red window is told of a Late Contract, up to the first gate that judges it (ADR-0227); nothing without the plan's reason. */
+function lateContractBlock(contract: AcceptanceContract, contracts: readonly AcceptanceContract[], task: Task, tasks: readonly Task[]): readonly string[] {
+  const unjudged = unjudgedWaves(contract, { acceptance_contracts: contracts, tasks });
+  if (contract.lateReason === undefined || !isLate(unjudged) || task.wave > unjudged.judgedFrom) return [];
+  return [
+    `**${contract.id} is judged late:** ${renderUnjudgedWaves(unjudged)}. The plan's reason: "${contract.lateReason}" ` +
+    "What an earlier Wave got wrong shows only there, so compare what you write with the contract's statement and tests yourself.",
+  ];
+}
+
 /**
  * What a red-window Task does about the pending failures, by the regression
  * arm it carries. A `distill-pass` Task is judged by its own final run
@@ -850,8 +870,8 @@ function acceptanceContractSection(
   const blocks = contracts.flatMap((contract) => [
     ...match(contractRole(contract, task, tasks))
       .with({ kind: "contract-task" }, () => [contractTaskBlock(contract, contractStubAuthor(contract, stamp))])
-      .with({ kind: "claimant" }, ({ anchors }) => [claimantBlock(contract, anchors)])
-      .with({ kind: "red-window" }, () => [bystanderBlock(contract, task)])
+      .with({ kind: "claimant" }, ({ anchors }) => [claimantBlock(contract, anchors), ...lateContractBlock(contract, contracts, task, tasks)])
+      .with({ kind: "red-window" }, () => [bystanderBlock(contract, task), ...lateContractBlock(contract, contracts, task, tasks)])
       .with({ kind: "none" }, () => [])
       .exhaustive(),
     ...deferredSeamOwnerBlock(contract, task),

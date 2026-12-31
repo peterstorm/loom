@@ -80,6 +80,7 @@ function project(repository: boolean): Readonly<{ dir: string; statePath: string
 const decompose = (planFile: string, fileList: readonly string[] = ["src/other.ts"]): string => JSON.stringify({
   spec_trace_version: 2,
   plan_title: "t",
+  late_contracts: [],
   spec_file: canonicalSpecBeside(planFile),
   plan_file: planFile,
   tasks: [{

@@ -48,6 +48,8 @@ export type ContractStatusView = Readonly<{
   seamDeferral: RuntimeSeamDeferral | null;
   /** The Waves that build toward the contract before any gate requires a test of it, or null when there are none. */
   unjudged: UnjudgedWaves | null;
+  /** The plan's reason for those Waves, or null when it recorded none. */
+  lateReason: string | null;
   /** How its acceptance tests stood at each completed gate that ran them. */
   trend: readonly AcceptanceStanding[];
 }>;
