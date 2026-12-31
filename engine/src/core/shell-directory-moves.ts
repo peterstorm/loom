@@ -164,6 +164,9 @@ export const WORKING_DIRECTORY_VARIABLE = "PWD";
 /** An operand that starts by reading `$PWD` (`$PWD/sub`, `"$PWD"/sub`). */
 const PWD_LEAD = /^("?)\$(?:\{PWD\}|PWD(?![A-Za-z0-9_]))/;
 
+/** `path` with a leading `$PWD` read as `.`: relative to wherever the shell is. */
+export const fromWorkingDirectory = (path: string): string => path.replace(PWD_LEAD, "$1.");
+
 /**
  * May `line` set `PWD`, so that `$PWD` no longer names where the shell is? Any
  * mention but a plain read, and any line that may bind a name it does not
@@ -180,7 +183,7 @@ export const mayRebindWorkingDirectory = (line: string): boolean =>
  * did not read (a word tag).
  */
 export function moveTarget(operand: string, bindings: MoveBindings): string | null {
-  const written = bindings.workingDirectoryKnown ? operand.replace(PWD_LEAD, "$1.") : operand;
+  const written = bindings.workingDirectoryKnown ? fromWorkingDirectory(operand) : operand;
   const spelled = bindings.spell(written);
   return spelled === null || holdsUnreadText(spelled) ? null : homeResolved(spelled, bindings.home);
 }

@@ -256,9 +256,29 @@ notice naming why and which policy applies.
   operation the guard cannot name statically. `helper revise-contract` is
   refused whole, as `parent-only-helper`: it changes what every Task is measured
   against ([ADR-0215](adr/ADR-0215-a-contract-revision-can-apply-the-patch-it-records.md)).
-- **Harness entrypoints.** A Loom CLI hook route (`subagent-stop`,
-  `post-tool-use`, …, including running `hooks/scripts/*.sh`) and a nested
-  harness (`claude`, `pi`, `npx`/`bunx`/`pnpm dlx` of either) are refused.
+- **Harness entrypoints.** A Loom hook route and a nested harness (`claude`,
+  `pi`, `npx`/`bunx`/`pnpm dlx` of either) are refused. The route is judged, not
+  the command that carries it: a hook type followed by one of its routes
+  (`subagent-stop dispatch`, from `KNOWN_HANDLERS`) is refused in any command
+  that does more than read, and so is a first word for the Loom CLI that is
+  known only at runtime (`bun …/engine/src/cli.ts "$1"`), in a script as on a
+  typed line. That covers `hooks/scripts/*.sh`, run or sourced, and the smoke
+  scripts that drive hook routes: `scripts/smoke-panel-mode.sh`,
+  `artifacts/tests/integration-hooks.sh` and
+  `artifacts/tests/smoke-deterministic-core.sh` are the parent session's or CI's
+  to run, not a subagent's. The Loom CLI is `loom`, or a file that the
+  command calls cli.ts, cli.js or cli.mjs and whose path ends in
+  `engine/src/cli.ts`, as written or where its link leads, unless the
+  `engine/package.json` there names another package. The directory it is run in
+  counts as part of the path (`cd`, `env -C`, a runner's `--cwd`, `-C`, `--dir`
+  or `--prefix`), and a path known only in part is judged by the end that can be
+  read: `cd "$ROOT/engine" && bun src/cli.ts "$1"` is refused, `cd "$ROOT" && bun
+  src/cli.ts "$1"` is not. Another project's CLI may be given a first word known
+  only at runtime (`node dist/cli.js "$FILE"`, a package manager's shim); a hook
+  type, or words that may spell a `helper` operation, are refused there too.
+  `echo`, `grep`, a commit message or a test filter that mentions a route stays
+  allowed. A parent-only helper operation is refused the same way, whatever
+  command carries it.
 - **Authority paths.** A write or redirection onto a registered run's authority
   entries, onto the run directory itself or an ancestor of it, or into a
   protected directory (the subagent directory, which holds the run registry and

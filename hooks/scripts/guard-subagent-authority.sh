@@ -9,22 +9,14 @@
 # payload that merely MENTIONS "agent_id" (e.g. in the command text) still goes
 # to the engine, which decides on the parsed field.
 #
-# Failure policy: when the payload may be a subagent's and the runtime is
-# unavailable (CLAUDE_PLUGIN_ROOT unset, bun off PATH), fail CLOSED — a guard
-# that silently disables itself on PATH drift is no guard.
-INPUT="$(cat)"
+# Failure policy: when the payload may be a subagent's, fail CLOSED
+# (guard-verdict.sh).
+. "${BASH_SOURCE[0]%/*}/guard-verdict.sh"
+INPUT="$(cat)" || { echo "[loom] guard-subagent-authority could not read the call — blocking it" >&2; exit 2; }
 case "$INPUT" in
   *'"agent_id"'*) ;;
   *) exit 0 ;;
 esac
 
-if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ]; then
-  echo "[loom] guard-subagent-authority cannot run (CLAUDE_PLUGIN_ROOT unset) — blocking subagent Bash call" >&2
-  exit 2
-fi
-if ! command -v bun &>/dev/null; then
-  echo "[loom] guard-subagent-authority cannot run (bun not found) — blocking subagent Bash call" >&2
-  exit 2
-fi
-
-printf '%s' "$INPUT" | exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" pre-tool-use guard-subagent-authority
+guard_verdict pre-tool-use guard-subagent-authority < <(printf '%s' "$INPUT")
+exit 2

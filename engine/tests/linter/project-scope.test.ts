@@ -51,6 +51,8 @@ describe("project scope: everything lintable, minus explicit exclusions", () => 
 
 describe("scopeDrift: every subtracting list reports its own decay", () => {
   const files = ["src/domain/order.ts", "src/domain/repository.ts", "src/api/routes.ts", "third_party/lib.ts"];
+  /** The tree's directories: `lua` holds source no lint rule reads. */
+  const isDirectory = (path: string): boolean => ["src", "src/domain", "src/api", "third_party", "lua"].includes(path);
 
   it("is silent when every entry names something", () => {
     const config: ProgrammaticConfig = {
@@ -63,7 +65,7 @@ describe("scopeDrift: every subtracting list reports its own decay", () => {
         perFileAllow: { "src/domain/order.ts": { allow: ["node:path"], reason: "path math" } },
       }],
     };
-    expect(scopeDrift(config, files)).toEqual([]);
+    expect(scopeDrift(config, files, isDirectory)).toEqual([]);
   });
 
   it("names each stale exclusion, root, shell, governance root, boundary and grant", () => {
@@ -77,7 +79,7 @@ describe("scopeDrift: every subtracting list reports its own decay", () => {
         perFileAllow: { "src/infra/db.ts": { allow: ["node:net"], reason: "the database socket" } },
       }],
     };
-    expect(scopeDrift(config, files)).toEqual([
+    expect(scopeDrift(config, files, isDirectory)).toEqual([
       "exclude: gone/ (matches no file — delete the exclusion)",
       "pureModules: src/core/ (matches no file — fix or delete the root)",
       "impureModules: src/api/routes.ts (names no file under a pure root — delete the entry)",
@@ -93,11 +95,11 @@ describe("scopeDrift: every subtracting list reports its own decay", () => {
         govern: [{ path: "src/", reason: "live" }, { path: "docs/", reason: "gone" }],
         plans: [{ path: ".claude/plans/", reason: "gone" }],
         exclude: [{ path: "src/api/", reason: "live" }],
-        sourceRoots: ["src", "lib"],
+        sourceRoots: ["src", "lua", "lib"],
         externalNames: NO_EXTERNAL_NAMES,
       },
     };
-    expect(scopeDrift(config, files)).toEqual([
+    expect(scopeDrift(config, files, isDirectory)).toEqual([
       "docReferences.govern: docs/ (matches no file — fix or delete the entry)",
       "docReferences.plans: .claude/plans/ (matches no file — fix or delete the entry)",
       "docReferences.sourceRoots: lib (holds no file — fix or delete the root)",
@@ -105,7 +107,7 @@ describe("scopeDrift: every subtracting list reports its own decay", () => {
   });
 
   it("is silent for a config with no scoping lists at all", () => {
-    expect(scopeDrift({}, files)).toEqual([]);
+    expect(scopeDrift({}, files, isDirectory)).toEqual([]);
   });
 
   it("Loom's own config has its exclusion, roots, shells and boundaries all live", () => {

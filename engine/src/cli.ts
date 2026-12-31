@@ -2,7 +2,7 @@
 /**
  * Single CLI entry point for all loom hooks and helpers, and the engine
  * launcher (ADR-0115). All bash shims call:
- * `exec bun cli.ts <hook-type> <handler-name> [extra-args...]`.
+ * `bun cli.ts <hook-type> <handler-name> [extra-args...]`.
  *
  * Before any other engine module loads, the launcher picks the engine this
  * invocation runs: a TaskGraph pinned to revision R runs the copy of the

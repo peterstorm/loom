@@ -21,6 +21,8 @@ const INDEX = fakeIndex(
     "engine/src/linter/programmatic/rule.ts": "export const ruleName = \"coverage-ledger.json\";",
     "engine/src/machine/ledger.ts": "export const ledger = { voteTally: 1 };",
     "engine/src/linter/README.md": "# Linter",
+    "lua/plugin/shell/git.lua": "function M.locate() end",
+    "lua/plugin/init.lua": "return {}",
     "lint-rules/README.md": "# Rules",
     "lint-rules/no-io.json": "{}",
   },
@@ -60,9 +62,22 @@ describe("a path resolves in named frames, nearest first", () => {
     ["the project root", "lint-rules/no-io.json", "lint-rules/no-io.json"],
     ["a source root, from a doc outside it", "core/parse-spec.ts", "engine/src/core/parse-spec.ts"],
     ["a module specifier without its extension", "machine/ledger", "engine/src/machine/ledger.ts"],
+    ["a Lua module without its extension", "lua/plugin/shell/git", "lua/plugin/shell/git.lua"],
     ["a directory", "docs/adr/", "docs/adr"],
   ])("%s: `%s`", (_frame, written, located) => {
     expect(resolve(path(written))).toEqual({ ok: true, value: { via: "entry", path: located } });
+  });
+
+  it("resolves a member of a Lua module when the module exists and the source holds the member", () => {
+    expect(resolve(path("lua/plugin/shell/git.locate"))).toEqual({ ok: true, value: { via: "entry", path: "lua/plugin/shell/git.lua" } });
+    expect(resolve(path("lua/plugin/shell/git.retired"))).toMatchObject({ ok: false, error: { kind: "no-such-path" } });
+    expect(resolve(path("lua/plugin/shell/gone.locate"))).toMatchObject({ ok: false, error: { kind: "no-such-path" } });
+    // A file beside the module is not its member, though the source holds the word `json`.
+    expect(resolve(path("lua/plugin/shell/git.json"))).toMatchObject({ ok: false, error: { kind: "no-such-path" } });
+    // A directory is never a module.
+    expect(resolve(path("lua/plugin/shell/git.locate/"))).toMatchObject({ ok: false, error: { kind: "no-such-path" } });
+    // A TypeScript module's member is written another way: only Lua's `require` value is spelled so.
+    expect(resolve(path("engine/src/machine/ledger.voteTally"))).toMatchObject({ ok: false, error: { kind: "no-such-path" } });
   });
 
   it("takes the nearest frame when two hold the path: a README beside the linter before the root's", () => {

@@ -152,6 +152,7 @@ import { append } from "./append";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { expandedPatterns } from "./code-pattern-expanders";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
+import { isRecord } from "./plain-record";
 import { substitutionViews } from "./shell-substitution";
 import type { SegmentOp } from "./shell-command";
 import { plainReading, type PlainReading } from "./shell-line-lexer";
@@ -175,10 +176,13 @@ import {
   unquote,
   viewedPipeChains,
   withoutDefinition,
+  withoutQuotes,
   withoutReservedWords,
+  type SplitCommand,
 } from "./shell-command-head";
 import {
   changesDirectoryOnly,
+  fromWorkingDirectory,
   landingOf,
   mayRebindWorkingDirectory,
   placedMove,
@@ -259,10 +263,9 @@ export type SubagentAuthorityContext = Readonly<{
   protectedDirectories: readonly string[];
   /** Each authority helper's operations, split by the trait its table declares. */
   helperOperations: AuthorityHelperOperations;
-  /** The Loom CLI's harness-hook route families (`pre-tool-use`,
-   *  `subagent-stop`, …): a subagent never invokes a hook entrypoint — the
-   *  harness does — so a CLI call naming one is refused. */
-  hookRoutes: ReadonlySet<string>;
+  /** The Loom CLI's harness-hook routes: a subagent never invokes a hook
+   *  entrypoint — the harness does — so a command naming one is refused. */
+  hookRoutes: HarnessHookRoutes;
   /** The running Loom package's read-only scripts (`scripts/read-context-packet.ts`,
    *  …), by absolute path in every spelling: a segment that runs one plainly
    *  reads, whatever paths it names (`loomCommands().readOnlyScripts`). */
@@ -326,7 +329,8 @@ export type ScriptRead =
  *   realpath of its deepest existing ancestor plus the rest — so a symlinked
  *   alias of a run directory (`/tmp` ↔ `/private/tmp`, a planted link) is
  *   judged as the run it reaches;
- * - `readScript` reads a script a command would execute (bounded, no-follow).
+ * - `readScript` reads a script a command would execute, or the manifest of the
+ *   package a CLI is in (bounded, no-follow).
  */
 export type SubagentFilesystemView = Readonly<{
   canonicalize: (absolutePath: string) => string;
@@ -380,6 +384,9 @@ type ParentOnlyHelper = (typeof PARENT_ONLY_HELPERS)[number];
 export type HelperOperationSplit = Readonly<{ known: ReadonlySet<string>; readOnly: ReadonlySet<string> }>;
 export type AuthorityHelperOperations = Readonly<Record<AuthorityHelper, HelperOperationSplit>>;
 
+/** The routes of each hook type (`subagent-stop` → `dispatch`, …), derived from the CLI's routing table by the shell. */
+export type HarnessHookRoutes = ReadonlyMap<string, ReadonlySet<string>>;
+
 /** The refusal of a command as the guard judged it: each text is guard text, a tag still its
  *  reserved code unit. Never leaves the guard; `SubagentAuthorityRefusal` does. */
 type CommandRefusal =
@@ -392,7 +399,8 @@ type CommandRefusal =
   /** `reader` is given a text that the line does not tell (`HandedText`), so it may be any command. */
   | Readonly<{ rule: "unread-program"; segment: string; reader: "shell" | "interpreter"; source: string; reason: string }>
   | Readonly<{ rule: "composed-problem-report"; segment: string }>
-  | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string }>
+  /** `route` is the hook type the command names, or null when only the running shell knows what it hands the CLI. */
+  | Readonly<{ rule: "harness-hook-entrypoint"; segment: string; route: string | null }>
   | Readonly<{ rule: "nested-harness"; segment: string; harness: string }>
   | Readonly<{ rule: "interpreter-authority-code"; segment: string; reason: string }>
   | Readonly<{ rule: "unreadable-script"; segment: string; path: string; reason: string }>;
@@ -495,8 +503,18 @@ function loomCliArguments(head: string, args: readonly string[], mode: ScopeMode
   // script FILE a runtime head (`"$@"`, `"$cmd"`) is ordinary plumbing.
   if (hasRuntimePart(head)) return mode === "script" ? null : args;
   if (!JS_RUNTIMES.has(head)) return null;
-  const entry = args.findIndex((arg) => CLI_ENTRY.test(headBase(unquote(arg))) || (mode === "typed" && hasRuntimePart(arg)));
+  const entry = args.findIndex((arg) => namesCliEntry(arg) || (mode === "typed" && hasRuntimePart(arg)));
   return entry === -1 ? null : args.slice(entry + 1);
+}
+
+/** Is the word a path to the CLI's entry point? */
+const namesCliEntry = (word: string): boolean => CLI_ENTRY.test(headBase(withoutQuotes(word)));
+
+/** A simple command that hands its own words to another, as a function that runs its arguments does (`within_limit bun
+ *  …/cli.ts helper …`), read as the Loom CLI invocation those words are. Null when none of them names the CLI. */
+function carriedInvocation(args: readonly string[]): Readonly<{ head: string; args: readonly string[] }> | null {
+  const at = args.findIndex((arg) => unquote(arg) === "loom" || namesCliEntry(arg));
+  return at === -1 ? null : { head: unquote(args[at]), args: args.slice(at + 1) };
 }
 
 type HelperInvocation = Readonly<{
@@ -563,6 +581,9 @@ type PathScope = Readonly<{
    *  rule). */
   cwds: readonly string[];
   cwdUnresolved: boolean;
+  /** What can be read of the directories nobody can place: the end of each path a move of the line gives (`$X/engine`),
+   *  `.` where it gives none (`popd`). */
+  unplacedEnds: readonly string[];
   /** Home, as the context was read (`LiteralContext`), or null when unknown or rebound. */
   home: LiteralText | null;
   /** `CDPATH`, as the context was read. */
@@ -775,6 +796,8 @@ type LineShell = Readonly<{
   /** The values the inherited environment holds and the line, or a line it is
    *  nested in, binds (`lineVariables`). */
   variables: BoundVariables;
+  /** The same, with each value the guard does not splice as it is written (`"${X:-/y}/engine"`): its end can be read. */
+  writtenValues: BoundVariables;
   /** The inherited variables no line on the way here may rebind: each holds
    *  its one observed value wherever the line reads it. */
   pinned: ReadonlySet<string>;
@@ -802,6 +825,7 @@ const GIT_LOCATION_VARIABLES: readonly string[] = [
 /** A line that changes nothing. Whether Git is relocated is not its to say: the inherited environment may do that (`gitRelocated`). */
 const NO_SHELL: Omit<LineShell, "gitRelocated"> = Object.freeze({
   variables: new Map(),
+  writtenValues: new Map(),
   pinned: new Set<string>(),
   workingDirectoryRebound: false,
   inertNames: new Set<string>(),
@@ -901,14 +925,17 @@ function withPinnedValues(text: string, spliced: ReadonlySet<string>, pinnedValu
   }
 }
 
+/** The spellings of a word, and those of them in which no bound variable is left to put a value in place of. */
+type BoundSpellings = Readonly<{ all: readonly string[]; settled: readonly string[] }>;
+
 /**
  * `word` as written, with each pinned value in place, and with every
  * combination of the values each other bound variable may hold spliced in
  * place of its plain reads — a spliced value's own reads in turn; null past
  * `MAX_BOUND_SPELLINGS`, and past the budget.
  */
-function boundSpellings(word: string, scope: PathScope): readonly string[] | null {
-  if (!word.includes("$")) return [word];
+function spelledWithValues(word: string, scope: PathScope): BoundSpellings | null {
+  if (!word.includes("$")) return { all: [word], settled: [word] };
   // The segment's bindings hold each directory it may run in, and each name the word reads is searched for in it.
   const searched = (text: string): number => text.length + Math.ceil(text.length * referencedNames(text).length / SEARCHED_PER_CHARACTER);
   if (!spend(scope.budget, scope.cwds.length * STATE_COST + searched(word))) return null;
@@ -916,17 +943,25 @@ function boundSpellings(word: string, scope: PathScope): readonly string[] | nul
   const first = withPinnedValues(word, new Set(), pinnedValue, scope.budget);
   if (first === null) return null;
   const spellings = new Set([word, first.text]);
+  const settled = new Set<string>();
+  /** The variables a spelling still reads, with the values each may hold. */
+  const readsOf = ({ text, spliced }: Spelled) => referencedNames(text).flatMap((name) => {
+    const values = spliced.has(name) || pinnedValue(name) !== undefined ? undefined : valuesOf(name);
+    return values === undefined ? [] : [{ name, values }];
+  });
+  if (readsOf(first).length === 0) settled.add(first.text);
   let frontier: readonly Spelled[] = [first];
   while (frontier.length > 0) {
     const next: Spelled[] = [];
-    for (const { text, spliced } of frontier) {
-      for (const name of referencedNames(text)) {
-        const values = spliced.has(name) || pinnedValue(name) !== undefined ? undefined : valuesOf(name);
-        for (const value of values ?? []) {
+    for (const spelling of frontier) {
+      const { text, spliced } = spelling;
+      for (const { name, values } of readsOf(spelling)) {
+        for (const value of values) {
           if (!spend(scope.budget, searched(text))) return null;
           const written = splicedInto(text, name, value, scope.budget);
           const spelled = written === null ? null : withPinnedValues(written, new Set([...spliced, name]), pinnedValue, scope.budget);
           if (spelled === null) return null;
+          if (readsOf(spelled).length === 0) settled.add(spelled.text);
           if (spellings.has(spelled.text)) continue;
           spellings.add(spelled.text);
           if (spellings.size > MAX_BOUND_SPELLINGS) return null;
@@ -936,7 +971,24 @@ function boundSpellings(word: string, scope: PathScope): readonly string[] | nul
     }
     frontier = next;
   }
-  return [...spellings];
+  return { all: [...spellings], settled: [...settled] };
+}
+
+/** Every spelling of a word, itself among them (`spelledWithValues`). */
+const boundSpellings = (word: string, scope: PathScope): readonly string[] | null => spelledWithValues(word, scope)?.all ?? null;
+
+/**
+ * The paths a word may be, without their quotes, to be judged by their ENDS.
+ * A value stands in place of the variable that holds it, one the guard cannot
+ * splice as it is written, so `$r` itself is no path where the line says what
+ * `r` holds. A word with more spellings than are built is judged as written.
+ * What closes an expansion at the end is left out: `${X:-$Y/engine}` ends in
+ * `/engine`.
+ */
+function pathsByEnd(word: string, scope: PathScope): readonly string[] {
+  const { shell } = scope;
+  const settled = spelledWithValues(word, { ...scope, shell: { ...shell, variables: shell.writtenValues } })?.settled ?? [word];
+  return settled.map(withoutQuotes).map((path) => (path.includes("${") ? path.replace(/\}+$/, "") : path));
 }
 
 /** The pattern of a plain read of `name`: `$name` or `${name}`. */
@@ -985,18 +1037,23 @@ const assignmentsAt = (sites: readonly SegmentSite[]): readonly Assignment[] =>
  * judged with the value in its place as well as as written, so binding an
  * ancestor and writing beneath it (`T=/tmp; rm -rf $T/claude-subagents`) is
  * the write it spells. An environment prefix binds nothing for the rest of the
- * line.
+ * line. `writtenValues` holds the values that do not splice too.
  */
-function lineVariables(sites: readonly SegmentSite[], inherited: BoundVariables, budget: ReadingBudget): BoundVariables {
-  const own = new Map<string, Set<string>>();
-  for (const { name, value, form } of assignmentsAt(sites)) {
-    const spliced = form === "prefix" ? null : spliceable(value);
-    if (spliced === null) continue;
-    const values = own.get(name) ?? new Set(inherited.get(name));
-    own.set(name, values.add(spliced));
-  }
+function lineVariables(sites: readonly SegmentSite[], inherited: LineShell, budget: ReadingBudget): Pick<LineShell, "variables" | "writtenValues"> {
+  const bound = assignmentsAt(sites).filter(({ form }) => form !== "prefix")
+    .map(({ name, value }) => ({ name, value, spliced: spliceable(value) }));
+  return {
+    variables: withBindings(inherited.variables, bound.flatMap(({ name, spliced }) => (spliced === null ? [] : [{ name, value: spliced }])), budget),
+    writtenValues: withBindings(inherited.writtenValues, bound.map(({ name, value, spliced }) => ({ name, value: spliced ?? value })), budget),
+  };
+}
+
+/** `inherited` with each of the values a line binds behind those its name may hold already. */
+function withBindings(inherited: BoundVariables, bindings: readonly Readonly<{ name: string; value: string }>[], budget: ReadingBudget): BoundVariables {
   // The programs of a line are lines that bind nothing for the most part: a copy for each would cost their product.
-  if (own.size === 0 || !spend(budget, inherited.size)) return inherited;
+  if (bindings.length === 0 || !spend(budget, inherited.size)) return inherited;
+  const own = new Map<string, Set<string>>();
+  for (const { name, value } of bindings) own.set(name, (own.get(name) ?? new Set(inherited.get(name))).add(value));
   return new Map([...inherited, ...[...own].map(([name, values]): readonly [string, readonly string[]] => [name, [...values]])]);
 }
 
@@ -1126,7 +1183,7 @@ function withLineShell(line: ParsedText, scope: PathScope): PathScope {
     ...scope,
     home: mayRebind(command, "HOME") ? null : scope.home,
     shell: {
-      variables: lineVariables(sites, shell.variables, budget),
+      ...lineVariables(sites, shell, budget),
       pinned: stillPinned(command, shell.pinned),
       workingDirectoryRebound: shell.workingDirectoryRebound || mayRebindWorkingDirectory(command),
       inertNames: inertNamesOf(line, budget),
@@ -1302,6 +1359,18 @@ const reachedBy = (move: DirectoryMove, scope: PathScope): readonly Reached[] =>
       landingsOf(operand, scope).map((target) => ({ target, searched: false })))
     .exhaustive();
 
+/** What can be read of the directory an unplaced move leads to (`PathScope.unplacedEnds`); none where its operand names
+ *  only directories the walk places (`landingsOf`). */
+function unplacedEndsOf(move: DirectoryMove, scope: PathScope): readonly string[] {
+  if (move.kind === "stays" || !unplaced(move, scope)) return [];
+  if (move.operand === null) return ["."];
+  return pathsByEnd(move.operand, scope).flatMap((path) => {
+    const landing = landingOf(path, scope.home);
+    if (landing === null) return [path];
+    return scope.shell.searchPathRebound && searchedTarget(landing) ? [landing] : [];
+  });
+}
+
 /** A move of the shell itself, or of its directory stack: in a subshell
  *  (a pipeline, `&`) it moves nothing the line sees. A launcher's directory
  *  never moves the shell. */
@@ -1352,7 +1421,10 @@ type DirectedSite = PlacedSite & Readonly<{ directories: readonly string[] }>;
 /** Where a parsed line's segments run: every directory the line may reach
  *  (`everywhere`), and each segment, in its pipe-chain, with the directories
  *  it may run in. */
-type LineDirectories = Readonly<{ everywhere: readonly string[]; cwdUnresolved: boolean; chains: readonly (readonly DirectedSite[])[] }>;
+type LineDirectories = ReachableDirectories & Readonly<{ chains: readonly (readonly DirectedSite[])[] }>;
+
+/** Every directory a line may reach, and what is known of those it may reach that nobody can place (`PathScope`). */
+type ReachableDirectories = Readonly<{ everywhere: readonly string[] }> & Pick<PathScope, "cwdUnresolved" | "unplacedEnds">;
 
 /** How many characters these directories are written with: what it costs to spell each of them once more. */
 function writtenLength(directories: Iterable<string>): number {
@@ -1363,11 +1435,13 @@ function writtenLength(directories: Iterable<string>): number {
 
 /** Every directory a line's moves may reach, in any order — the starting set
  *  plus each destination resolved against every directory known so far — and
- *  whether a move the guard cannot place leaves the working directory unknown.
+ *  whether a move the guard cannot place leaves the working directory unknown,
+ *  with the readable end of where it leads, a later relative target behind it.
  *  Each move may double them, and make each longer, so each is paid for before
  *  it is made; what is left out past the budget is refused for its size. */
-function reachableDirectories(placed: readonly PlacedSite[], scope: PathScope): Readonly<{ everywhere: readonly string[]; cwdUnresolved: boolean }> {
+function reachableDirectories(placed: readonly PlacedSite[], scope: PathScope): ReachableDirectories {
   const known = new Set(scope.cwds);
+  const ends = new Set(scope.unplacedEnds);
   let cwdUnresolved = scope.cwdUnresolved;
   let written = writtenLength(known);
   const add = (directory: string): void => {
@@ -1377,13 +1451,16 @@ function reachableDirectories(placed: readonly PlacedSite[], scope: PathScope): 
   for (const { move } of placed) {
     if (unplaced(move, scope)) cwdUnresolved = true;
     for (const reached of reachedBy(move, scope)) {
-      const cost = (written + known.size * (PLACE_COST + reached.target.length)) * (scope.cdSearchPath.length + 1);
-      if (!spend(scope.budget, cost)) return { everywhere: scope.cwds, cwdUnresolved: true };
+      const cost = (written + known.size * (PLACE_COST + reached.target.length)) * (scope.cdSearchPath.length + 1)
+        + writtenLength(ends) + ends.size * (PLACE_COST + reached.target.length);
+      if (!spend(scope.budget, cost)) return { everywhere: scope.cwds, cwdUnresolved: true, unplacedEnds: scope.unplacedEnds };
       for (const base of [...known]) for (const destination of destinationsOf(base, reached, scope.cdSearchPath)) add(destination);
       if (isAbsolute(reached.target)) add(absoluteUnder("/", reached.target));
+      else for (const end of [...ends]) ends.add(normalize(`${end}/${reached.target}`));
     }
+    for (const end of unplacedEndsOf(move, scope)) ends.add(end);
   }
-  return { everywhere: [...known], cwdUnresolved };
+  return { everywhere: [...known], cwdUnresolved, unplacedEnds: [...ends] };
 }
 
 /** What it costs to walk `states` over one segment, of which `landing` go each to `places` directories: a state is told from
@@ -1412,9 +1489,10 @@ function walkedCost(states: readonly DirectoryState[], landing: number, places: 
  */
 function lineDirectories(chains: readonly (readonly PlacedSite[])[], scope: PathScope): LineDirectories {
   const placed = chains.flat();
-  const { everywhere, cwdUnresolved } = reachableDirectories(placed, scope);
+  const reachable = reachableDirectories(placed, scope);
+  const { everywhere } = reachable;
   if (scope.shell.separatorsUnreliable || placed.some(({ site }) => holdsCompoundSyntax(site.segment))) {
-    return { everywhere, cwdUnresolved, chains: chains.map((chain) => chain.map((entry) => ({ ...entry, directories: everywhere }))) };
+    return { ...reachable, chains: chains.map((chain) => chain.map((entry) => ({ ...entry, directories: everywhere }))) };
   }
 
   const everywhereCost = everywhere.length * STATE_COST + writtenLength(everywhere);
@@ -1459,7 +1537,7 @@ function lineDirectories(chains: readonly (readonly PlacedSite[])[], scope: Path
     const directories = [...new Set([...shellDirectories, ...launchedDirectories])];
     return { ...entry, directories: directories.length === 0 ? everywhere : directories };
   }));
-  return { everywhere, cwdUnresolved, chains: directed };
+  return { ...reachable, chains: directed };
 }
 
 /** A placed segment and the scope it is judged in: its own directories. */
@@ -1484,7 +1562,7 @@ function scopedLine(line: ParsedText, inherited: PathScope): ScopedLine {
   const bindings = authorityMoveBindings(scope);
   const placed = line.chains.map((chain) => chain.map((site): PlacedSite => ({ site, move: placedMove(site.move, bindings) })));
   const directed = lineDirectories(placed, scope);
-  const everywhere: PathScope = { ...scope, cwds: directed.everywhere, cwdUnresolved: directed.cwdUnresolved };
+  const everywhere: PathScope = { ...scope, cwds: directed.everywhere, cwdUnresolved: directed.cwdUnresolved, unplacedEnds: directed.unplacedEnds };
   return {
     line,
     everywhere,
@@ -1709,12 +1787,141 @@ function packageRunnerTarget(head: string, args: readonly string[]): string | nu
   return subcommandRunner ? args.slice(1).find((arg) => !arg.startsWith("-")) ?? null : null;
 }
 
-/** The hook route a Loom CLI invocation names, or null. */
-function hookRouteOf(context: LiteralContext, head: string, args: readonly string[], { mode, budget }: WordReading): string | null {
-  const cliArgs = loomCliArguments(head, args, mode);
-  const route = cliArgs?.[0];
-  if (route === undefined || hasRuntimePart(route)) return null;
-  return wordViews(route, budget)?.find((view) => context.hookRoutes.has(view)) ?? null;
+/** Where a simple command names the CLI it starts, by a word `isEntry` knows with its place: its head, or a word after the
+ *  runtime that runs it, whatever command carries both. -1 when it starts none, or names it only at runtime. */
+function cliEntryAt({ head, written, args }: SplitCommand, isEntry: (word: string, at: number) => boolean): number {
+  if (head === "loom" || isEntry(written, 0)) return 0;
+  const words = [head, ...args];
+  const runtime = words.findIndex((word) => JS_RUNTIMES.has(headBase(unquote(word))));
+  if (runtime === -1) return -1;
+  return words.findIndex((word, index) => index > runtime && isEntry(word, index));
+}
+
+/** The option by which a runtime or package runner takes the directory it runs in, and what it is fused to. */
+const RUNNER_DIRECTORY = /^(?:--(?:cwd|dir|prefix)|-C)(?:=([^]*))?$/;
+
+/** A directory a command tells a runner to run in, as the paths it may be (`pathsByEnd`), and the place of the first word
+ *  that gives it. */
+type RunnerDirectory = Readonly<{ paths: readonly string[]; at: number }>;
+
+/** More directories than this for the runners of one command are not looked at: any entry after them may be Loom's. */
+const MAX_RUNNER_DIRECTORIES = 16;
+
+/** The directories a command gives its runners, each once, and no more than one past `MAX_RUNNER_DIRECTORIES`. */
+function runnerDirectories(words: readonly string[], scope: PathScope): readonly RunnerDirectory[] {
+  const first = new Map<string, number>();
+  for (const [index, word] of words.entries()) {
+    if (first.size > MAX_RUNNER_DIRECTORIES) break;
+    const option = RUNNER_DIRECTORY.exec(withoutQuotes(word));
+    if (option === null) continue;
+    const [directory, at] = option[1] === undefined ? [words[index + 1], index + 1] : [option[1], index];
+    if (directory !== undefined && !first.has(directory)) first.set(directory, at);
+  }
+  return [...first].map(([directory, at]) => ({ paths: pathsByEnd(directory, scope), at }));
+}
+
+/** Where a Loom package keeps its CLI: the end of the path, after any root, one known only at runtime too. */
+const LOOM_CLI_PATH = /(?<![\w.-])engine\/src\/cli\.ts$/;
+/** The name in the manifest of the package that CLI is in (`engine/package.json`). */
+const LOOM_ENGINE_PACKAGE = "loom-hooks";
+
+/** The name a package manifest gives, or null when the text gives none. */
+function packageNameIn(manifest: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(manifest);
+    return isRecord(parsed) && typeof parsed["name"] === "string" ? parsed["name"] : null;
+  } catch {
+    // unread-failure: a manifest that is no JSON names no package, and its reader then takes the path for Loom's
+    return null;
+  }
+}
+
+/** May the package with this manifest be Loom's engine? One that cannot be read, or gives no name, may. */
+function mayBeLoomEngine(manifest: ScriptRead): boolean {
+  const name = manifest.kind === "text" ? packageNameIn(manifest.text) : null;
+  return name === null || name === LOOM_ENGINE_PACKAGE;
+}
+
+/** Is the file at this absolute path a Loom package's CLI? By where it is, or its link leads, unless the package there
+ *  gives another name. Nothing is looked at past the budget: the command is then refused for its size. */
+function isLoomCliAt(place: string, scope: PathScope, filesystem: LiteralFilesystem): boolean {
+  const cli = spend(scope.budget, PLACE_COST) ? [scope.canonicalize(place), place].find((path) => LOOM_CLI_PATH.test(path)) : undefined;
+  return cli !== undefined && spend(scope.budget, SCRIPT_COST) && mayBeLoomEngine(filesystem.readScript(absoluteUnder(cli, "../../package.json")));
+}
+
+/**
+ * May the word be a path to a LOOM package's CLI, and not another project's
+ * file of that name? A path the line gives in full is looked up in each
+ * directory the line, or a runner before it, may run it in (`isLoomCliAt`).
+ * One completed at runtime is judged by its readable end, and so is one under a
+ * directory completed at runtime: `$ROOT/engine/src/cli.ts` may be Loom's, as
+ * `src/cli.ts` may after `cd "$ROOT/engine"`; `$DIR/cli.js` is not taken for
+ * it, nor `src/cli.ts` after `cd "$DIR"`.
+ */
+function mayNameLoomCli(word: string, runners: readonly RunnerDirectory[], scope: PathScope, filesystem: LiteralFilesystem): boolean {
+  const named = pathsByEnd(word, scope).filter(namesCliEntry).map(fromWorkingDirectory);
+  if (named.length === 0) return false;
+  if (runners.length > MAX_RUNNER_DIRECTORIES) return true;
+  const directories = runners.flatMap((runner) => runner.paths);
+  const paths = named.flatMap((path) =>
+    isAbsolute(path) || path.startsWith("~") ? [path] : [path, ...directories.map((directory) => `${directory}/${path}`)]);
+  return paths.some((path) => {
+    if (!spend(scope.budget, (scope.unplacedEnds.length + 1) * PLACE_COST)) return false;
+    const endsAsLoom = [path, ...scope.unplacedEnds.map((end) => `${end}/${path}`)].some((one) => LOOM_CLI_PATH.test(normalize(one)));
+    const { known, mayBeElsewhere } = scriptLocations(path, scope);
+    return (endsAsLoom && mayBeElsewhere) || known.some((place) => isLoomCliAt(place, scope, filesystem));
+  });
+}
+
+/**
+ * The hook entrypoint a simple command invokes, or null. The ROUTE is what is
+ * judged, never the command that carries it: a function of
+ * `hooks/scripts/guard-verdict.sh`, a function that runs its arguments and the
+ * CLI all take the same words. So a hook type followed by one of its routes
+ * counts anywhere in the command. After a CLI's entry point the type alone
+ * counts. After LOOM's own (`mayNameLoomCli`) so does a first word that only
+ * the running command knows, in a script as on a typed line: that script would
+ * invoke whatever its caller says. Another project's CLI may be given such a
+ * word; a hook type, or words that may spell a `helper` operation, are refused
+ * there as well, because what they say is known.
+ */
+function hookEntrypointOf({ hookRoutes, filesystem }: LiteralContext, segment: string, scope: PathScope): Readonly<{ route: string | null }> | null {
+  const command = commandAsSplit(segment);
+  if (command === null) return null;
+  /** Every text the word may be, as far as the line says; literal text is only itself, and costs nothing to read. */
+  const spellingsOf = (word: string): readonly string[] => LITERAL_PATH_TEXT.test(word)
+    ? [word]
+    : (boundSpellings(word, scope) ?? []).filter((text) => !hasRuntimePart(text)).flatMap((text) => wordViews(text, scope.budget) ?? []);
+  const words: NonEmpty<string> = [command.head, ...command.args];
+  const spellings = words.map(spellingsOf);
+  for (const [index, named] of spellings.entries()) {
+    const type = named.find((spelling) => hookRoutes.has(spelling));
+    // One word may be both: `{subagent-stop,dispatch}`.
+    const following = [...named, ...(spellings[index + 1] ?? [])];
+    if (type !== undefined && following.some((spelling) => hookRoutes.get(type)?.has(spelling))) return { route: type };
+  }
+
+  const entry = cliEntryAt(command, (word) => pathsByEnd(word, scope).some(namesCliEntry));
+  const runners = entry === -1 ? [] : runnerDirectories(words, scope);
+  const loom = entry === -1 ? -1 : cliEntryAt(command, (word, index) => mayNameLoomCli(word, runners.filter(({ at }) => at < index), scope, filesystem));
+  const given = loom === -1 ? undefined : words[loom + 1];
+  const first = entry === -1 ? loomCliArguments(command.head, command.args, scope.mode)?.[0] : words[entry + 1];
+  const type = [first, given].flatMap((word) => (word === undefined ? [] : spellingsOf(word))).find((spelling) => hookRoutes.has(spelling));
+  if (type !== undefined) return { route: type };
+  if (loom === -1) return null;
+  const spelled = given === undefined ? [] : pinnedStaticSpellings(given, segmentBindings(scope).pinnedValue, scope.budget);
+  // `xargs` adds words from its input, after the others or in place of any of them.
+  const known = words.slice(0, loom).includes("xargs") ? spelled?.join(" ") === "helper" : spelled !== null;
+  return known ? null : { route: null };
+}
+
+/** Every static text a word may be, each pinned variable it reads in place: more than one where its braces make more. Null
+ *  when it has a runtime part or a glob, and past the budget. */
+function pinnedStaticSpellings(word: string, pinnedValue: SegmentBindings["pinnedValue"], budget: ReadingBudget): readonly string[] | null {
+  const written = withPinnedValues(word, new Set(), pinnedValue, budget);
+  if (written === null || hasRuntimePart(written.text)) return null;
+  const views = wordViews(written.text, budget);
+  return views === null || views.some(holdsGlob) ? null : views;
 }
 
 // ── The line walk both authority judgments fold ────────────────────────────
@@ -2070,6 +2277,18 @@ function judgeCode({ text, source, from }: InterpreterCode, segment: string, con
   return path === null ? null : { rule: "authority-path-write", segment, path };
 }
 
+/** The refusal of the helper a Loom CLI invocation runs, or null: a writing or unknown operation of a governed one, a
+ *  parent-only one, or a Problem Report that is not the whole command. */
+function refusedHelper(operations: AuthorityHelperOperations, head: string, args: readonly string[], segment: string, reading: WordReading): Judged {
+  const invocation = helperInvocation(operations, head, args, reading);
+  if (invocation !== null && invocation.verdict !== "read-only") {
+    return { rule: "authority-helper-operation", segment, helper: invocation.helper, operation: invocation.operation };
+  }
+  const parentOnly = parentOnlyHelperOf(head, args, reading);
+  if (parentOnly !== null) return { rule: "parent-only-helper", segment, helper: parentOnly };
+  return runsProblemReport(head, args, reading) ? { rule: "composed-problem-report", segment } : null;
+}
+
 function judgeSegment(
   { segment, known, command: { head, args }, executed, inlineCode }: SegmentSite,
   move: DirectoryMove,
@@ -2083,23 +2302,7 @@ function judgeSegment(
 
   const harness = nestedHarness(head, args);
   if (harness !== null) return { kind: "refused", refusal: { rule: "nested-harness", segment, harness } };
-  const route = hookRouteOf(context, head, args, scope);
-  if (route !== null) return { kind: "refused", refusal: { rule: "harness-hook-entrypoint", segment, route } };
 
-  const invocation = helperInvocation(context.helperOperations, head, args, scope);
-  if (invocation !== null && invocation.verdict !== "read-only") {
-    return {
-      kind: "refused",
-      refusal: { rule: "authority-helper-operation", segment, helper: invocation.helper, operation: invocation.operation },
-    };
-  }
-  const parentOnly = parentOnlyHelperOf(head, args, scope);
-  if (parentOnly !== null) return { kind: "refused", refusal: { rule: "parent-only-helper", segment, helper: parentOnly } };
-  if (runsProblemReport(head, args, scope)) return { kind: "refused", refusal: { rule: "composed-problem-report", segment } };
-
-  const redirectTouch = redirectTargets(segment)
-    .map((target) => wordTouches(target, scope, "reaches", "globbed-word"))
-    .find((touched) => touched !== null) ?? null;
   // A typed line that may rebind a command name (`hash -p /bin/rm cat`, an
   // alias, a function, `PATH`, a loader variable) may run anything under a
   // read-only head's name.
@@ -2107,9 +2310,25 @@ function judgeSegment(
   const { pinnedValue } = segmentBindings(scope);
   // Judged as the command after any reserved word (`do bun <reader> …`, `then cat …`).
   const command = withoutReservedWords(known);
-  const readOnly = headsTrusted && (invocation !== null || hasReadOnlyHead(command, spellingWithin(scope.budget)) || changesDirectoryOnly(move) ||
+  const onlyReads = headsTrusted && (hasReadOnlyHead(command, spellingWithin(scope.budget)) || changesDirectoryOnly(move) ||
     runsReadOnlyScript(command, scope, pinnedValue, context.readOnlyScripts) ||
     isReadOnlySubcommandInvocation(command, (word) => pinnedStaticSpelling(word, pinnedValue, scope.budget)));
+
+  // A command that only reads runs none of the words it is given: they are a mention.
+  const hook = onlyReads ? null : hookEntrypointOf(context, segment, scope);
+  if (hook !== null) return { kind: "refused", refusal: { rule: "harness-hook-entrypoint", segment, route: hook.route } };
+
+  const refused = refusedHelper(context.helperOperations, head, args, segment, scope);
+  if (refused !== null) return { kind: "refused", refusal: refused };
+  // The words another command carries name what they spell: a runtime word among them is that command's own.
+  const carried = onlyReads ? null : carriedInvocation(args);
+  const refusedCarried = carried === null ? null : refusedHelper(context.helperOperations, carried.head, carried.args, segment, asScript(scope));
+  if (refusedCarried !== null) return { kind: "refused", refusal: refusedCarried };
+
+  const redirectTouch = redirectTargets(segment)
+    .map((target) => wordTouches(target, scope, "reaches", "globbed-word"))
+    .find((touched) => touched !== null) ?? null;
+  const readOnly = onlyReads || (headsTrusted && helperInvocation(context.helperOperations, head, args, scope) !== null);
   return {
     kind: "judged",
     // A program the segment executes or hands an interpreter is judged as
@@ -2223,16 +2442,19 @@ function pathScope(command: LiteralText, context: LiteralContext, budget: Readin
       ? context.runs.directories.map((path) => ({ path: trimSlash(normalize(path)), entries: SECURITY_AUDIT_AUTHORITY_ENTRIES }))
       : []),
   ];
+  const inherited: BoundVariables = new Map([...context.environment].map(([name, value]) => [name, [value]]));
   return {
     roots,
     unknownRuns: context.runs.kind === "unreadable",
     cwds: context.cwd === null ? [] : [trimSlash(normalize(context.cwd))],
     cwdUnresolved: context.cwd === null,
+    unplacedEnds: context.cwd === null ? ["."] : [],
     home: context.home,
     cdSearchPath: context.cdSearchPath,
     shell: {
       ...NO_SHELL,
-      variables: new Map([...context.environment].map(([name, value]) => [name, [value]])),
+      variables: inherited,
+      writtenValues: inherited,
       pinned: new Set(context.environment.keys()),
       gitRelocated: GIT_LOCATION_VARIABLES.some((name) => context.environment.has(name)),
     },
@@ -2686,8 +2908,9 @@ function renderAuthorityChange(
       `The command may write ${path}, an authority path of a security-audit run or a protected Loom directory.`)
     .with({ rule: "unparseable-authority-command" }, () =>
       "The command cannot be parsed and it names audit or orchestration authority.")
-    .with({ rule: "harness-hook-entrypoint" }, ({ route }) =>
-      `The command invokes the Loom \`${route}\` hook entrypoint; only the harness runs hooks.`)
+    .with({ rule: "harness-hook-entrypoint" }, ({ route }) => route === null
+      ? "The first word the command hands the Loom CLI is known only when it runs, so it may be a hook entrypoint, and only the harness runs hooks. For anything else, write that word out."
+      : `The command invokes the Loom \`${route}\` hook entrypoint; only the harness runs hooks.`)
     .with({ rule: "nested-harness" }, ({ harness }) =>
       `The command launches a nested agent harness (${harness}); a subagent does not start sessions of its own.`)
     .with({ rule: "interpreter-authority-code" }, ({ reason }) =>

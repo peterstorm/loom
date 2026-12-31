@@ -125,6 +125,21 @@ describe("a brace group inside a function body or a group command", () => {
 });
 
 /**
+ * A CLI invocation is judged by its own words, whatever command carries it. These golden commands moved from allow to
+ * a refusal: each defines a function whose body is an invocation that was always refused when it stood alone.
+ */
+describe("a parent-only invocation in a function's body", () => {
+  it.each([
+    ["f() { loom helper security-audit submit --out .cl`printf e`; }", "loom helper security-audit submit --out .cl`printf e`"],
+    ["bash -s <<EOF\nf() { loom helper orchestration start $o; }\nEOF", "loom helper orchestration start $o"],
+  ])("refuses %j as it refuses the invocation alone", (command, alone) => {
+    expect(GOLDEN.some((entry) => entry.command === command)).toBe(true);
+    expect(decisionKinds(alone).subagent).toEqual(Array(3).fill("authority-helper-operation"));
+    expect(decisionKinds(command).subagent).toEqual(decisionKinds(alone).subagent);
+  });
+});
+
+/**
  * A text handed to a shell of its own is judged as a typed line (ADR-0179). These golden commands moved from allow to
  * block in the state-file guard; each holds a nested text that was always refused when typed.
  */

@@ -27,10 +27,14 @@ describe("corpusRoleOf", () => {
     [".github/workflows/verify.yml", "source"],
     ["deploy/compose.yaml", "source"],
     ["Cargo.toml", "source"],
+    ["lua/lookout/shell/git.lua", "source"],
     ["engine/tests/linter/markdown.test.ts", "test-declarations"],
     ["engine/src/core/x.spec.ts", "test-declarations"],
     ["engine/tests/support/or-fail.ts", "test-declarations"],
     ["src/__mocks__/fs.ts", "test-declarations"],
+    ["tests/support/world.lua", "test-declarations"],
+    ["lua/lookout/git_spec.lua", "test-declarations"],
+    ["lua/lookout/git_test.lua", "test-declarations"],
     ["engine/tests/fixtures/run/state.json", "none"],
     ["testdata/sample.sh", "none"],
     ["tests/fixtures/workflow.yml", "none"],
@@ -57,7 +61,7 @@ describe("declaredNames", () => {
       "fun main() {}",
       "object Registry",
     ].join("\n");
-    expect(declaredNames(source)).toEqual([
+    expect(declaredNames("x.ts", source)).toEqual([
       "TYPESCRIPT_COMPILER_API_SEAMS", "walk", "load", "Base", "Shape", "Order", "Line", "limit", "main", "Registry",
     ]);
   });
@@ -71,7 +75,48 @@ describe("declaredNames", () => {
       "for (const looped of items) {}",
       "it(\"names the type of\", () => {});",
     ].join("\n");
-    expect(declaredNames(source)).toEqual([]);
+    expect(declaredNames("x.ts", source)).toEqual([]);
+  });
+
+  it("reads a Lua file's functions, locals and module fields, the last name of a dotted one", () => {
+    const source = [
+      "local M = {}",
+      "local function visit(rel)",
+      "function M.files_under(dir)",
+      "function World:restart()",
+      "function setup()",
+      "M.UNREADABLE = \"unreadable:\"",
+      "M.checks.after_each = {}",
+      "  local before, after = 1, 2",
+      "local limit <const> = 3",
+    ].join("\n");
+    expect(declaredNames("tests/support/x.lua", source)).toEqual([
+      "M", "visit", "files_under", "restart", "setup", "UNREADABLE", "after_each", "before", "limit",
+    ]);
+  });
+
+  it("reads the types and fields a Lua file's LuaLS annotations declare, never what they mention", () => {
+    const source = [
+      "---@class (exact) confinement.World: Base",
+      "---@field repo lookout.Repo",
+      "---@field private seen? table<string, Mentioned>",
+      "---@alias confinement.Kind \"file\" | MentionedToo",
+      "---@param given ParamType",
+      "--- prose about @class Prose",
+    ].join("\n");
+    expect(declaredNames("tests/support/x.lua", source)).toEqual(["confinement.World", "repo", "seen", "confinement.Kind"]);
+  });
+
+  it("reads no Lua name a comment, a comparison, a call or an assignment to a plain name holds", () => {
+    const source = [
+      "-- local commented = 1",
+      "--- function M.documented()",
+      "if M.flag == true then",
+      "assert(M.used({ voteReason = 1 }))",
+      "reassigned = 2",
+      "it(\"a local function named\", function() end)",
+    ].join("\n");
+    expect(declaredNames("tests/x_spec.lua", source)).toEqual([]);
   });
 });
 
@@ -89,6 +134,28 @@ describe("codeText", () => {
 
   it.each(["x.yml", "x.yaml", "x.toml"])("drops a %s file's comment lines, as a script's", (path) => {
     expect(codeText(path, "# gone\njobs:\n  # gone too\n  kept: true")).toBe("jobs:\n  kept: true");
+  });
+
+  it("drops a Lua file's line and long comments, and keeps a string that holds one", () => {
+    const text = codeText("x.lua", "-- gone\nlocal kept = \"-- also_kept\" --[[ gone\ntoo ]]\n--- gone\nreturn M.last");
+    expect(text).toContain("kept");
+    expect(text).toContain("also_kept");
+    expect(text).toContain("M.last");
+    expect(text).not.toContain("gone");
+    expect(text).not.toContain("too");
+  });
+
+  it("keeps the names a Lua file's annotations declare: LuaLS writes a type as a comment", () => {
+    const words = wordsOf(codeText("x.lua", "---@class plugin.GitPort  the retired_port\n---@field locate fun(dir: Mentioned)\nlocal M = {}"));
+    expect(["plugin.GitPort", "GitPort", "locate", "M"].filter((word) => !words.has(word))).toEqual([]);
+    expect(["retired_port", "Mentioned"].filter((word) => words.has(word))).toEqual([]);
+  });
+
+  it("drops the comment lines of a Lua file the lexer cannot read, and keeps its code", () => {
+    // `\\z` joins a string over a line break, which the lexer refuses to read.
+    const text = codeText("x.lua", "  -- gone\nlocal kept = \"a\\z\n  b\"");
+    expect(text).toContain("kept");
+    expect(text).not.toContain("gone");
   });
 
   it("keeps a JSON file whole: it has no comments", () => {
@@ -141,6 +208,8 @@ describe("wordsOf", () => {
 describe("referenceIndex — the source text", () => {
   const index = fakeIndex({
     "src/ledger.ts": "// the planStopCheck helper\nexport const LEDGER_FILE = \"coverage-ledger.json\";",
+    "lua/plugin/store.lua": "-- the retired_reader\nfunction M.read_doc() return \"rev-file\" end",
+    "tests/support/world.lua": "function M.restart_world() end\nassert(M.used_only)",
     "src/run.sh": "# echo commentedOut\necho runScript",
     ".github/workflows/verify.yml": "jobs:\n  # retiredJob:\n  workspace-gate:\n    env:\n      NPM_TOKEN: x",
     "tests/ledger.test.ts": "export function seededLedger() {}\nexpect(parse({ voteReason: 1 })).toThrow();",
@@ -153,6 +222,11 @@ describe("referenceIndex — the source text", () => {
     ["a string constant", "coverage-ledger.json", true],
     ["a stretch of a string constant", "ledger.json", true],
     ["a script's word", "runScript", true],
+    ["a Lua function", "read_doc", true],
+    ["a Lua string constant", "rev-file", true],
+    ["a helper Lua test code declares", "restart_world", true],
+    ["a name only a Lua comment holds", "retired_reader", false],
+    ["a name Lua test code only uses", "used_only", false],
     ["a CI job a workflow defines", "workspace-gate", true],
     ["a secret a workflow reads", "NPM_TOKEN", true],
     ["a name only a workflow comment holds", "retiredJob", false],

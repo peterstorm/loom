@@ -25,7 +25,7 @@ Hooks act only while a run is active: most shims drain stdin and start nothing w
 
 | Event | Matcher | Script → handler | What it does | Crash |
 |---|---|---|---|---|
-| SubagentStart | `*` | `mark-subagent-active.sh` → `subagent-start mark-subagent-active` | Binds the subagent: roster line, machine epoch, write grant on Pi | blocks |
+| SubagentStart | `*` | `mark-subagent-active.sh` → `subagent-start mark-subagent-active` | Binds the subagent: roster line, machine epoch, write grant on Pi | non-blocking: Claude Code starts the subagent whatever this hook answers, and shows its stderr to the user |
 | SubagentStop | — | `dispatch.sh` → `subagent-stop dispatch` (timeout 300) | The stop dispatcher: routes the stopped agent to its settlement — phase advance, status, findings capture, unbind. Also runs with no graph where the session works, while a binding or a session's TaskGraph pointer is left | non-blocking |
 
 ## SessionStart
@@ -43,16 +43,17 @@ Hooks act only while a run is active: most shims drain stdin and start nothing w
 |---|---|---|---|
 | `Task\|Agent` | `record-orchestration-spawn.sh` → `post-tool-use record-orchestration-spawn` | Records the spawn in the run's orchestration record | non-blocking |
 | `Task\|Agent` | `surface-stop-check-notes.sh` → `post-tool-use surface-stop-check-notes` | Surfaces the agent's stop-check notes to the parent session | non-blocking |
-| `Edit`, `Write`, `MultiEdit` (one entry each) | `lint-file.sh` → `post-tool-use lint-file` | The immediate lint tier after every edit; a violation blocks (fail-closed) | non-blocking |
+| `Edit`, `Write`, `MultiEdit` (one entry each) | `lint-file.sh` → `post-tool-use lint-file` | The immediate lint tier after every edit; a violation blocks (fail-closed) | blocks: the edit stands, and the model is told that it was not linted |
 | `Edit\|Write\|MultiEdit` (timeout 45) | `type-diagnostics.sh` → `post-tool-use type-diagnostics` | Advisory compiler diagnostics for TypeScript sources | non-blocking |
 | `Read\|Edit\|Write\|MultiEdit\|Bash` | `record-evidence.sh` → `post-tool-use record-evidence` | Mints evidence-ledger facts from the tool call (the evidence ledger's minting shell); after a recorded write or green run that puts an implementation attempt's red-then-green order at risk, tells the model at once as `additionalContext` (ADR-0124) | non-blocking |
 | PostToolUseFailure `Bash` | `record-evidence.sh` → `post-tool-use record-evidence` | The same recorder for a failed Bash call, whose exit and stderr the success event never carries | non-blocking |
 
 ## Failure polarity, precisely
 
-Two layers decide what happens when something is broken:
+Claude Code refuses a call on exit 2 and lets it through on every other failure of a hook. Three layers decide what happens when something is broken:
 
 - **A crash outside the handler** (dynamic-import failure, stdin error) exits **2 (blocking)** for the PreToolUse gate routes listed in `FAIL_CLOSED_ROUTES` (`engine/src/handler-routes.ts`) and **1 (non-blocking)** for everything else. Exit 1 is non-blocking for a PreToolUse hook, so a gate route must never fail with it: a guard that crashes open is no guard.
+- **An engine that reaches no verdict** (killed, aborted, hung for 300 seconds, or printing something that is no answer) refuses the call too. Every script whose Crash column above says `blocks` under PreToolUse starts its engine through `guard_verdict` of `scripts/guard-verdict.sh`, which turns all of that into exit 2 and a message ([ADR-0226](../docs/adr/ADR-0226-a-guard-that-reaches-no-verdict-refuses-the-call.md)). `lint-file.sh` does the same with 5 seconds: the edit is on disk by then, so the model is told that nothing checked it. A route that refuses nothing goes through `answer_or_pass`, which lets the call go ahead and names the cause. A script told to end hands the signal to its engine first and then refuses. A new guard sources it, ends in `guard_verdict <hook type> <route>` and `exit 2`, does not run under `set -e`, and has `"timeout": 330` and `"onFailure": "block"` in `hooks.json`. The last has Claude Code 2.1.295 and later refuse when the script itself dies or is missing; older versions ignore it. `engine/tests/e2e/guard-without-verdict.test.ts` holds every guard to this.
 - **The shim's own failure posture**: when the runtime itself is unavailable (`CLAUDE_PLUGIN_ROOT` unset, `bun` off PATH) the gates fail closed with a stderr line — a guard that silently disables itself on PATH drift is no guard — while the recorders, the dispatcher and the SessionStart scripts fail open loudly: SubagentStop and SessionStart must never brick a session, but a silent skip says so on stderr (`confine-bash-session.sh` as a `systemMessage`). `guard-red-then-green` is the one PreToolUse guard that fails open, in the shim and in the handler: it only moves the I6 verdict stop gives earlier, so a guard that blocked on its own fault would deadlock a path stop accepts. It still says why: the shim on stderr, the handler as a `systemMessage` (and on stderr) for every call it could not judge, an unattributable caller and an unparseable session id included.
 
 ## Where the depth lives
