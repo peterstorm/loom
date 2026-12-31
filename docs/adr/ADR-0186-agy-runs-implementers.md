@@ -58,7 +58,7 @@ call judged by Loom's Pi extension, and only when hook and stream agree.**
 - **The agent has a new name for each run,** which no repository can know, so none can bring an agent of that name.
 - **The task goes to `agy`'s input,** since it holds the permission to write, and arguments can be read by every user of the
   machine. A long one is written to a file in the run's own folder, and `agy` is told to read that first.
-- **Customizations of the operator's own make `agy` unavailable,** as for a reader (ADR-0183). For an implementer that is said
+- **Customizations of the operator's own make `agy` unavailable,** other than a `GEMINI.md`, as for a reader (ADR-0183). For an implementer that is said
   before the route is chosen, because a run that found out would have spent the attempt.
 - **The transcript is named `agy-transcript`.** `agy` also keeps its own record of each run below `~/.gemini/antigravity-cli/`,
   and 1.6.1 has no switch against that. `claude` keeps none (`--no-session-persistence`).

@@ -147,7 +147,7 @@ Run everything from `/home/peterstorm/dev/claude-plugins/loom`.
   (`~/.gemini/config/{rules,skills,agents,workflows}` and their manifests,
   `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.agents/skills`,
   `~/.gemini/skills`, `~/.gemini/antigravity-cli/skills`) fail the launch
-  closed.
+  closed. (`~/.gemini/GEMINI.md` no longer does, since 2026-12-31: ADR-0183.)
 - S1 live smoke creates a scratch workspace with a sentinel `.agents/hooks.json`
   and `.agents/plugins/evil/...`, strips them, then runs the wrapper with the
   low-tier model; sentinel output file must remain absent.

@@ -4,7 +4,7 @@ import { CLI_BACKENDS, JUDGED_WORK, WORK_ALLOWS } from "../../src/core/cli-backe
 import { agyCustomizationRefusal, cliMachineObstacle, issuedCliObstacle } from "../../src/core/cli-machine";
 import { READY_MACHINE as READY } from "../fixtures/agy-test-env";
 
-const OWN: CliMachine = { ...READY, agyCustomizations: { ok: true, value: [".gemini/GEMINI.md", ".agents/skills"] } };
+const OWN: CliMachine = { ...READY, agyCustomizations: { ok: true, value: [".gemini/AGENTS.md", ".agents/skills"] } };
 const EVERY_WORK = ["answer", ...JUDGED_WORK] as const;
 
 describe("what a machine lacks for a CLI run", () => {
@@ -40,7 +40,7 @@ describe("what a machine lacks for a CLI run", () => {
   it("is what the operator set up for agy itself, by name, or a look for it that failed; claude leaves both out", () => {
     const unknown: CliMachine = { ...READY, agyCustomizations: { ok: false, error: "EACCES" } };
     for (const work of EVERY_WORK) {
-      expect(cliMachineObstacle(work, "agy", OWN)).toMatch(/your own global customizations.*: \.gemini\/GEMINI\.md, \.agents\/skills\. Remove them/);
+      expect(cliMachineObstacle(work, "agy", OWN)).toMatch(/your own global customizations.*: \.gemini\/AGENTS\.md, \.agents\/skills\. Remove them/);
       expect(cliMachineObstacle(work, "agy", unknown)).toBe("whether agy can run here could not be checked: EACCES");
       for (const machine of [OWN, unknown]) expect(cliMachineObstacle(work, "claude", machine)).toBeNull();
     }
