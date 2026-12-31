@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
@@ -433,6 +434,14 @@ describe("parseDecomposeInput — May-Change Files are declared files that owe n
         `Task ${input.tasks[0].id}: missing required 'may_change_files' (use [] when every declared file must change)`,
       );
     }));
+  });
+});
+
+describe("the payload the TaskGraph smoke script pipes to the engine", () => {
+  it("answers every field, so a field the contract gains is missed here and not first in the smoke stage", () => {
+    const script = readFileSync(new URL("../../../artifacts/tests/test-validate-task-graph.sh", import.meta.url), "utf-8");
+    const payload: unknown = JSON.parse(/^GOOD_DECOMPOSE='([^']*)'$/m.exec(script)?.[1] ?? "null");
+    expect(errorsOf(decode(payload))).toEqual([]);
   });
 });
 
