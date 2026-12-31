@@ -6,6 +6,7 @@
  * registered vs unregistered directories, cwd-relative paths, the unreadable
  * registry, and the documented bypass classes pinned as known gaps.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   LEXICAL_FILESYSTEM,
@@ -654,6 +655,79 @@ describe("fence normalisations (F)", () => {
     });
 
     it.each([
+      ["cd into the engine", "cd \"$X/engine\" && bun src/cli.ts \"$1\""],
+      ["cd into the engine beside a script", "cd \"$(dirname \"$0\")/../../engine\" && bun src/cli.ts \"$1\""],
+      ["cd in two steps", "cd \"$X/engine\"; cd src; bun cli.ts \"$1\""],
+      ["cd in two steps, the first unreadable", "cd \"$X\" && cd engine && bun src/cli.ts \"$1\""],
+      ["cd past the engine and back", "cd \"$X/engine/dist\" && bun ../src/cli.ts \"$1\""],
+      ["cd in a subshell", "(cd \"$X/engine\" && bun src/cli.ts \"$1\")"],
+      ["cd to another user's home", "cd ~loom/engine && bun src/cli.ts \"$1\""],
+      ["cd to a default", "cd \"${E:-$X/engine}\" && bun src/cli.ts \"$1\""],
+      ["pushd", "pushd \"$X/engine\"; bun src/cli.ts \"$1\""],
+      ["the command itself", "cd \"$X/engine/src\"; ./cli.ts \"$1\""],
+      ["the working directory by its variable", "cd \"$X/engine\"; bun \"$PWD/src/cli.ts\" \"$1\""],
+      ["a directory the line binds", "D=\"$X/engine\"; cd \"$D\" && bun src/cli.ts \"$1\""],
+      ["a directory the line binds to a default", "D=\"${X:-/y}/engine\"; cd \"$D\" && bun src/cli.ts \"$1\""],
+      ["env -C", "env -C \"$X/engine\" bun src/cli.ts \"$1\""],
+      ["bun --cwd", "bun --cwd \"$X/engine\" src/cli.ts \"$1\""],
+      ["bun --cwd=", "bun --cwd=\"$X/engine\" src/cli.ts \"$1\""],
+      ["bun --cwd, known", `bun --cwd ${LOOM}/engine src/cli.ts "$1"`],
+      ["bun --cwd under an unknown directory", "cd \"$X\"; bun --cwd engine src/cli.ts \"$1\""],
+      ["pnpm -C", "pnpm -C \"$X/engine\" exec tsx src/cli.ts \"$1\""],
+      ["pnpm --dir", `pnpm --dir ${LOOM}/engine exec tsx src/cli.ts "$1"`],
+      ["npx --prefix=", `npx --prefix=${LOOM}/engine tsx src/cli.ts "$1"`],
+      ["a runner behind another project's CLI", `node dist/cli.js run bun --cwd ${LOOM}/engine src/cli.ts "$1"`],
+      ["one root of two known only at runtime", "for r in /srv/other \"$X\"; do bun \"$r/engine/src/cli.ts\" \"$1\"; done"],
+      ["one root of two a default", "for r in /srv/other \"${X:-/y}\"; do bun \"$r/engine/src/cli.ts\" \"$1\"; done"],
+      ["a path the line binds to a default", "CLI=\"${X:-/y}/engine/src/cli.ts\"; bun \"$CLI\" \"$1\""],
+      ["a path that is a default", "bun \"${CLI:-$X/engine/src/cli.ts}\" \"$1\""],
+    ])("judges a path completed at runtime by its readable end: %s", (_name, line) => {
+      const elsewhere = (path: string) => path === "/srv/other/engine/package.json" ? { kind: "text", text: "{ \"name\": \"@other/engine\" }" } as const : null;
+      const reading = (script: string): SubagentAuthorityContext =>
+        context({ filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => elsewhere(path) ?? scriptReading(script).readScript(path) } });
+      expect(decide(line, reading(""))).toMatchObject(refusedAs(null));
+      expect(decide("bash s.sh", reading(`${line}\nexit 2\n`))).toMatchObject(refusedAs(null));
+    });
+
+    it("looks at sixteen directories of a command's runners, and takes more for Loom's", () => {
+      const line = (count: number): string => `bun ${Array.from({ length: count }, (_, index) => `--cwd d${index} --cwd d0`).join(" ")} src/cli.ts "$1"`;
+      expect(decide(line(16))).toEqual({ kind: "allow" });
+      expect(decide(line(17))).toMatchObject(refusedAs(null));
+      // An entry before them is run in none of them.
+      expect(decide(`node dist/cli.js "$1" ${line(17)}`.replace("src/cli.ts", "src/main.ts"))).toEqual({ kind: "allow" });
+    });
+
+    it("takes a runner's directory for the entries after its first mention", () => {
+      expect(decide(`bun --cwd ${LOOM}/engine src/cli.ts "$1" --cwd ${LOOM}/engine`)).toMatchObject(refusedAs(null));
+      expect(decide(`bun src/cli.ts "$1" --cwd ${LOOM}/engine`)).toEqual({ kind: "allow" });
+      expect(decide("bun src/cli.ts \"$1\" --cwd")).toEqual({ kind: "allow" });
+    });
+
+    it("reads a variable that a line builds from itself", () => {
+      expect(decide("P=$P/x; touch \"$P/y\"")).toEqual({ kind: "allow" });
+      expect(decide("R=$R/engine; bun \"$R/src/cli.ts\" \"$1\"")).toMatchObject(refusedAs(null));
+    });
+
+    it("pays for each unknown directory it puts an entry in", () => {
+      const cost = (moves: number, entries: number): number => {
+        const budget = { charactersLeft: 10_000_000 };
+        const line = `${Array.from({ length: moves }, (_, index) => `cd "$X/a${index}"; `).join("")}bun ${"b/cli.ts ".repeat(entries)}"$1"`;
+        expect(readAuthorityLine(line, context(), budget).decision()).toEqual({ kind: "allow" });
+        return 10_000_000 - budget.charactersLeft;
+      };
+      /** What twenty more entries cost on a line that goes to so many unknown directories. */
+      const twentyMore = (moves: number): number => cost(moves, 21) - cost(moves, 1);
+      expect(twentyMore(50) - twentyMore(0)).toBeGreaterThanOrEqual(20 * 50 * 16);
+    });
+
+    it("judges a path with more values than it spells out by its end", () => {
+      const roots = Array.from({ length: 17 }, (_, index) => `r${index}`).join(" ");
+      const script = (path: string): SubagentAuthorityContext => context({ filesystem: scriptReading(`for r in ${roots}; do bun "$r/${path}" "$1"; done\n`) });
+      expect(decide("bash s.sh", script("engine/src/cli.ts"))).toMatchObject(refusedAs(null));
+      expect(decide("bash s.sh", script("tool/src/cli.ts"))).toEqual({ kind: "allow" });
+    });
+
+    it.each([
       ["a file handed to it", "node dist/cli.js \"$FILE\""],
       ["each file of a loop", "for f in *.json; do node dist/cli.js \"$f\"; done"],
       ["a wrapper script", "exec node dist/cli.js \"$@\""],
@@ -677,6 +751,14 @@ describe("fence normalisations (F)", () => {
       ["another directory that ends in the same letters", "bun my-engine/src/cli.ts \"$1\""],
       ["an absolute path elsewhere", "bun /srv/other/src/cli.ts \"$1\""],
       ["a relative path after a cd elsewhere", "cd /srv/other && bun src/cli.ts \"$1\""],
+      ["a wrapper that goes to its project first", "cd \"$(dirname \"$0\")/..\" && bun src/cli.ts \"$@\""],
+      ["a directory known only at runtime", "cd \"$X\" && bun src/cli.ts \"$1\""],
+      ["a directory known only at runtime, then one of its own", "cd \"$X\" && cd tool && bun src/cli.ts \"$1\""],
+      ["a directory that ends in the same letters", "cd \"$X/my-engine\" && bun src/cli.ts \"$1\""],
+      ["cd out of an engine", "cd \"$X/engine/..\" && bun src/cli.ts \"$1\""],
+      ["an absolute path after cd into an engine", "cd \"$X/engine\" && bun /srv/tool/src/cli.ts \"$1\""],
+      ["a runner in a directory known only at runtime", "bun --cwd \"$X\" src/cli.ts \"$1\""],
+      ["a runner in a directory of its own", "pnpm -C packages/tool exec tsx src/cli.ts \"$1\""],
     ])("leaves another project's CLI its own words: %s", (_name, line) => {
       for (const decided of bothWays(line)) expect(decided).toEqual({ kind: "allow" });
     });
@@ -696,6 +778,15 @@ describe("fence normalisations (F)", () => {
         ["after cd into it", `cd ${OTHER}/engine && bun src/cli.ts "$1"`],
         ["after cd to its root", `cd ${OTHER} && bun engine/src/cli.ts "$1"`],
         ["by a root the line binds", `R=${OTHER}; bun "$R/engine/src/cli.ts" "$1"`],
+        ["by a root the line binds in two steps", `S=${OTHER}; R=$S; bun "$R/engine/src/cli.ts" "$1"`],
+        ["after cd to a root the line binds", `R=${OTHER}; cd "$R/engine" && bun src/cli.ts "$1"`],
+        ["in the directory its runner is given", `bun --cwd ${OTHER}/engine src/cli.ts "$1"`],
+        ["in a directory given from home", "bun --cwd ~/../../srv/other/engine src/cli.ts \"$1\""],
+        ["by its path, whatever directory its runner is given", `bun --cwd /srv/tool ${OTHER}/engine/src/cli.ts "$1"`],
+        ["by its path from home, whatever directory its runner is given", "bun --cwd /srv/tool ~/../../srv/other/engine/src/cli.ts \"$1\""],
+        ["by its path, wherever the line goes",`cd "$X"; bun ${OTHER}/engine/src/cli.ts "$1"`],
+        ["by its path from home, wherever the line goes", "cd \"$X\"; bun ~/../../srv/other/engine/src/cli.ts \"$1\""],
+        ["after cd to a bound path that no search path changes", `CDPATH="$X"; R=${OTHER}/engine; cd "$R" && bun src/cli.ts "$1"`],
         ["as the command itself", `${OTHER}/engine/src/cli.ts "$1"`],
       ])("allows another project's: %s", (_name, line) => {
         expect(decide(line, context(named(ANOTHER)))).toEqual({ kind: "allow" });
@@ -717,6 +808,25 @@ describe("fence normalisations (F)", () => {
         expect(decide(`bun ${OTHER}/engine/src/cli.ts "$1"`, context(linked))).toMatchObject(refusedAs(null));
       });
 
+      it("knows the name in Loom's own manifest", () => {
+        const manifest = readFileSync(new URL("../../package.json", import.meta.url), "utf8");
+        expect(manifest).toMatch(/^ {2}"name": "[^"]+",$/m);
+        expect(decide(`bun ${OTHER}/engine/src/cli.ts "$1"`, context(named(manifest)))).toMatchObject(refusedAs(null));
+      });
+
+      it("goes by the written path where its link leads to a file of another name", () => {
+        const linked = named(null, { [`${OTHER}/engine/src/cli.ts`]: "/srv/build/main.ts" });
+        expect(decide(`bun ${OTHER}/engine/src/cli.ts "$1"`, context(linked))).toMatchObject(refusedAs(null));
+      });
+
+      it("refuses where a move from a directory nobody knows may lead to another engine than the one it is asked about", () => {
+        const repo = context({ filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => path === "/repo/engine/package.json" ? { kind: "text", text: ANOTHER } : FAKE_FILESYSTEM.readScript(path) } });
+        for (const line of ["cd engine; bun src/cli.ts \"$1\"", "D=engine; cd \"$D\"; bun src/cli.ts \"$1\""]) expect(decide(line, repo), line).toEqual({ kind: "allow" });
+        for (const line of ["cd -; cd engine; bun src/cli.ts \"$1\"", "popd; cd engine; bun src/cli.ts \"$1\"", "CDPATH=\"$X\"; cd engine; bun src/cli.ts \"$1\"", "CDPATH=\"$X\" cd engine; bun src/cli.ts \"$1\""])
+          expect(decide(line, repo), line).toMatchObject(refusedAs(null));
+        expect(decide("cd engine; bun src/cli.ts \"$1\"", { ...repo, cwd: null })).toMatchObject(refusedAs(null));
+      });
+
       it("refuses when one of the directories the line may run in is Loom's", () => {
         expect(decide(`cd ${OTHER} || cd ${LOOM}; bun engine/src/cli.ts "$1"`, context(named(ANOTHER)))).toMatchObject(refusedAs(null));
       });
@@ -735,10 +845,10 @@ describe("fence normalisations (F)", () => {
         /** What was asked of the filesystem when nothing was left to spend. */
         const askedWhenSpent = (charactersLeft: number) => {
           const budget = { charactersLeft };
-          const asked = { places: 0, manifests: 0, placesInAll: 0, manifestsInAll: 0 };
+          const asked = { places: 0, manifests: 0, manifestsInAll: 0 };
           const spent = (): number => (isSpent(budget) ? 1 : 0);
           const filesystem: SubagentFilesystemView = {
-            canonicalize: (path) => { asked.places += spent(); asked.placesInAll++; return path; },
+            canonicalize: (path) => { asked.places += spent(); return path; },
             readScript: () => { asked.manifests += spent(); asked.manifestsInAll++; return { kind: "text", text: ANOTHER }; },
           };
           readAuthorityLine(line, context({ filesystem }), budget).decision();
@@ -787,6 +897,12 @@ describe("fence normalisations (F)", () => {
       const ctx = context({ filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => path === at ? { kind: "text", text: shim } : FAKE_FILESYSTEM.readScript(path) } });
       for (const command of ["node_modules/.bin/tsx src/run.ts", "bash node_modules/.bin/tsx src/run.ts", "for f in *.ts; do node_modules/.bin/tsx \"$f\"; done"])
         expect(decide(command, ctx), command).toEqual({ kind: "allow" });
+    });
+
+    it("refuses a hook type alone after Loom's entry too, behind another project's", () => {
+      for (const decided of bothWays(`node dist/cli.js run bun ${CLI} subagent-stop`)) expect(decided).toMatchObject(refusedAs("subagent-stop"));
+      for (const decided of bothWays("node dist/cli.js subagent-stop")) expect(decided).toMatchObject(refusedAs("subagent-stop"));
+      for (const decided of bothWays("node dist/cli.js run bun tools/cli.ts subagent-stop")) expect(decided).toEqual({ kind: "allow" });
     });
 
     it("refuses a named hook type and route after any entry", () => {

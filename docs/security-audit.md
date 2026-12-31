@@ -266,10 +266,16 @@ notice naming why and which policy applies.
   scripts that drive hook routes: `scripts/smoke-panel-mode.sh`,
   `artifacts/tests/integration-hooks.sh` and
   `artifacts/tests/smoke-deterministic-core.sh` are the parent session's or CI's
-  to run, not a subagent's. The Loom CLI is `loom`, or a path that ends in
+  to run, not a subagent's. The Loom CLI is `loom`, or a file that the
+  command calls cli.ts, cli.js or cli.mjs and whose path ends in
   `engine/src/cli.ts`, as written or where its link leads, unless the
-  `engine/package.json` there names another package. Another project's CLI may
-  be given any word (`node dist/cli.js "$FILE"`, a package manager's shim).
+  `engine/package.json` there names another package. The directory it is run in
+  counts as part of the path (`cd`, `env -C`, a runner's `--cwd`, `-C`, `--dir`
+  or `--prefix`), and a path known only in part is judged by the end that can be
+  read: `cd "$ROOT/engine" && bun src/cli.ts "$1"` is refused, `cd "$ROOT" && bun
+  src/cli.ts "$1"` is not. Another project's CLI may be given a first word known
+  only at runtime (`node dist/cli.js "$FILE"`, a package manager's shim); a hook
+  type, or words that may spell a `helper` operation, are refused there too.
   `echo`, `grep`, a commit message or a test filter that mentions a route stays
   allowed. A parent-only helper operation is refused the same way, whatever
   command carries it.
