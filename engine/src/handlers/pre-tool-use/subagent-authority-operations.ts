@@ -12,7 +12,7 @@
  * `decideSubagentAuthority`. Pure data.
  */
 
-import type { AuthorityHelperOperations, HelperOperationSplit } from "../../core/subagent-authority";
+import type { AuthorityHelperOperations, HarnessHookRoutes, HelperOperationSplit } from "../../core/subagent-authority";
 import { ORCHESTRATION_OPERATIONS } from "../helpers/orchestration-operations";
 import { SECURITY_AUDIT_OPERATIONS } from "../helpers/security-audit-operations";
 import { KNOWN_HANDLERS } from "../../handler-routes";
@@ -29,7 +29,7 @@ export const AUTHORITY_HELPER_OPERATIONS: AuthorityHelperOperations = Object.fre
   orchestration: splitBySubagentAuthority(ORCHESTRATION_OPERATIONS),
 });
 
-/** The CLI's harness-hook route families (every top-level route but
+/** The CLI's harness-hook routes by hook type (every top-level route but
  *  `helper`): a subagent invoking one would be forging a harness event. */
-export const HARNESS_HOOK_ROUTES: ReadonlySet<string> =
-  Object.freeze(new Set(Object.keys(KNOWN_HANDLERS).filter((route) => route !== "helper")));
+export const HARNESS_HOOK_ROUTES: HarnessHookRoutes =
+  Object.freeze(new Map(Object.entries(KNOWN_HANDLERS).filter(([type]) => type !== "helper")));

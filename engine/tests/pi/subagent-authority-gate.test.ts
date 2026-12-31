@@ -389,8 +389,17 @@ describe("parity with the Claude Code adapter", () => {
     `rm -rf ${run}`,
     `cat ${run}/ledger.json > ${run}/agents/h/scratch/copy.json`,
     `cd ${run} && echo x > findings.json`,
+    "ask_engine subagent-stop dispatch",
+    "echo subagent-stop dispatch",
     "npm test",
   ];
+
+  it("Pi refuses a hook route whatever command carries it, and allows its mention", async () => {
+    const decided = (command: string) => piBashAuthorityDecision(bash(command), SUBAGENT(), AS_SUBAGENT);
+    for (const command of ["ask_engine subagent-stop dispatch", "bun engine/src/cli.ts \"$1\" \"$2\""])
+      expect(await decided(command), command).toMatchObject({ block: true, reason: expect.stringContaining("harness-hook-entrypoint") });
+    expect(await decided("echo subagent-stop dispatch")).toBeUndefined();
+  });
 
   it("both harnesses refuse exactly the same subagent commands, with the same text", async () => {
     for (const command of matrix()) {

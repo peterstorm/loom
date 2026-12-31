@@ -203,6 +203,7 @@ Find what you see in the first column. An entry that has mechanics of its own is
 | Pi refuses a mutation for runtime version skew | the loaded extension and the checkout differ | [Reload](#pi-reports-runtime-version-skew) |
 | `populate-task-graph` refuses the spec or a Requirement id | the authored trace cannot be proved against the Spec Index | [Population refuses](#population-refuses-the-spec-or-a-requirement-id) |
 | Status is blocked: `the execute Phase holds no Tasks` | an older engine left the graph at `execute` without installing the approved Tasks | [The execute Phase holds no Tasks](#the-execute-phase-holds-no-tasks) |
+| A call is refused with `reached no verdict` or `cannot run` | the guard died or could not start, so nothing judged the call | make the call again; when every call is refused, [repair Loom from outside the session](reference/recovery.md#a-guard-reaches-no-verdict) |
 | The load boundary directs a repair | the State File is malformed | [State is malformed](#state-is-malformed) |
 
 ### Task remains `pending`
