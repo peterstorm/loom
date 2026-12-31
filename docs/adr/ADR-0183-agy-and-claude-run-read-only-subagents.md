@@ -80,6 +80,7 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
 - A `~/.gemini/GEMINI.md` of the operator's own does not stop it, since Loom's agents are not given it. Measured on `agy` 1.6.1
   on 2026-12-31, with a word that only that file holds: a plain `agy -p` quoted it, and neither the reader nor an agent of
   ADR-0186 had it. A later `agy` that gives it to them would add words to what they are told, and nothing that runs.
+  `probes/antigravity-cli/global-instructions.ts` asks again, for when `agy` has a new version.
 - `agy`'s worktree lacks ignored files, the files of submodules, and customizations such as `AGENTS.md` at the root and along
   the worker's folder. Its prompt says so. Customizations in other folders are still there as files, and `agy` does not load
   them. A repository nested in the folder and not tracked by it is copied whole, with the files that it ignores.
