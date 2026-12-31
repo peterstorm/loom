@@ -14,6 +14,7 @@ import { CLI_CHILD_LIMITS, unableScope, runCliChild, type CliChildEnd } from "..
 import { runCliWorker } from "../../../pi/cli-worker";
 import { CLI_BACKENDS, type CliBackend, type CliStep } from "../../src/core/cli-backend";
 import { fsSessionRegistry, parseSessionId } from "../../src/machine";
+import { TOO_MUCH_ADVICE } from "../../src/core/shell-match-views";
 import { programPath } from "../../src/utils/cli-login";
 import { armedTask } from "../fixtures/claude-implementation-attempt";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
@@ -22,6 +23,7 @@ import type { FakeCall } from "../fixtures/fake-cli-child";
 import { committedRepository, write } from "../fixtures/git-repository";
 import { installCliPrograms, PACKAGE } from "../fixtures/installed-cli-programs";
 import { frozenDocument } from "../fixtures/manifest-documents";
+import { SPENDING_COMMAND } from "../fixtures/spending-command";
 import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
@@ -71,7 +73,8 @@ const settle = ({ report }: CliChildEnd) => pi.emit("tool_result", {
   toolName: "subagent", toolCallId: "call-1", content: [],
   details: { results: [{ ...task, exitCode: report.kind === "messages" ? 0 : 1, messages: report.kind === "messages" ? report.messages : [] }] },
 }, parent());
-const savedTask = () => (JSON.parse(readFileSync(join(root, ".pi/state/active_task_graph.json"), "utf8")) as { tasks: Record<string, unknown>[] }).tasks[0]!;
+const GRAPH = () => join(root, ".pi/state/active_task_graph.json");
+const savedTask = () => (JSON.parse(readFileSync(GRAPH(), "utf8")) as { tasks: Record<string, unknown>[] }).tasks[0]!;
 const heard = () => existsSync(at("heard")) ? readFileSync(at("heard"), "utf8") : "";
 const evidence = () => fsSessionRegistry.readEvidence(parseSessionId(PARENT)!);
 const writing = (path: string, content = "one, done\n"): FakeCall => ({ does: "write", path: join(task.cwd!, path), content });
@@ -165,6 +168,32 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi implementer", (program) => 
     expect(heard().match(/PreToolUse: /g)).toHaveLength(4);
     expect(heard()).toContain("works in its own worktree");
     expect(heard()).toContain("cannot be judged: run ");
+  });
+
+  it.each([
+    ["Git's write in its worktree", () => "git commit -am x", "ADR-0221"],
+    ["a guarded path in the text of a shell of its own", () => `bash -c "rm -f ${GRAPH()}"`, "loom-guarded state"],
+    ["a guarded path in what a here-document feeds a shell", () => `bash <<'EOF'\nrm -f ${GRAPH()}\nEOF`, "loom-guarded state"],
+    ["a command too long to read to its end", () => SPENDING_COMMAND, TOO_MUCH_ADVICE],
+    ["a hook route of Loom's", () => `bun ${PACKAGE}engine/src/cli.ts subagent-stop dispatch`, "hook entrypoint"],
+    ["a hook route only the running command knows", () => 'bun "$X/engine/src/cli.ts" "$1"', "hook entrypoint"],
+    ["the same after a move into a directory only that command knows", () => 'cd "$X/engine" && bun src/cli.ts "$1"', "hook entrypoint"],
+  ])("is held to each guard over its commands: %s", async (_what, command, reason) => {
+    const head = () => execFileSync("git", ["-C", task.cwd!, "rev-parse", "HEAD"], { encoding: "utf8" });
+    const before = head();
+    // Another project's program may be given a word that only the running command knows.
+    const ended = await work([running(command()), running("git status --short"), running('node dist/cli.js "$FILE"')]);
+    expect(ended.report.kind).toBe("messages");
+    // One refusal, for the first of the three.
+    expect(heard().match(/PreToolUse: /g)).toHaveLength(1);
+    expect(heard()).toContain(reason);
+    expect([head(), savedTask()["id"]]).toEqual([before, "T1"]);
+  });
+
+  it("is told what the lint finds in a file it wrote, as a Pi child is", async () => {
+    const ended = await work([writing("src/one.ts", "export const read = (): string | null => {\n  try { return String(process.pid); } catch { return null; }\n};\n")]);
+    expect(ended.report.kind).toBe("messages");
+    expect(heard()).toMatch(/PostToolUse: [^]*no-unread-failure/);
   });
 
   it.each([
