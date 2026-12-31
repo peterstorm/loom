@@ -2271,12 +2271,11 @@ function typedStarts(
   scripts: readonly string[],
 ): ReadonlySet<number> {
   const words = segmentWords(segment);
-  return new Set(words.flatMap((word, index) => {
-    const [option, ...rest] = words.slice(index + 1, index + 4);
-    if (unquote(word) !== "bun" || option === undefined || unquote(option) !== ROOT_START) return [];
-    const script = scriptOf([ROOT_START, ...rest.map((given) => pinnedStaticSpelling(given, pinnedValue, scope.budget))]);
-    return script !== null && isListedScript(script, scope, scripts) ? [index + 1] : [];
-  }));
+  const spelled = (word: string): string | null => pinnedStaticSpelling(word, pinnedValue, scope.budget);
+  const isListed = (script: string | null): boolean => script !== null && isListedScript(script, scope, scripts);
+  const startsListed = ([head = "", option = "", ...rest]: readonly string[]): boolean =>
+    unquote(head) === "bun" && unquote(option) === ROOT_START && isListed(scriptOf([ROOT_START, ...rest.map(spelled)]));
+  return new Set([...words.keys()].filter((index) => startsListed(words.slice(index, index + 4))).map((index) => index + 1));
 }
 
 /**
