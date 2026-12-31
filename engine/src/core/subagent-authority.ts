@@ -150,7 +150,7 @@ import { isAbsolute, normalize } from "node:path";
 import { match, P } from "ts-pattern";
 import { SECURITY_AUDIT_AUTHORITY_ENTRIES } from "./audit-run-authority";
 import { expandedPatterns } from "./code-pattern-expanders";
-import { ROOT_START, scriptArguments } from "./bun-root-start";
+import { BUN_IN_ROOT, ROOT_START, scriptOf } from "./bun-root-start";
 import { READ_ONLY_SCRIPTS } from "./loom-cli-command";
 import { isRecord } from "./plain-record";
 import { substitutionViews } from "./shell-substitution";
@@ -1191,9 +1191,16 @@ function wordRoles(words: readonly string[], inertNames: ReadonlySet<string>): r
 
 /** The authority path a segment's words may reach, or null. `judged` names
  *  the words already judged as programs of their own (`bash -c '…'`, `perl
- *  -ne '…'`), which are not this segment's path arguments. */
-function segmentTouches(segment: string, scope: PathScope, judged: ReadonlySet<string> = new Set()): string | null {
-  const words = segmentWords(segment).filter((word) => !judged.has(unquote(word)));
+ *  -ne '…'`), which are not this segment's path arguments; `elsewhere` the
+ *  positions of words that are paths the command does not work in
+ *  (`typedStarts`). */
+function segmentTouches(
+  segment: string,
+  scope: PathScope,
+  judged: ReadonlySet<string> = new Set(),
+  elsewhere: ReadonlySet<number> = new Set(),
+): string | null {
+  const words = segmentWords(segment).filter((word, index) => !elsewhere.has(index) && !judged.has(unquote(word)));
   const roles = wordRoles(words, scope.shell.inertNames);
   for (const [index, word] of words.entries()) {
     const touched = wordTouches(word, scope, roles[index] ?? "reaches", "globbed-word");
@@ -2199,13 +2206,13 @@ function judgeSegment(
   const redirectTouch = redirectTargets(segment)
     .map((target) => wordTouches(target, scope, "reaches", "globbed-word"))
     .find((touched) => touched !== null) ?? null;
-  const rootStart = headsTrusted && startsTypedScript(segment, scope, context.typedScripts) ? [ROOT_START] : [];
+  const elsewhere = headsTrusted ? typedStarts(segment, scope, pinnedValue, context.typedScripts) : new Set<number>();
   const readOnly = onlyReads || (headsTrusted && helperInvocation(context.helperOperations, head, args, scope) !== null);
   return {
     kind: "judged",
     // A program the segment executes or hands an interpreter is judged as
     // that program, never as one of the segment's paths.
-    facts: { segment, readOnly, touches: segmentTouches(segment, scope, new Set([...executed.words, ...inlineCode.map(({ word }) => word), ...rootStart])), redirectTouch },
+    facts: { segment, readOnly, touches: segmentTouches(segment, scope, new Set([...executed.words, ...inlineCode.map(({ word }) => word)]), elsewhere), redirectTouch },
   };
 }
 
@@ -2219,9 +2226,8 @@ function pinnedStaticSpelling(word: string | undefined, pinnedValue: SegmentBind
 /**
  * Does the segment run one of the Loom package's read-only scripts, written
  * plainly: `bun <script>`, `bun run <script>`, either with bun started in `/`
- * (`scriptArguments`), or the script executed by its
- * path (a word holding a `/`: a bare name is looked up on `PATH`), as the
- * segment's FIRST word — no environment prefix, no wrapper, on a line that
+ * (`scriptOf`), or the script executed by its path (a word holding a `/`: a
+ * bare name is looked up on `PATH`), as the segment's FIRST word — no environment prefix, no wrapper, on a line that
  * rebinds no command name — and a script word with one static spelling that
  * names a listed script in every directory the segment may run in (in its
  * spelling or its canonical one)? Such a segment reads: the paths it names are
@@ -2238,8 +2244,7 @@ function runsReadOnlyScript(
   const spelled = (word: string | undefined): string | null => pinnedStaticSpelling(word, pinnedValue, scope.budget);
   const first = spelled(words[0]);
   if (first === null) return false;
-  const [second = null, third = null] = first === "bun" ? scriptArguments(words.slice(1, 4).map(spelled)) : [first];
-  const script = second === "run" ? third : second;
+  const script = first === "bun" ? scriptOf(words.slice(1, 4).map(spelled)) : first;
   if (script === null || (first === script && !script.includes("/"))) return false;
   return isListedScript(script, scope, scripts);
 }
@@ -2252,19 +2257,26 @@ function isListedScript(script: string, scope: PathScope, scripts: readonly stri
 }
 
 /**
- * Does the segment start bun in `/` for one of the package's own `scripts`
- * that do not work there, behind any wrapper or in a function's body? For any
- * other script the option stays a path the command reaches: every relative word
- * of that one is looked up from `/`.
+ * The positions of the options that start bun in `/` for one of the package's
+ * own `scripts` that do not work there, behind any wrapper. For any other script
+ * the option stays a path the command reaches: every relative word of that one is
+ * looked up from `/`. So another bun on the same line keeps its own, and a script
+ * word that reads a variable of the line is not taken for one of `scripts`: the
+ * line may give the variable another value.
  */
-function startsTypedScript(segment: string, scope: PathScope, scripts: readonly string[]): boolean {
+function typedStarts(
+  segment: string,
+  scope: PathScope,
+  pinnedValue: SegmentBindings["pinnedValue"],
+  scripts: readonly string[],
+): ReadonlySet<number> {
   const words = segmentWords(segment);
-  return words.some((word, index) => {
-    const [option, script] = words.slice(index + 1, index + 3);
-    if (unquote(word) !== "bun" || option === undefined || unquote(option) !== ROOT_START || script === undefined) return false;
-    const paths = pathsByEnd(script, scope).flatMap((path) => scriptArguments([ROOT_START, path]).slice(0, 1));
-    return paths.length > 0 && paths.every((path) => isListedScript(path, scope, scripts));
-  });
+  return new Set(words.flatMap((word, index) => {
+    const [option, ...rest] = words.slice(index + 1, index + 4);
+    if (unquote(word) !== "bun" || option === undefined || unquote(option) !== ROOT_START) return [];
+    const script = scriptOf([ROOT_START, ...rest.map((given) => pinnedStaticSpelling(given, pinnedValue, scope.budget))]);
+    return script !== null && isListedScript(script, scope, scripts) ? [index + 1] : [];
+  }));
 }
 
 /**
@@ -2724,7 +2736,7 @@ const composedProblemReport = (segment: DisplayText): string => [
   "Rule: composed-problem-report",
   `\`helper ${PROBLEM_REPORT_HELPER}\` is recorded only when the call is that one command and nothing else.`,
   `Offending segment: ${JSON.stringify(segment)}`,
-  "Run it again alone, as your brief prints it: `bun --cwd=/ <this engine's cli.ts> helper report-problem …` as the whole command, with the statement in single quotes " +
+  `Run it again alone, as your brief prints it: \`${BUN_IN_ROOT} <this engine's cli.ts> helper report-problem …\` as the whole command, with the statement in single quotes ` +
     "(write an apostrophe as '\\''). No `cd`, no environment prefix, no pipe, redirect, `;`, `&&`, comment, second line or substitution, and no wrapper, script or other interpreter.",
 ].join("\n");
 

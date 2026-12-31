@@ -22,7 +22,7 @@ Run commands from the repository being orchestrated unless a command explicitly 
 
 **The CLI path.** Every command in these guides is written `bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper …`. `LOOM_DIR` is the root of the Loom package the harness loaded. The Loom commands set it with `LOOM_DIR="${CLAUDE_PLUGIN_ROOT}"`: Claude Code substitutes `${CLAUDE_PLUGIN_ROOT}` in command source, and under Pi the rendered resources replace that token and export `LOOM_PLUGIN_ROOT` for diagnostics. In your own shell, set `LOOM_DIR` to that package root, or to the checkout when you work in Loom's own repository, as an absolute path.
 
-**Keep the `--cwd=/`.** bun runs what a bunfig.toml in its directory preloads and loads the `.env` there, before Loom's first line. The option starts it outside the repository, and the command then goes to the directory you typed it in, by the shell's `PWD` ([ADR-0230](adr/ADR-0230-a-typed-loom-command-starts-no-runtime-in-the-repository.md)). A program that starts one without a shell names that directory in `LOOM_SESSION_DIRECTORY`.
+**Keep the `--cwd=/`.** bun runs what a bunfig.toml in its directory preloads and loads the `.env` there, before Loom's first line. The option starts it outside the repository, and the command then goes to the directory you typed it in, by the shell's `PWD` ([ADR-0230](adr/ADR-0230-a-typed-loom-command-starts-no-runtime-in-the-repository.md)). A program that starts one without a shell, or that changes directory itself (`env -C`, `find -execdir`), names that directory in `LOOM_SESSION_DIRECTORY`.
 
 ## Canonical status
 

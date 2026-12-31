@@ -1,6 +1,6 @@
 /** How a Loom command starts bun, and how one is recognized with that start and without it (ADR-0230). */
 import { describe, expect, it } from "vitest";
-import { BUN_IN_ROOT, ROOT_START, scriptArguments, startedInRoot } from "../../src/core/bun-root-start";
+import { BUN_IN_ROOT, ROOT_START, scriptArguments, scriptOf, startedInRoot } from "../../src/core/bun-root-start";
 import { loomCommandsAt } from "../fixtures/loom-package-root";
 
 describe("startedInRoot", () => {
@@ -31,6 +31,22 @@ describe("scriptArguments", () => {
     for (const args of [["--cwd=/repo", "/loom/cli.ts"], ["--cwd", "/", "/loom/cli.ts"], ["/loom/cli.ts", ROOT_START]]) {
       expect(scriptArguments(args)).toEqual(args);
     }
+  });
+});
+
+describe("scriptOf", () => {
+  it.each([
+    [["/loom/cli.ts", "helper"], "/loom/cli.ts"],
+    [["run", "/loom/cli.ts"], "/loom/cli.ts"],
+    [["x.ts"], "x.ts"],
+    [[ROOT_START, "/loom/cli.ts", "helper"], "/loom/cli.ts"],
+    [[ROOT_START, "run", "/loom/cli.ts"], "/loom/cli.ts"],
+    [[ROOT_START, "x.ts"], null],
+    [[ROOT_START, null, "/loom/cli.ts"], null],
+    [["run"], null],
+    [[], null],
+  ])("bun %j runs %s", (args, script) => {
+    expect(scriptOf(args)).toBe(script);
   });
 });
 

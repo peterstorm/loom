@@ -593,6 +593,7 @@
       "module": "engine/src/cli-main.ts",
       "description": "The routed CLI: maps argv to a handler through the routing table, runs the handler inside an engine-revision refusal scope and leaves the orchestrator a note for every refusal a hook raised. Imports the routing table, phase init, runtime compatibility, the refusal scope and its notes, the type barrel, the exit that waits for its output to drain, the end of a call on a signal, the no-follow filesystem primitives, node builtins and ts-pattern.",
       "allow": [
+        "engine/src/core/bun-root-start",
         "engine/src/handler-routes",
         "engine/src/orchestration/call-end",
         "engine/src/phase-init",

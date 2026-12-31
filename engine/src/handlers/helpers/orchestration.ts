@@ -103,6 +103,7 @@
  * operation that would advance the run; nothing is removed.
  */
 
+import { BUN_IN_ROOT } from "../../core/bun-root-start";
 import { runsRootBesideStateFile, WAVE_GATE_RUNS } from "../../core/engine-owned-paths";
 import { match, P } from "ts-pattern";
 import { createHash } from "node:crypto";
@@ -363,7 +364,7 @@ function usage(): HookResult {
   return {
     kind: "error",
     message: [
-      "Usage: bun --cwd=/ <path>/cli.ts helper orchestration <operation> [flags]",
+      `Usage: ${BUN_IN_ROOT} <path>/cli.ts helper orchestration <operation> [flags]`,
       "",
       "  <run-directory> is a bare run id or a full path to that direct child of",
       "  --runs-root. start creates it, and restart/recover-orphan create --new-run; the runs-root must exist.",

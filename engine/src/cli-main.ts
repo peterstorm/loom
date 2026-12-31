@@ -3,7 +3,7 @@
  * through `cli.ts`, the engine launcher (ADR-0115), which loads this module
  * from the pinned graph's materialized engine when one exists, and from the
  * entered package otherwise:
- * `bun cli.ts <hook-type> <handler-name> [extra-args...]`.
+ * `bun --cwd=/ <path>/cli.ts <hook-type> <handler-name> [extra-args...]`.
  *
  * Reads stdin (JSON from Claude Code), dynamic-imports handler, maps HookResult to exit code.
  * The handler runs inside an engine-revision refusal scope; on a harness hook
@@ -11,6 +11,7 @@
  * note for the orchestrating model (loom#245).
  */
 
+import { BUN_IN_ROOT } from "./core/bun-root-start";
 import { exitAfterFlush } from "./utils/exit-after-flush";
 import { match } from "ts-pattern";
 import { writeFileSync, chmodSync, mkdirSync } from "node:fs";
@@ -107,7 +108,7 @@ function parseInitStateArgs(args: string[]): { skipBrainstorm: boolean; skipClar
     else if (args[i] === "--output" && args[i + 1]) output = args[++i];
   }
   if (!specDir || !output) {
-    process.stderr.write("Usage: bun --cwd=/ <path>/cli.ts init-state [--skip-brainstorm] [--skip-clarify] [--skip-specify] [--skip-plan-alignment] [--skip-plan-design-review] --spec-dir <dir> --output <path>\n");
+    process.stderr.write(`Usage: ${BUN_IN_ROOT} <path>/cli.ts init-state [--skip-brainstorm] [--skip-clarify] [--skip-specify] [--skip-plan-alignment] [--skip-plan-design-review] --spec-dir <dir> --output <path>\n`);
     process.exit(1);
   }
   return { skipBrainstorm, skipClarify, skipSpecify, skipPlanAlignment, skipPlanDesignReview, specDir, output };
@@ -150,7 +151,7 @@ async function main() {
 
   if (!hookType || !handlerName) {
     if (hookType === "init-state") initializeState(process.argv.slice(3));
-    process.stderr.write("Usage: bun --cwd=/ <path>/cli.ts <hook-type> <handler-name> [extra-args...]\n");
+    process.stderr.write(`Usage: ${BUN_IN_ROOT} <path>/cli.ts <hook-type> <handler-name> [extra-args...]\n`);
     process.exit(1);
   }
 

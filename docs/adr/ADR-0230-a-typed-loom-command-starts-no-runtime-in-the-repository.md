@@ -41,7 +41,7 @@ absolute paths and need not.
 read the old one. With the option, a relative script is none of Loom's: bun looks for it in `/`.
 
 **The subagent authority guard does not count that `/` as a path the command reaches, for Loom's own scripts alone**
-(`typedScripts`), since they do not work there. `/` is above everything the guard protects, so for any other script the
+(`typedStarts`), since they do not work there. `/` is above everything the guard protects, so for any other script the
 option still refuses the command: that script's relative words are looked up from `/`.
 
 ## Consequences
@@ -49,8 +49,12 @@ option still refuses the command: that script's relative words are looked up fro
   other way. `tests/e2e/hostile-repository.test.ts` types Loom's commands in a repository with such a preload.
 - `tests/core/guard-differential.test.ts` holds the new form against the golden: no command is judged more loosely with
   the option, and Loom's own commands are judged the same.
-- A subagent's Loom command inside a shell function, behind `eval`, or on a line the guard cannot read is refused with
-  the option where it was allowed without it. Such a line may give `bun` another meaning.
+- A subagent's Loom command inside a shell function, on a line the guard cannot read, or with its script behind a
+  variable of the line is refused with the option where it was allowed without it. Such a line may give `bun` another
+  meaning, or the variable another value. The commands an Agent is given have the path written out.
+- A program that changes directory and starts bun itself, such as `env -C <dir>` or `find -execdir`, leaves the shell's
+  `PWD` as it was, so the command works in the shell's directory. Use `cd`, or name the directory in
+  `LOOM_SESSION_DIRECTORY`.
 - **A TaskGraph pinned to an older engine is guarded by that engine**, which knows only the old form. A command its
   guards judge by its text, one that names the State File among them, is refused in the new form until the graph adopts
   a newer engine; the old form still works. The commands that engine prints itself have its own form.

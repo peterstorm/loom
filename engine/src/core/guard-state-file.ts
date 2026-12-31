@@ -777,7 +777,7 @@ function writtenValues(line: string, scope: GuardScope): ReadonlyMap<string, str
 /** The commands the advice is for: build and test runs, and writers of the files they name. A package runner counts
  *  only with a form that launches no other program. */
 const ADVISED_COMMAND =
-  /^(?:npm (?:test|run)|bun (?:test|(?:--cwd=\/ )?\S+\.[cm]?[jt]s)|node|nvim|python3|pytest|vitest|tsc|eslint|cargo|go|gradle|make|sed|tee|touch|mkdir)(?: |$)/;
+  /^(?:npm (?:test|run)|bun (?:test|\S+\.[cm]?[jt]s)|node|nvim|python3|pytest|vitest|tsc|eslint|cargo|go|gradle|make|sed|tee|touch|mkdir)(?: |$)/;
 
 /** Is the program the segment runs, behind any wrapper, one of those? */
 function touchesWhatItNames(segment: string): boolean {

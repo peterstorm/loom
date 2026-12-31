@@ -123,7 +123,7 @@ describe("parseLedgerEpochQuery", () => {
 
   it("exposes the usage text the shell prints", () => {
     expect(LEDGER_EPOCH_USAGE).toBe(
-      "usage: bun scripts/ledger-epoch.ts --session <session-id> [--agent <agent-id> --type <agent-type>]",
+      "usage: bun --cwd=/ <loom>/scripts/ledger-epoch.ts --session <session-id> [--agent <agent-id> --type <agent-type>]",
     );
   });
 });

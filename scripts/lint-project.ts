@@ -8,7 +8,10 @@
  * config.json. Rules that do not apply to tests exclude them per rule.
  *
  * Usage:
- *   bun /path/to/loom/scripts/lint-project.ts [options] [file patterns...]
+ *   bun --cwd=/ /path/to/loom/scripts/lint-project.ts [options] [file patterns...]
+ *
+ * `--cwd=/` keeps bun from running the project's bunfig.toml; the script then
+ * works in the directory it was typed in (ADR-0230).
  *
  * Options:
  *   --init          Turn every rule family on: infer boundaries, the pure core,
@@ -39,7 +42,7 @@
  * rules directory is told so (stderr, or `coverage: "no-setup"` in --json)
  * without failing.
  *
- * Examples:
+ * Examples (`lint-project.ts` for its path, without the option):
  *   bun lint-project.ts                    # Lint every lintable file in the project
  *   bun lint-project.ts packages/core/     # Lint specific directory (exclusions still apply)
  *   bun lint-project.ts --init             # Setup linter config

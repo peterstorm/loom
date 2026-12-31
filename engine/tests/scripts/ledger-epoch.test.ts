@@ -20,7 +20,7 @@ import { AGENT_COMMAND_ORIGIN } from "../../src/machine/types";
 
 const SCRIPT = resolve(__dirname, "../../../scripts/ledger-epoch.ts");
 const USAGE =
-  "usage: bun scripts/ledger-epoch.ts --session <session-id> [--agent <agent-id> --type <agent-type>]";
+  "usage: bun --cwd=/ <loom>/scripts/ledger-epoch.ts --session <session-id> [--agent <agent-id> --type <agent-type>]";
 
 const SESSION = "sess-epoch-view";
 const IMPLEMENTER = "agent-impl:code-implementer-agent";

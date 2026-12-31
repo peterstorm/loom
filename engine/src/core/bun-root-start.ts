@@ -35,3 +35,9 @@ export function scriptArguments<Word extends string | null>(args: readonly Word[
   const script = given[0] === "run" ? given[1] : given[0];
   return typeof script === "string" && NAMES_A_PLACE.test(script) ? given : [];
 }
+
+/** The script bun runs with `args`, written directly or after `run`; null when it is none the guard can name (`scriptArguments`). */
+export function scriptOf(args: readonly (string | null)[]): string | null {
+  const [first = null, second = null] = scriptArguments(args);
+  return first === "run" ? second : first;
+}

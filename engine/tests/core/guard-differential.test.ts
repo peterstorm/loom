@@ -102,13 +102,22 @@ describe("a command that starts bun in / (ADR-0230)", () => {
     expect(decisionKinds(inRoot(command))).toEqual(decisionKinds(command));
   });
 
-  it("is Loom's own by a path the line puts in a variable, too", () => {
-    expect(decisionKinds('L=/opt/loom; bun --cwd=/ "$L/engine/src/cli.ts" helper contract-status').subagent).toEqual(["allow", "allow", "allow"]);
+  it("is Loom's own behind `run`, too", () => {
+    expect(decisionKinds("bun --cwd=/ run /opt/loom/engine/src/cli.ts helper mutation-check --task T1").subagent).toEqual(["allow", "allow", "allow"]);
   });
 
   it.each([
     ["another script, whose relative words are looked up from /", "bun --cwd=/ /tmp/x.ts opt/loom/machines/a.json"],
     ["a script of that name elsewhere", "bun --cwd=/ /tmp/engine/src/cli.ts helper contract-status"],
+    ["another script, beside a command of Loom's among its arguments", "bun --cwd=/ /tmp/x.ts opt/loom/machines/a.json bun --cwd=/ /opt/loom/engine/src/cli.ts"],
+    ["another script behind run", "bun --cwd=/ run /tmp/x.ts opt/loom/machines/a.json"],
+    ["a script behind a variable that has another value by then", 'L=/opt/loom; L=tmp; bun --cwd=/ "$L/engine/src/cli.ts" opt/loom/machines/a.json'],
+    ["a script behind a loop's variable", 'for L in tmp /opt/loom; do bun --cwd=/ "$L/engine/src/cli.ts" opt/loom/machines/a.json; done'],
+    ["a script behind a variable a program's output gives", 'L=/opt/loom; L=$(cat /tmp/f); bun --cwd=/ "$L/engine/src/cli.ts" opt/loom/machines/a.json'],
+    ["a script behind a variable eval may set", 'L=/opt/loom; eval L=tmp; bun --cwd=/ "$L/engine/src/cli.ts" opt/loom/machines/a.json'],
+    ["a script behind any variable of the line", 'L=/opt/loom; bun --cwd=/ "$L/engine/src/cli.ts" helper contract-status'],
+    ["a command that has bun preload another script", 'BUN_OPTIONS="--preload /tmp/x.ts" bun --cwd=/ /opt/loom/engine/src/cli.ts opt/loom/machines/a.json'],
+    ["a command in a shell function", "f() { bun --cwd=/ /opt/loom/engine/src/cli.ts helper contract-status; }; f"],
     ["a script the shell completes at runtime", 'bun --cwd=/ "$X/engine/src/cli.ts" helper contract-status'],
     ["another directory", "bun --cwd=/opt/loom /opt/loom/engine/src/cli.ts helper contract-status"],
     ["a line that may give bun another meaning", 'alias bun="rm -rf"; bun --cwd=/ /opt/loom/engine/src/cli.ts helper contract-status'],

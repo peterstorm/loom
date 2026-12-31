@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalTempDir } from "../../fixtures/canonical-temp-dir";
+import { BUN_IN_ROOT } from "../../../src/core/bun-root-start";
 import { isRecord } from "../../../src/core/plain-record";
 import {
   coverageIgnoreFile,
@@ -17,6 +18,7 @@ import {
   readCoverageIgnoreList,
   writeCoverageIgnoreList,
 } from "../../../src/handlers/lint-coverage-shell";
+import { LOOM_PACKAGE_ROOT } from "../../../src/utils/loom-package-root";
 import { sessionDirectory, sessionStartOutput } from "../../../src/handlers/session-start/lint-coverage";
 import { coverageLines } from "../../../src/handlers/helpers/lint-coverage";
 
@@ -112,6 +114,12 @@ describe("projectCoverageAt", () => {
 describe("coverageReminderAt", () => {
   it("reminds a project with no setup", () => {
     expect(coverageReminderAt(project, ignoreFile)?.forOperator).toBe(`Loom lint: ${project} has no lint setup — ask Claude to turn it on, or silence this for the repository.`);
+  });
+
+  it("gives commands that start bun outside the project (ADR-0230)", () => {
+    const told = coverageReminderAt(project, ignoreFile)?.forModel;
+    expect(told).toContain(`${BUN_IN_ROOT} ${LOOM_PACKAGE_ROOT}/scripts/lint-project.ts --init`);
+    expect(told).toContain(`${BUN_IN_ROOT} ${LOOM_PACKAGE_ROOT}/engine/src/cli.ts helper lint-coverage ignore`);
   });
 
   it("names the gaps of a set-up project, and is silent once every family is decided", () => {
