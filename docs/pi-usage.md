@@ -247,6 +247,8 @@ A diagnostic beginning `refusing to spawn:` names every route that cannot run, a
 
 The stderr event is one JSON line, `{"event":"loom-route-unverified","route":…,"url":…,"cause":"auth-refused"|"unreadable-listing","status":…}`, and the action carries `unverifiedRoutes: [{"route":…,"url":…,"cause":…,"status":…}]`. For a provider Pi is signed in to, both hold only the `route` and `"cause":"signed-in"`. A batch whose every route listed its model carries no `unverifiedRoutes` field.
 
+In Pi's own screen, what Loom writes to stderr goes to `~/.pi/agent/loom-stderr.log` instead (or to Pi's agent directory, where that is set), and the footer names the log ([ADR-0231](adr/ADR-0231-stderr-stays-off-the-screen-that-pi-draws.md)).
+
 A `retired` refusal reads `route <provider/model> (recorded under profile '<profile>') is retired: the request records <recorded binding>, and profile '<profile>' now issues <current binding>`, or ends `and the catalog no longer carries profile '<profile>'`. It is refused without a probe, because a child launches on its profile's current binding and no route change can make the recorded one runnable.
 
 A diagnostic beginning `cannot check Pi route reachability:` means the gate could not read its inputs: fix the named `model-routing.json`, `models.json` or `LOOM_ROUTE_GATE` value, then resume. A diagnostic beginning `Pi orchestration spawn request N:` means a stored request authority no longer parses, so its route cannot be known. The gate applies to every Pi parent (`PI_CODING_AGENT=true`), whether or not the batch announces a session id.
@@ -260,7 +262,7 @@ A diagnostic beginning `cannot check Pi route reachability:` means the gate coul
 | `is not installed or not signed in` | run `agy` or `claude` once in a terminal and sign in. `AGY_BIN` and `CLAUDE_BIN` name a program that is not on `PATH` |
 | `writes code, which claude does only in an attempt's own worktree`, or the same of `agy` | turn `attemptWorktrees` on in the project's verification manifest, or use a Pi model |
 | `needs bun, and there is none in PATH`, or the same of `node` | install it, or start Pi with it on `PATH` |
-| `agy would also run your own global customizations` | remove the files it names from `~/.gemini` or `~/.agents`, or use another backend |
+| `agy would also run your own global customizations` | remove the files it names from `~/.gemini` or `~/.agents`, or use another backend. A `~/.gemini/GEMINI.md` may stay |
 | `whether agy can run here could not be checked` | the reason names the file or folder in `~/.gemini` or `~/.agents` that could not be read; make it readable |
 | `could not start` | a judged `claude` or `agy` ended before it worked; that run's error says why, often a model name your plan does not have |
 | `asks the user questions, and only loom_interactive_subagent can put them to the user` | start that Agent with `loom_interactive_subagent`, as `/loom` does |

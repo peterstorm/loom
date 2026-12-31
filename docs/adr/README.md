@@ -241,3 +241,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0226](ADR-0226-a-guard-that-reaches-no-verdict-refuses-the-call.md) | A guard that reaches no verdict refuses the call | Accepted (2026-12-30) | extends ADR-0003; follows ADR-0124, ADR-0214 |
 | [ADR-0229](ADR-0229-a-hook-starts-no-runtime-in-the-repository.md) | A hook starts no runtime in the repository | Accepted (2026-12-31) | follows ADR-0115, ADR-0226; completed by ADR-0230 |
 | [ADR-0230](ADR-0230-a-typed-loom-command-starts-no-runtime-in-the-repository.md) | A typed Loom command starts no runtime in the repository | Accepted (2026-12-31) | completes ADR-0229; amends ADR-0178 |
+| [ADR-0231](ADR-0231-stderr-stays-off-the-screen-that-pi-draws.md) | Stderr stays off the screen that Pi draws | Accepted (2026-12-31) | amends ADR-0017 |

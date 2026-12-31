@@ -5,6 +5,7 @@ Accepted. Amended by ADR-0099: the task identity read from the `LOOM_REQUEST_ID`
 markers is `parseIssuedTaskIdentity` (`core/spawn-task-text.ts`), the one reader every harness uses.
 Amended by [ADR-0212](ADR-0212-refutation-verifiers-answer-through-the-emission-tool.md) (2026-12-28): a Refutation Panel verifier is projected with a
 descriptor too.
+Amended by [ADR-0231](ADR-0231-stderr-stays-off-the-screen-that-pi-draws.md) (2026-12-31): in Pi's own screen the stderr event goes to a log.
 
 ## Context
 Grammar-constrained decoding adds an optional emission path: a producer Agent
@@ -110,7 +111,8 @@ Instruction and descriptor projection:
     arguments.
   - **Extraction-only routes** get an empty descriptor and `baseInstruction`
     verbatim. The extraction-only reason is kept outside the task bytes and
-    reported on an operator surface (`loom-emission-route` stderr event).
+    reported on an operator surface (`loom-emission-route` stderr event; in Pi's
+    screen it goes to a log, ADR-0231).
 - `renderReviewerWireInstructions(route)`
   (`engine/src/core/reviewer-protocol.ts`) renders either
   `reviewerEmissionToolContract(toolName)` or the frozen
