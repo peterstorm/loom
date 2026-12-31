@@ -54,7 +54,8 @@
  * `setsid`, …), `coproc` and `!` are syntax; `bash -c`, `eval`, `xargs`,
  * `find -exec`, `env -S`, a trap's action (core/shell-nested-programs),
  * substitutions and the heredoc bodies a shell reads run as programs of their
- * own, a trap and a function's body wherever the line has moved by then; a
+ * own, a trap and a function's body wherever the line has moved by then; the
+ * first command of that body is found behind the definition (`f() { loom`); a
  * shell FED a program — through a pipe, a here-string (`<<<`), an input
  * redirect, a script file argument, `source`/`.`, or an executed `./x.sh` —
  * has that program judged (a script file is read at decision time through the
@@ -163,6 +164,7 @@ import { plainReading, UNSPELLED_ADVICE } from "./shell-line-lexer";
 import {
   analyzeCommandHead,
   ASSIGNMENT_WORD,
+  calledCommand,
   commandAsSplit,
   commandNamesRebound,
   commandWords,
@@ -179,7 +181,6 @@ import {
   SHELL_STATE_NAMES,
   unquote,
   viewedPipeChains,
-  withoutDefinition,
   withoutQuotes,
   withoutReservedWords,
   type SplitCommand,
@@ -1920,7 +1921,7 @@ function mayNameLoomCli(word: string, runners: readonly RunnerDirectory[], scope
  * there as well, because what they say is known.
  */
 function hookEntrypointOf({ hookRoutes, filesystem }: LiteralContext, segment: string, scope: PathScope): Readonly<{ route: string | null }> | null {
-  const command = commandAsSplit(segment);
+  const command = commandAsSplit(calledCommand(segment));
   if (command === null) return null;
   /** Every text the word may be, as far as the line says; literal text is only itself, and costs nothing to read. */
   const spellingsOf = (word: string): readonly string[] => LITERAL_PATH_TEXT.test(word)
@@ -2141,7 +2142,8 @@ function parseSpelling(text: string, depth: number, parse: LineParser, budget: R
     unparseable: heredocs.unparseable || views.unclosed,
     unflattened: heredocs.stripped,
     chains: placed.chains.map((chain, at) => chain.map(({ text: segment, known, opBefore, opAfter, bodies }, index): SegmentSite => {
-      const command = segmentCommand(segment);
+      // The first command of a function's body stands behind the definition, and is judged where that stands.
+      const command = segmentCommand(calledCommand(segment));
       const { programs: handed, printed, stdin } = texts.chains[at][index];
       const executed = executedPrograms(command.head, command.args, command.reading);
       const programs = new Set([...executed.programs, ...handed]);
@@ -2851,9 +2853,8 @@ function spelledAtHome(word: string, scope: PathScope): string | null {
  *  The first command of a function's body stands behind the definition
  *  (`f() { git add .`) and runs wherever the function is called. */
 function gitInvocationsOf({ segment, lookedUp }: SegmentSite, scope: PathScope): readonly FoundGitInvocation[] {
-  const opened = withoutReservedWords(segment);
-  const body = withoutReservedWords(withoutDefinition(opened));
-  const start: GitStart = body === opened ? gitStart(scope) : { kind: "unknown" };
+  const body = calledCommand(segment);
+  const start: GitStart = body === withoutReservedWords(segment) ? gitStart(scope) : { kind: "unknown" };
   const invocationOf = (text: string, appended: readonly null[]): readonly FoundGitInvocation[] => {
     const command = commandAsSplit(text);
     const program = command === null ? null : gitProgram(command.head, lookedUp, scope);

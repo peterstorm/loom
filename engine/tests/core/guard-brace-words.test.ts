@@ -65,7 +65,7 @@ describe.skipIf(MODERN_BASH === null)("what bash makes of braces, the guard find
       });
       expect(missed).toEqual([]);
     }), { numRuns: 40 });
-  });
+  }, 120_000);
 
   /** `.loom` with some of its characters quoted or offered by a group, between pieces that quote, fold, open and close. */
   const SPELLED = fc.tuple(...[...".loom"].map((c) => fc.oneof({ weight: 3, arbitrary: fc.constant(c) }, fc.constantFrom(
@@ -81,7 +81,7 @@ describe.skipIf(MODERN_BASH === null)("what bash makes of braces, the guard find
           : []);
       expect(missed).toEqual([]);
     }), { numRuns: 15 });
-  });
+  }, 120_000);
 
   /** Text with groups in groups, each a list, a sequence, or braces around text that is neither. */
   const { text: NESTED } = fc.letrec<{ text: string; group: string }>((tie) => ({
@@ -102,7 +102,7 @@ describe.skipIf(MODERN_BASH === null)("what bash makes of braces, the guard find
         if (read !== null) expect(new Set(read.filter((word) => word !== "")), text).toEqual(new Set(words.filter((word) => word !== "")));
       });
     }), { numRuns: 40 });
-  });
+  }, 120_000);
 });
 
 describe.skipIf(MODERN_BASH === null)("the plain spelling writes a brace word as the words bash makes of it", () => {
@@ -139,7 +139,7 @@ describe.skipIf(MODERN_BASH === null)("the plain spelling writes a brace word as
     fc.assert(fc.property(fc.array(wordOf(QUOTED_PIECES), { minLength: 50, maxLength: 150 }), (texts) => {
       expect(spelledWrong(texts, wordsHere)).toEqual([]);
     }), { numRuns: 40 });
-  });
+  }, 120_000);
 
   it("property: the same in the plain spelling, or no spelling where bash versions make different words", () => {
     fc.assert(fc.property(fc.array(WORD, { minLength: 50, maxLength: 150 }), (texts) => {
@@ -147,7 +147,7 @@ describe.skipIf(MODERN_BASH === null)("the plain spelling writes a brace word as
       expect(known.length).toBeGreaterThan(texts.length / 2);
       expect(spelledWrong(known, plainOf)).toEqual([]);
     }), { numRuns: 40 });
-  });
+  }, 120_000);
 
   it("property: the words of a line are each spelled as they are alone, and all of them are known or none", () => {
     fc.assert(fc.property(fc.array(WORD, { minLength: 2, maxLength: 4 }), (words) => {

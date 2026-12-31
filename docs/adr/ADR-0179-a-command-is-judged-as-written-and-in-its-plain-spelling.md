@@ -173,6 +173,10 @@ judged once in a decision, however many ways the line reaches it.
   as a shell's text, in 5 of them by the net, and that code has a brace word in text that bash may not parse. One command that
   was refused is allowed, rightly: a loop goes through words in `$'…'`, and the first was taken for a command whose name only
   the running shell knows.
+- The authority guard reads the first command of a function's body as what it is, behind the definition and behind one in
+  another (`calledCommand` in `core/shell-command-head.ts`, 2026-12-31). It took the function's name for the command, and found
+  only some of what stood after it. Of 24,797 real commands that may define a function it refuses 32 more, and allows none
+  that it refused. Each of the 32 was refused before when the same command stood outside a function.
 - The golden of the guards' verdicts holds generated lines too, and there three moved from refused to allowed. In each, the
   operand of a redirect was read as a word of the command. They are pinned beside what bash does with them
   (`tests/core/guard-differential.test.ts`), whose header says how to list such moves.

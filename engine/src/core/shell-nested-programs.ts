@@ -37,15 +37,14 @@
 import { quotedCommands } from "./shell-argument-commands";
 import {
   analyzeCommandHead,
+  calledCommand,
   commandAsSplit,
   commandWords,
   envSplitText,
   pipeChains,
   placeBodies,
   unquote,
-  withoutDefinition,
   withoutQuotes,
-  withoutReservedWords,
   type PlacedSegment,
   type SegmentWithBodies,
 } from "./shell-command-head";
@@ -168,9 +167,6 @@ const distinct = <Handed extends HandedText>(texts: readonly Handed[]): readonly
   }
   return [...known.values()];
 };
-
-/** The command of a segment behind its reserved words and the definition of a function it opens: `f() { sh` runs `sh`. */
-export const calledCommand = (segment: string): string => withoutReservedWords(withoutDefinition(withoutReservedWords(segment)));
 
 // ── What a command prints ────────────────────────────────────────────────────
 

@@ -267,6 +267,7 @@ describe("a long command is read in time that its length bounds", () => {
     ["one word", 12_000, (size) => `echo ${"Ab9+".repeat(size)} | base64 -d > out`],
     ["here-documents on one line", 4_000, (size) => `cat ${"<<E ".repeat(size)}`],
     ["functions that call one another", 240, (size) => `${Array.from({ length: size }, (_, k) => `f${k}() { f${k + 1} <<E; f${k + 2} <<E; }`).join("\n")}\nf0 <<E\nx\nE`],
+    ["functions defined in one another", 8_000, (size) => `${"f() { ".repeat(size)}ls`],
     ["segments that a command prints", 1_000, (size) => `ls ${"a/$(x)/b ".repeat(size)}`],
   ])("%s", (_name, size, line) => {
     expect(growth(readByAll, line(size / 4), line(size))).toBeLessThan(LINEAR_AT_MOST);

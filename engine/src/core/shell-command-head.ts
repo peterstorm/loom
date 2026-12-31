@@ -299,23 +299,30 @@ const LEADING_RESERVED = /^(?:if|then|else|elif|while|until|do|!|\{)(?=\s|$)\s*/
 /** Reserved words that close a compound; whatever follows one is redirect syntax or nothing. */
 const CLOSING_RESERVED = /^(?:done|fi|\})(?=\s|$|[<>])\s*/;
 
+/** What opens the definition of a function, or of one in another, up to its body: `g() `, `function g `. */
+const DEFINITION = /^\s*(?:(?:function\s+[^\s(){}]+(?:\s*\(\s*\))?|[^\s(){}]+\s*\(\s*\))\s*)+/;
+
+/** A segment without its comment and without any of `openings` before its command, however many stand there. */
+function withoutOpenings(segment: string, openings: readonly RegExp[]): string {
+  let rest = stripComment(segment).trim();
+  for (;;) {
+    const next = openings.reduce((text, opening) => text.replace(opening, ""), rest);
+    if (next === rest) return rest;
+    rest = next;
+  }
+}
+
 /**
  * A segment with the reserved words around its command removed: `do cat "$f"`
  * is `cat "$f"`, `if grep -q x f` is `grep -q x f`, `done > out` is `> out`.
  * Never a function-definition prefix (`cat() { rm …` keeps its head); a line
  * holding one is refused by `commandNamesRebound`.
  */
-export function withoutReservedWords(segment: string): string {
-  let rest = stripComment(segment).trim();
-  for (;;) {
-    const next = rest.replace(LEADING_RESERVED, "").replace(CLOSING_RESERVED, "");
-    if (next === rest) return rest;
-    rest = next;
-  }
-}
+export const withoutReservedWords = (segment: string): string => withoutOpenings(segment, [LEADING_RESERVED, CLOSING_RESERVED]);
 
-/** What opens the definition of a function, or of one in another, up to its body: `g() `, `function g `. */
-const DEFINITION = /^\s*(?:(?:function\s+[^\s(){}]+(?:\s*\(\s*\))?|[^\s(){}]+\s*\(\s*\))\s*)+/;
+/** The command of a segment behind its reserved words and each definition of a function it opens: `f() { sh` runs `sh` when
+ *  `f` is called, and so does `f() { g() { sh`. */
+export const calledCommand = (segment: string): string => withoutOpenings(segment, [LEADING_RESERVED, CLOSING_RESERVED, DEFINITION]);
 
 /** `segment` without the definition its command opens: `g() { sh` runs `sh` when it is called. */
 export const withoutDefinition = (segment: string): string => segment.replace(DEFINITION, "");

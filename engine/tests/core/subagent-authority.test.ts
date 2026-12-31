@@ -12,6 +12,7 @@ import {
   LEXICAL_FILESYSTEM,
   decideProtectedPathWrite,
   decideSubagentAuthority,
+  gitInvocations,
   parseInheritedEnvironment,
   readAuthorityLine,
   securityAuditVerifyInvocations,
@@ -594,6 +595,27 @@ describe("fence normalisations (F)", () => {
     expect(verdict(`${quoted("loom")} subagent-stop`)).toBe("harness-hook-entrypoint");
     expect(verdict(`${quoted("bun")} ${LOOM}/engine/src/${quoted("cli.ts")} helper security-audit submit`)).toBe("authority-helper-operation");
     expect(verdict(`${quoted("bash")} -c 'loom helper security-audit submit'`)).toBe("authority-helper-operation");
+  });
+
+  it.each([
+    ["f() { ", "; }; f"], ["f () (", "); f"], ["function f { ", "; }; f"], ["function f() { ", "; }"], ["f() { g() { ", "; }; }"], ["if true; then f() { ", "; }; fi"], ["f() { if ", "; then ls; fi; }"],
+  ])("the first command of a function's body is judged like one that stands alone: %s…%s", (opens, closes) => {
+    const inBody = (command: string): string => verdict(`${opens}${command}${closes}`);
+    for (const [command, rule] of [
+      ["loom helper security-audit submit", "authority-helper-operation"], ["loom\"\" helper security-audit submit", "authority-helper-operation"], ["$'loom' helper security-audit submit", "authority-helper-operation"],
+      ["claude -p hi", "nested-harness"], ["env A=1 \"claude\" -p hi", "nested-harness"], ["loom subagent-stop", "harness-hook-entrypoint"],
+      ["bash -c 'claude -p hi'", "nested-harness"], ["node -e 'require(\"child_process\").execSync(\"loom helper security-audit submit\")'", "interpreter-authority-code"],
+    ] as const) {
+      expect(verdict(command), command).toBe(rule);
+      expect(inBody(command), command).toBe(rule);
+    }
+    for (const command of ["loom helper security-audit status", "npm test", "grep -rn claude docs", "node -e 'console.log(1)'", "bun run build"]) expect(inBody(command), command).toBe("allow");
+  });
+
+  it("a Git command in a function's body starts where the function is called, which nobody follows", () => {
+    const starts = (command: string) => gitInvocations(command, context()).map((found) => (found.kind === "read" ? found.start.kind : found.kind));
+    for (const line of ["git add .", "if git add .; then ls; fi", "{ git add .; }"]) expect(starts(line), line).toEqual(["known"]);
+    for (const line of ["f() { git add .; }; f", "function f { git add .; }", "f() { g() { git add .; }; }", "f() { if git add .; then ls; fi; }"]) expect(starts(line), line).toEqual(["unknown"]);
   });
 
   it("the words of a brace expansion that quotes are joined to are read without them", () => {

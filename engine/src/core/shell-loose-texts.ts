@@ -27,7 +27,7 @@
  * Pure.
  */
 
-import { ASSIGNMENT_WORD, commandAsSplit, headBase, placedPipeChains, segmentWords, withoutQuotes } from "./shell-command-head";
+import { ASSIGNMENT_WORD, calledCommand, commandAsSplit, headBase, placedPipeChains, segmentWords, withoutQuotes } from "./shell-command-head";
 import { functionNames, MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import {
   INTERPRETER_HEADS, inlinePrograms, isShell, readInterpreter, runsStdin, type InlineProgram, type InterpreterFamily,
@@ -35,7 +35,7 @@ import {
 import { plainReading } from "./shell-line-lexer";
 import { hasRuntimePart, isSpent, PARSED_COST, spend, type ReadingBudget } from "./shell-match-views";
 import {
-  calledCommand, placeNested, TOO_MUCH_TO_READ, trapActions, wordPrograms, type SegmentWithNested, type ShellText,
+  placeNested, TOO_MUCH_TO_READ, trapActions, wordPrograms, type SegmentWithNested, type ShellText,
 } from "./shell-nested-programs";
 import { isPrinter, printedBy } from "./shell-printed-text";
 import { redirectOperands } from "./shell-redirects";
