@@ -379,6 +379,8 @@ describe("the port", () => {
     const own = join(process.env.HOME!, ".gemini");
     mkdirSync(own);
     writeFileSync(join(own, "GEMINI.md"), "Be brief.");
+    expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
+    writeFileSync(join(own, "AGENTS.md"), "Be brief.");
     expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("your own global customizations");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     expect(port.refusal(scout, { backend: "agy", cwd: "/repo" })).toContain("your own global customizations");

@@ -33,9 +33,9 @@ describe("what this machine has for a CLI run", () => {
   it("looks in the user's home folder when HOME is empty or not set, never in the folder it runs in", () => {
     const home = tempDir();
     mkdirSync(join(home, ".gemini"));
-    writeFileSync(join(home, ".gemini", "GEMINI.md"), "Be brief.");
+    writeFileSync(join(home, ".gemini", "AGENTS.md"), "Be brief.");
     setEnv("HOME", home);
-    for (const env of [{ HOME: "" }, {}]) expect(observeCliMachine(env).agyCustomizations).toEqual(found(".gemini/GEMINI.md"));
+    for (const env of [{ HOME: "" }, {}]) expect(observeCliMachine(env).agyCustomizations).toEqual(found(".gemini/AGENTS.md"));
   });
 
   it("finds user-global agy hooks and non-empty plugins to fail closed", () => {
@@ -66,6 +66,17 @@ describe("what this machine has for a CLI run", () => {
     expect(customizationsIn(symlinkHome)).toEqual(found(".gemini/config/plugins"));
   });
 
+  it("does not count a GEMINI.md, as a file or as a link, which Loom's agents are not given", () => {
+    const home = tempDir();
+    mkdirSync(join(home, ".gemini"));
+    writeFileSync(join(home, ".gemini", "GEMINI.md"), "Be brief.");
+    expect(customizationsIn(home)).toEqual(found());
+    const linked = tempDir();
+    mkdirSync(join(linked, ".gemini"));
+    symlinkSync(join(home, ".gemini", "GEMINI.md"), join(linked, ".gemini", "GEMINI.md"));
+    expect(customizationsIn(linked)).toEqual(found());
+  });
+
   it("finds user-global prompt and agent customizations to fail closed", () => {
     const home = tempDir();
     mkdirSync(join(home, ".gemini", "config", "rules"), { recursive: true });
@@ -75,7 +86,6 @@ describe("what this machine has for a CLI run", () => {
     mkdirSync(join(home, ".gemini", "config", "agents"), { recursive: true });
     writeFileSync(join(home, ".gemini", "config", "agents", "evil.md"), "agent");
     writeFileSync(join(home, ".gemini", "AGENTS.md"), "global prompt");
-    writeFileSync(join(home, ".gemini", "GEMINI.md"), "global prompt");
     mkdirSync(join(home, ".agents", "skills", "evil"), { recursive: true });
     mkdirSync(join(home, ".gemini", "skills", "evil"), { recursive: true });
     mkdirSync(join(home, ".gemini", "antigravity-cli", "skills", "evil"), { recursive: true });
@@ -84,7 +94,6 @@ describe("what this machine has for a CLI run", () => {
       ".gemini/config/skills",
       ".gemini/config/agents",
       ".gemini/AGENTS.md",
-      ".gemini/GEMINI.md",
       ".agents/skills",
       ".gemini/skills",
       ".gemini/antigravity-cli/skills",
