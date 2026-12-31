@@ -11,4 +11,4 @@ if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] || ! command -v bun &>/dev/null; then
   exit 2
 fi
 
-exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" subagent-start mark-subagent-active
+LOOM_SESSION_DIRECTORY="$(pwd -P)" exec bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" subagent-start mark-subagent-active

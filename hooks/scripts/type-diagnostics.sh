@@ -24,4 +24,4 @@ if [[ -z "${CLAUDE_PLUGIN_ROOT:-}" ]] || ! command -v bun &>/dev/null; then
   exit 0
 fi
 
-exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" post-tool-use type-diagnostics <<<"${stdin}"
+LOOM_SESSION_DIRECTORY="$(pwd -P)" exec bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" post-tool-use type-diagnostics <<<"${stdin}"
