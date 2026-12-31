@@ -201,8 +201,8 @@ import {
   type MoveBindings,
   type SegmentMove,
 } from "./shell-directory-moves";
-import { MAX_SUBSTITUTION_DEPTH, splitHeredocs, type HeredocDocument } from "./shell-heredoc";
-import { plainReading } from "./shell-line-lexer";
+import { MAX_SUBSTITUTION_DEPTH, splitHeredocs, type HeredocBody, type HeredocDocument } from "./shell-heredoc";
+import { plainReading, UNSPELLED_ADVICE } from "./shell-line-lexer";
 import { nestedShellTexts, placeNested } from "./shell-nested-programs";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
 import { LOOSE_TEXT_ADVICE, looseTexts, type LooseText } from "./shell-loose-texts";
@@ -398,12 +398,12 @@ export interface GuardScope {
    *  (`LiteralLocations`, ADR-0125), so it is one literal part: no character
    *  of it can be a tag. */
   readonly protectedPlaceholder: (output: WordPart) => readonly WordPart[];
-  /** `judge`'s answer for a text at a depth, asked once in this decision
-   *  (`decideAt`). One text is reached as a substitution's body, as what it
-   *  prints and from both spellings of its line, so without this the work
-   *  would multiply at every level and spend the budget. */
-  readonly judgedOnce: (text: string, depth: number, judge: () => HookResult) => HookResult;
-  /** Has `judgedOnce` been asked for this text, at any depth? */
+  /** The decision for a text at a depth (`decideAt`), made once in this scope.
+   *  One text is reached as a substitution's body, as what it prints and from
+   *  both spellings of its line, so without this the work would multiply at
+   *  every level and spend the budget. */
+  readonly judgedOnce: Judge;
+  /** Has `judgedOnce` been asked for this text as a shell's, at any depth? */
   readonly wasJudged: (text: string) => boolean;
   /** What is left of this decision's reading: every reader it asks spends from here. */
   readonly budget: ReadingBudget;
@@ -453,27 +453,31 @@ export function guardScope(
   const guardedSegments = guardedDirs.map(toSegments);
   const protectedSegments = protectedDirs.map(toSegments);
   const insideSubagentDir = wordParts(`${locations.subagentDir}/`);
-  return {
+  const scope: GuardScope = {
     guardedState: (text) => referencesPattern(text, statePattern, guardedSegments, policy, budget),
     protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy, budget),
     ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
     protectedPlaceholder: (output) => [...insideSubagentDir, output],
-    ...rememberedJudgments(),
+    ...rememberedJudgments((text, kind, depth) => decideBothSpellings(text, kind, depth, scope)),
     budget,
     spell: spellingWithin(budget),
   };
+  return scope;
 }
 
-/** What one decision remembers of its judgments: the answers given so far are its own. */
-function rememberedJudgments(): Pick<GuardScope, "judgedOnce" | "wasJudged"> {
+/** The decision for a text of a kind, at its nesting depth. */
+type Judge = (text: string, kind: HeredocBody["kind"], depth: number) => HookResult;
+
+/** What one decision remembers of its judgments: the answers `judge` gave so far are its own. */
+function rememberedJudgments(judge: Judge): Pick<GuardScope, "judgedOnce" | "wasJudged"> {
   const answers = new Map<string, HookResult>();
   const judged = new Set<string>();
   return {
-    judgedOnce: (text, depth, judge) => {
-      const key = `${depth}:${text}`;
-      const answer = answers.get(key) ?? judge();
+    judgedOnce: (text, kind, depth) => {
+      const key = `${kind}:${depth}:${text}`;
+      const answer = answers.get(key) ?? judge(text, kind, depth);
       answers.set(key, answer);
-      judged.add(text);
+      if (kind === "shell") judged.add(text);
       return answer;
     },
     wasJudged: (text) => judged.has(text),
@@ -588,7 +592,7 @@ function decide(line: LiteralText, scope: GuardScope): HookResult {
  *  it. */
 function judgeLooseTexts(line: LiteralText, scope: GuardScope): HookResult {
   for (const one of looseTexts(line, scope.budget, scope.wasJudged)) {
-    if (one.kind === "unread") return unreadBlock(one.source, one.reason);
+    if (one.kind === "unread") return unreadBlock(`could not read ${displayText(one.source)}: ${displayText(one.reason)}`);
     if (scope.guardedState(one.text) && decideAt(one.text, 1, scope).kind === "block") return looseBlock(one);
   }
   return { kind: "allow" };
@@ -617,19 +621,32 @@ const mayNameGuarded = (text: string, scope: GuardScope): boolean => MAY_HIDE_A_
 /** The decision for guard text at a nesting depth: the line at 0, and each
  *  text cut from it (a heredoc's, a substitution's, a nested shell's) one
  *  level deeper. */
-const decideAt = (command: string, depth: number, scope: GuardScope): HookResult =>
-  scope.judgedOnce(command, depth, () => decideBothSpellings(command, depth, scope));
+const decideAt = (command: string, depth: number, scope: GuardScope, kind: HeredocBody["kind"] = "shell"): HookResult =>
+  scope.judgedOnce(command, kind, depth);
 
 /** A text is judged as written and in its plain spelling, and either may refuse
  *  it (ADR-0179); a text bash may not parse is refused for a guarded name
- *  anywhere in it. */
-function decideBothSpellings(command: string, depth: number, scope: GuardScope): HookResult {
+ *  anywhere in it. A command of which some words are not known is refused for
+ *  that; code of another interpreter has no such words. */
+function decideBothSpellings(command: string, kind: HeredocBody["kind"], depth: number, scope: GuardScope): HookResult {
   if (!spend(scope.budget, command.length * PARSED_COST)) return TOO_MUCH_BLOCK;
   const plain = plainReading(command);
+  if (plain.kind === "unspelled" && kind === "shell") return unspelledBlock(plain.reason);
   if (plain.kind === "unreadable" && plain.spellings.some(scope.guardedState)) return BLOCK;
   const written = judgeReading(command, depth, scope);
-  return written.kind === "block" || plain.text === command ? written : judgeReading(plain.text, depth, scope);
+  const respelled = plain.kind === "unspelled" ? plain.shown : plain.text;
+  return written.kind === "block" || respelled === command ? written : judgeReading(respelled, depth, scope);
 }
+
+/** The block for a command of which some words are not known. */
+const unspelledBlock = (reason: string): HookResult => ({
+  kind: "block",
+  message: [
+    "BLOCKED: The guard cannot tell every word of this command, so it cannot tell whether it changes loom-guarded state.",
+    `What the guard found: ${reason}.`,
+    UNSPELLED_ADVICE,
+  ].join("\n"),
+});
 
 /** The judgment of one spelling of a text. */
 function judgeReading(command: string, depth: number, scope: GuardScope): HookResult {
@@ -652,7 +669,7 @@ function judgeReading(command: string, depth: number, scope: GuardScope): HookRe
   // are inside that text.
   if (depth > MAX_SUBSTITUTION_DEPTH) return BLOCK;
   for (const body of hd.bodies) {
-    if (decideAt(body.text, depth + 1, scope).kind === "block") return BLOCK;
+    if (decideAt(body.text, depth + 1, scope, body.kind).kind === "block") return BLOCK;
   }
 
   // Lines that never reference a guarded path are not this guard's business.
@@ -685,7 +702,9 @@ function judgeReading(command: string, depth: number, scope: GuardScope): HookRe
  */
 function judgeNestedTexts(flat: FlattenedCommand, documents: readonly HeredocDocument[], depth: number, scope: GuardScope): HookResult {
   for (const handed of nestedShellTexts(placeNested(placedPipeChains(flat.flattened), flat.flattened, flat, documents).chains, scope.budget)) {
-    if (handed.kind === "unread") return unreadBlock(handed.source, handed.reason);
+    if (handed.kind === "unread") {
+      return unreadBlock(`cannot tell what text a shell is given by ${displayText(handed.source)}: ${displayText(handed.reason)}`);
+    }
     if (!mayNameGuarded(handed.text, scope)) continue;
     const judged = decideAt(handed.text, depth + 1, scope);
     if (judged.kind === "block") return judged;
@@ -693,12 +712,12 @@ function judgeNestedTexts(flat: FlattenedCommand, documents: readonly HeredocDoc
   return { kind: "allow" };
 }
 
-/** The block for a line that hands a shell a text the guard cannot tell. */
-const unreadBlock = (source: string, reason: string): HookResult => ({
+/** The block for a line with a text that the guard cannot tell, for the `failure`: what the guard could not do, and why. */
+const unreadBlock = (failure: string): HookResult => ({
   kind: "block",
   message: [
     "BLOCKED: This command runs text the guard cannot read, so the guard cannot tell whether it changes loom-guarded state.",
-    `The guard cannot tell what text a shell is given by ${displayText(source)}: ${displayText(reason)}.`,
+    `The guard ${failure}.`,
     "Write the commands out on the line, or put them in a script file and run that.",
   ].join("\n"),
 });

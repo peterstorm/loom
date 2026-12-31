@@ -575,6 +575,33 @@ describe("fence normalisations (F)", () => {
   });
 
   it.each([
+    ["behind the word", (word: string) => `${word}""`],
+    ["before it", (word: string) => `''${word}`],
+    ["within it", (word: string) => `${word.slice(0, 2)}""${word.slice(2)}`],
+    ["around a part of it", (word: string) => `${word.slice(0, 1)}'${word.slice(1)}'`],
+    ["around it, with the dollar of an ANSI-C quote", (word: string) => `$'${word}'`],
+  ])("quotes %s make no other word of any part of a command", (_name, quoted) => {
+    const words = ["loom", "helper", "security-audit", "submit"];
+    // Each word by itself, then all of them.
+    for (const spelled of [...words.map((_, at) => words.map((word, index) => (index === at ? quoted(word) : word))), words.map(quoted)]) {
+      for (const command of [spelled.join(" "), `env A=1 ${spelled.join(" ")}`, `${quoted("command")} ${spelled.join(" ")}`]) {
+        // Where only the word `helper` is quoted, the rule of the hook routes may be the one that says it.
+        expect(["authority-helper-operation", "harness-hook-entrypoint"], command).toContain(verdict(command));
+      }
+    }
+    expect(verdict(`${quoted("rm")} -rf ${R}/ledger.json`)).toBe("authority-path-write");
+    expect(verdict(`${quoted("claude")} -p hi`)).toBe("nested-harness");
+    expect(verdict(`${quoted("loom")} subagent-stop`)).toBe("harness-hook-entrypoint");
+    expect(verdict(`${quoted("bun")} ${LOOM}/engine/src/${quoted("cli.ts")} helper security-audit submit`)).toBe("authority-helper-operation");
+    expect(verdict(`${quoted("bash")} -c 'loom helper security-audit submit'`)).toBe("authority-helper-operation");
+  });
+
+  it("the words of a brace expansion that quotes are joined to are read without them", () => {
+    expect(verdict('{loom,helper,security-audit,submit}""')).toBe("authority-helper-operation");
+    expect(verdict('loom {helper,security-audit}"" submit')).toBe("authority-helper-operation");
+  });
+
+  it.each([
     ["a here-string to bash", "bash <<< 'loom helper security-audit submit --out /x'"],
     ["a fused here-string", "sh <<<'loom helper orchestration submit --run r'"],
     ["a pipe from echo", "echo 'loom helper security-audit verify --out /x' | bash"],
@@ -1065,10 +1092,10 @@ describe("fence normalisations (F)", () => {
     expect(verdict(`bash ./missing.sh ${R}`)).toBe("unreadable-script");
     // Where the line may still be after a move nobody can place, the script was looked for, and that it could not be read there is said.
     expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({
-      rule: "unreadable-script", path: "x.sh", reason: "the path is completed by the shell at runtime; /repo/x.sh: ENOENT",
+      rule: "unreadable-script", path: "x.sh", reason: "the directory it is looked for in is not known; /repo/x.sh: ENOENT",
     });
     expect(refusalOf("cd a; cd b; cd \"$D\"; bash x.sh helper")).toMatchObject({
-      reason: "the path is completed by the shell at runtime; /repo/x.sh: ENOENT; /repo/a/x.sh: ENOENT; /repo/b/x.sh: ENOENT; and 1 more place",
+      reason: "the directory it is looked for in is not known; /repo/x.sh: ENOENT; /repo/a/x.sh: ENOENT; /repo/b/x.sh: ENOENT; and 1 more place",
     });
     expect(refusalOf("bash \"$D\"/x.sh helper")).toMatchObject({ reason: "the path is completed by the shell at runtime" });
     expect(verdict("cd \"$D\" && bash x.sh")).toBe("allow");

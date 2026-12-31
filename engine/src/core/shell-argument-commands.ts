@@ -5,7 +5,7 @@
  * Pure.
  */
 
-import { commandAsSplit, commandName, unquote, withoutQuotes } from "./shell-command-head";
+import { commandAsSplit, unquote, withoutQuotes } from "./shell-command-head";
 import { namesLongOption } from "./option-words";
 import { READ_ONLY_STATE_COMMANDS } from "./tool-vocabulary";
 
@@ -79,7 +79,7 @@ export function givesOnlyArguments(segment: string): boolean {
   const given = xargsCommand(xargs.args);
   if (given.length === 0) return true;
   const options = xargs.args.slice(0, xargs.args.length - given.length).map(withoutQuotes);
-  const name = commandName(given[0]);
+  const name = withoutQuotes(given[0]);
   return READ_ONLY_STATE_COMMANDS.has(name)
     && !(options.some((option) => XARGS_REPLACE_OPTION.test(option)) && options.some((option) => name.includes(option.at(-1) ?? "")));
 }

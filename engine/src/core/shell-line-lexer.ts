@@ -19,10 +19,10 @@
  *  - `` `cmd` ``, `${ cmd; }` and `${|cmd; }` are `$( cmd )`, the first with its
  *    own backslashes gone; a `$((` or `((` that opens a subshell is `$( (` or `( (`;
  *  - a word with a brace group is the words bash makes of it (`{git,add}` is
- *    `git add`), up to `EXPANSION_ROOM`, past which `WORDS_LEFT_OUT` stands for the
- *    rest; where bash versions make different words, those of each, behind the same
- *    mark; not where no word of it can name what runs: in a loop's list, or as
- *    paths behind a variable (`$dir/{a,b}`) among a command's arguments;
+ *    `git add`); one with more words than `EXPANSION_ROOM` holds, or with others in
+ *    another version of bash, leaves the command `unspelled`; not where no word of it
+ *    can name what runs: in a loop's list, or as paths behind a variable
+ *    (`$dir/{a,b}`) among a command's arguments;
  *  - `$'…'` is the word it decodes to; a quote, a parenthesis or a backslash
  *    quoted within double quotes that hold another quote is a backslash and it;
  *  - a `case` pattern has its opening `(`; a `;`, `&`, `|` or `<<` that is text of an
@@ -90,14 +90,15 @@
  * A `((`, a `$((` and a here-document's delimiter are decided by a walk of their
  * own, one inside another where they nest. All walks of one reading share one
  * allowance (`Work`): text that nests past `MAX_NESTING`, or costs more than
- * `STEPS_PER_CHARACTER` a character, is `unclosed` and read no further.
+ * `STEPS_PER_CHARACTER` a character, is read no further. It is `unclosed`, and
+ * where it holds a brace, which may begin a word nobody wrote out, `unspelled`.
  *
  * Pure module: no I/O, no clock, no randomness.
  */
 
 import { append } from "./append";
 import { decodeAnsiC, findAnsiCClose } from "./shell-ansi-c";
-import { braceExpansion, isBraceSyntax, spelledWords, type BraceWords } from "./shell-brace-expansion";
+import { braceExpansion, isBraceSyntax, isWhole, type BraceWords } from "./shell-brace-expansion";
 import { CONTINUE, openQuoteAfter, quoteShellArgument, scanUnquoted, SHELL_QUOTE_CHARS, type ShellQuoteChar } from "./shell-quoting";
 import { COMMAND_WRAPPERS } from "./tool-vocabulary";
 
@@ -145,10 +146,18 @@ type HeredocOperator = Readonly<{
  * such a text can be trusted to be data, so a guard searches all of it for the
  * names it protects, in each of `spellings`. A quote that never closes is not
  * one: it is one quoted region to the end, for every reader alike.
+ * `unspelled` when some words of a command are not known, for the `reason`: what
+ * runs may be anything, so there is no text to judge, and a guard refuses the
+ * command, whatever it is and wherever the words are missing. `shown` is only for
+ * who collects what a command that ran says of itself, and is no whole answer.
  */
 export type PlainReading =
   | Readonly<{ kind: "readable"; text: string }>
+  | Readonly<{ kind: "unspelled"; reason: string; shown: string }>
   | Readonly<{ kind: "unreadable"; text: string; spellings: readonly string[] }>;
+
+/** How to write a command that a guard refuses as `unspelled`. */
+export const UNSPELLED_ADVICE = "Write the words out, or go through them in a `for` loop, and split the command into smaller ones.";
 
 /**
  * Where the next word stands:
@@ -270,11 +279,19 @@ const STEPS_PER_CHARACTER = 64;
 /** How many characters the brace groups of one reading may be spelled out to. */
 const EXPANSION_ROOM = 65_536;
 
-/** What the walks of one reading share: their allowance, the room for brace words, and the here-document delimiters they have made up. */
-type Work = { steps: number; limit: number; room: number; walks: number; exhausted: boolean; readonly command: string; delimiters: number };
+/** What the walks of one reading share: their allowance; whether they write brace words out, the room for these, and whether
+ *  some of them are not known; and the here-document delimiters they have made up. */
+type Work = {
+  steps: number; limit: number; walks: number; exhausted: boolean;
+  writesWords: boolean; room: number; missesWords: boolean;
+  readonly command: string; delimiters: number;
+};
 
-const newWork = (text: string): Work =>
-  ({ steps: 0, limit: STEPS_PER_CHARACTER * (text.length + 1), room: EXPANSION_ROOM, walks: 0, exhausted: false, command: text, delimiters: 0 });
+const newWork = (text: string): Work => ({
+  steps: 0, limit: STEPS_PER_CHARACTER * (text.length + 1), walks: 0, exhausted: false,
+  writesWords: true, room: EXPANSION_ROOM, missesWords: false,
+  command: text, delimiters: 0,
+});
 
 /** One walk in progress, local to `walkFrom`. */
 type Walk = {
@@ -896,33 +913,36 @@ function decodedFrom({ text, respelled }: Walk, start: number): readonly Replace
 }
 
 /**
- * Notes the words that bash makes of the brace word `[start, end)`. A redirect takes one word: with more, bash refuses it.
+ * Notes the words that bash makes of the brace word `[start, end)`, or that some of them are not known. A redirect takes one
+ * word: with more, bash refuses it.
  * Bash decodes a `$'…'` before it reads the braces, and a comma or a `..` in one counts (`braceExpansion`). So a word with
  * one is first written decoded, and the walk over that text expands it.
  */
 function expandWord(walk: Walk, frame: CommandFrame, start: number, end: number): void {
   const { text, work, expanded } = walk;
-  const decoded = decodedFrom(walk, start);
-  if (decoded.length > 0) {
+  /** Writes the word otherwise. What stands in a substitution of it is read again where it is written. */
+  const write = (replacements: readonly Replacement[]): void => {
     while ((expanded.at(-1)?.start ?? -1) >= start) expanded.pop();
-    append(expanded, decoded);
-    return;
-  }
+    append(expanded, replacements);
+  };
+  const decoded = decodedFrom(walk, start);
+  if (decoded.length > 0) return write(decoded);
   const word = text.slice(start, end);
   const syntax = new Set([...frame.braceSyntax].map((at) => at - start));
   const expansion = braceExpansion(word, syntax, work.room);
   if (expansion === null) return;
-  const words = spelledWords(expansion).join(" ");
+  const words = expansion.words.join(" ");
   // They are spelled by now, so they take their room, also where the word stays as it is written.
   work.room -= words.length;
   // As one word it is matched in each of its spellings (`braceWords`), and none of them names what runs.
   if (!mayNameCommand(frame) && isPathsBehindVariable(word, expansion)) return;
-  if (frame.redirected && (expansion.isCut || expansion.olderWords !== null || expansion.words.length !== 1)) return;
-  work.limit += STEPS_PER_CHARACTER * words.length;
-  // What stands in a substitution of this word is read again where the word is written out.
-  while ((expanded.at(-1)?.start ?? -1) >= start) expanded.pop();
+  if (!isWhole(expansion)) {
+    work.missesWords = true;
+    return;
+  }
+  if (frame.redirected && expansion.words.length !== 1) return;
   // `{1,2}>f` names no descriptor.
-  expanded.push({ start, end, text: /[<>]/.test(text.charAt(end)) ? `${words} ` : words });
+  write([{ start, end, text: /[<>]/.test(text.charAt(end)) ? `${words} ` : words }]);
 }
 
 /** End the word in progress before `end` and place the word after it. */
@@ -930,7 +950,7 @@ function endWord(walk: Walk, frame: CommandFrame, end: number): void {
   const start = frame.wordFrom;
   if (start === null) return;
   const word = walk.text.slice(start, end);
-  if (walk.whole && frame.braceSyntax.size > 0 && expandsBraces(frame, word)) expandWord(walk, frame, start, end);
+  if (walk.whole && walk.work.writesWords && frame.braceSyntax.size > 0 && expandsBraces(frame, word)) expandWord(walk, frame, start, end);
   frame.braceSyntax.clear();
   // The guards' grammar finds the command after a `then` or a `do` by the `;` before it, which bash allows there.
   if ((frame.closed || frame.position === "loop") && OPENS_LIST.has(word)) respell(walk, start, start, ";");
@@ -1421,8 +1441,11 @@ function walkWhole(text: string, work: Work, around: readonly Frame[]): Walk {
   endWord(walk, line, text.length);
   if (line.line.pending.length > 0) readBodies(walk, line, text.length);
   if (line.condition || walk.stack.some(neverClosed)) walk.unclosed = true;
-  // What a brace word leaves open would stand in each of its words, and one backtick close the other.
-  if (walk.unclosed) walk.expanded.length = 0;
+  // What a brace word leaves open would stand in each of its words, and one backtick close the other: none is written out.
+  if (walk.unclosed && walk.expanded.length > 0) {
+    walk.expanded.length = 0;
+    work.missesWords = true;
+  }
   return walk;
 }
 
@@ -1430,11 +1453,25 @@ function walkWhole(text: string, work: Work, around: readonly Frame[]): Walk {
  *  an array is not told apart from the line, and a quote runs to the end. */
 const neverClosed = (frame: Frame): boolean => (frame.kind === "command" ? frame.nested : frame.kind !== "double" && frame.kind !== "document");
 
-/** `walk`'s text with every continued line joined to the next, or, when none continues, with each brace word as its words,
- *  or, when there is none, with every substitution that spans lines beside a here-document run on a line of its own
- *  before: `sh -s "$(⏎a⏎)" <<E` as `: $(⏎a⏎)⏎sh -s "$(:)" <<E`. */
-function rewritten({ text, continuations, expanded, hoisted }: Walk): string {
-  if (continuations.length > 0) return replaced(text, continuations.map((start) => ({ start, end: start + 2, text: "" })));
+/** `command` with every continued line joined to the next. A joined line may open what its halves did not (`$` + `(`), so it
+ *  is read again. What these walks spell is thrown away, so they write no brace word out, and use up no delimiter. */
+function withLinesJoined(command: string, work: Work, around: readonly Frame[]): string {
+  const { writesWords, delimiters } = work;
+  let text = command;
+  work.writesWords = false;
+  while (text.includes("\\\n") && !work.exhausted) {
+    const { continuations } = walkWhole(text, work, around);
+    if (continuations.length === 0) break;
+    text = replaced(text, continuations.map((start) => ({ start, end: start + 2, text: "" })));
+  }
+  work.writesWords = writesWords;
+  work.delimiters = delimiters;
+  return text;
+}
+
+/** `walk`'s text with each brace word as its words, or, when there is none, with every substitution that spans lines beside a
+ *  here-document run on a line of its own before: `sh -s "$(⏎a⏎)" <<E` as `: $(⏎a⏎)⏎sh -s "$(:)" <<E`. */
+function rewritten({ text, expanded, hoisted }: Walk): string {
   if (expanded.length > 0) return replaced(text, expanded);
   return replaced(text, hoisted.flatMap(({ from, spanning }) => [
     { start: from, end: from, text: `: ${spanning.map(({ start, end }) => text.slice(start, end)).join(" ")}\n` },
@@ -1444,10 +1481,15 @@ function rewritten({ text, continuations, expanded, hoisted }: Walk): string {
 
 /** The walk of a whole command text once no line of it continues or need be moved, and no word has a brace group. */
 function walkRewritten(command: string, work: Work, around: readonly Frame[] = []): Walk {
-  let walk = walkWhole(command, work, around);
-  // A joined line may open what its halves did not (`$` + `(`), so it is read again.
-  while (walk.continuations.length + walk.expanded.length + walk.hoisted.length > 0 && !work.exhausted) walk = walkWhole(rewritten(walk), work, around);
-  return walk;
+  const text = withLinesJoined(command, work, around);
+  const { room } = work;
+  const walk = walkWhole(text, work, around);
+  if (work.exhausted || work.missesWords || walk.expanded.length + walk.hoisted.length === 0) return walk;
+  // The text is read again, so of what this walk spelled only what is written into it counts.
+  const written = walk.expanded.reduce((total, { text: words }) => total + words.length, 0);
+  work.room = room - written;
+  work.limit += STEPS_PER_CHARACTER * written;
+  return walkRewritten(rewritten(walk), work, around);
 }
 
 /** What quotes or escapes a character of a word, and what groups words or ends one. */
@@ -1468,7 +1510,13 @@ function plainText(command: string, work: Work, around: readonly Frame[] = []): 
 /** Read one whole command text (`PlainReading`). A piece cut from a line is none: whether a `#` in it opens a comment
  *  depends on what stood before it (` # } > f`, cut out of `${x:-a; # } > f`). */
 export function plainReading(command: string): PlainReading {
-  const { text, unclosed } = plainText(command, newWork(command));
+  const work = newWork(command);
+  const { text, unclosed } = plainText(command, work);
+  const unspelled = (reason: string): PlainReading => ({ kind: "unspelled", reason, shown: text });
+  if (work.exhausted && command.includes("{")) return unspelled("it nests more deeply, or takes more steps to read, than the guard follows, and holds a brace");
+  if (work.missesWords) {
+    return unspelled("a brace expansion in it has more words than the guard reads, or others in another bash, or stands in text that bash may not parse");
+  }
   return unclosed ? { kind: "unreadable", text, spellings: spellingsOf(command) } : { kind: "readable", text };
 }
 

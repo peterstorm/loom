@@ -11,7 +11,8 @@
  *
  * Of one kind of `{…}` bash 5.3 and the versions before it make different words:
  * one with a `..` that counts through nothing (`{x..{b,c}}`). Nobody knows which
- * bash will run a command, so such a word has both readings (`olderWords`).
+ * bash will run a command, so such a word has both readings (`olderWords`), and
+ * is no more known than one of which words were left out (`isWhole`).
  *
  * Pure.
  */
@@ -24,23 +25,8 @@ import { bracesOf, type BraceGroup } from "./shell-match-views";
  *  product cost. */
 export type BraceWords = Readonly<{ words: readonly string[]; olderWords: readonly string[] | null; isCut: boolean; joins: number }>;
 
-/** The body of the substitution that stands, in the plain spelling, where nobody can tell which words bash makes: for those
- *  that an expansion left out (`isCut`), and before each of two readings. It runs nothing, and who reads it knows that
- *  nobody can tell its output. */
-const LEFT_OUT = ": words that were left out";
-export const WORDS_LEFT_OUT = `$(${LEFT_OUT})`;
-/** Does the body of a substitution stand for words that nobody can tell? */
-export const standsForLeftOut = (body: string): boolean => body.trim() === LEFT_OUT;
-
-/** The words of an expansion as the plain spelling writes them. Where there are two readings, the words that both begin with
- *  come first, and then the rest of each behind a mark: from there on nobody knows what a word is, or where it stands. */
-export function spelledWords({ words, olderWords, isCut }: BraceWords): readonly string[] {
-  const end = isCut ? [WORDS_LEFT_OUT] : [];
-  if (olderWords === null) return [...words, ...end];
-  const parted = words.findIndex((word, at) => word !== olderWords[at]);
-  const same = parted === -1 ? words.length : parted;
-  return [...words.slice(0, same), WORDS_LEFT_OUT, ...words.slice(same), WORDS_LEFT_OUT, ...olderWords.slice(same), ...end];
-}
+/** Is each word known that bash makes of it, whichever bash it is? */
+export const isWhole = ({ isCut, olderWords }: BraceWords): boolean => !isCut && olderWords === null;
 
 /** The characters that brace expansion reads where nothing quotes them. */
 export const isBraceSyntax = (char: string): boolean => /^[{},.]$/.test(char);
@@ -56,8 +42,11 @@ type KeptRange = Readonly<{ close: number; sequence: "kept" }>;
 /** The groups of a word as one bash has them, by where each starts. */
 type Groups = ReadonlyMap<number, BraceGroup | KeptRange>;
 
-/** One word being expanded: its text, the same with each quoted brace, comma and dot masked, and what may still be spelled. */
-type Expansion = { readonly text: string; readonly masked: string; readonly groups: Groups; room: number; isCut: boolean; joins: number };
+/** One word being expanded: its text, the same with each quoted brace, comma and dot masked, what may still be spelled, and
+ *  whether some words of it are missing, or some empty ones. */
+type Expansion = {
+  readonly text: string; readonly masked: string; readonly groups: Groups; room: number; isCut: boolean; dropsEmpty: boolean; joins: number;
+};
 
 /** How the two ends of a sequence begin, both numbers or both letters by themselves. */
 const SEQUENCE_ENDS: readonly Readonly<{ first: RegExp; last: RegExp }>[] = [
@@ -98,15 +87,18 @@ const isEmpty = (word: string): boolean => word === "";
 const isNothing = (words: readonly string[]): boolean => words.length === 1 && words.every(isEmpty);
 
 /** Each of `before` followed by each of `after`, as far as the room goes: no word is made before it is charged, and of
- *  empty ones no more than are kept. */
+ *  empty ones no more than are kept. One that was not kept is missed where a text is joined to the others. */
 function eachWithEach(expansion: Expansion, before: readonly string[], after: readonly string[]): readonly string[] {
   if (isNothing(before)) return after;
   if (isNothing(after)) return before;
   if (before.every(isEmpty) && after.every(isEmpty)) {
-    const kept = Math.min(before.length * after.length, KEPT_EMPTY);
+    const all = before.length * after.length;
+    const kept = Math.min(all, KEPT_EMPTY);
+    if (kept < all) expansion.dropsEmpty = true;
     expansion.joins += kept;
     return Array<string>(kept).fill("");
   }
+  if (expansion.dropsEmpty) expansion.isCut = true;
   const words: string[] = [];
   for (const left of before) {
     for (const right of after) {
@@ -155,9 +147,9 @@ function listOptions(expansion: Expansion, from: number, close: number, depth: n
 }
 
 /** The options of a sequence as far as the room goes: the word does not spell them, as it does those of a list. */
-function sequenceOptions(expansion: Expansion, sequence: readonly string[]): readonly string[] {
+function sequenceOptions(expansion: Expansion, sequence: NonNullable<BraceGroup["sequence"]>): readonly string[] {
   const options: string[] = [];
-  for (const option of sequence) {
+  for (const option of sequence()) {
     expansion.room -= option.length + 1;
     if (expansion.room < 0 && options.length > 0) {
       expansion.isCut = true;
@@ -190,7 +182,7 @@ function expand(expansion: Expansion, from: number, to: number, depth: number): 
   return eachWithEach(expansion, words, [asText(expansion, read, to)]);
 }
 
-/** One option of a sequence as shell text. A number stands for itself, and so does the glob that stands for a long range. */
+/** One option of a sequence as shell text. A number stands for itself. */
 const asCharacters = (option: string): string => (/^[^A-Za-z0-9]$/.test(option) ? `\\${option}` : option);
 
 /** A `#` that begins a word of its own would open a comment. */
@@ -198,14 +190,16 @@ const asWord = (word: string): string => (word.startsWith("#") ? `\\${word}` : w
 
 /** The words of `text` with these `groups`, and the expansion they came from. */
 function wordsWith(groups: Groups, text: string, masked: string, room: number): Readonly<{ words: readonly string[]; expansion: Expansion }> {
-  const expansion: Expansion = { text, masked, groups, room, isCut: false, joins: 0 };
+  const expansion: Expansion = { text, masked, groups, room, isCut: false, dropsEmpty: false, joins: 0 };
   return { words: expand(expansion, 0, text.length, 0).filter((one) => !isEmpty(one)).map(asWord), expansion };
 }
 
 /**
  * The words of `word`, or null when it stays as it is in every bash. `syntax` are the places of its braces, commas and dots
  * that nothing quotes, and `room` is how many characters may be spelled in counting out sequences and joining what groups
- * offer: a list alone does neither, so each of its words is always there. A second reading has what the first left of it.
+ * offer to each other and to the text beside them. Only a list that stands alone, or in another, does neither, so each of
+ * its words is always there; of a list with a text before or behind it (`a{b,c}`) words may be left out. A second reading
+ * has what the first left of the room.
  */
 export function braceExpansion(word: string, syntax: ReadonlySet<number>, room: number): BraceWords | null {
   const masked = word.replace(/[{},.]/g, (char, at: number) => (syntax.has(at) ? char : "_"));

@@ -786,6 +786,8 @@
         "tests/core/shell-nested-programs-texts.test.ts",
         "tests/core/shell-loose-texts.test.ts",
         "tests/core/guard-stdin-routes.test.ts",
+        "tests/fixtures/gnu-tools.test.ts",
+        "tests/fixtures/finished-bash.test.ts",
         "--outputFile=../.loom/completion-reports/host-tools-probe-repair.xml"
       ],
       "cwd": "engine",

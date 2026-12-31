@@ -41,8 +41,9 @@
 import { match } from "ts-pattern";
 import { bundles, namesLongOption, splitAtEndOfOptions } from "./option-words";
 import { GIT_COMMAND_OPTIONS, type CommandOptionSubcommand } from "./read-only-git";
+import { UNSPELLED_ADVICE } from "./shell-line-lexer";
 import { TOO_MUCH_ADVICE } from "./shell-match-views";
-import { gitInvocations,type GitInvocation, type ProtectedPathContext } from "./subagent-authority";
+import { gitInvocations, type GitInvocation, type ProtectedPathContext } from "./subagent-authority";
 
 /** One word of an invocation: its one spelling, or null when the shell completes it. */
 type GitWord = string | null;
@@ -554,6 +555,7 @@ const UNREAD_LINE_TEXT: Readonly<Record<UnreadLine["cause"], string>> = Object.f
   "unparseable": `the guard cannot parse this line, ${NAMES_GIT_TEXT}`,
   "too-deep": `this line nests commands more deeply than the guard reads, ${NAMES_GIT_TEXT}`,
   "unread-program": "this command gives a shell a text the guard cannot read, which may be a Git command that changes the repository. Write the commands out on the line.",
+  "unspelled-words": `the guard cannot tell every word of this command, so it may run a Git command that changes the repository. ${UNSPELLED_ADVICE}`,
   "too-much": `this command can expand in more ways than the guard reads, so it may run a Git command that changes the repository. ${TOO_MUCH_ADVICE}`,
 });
 

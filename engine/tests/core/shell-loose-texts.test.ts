@@ -14,6 +14,7 @@ import { MAX_SUBSTITUTION_DEPTH } from "../../src/core/shell-heredoc";
 import { looseTexts } from "../../src/core/shell-loose-texts";
 import { readingBudget } from "../../src/core/shell-match-views";
 import { quoteShellArgument as single } from "../../src/core/shell-quoting";
+import { displayText } from "../../src/core/shell-word-parts";
 import { decideSubagentAuthority, readAuthorityLine, renderSubagentAuthorityRefusal, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { guardDecision, guardMessage } from "../fixtures/guard-decision";
@@ -41,6 +42,8 @@ const UNKNOWN_ROUTES: readonly Route[] = [
   ["a variable that printf sets, its name in the option", (text) => `printf -vx '%s' ${single(text)}; eval "$x"`],
   ["a part of an array", (text) => `x=(ls ${single(text)}); eval "\${x[1]}"`],
   ["a loop over texts", (text) => `for x in ls ${single(text)}; do eval "$x"; done`],
+  ["a choice of texts", (text) => `select x in ls ${single(text)}; do eval "$x"; done`],
+  ["a part added to an array", (text) => `x=(ls); x+=(${single(text)}); eval "\${x[1]}"`],
   ["the words of the line", (text) => `set -- ${single(text)}; eval "$1"`],
   ["the word of a function", (text) => `f() { eval "$1"; }; f ${single(text)}`],
   ["the lines of an array", (text) => `mapfile -t x <<<${single(text)}; eval "\${x[0]}"`],
@@ -87,29 +90,34 @@ describe("a text that no detailed answer follows is refused where a program on t
   });
 
   it.each([
-    ["loom helper security-audit finalize", "authority-helper-operation"], ["loom helper revise-contract x", "parent-only-helper"], ["claude -p hi", "nested-harness"],
-    ["bun /x/engine/src/cli.ts subagent-stop", "harness-hook-entrypoint"], [`rm -rf ${PROTECTED.replace("dir", 'd"i"r')}`, "authority-path-write"],
-  ])("names the rule that refuses the text as a command: %s", (text, asCommand) => {
+    ["loom helper security-audit finalize", "authority-helper-operation", null], ["loom helper revise-contract x", "parent-only-helper", null],
+    ["claude -p hi", "nested-harness", null], ["bun /x/engine/src/cli.ts subagent-stop", "harness-hook-entrypoint", null],
+    [`rm -rf ${PROTECTED.replace("dir", 'd"i"r')}`, "authority-path-write", PROTECTED],
+    ["ls {a..{b,c}}", "unspelled-words", "a brace expansion in it has more words than the guard reads, or others in another bash, or stands in text that bash may not parse"],
+  ])("names the rule that refuses the text as a command, and what it found: %s", (text, asCommand, cause) => {
     const refused = decideSubagentAuthority(`x=${single(text)}; bash -c "$x"`, PROTECTED_DIR_CONTEXT);
-    expect(refused).toEqual({ kind: "refuse", refusal: { rule: "unopened-text", segment: text, source: "the value of a variable", asCommand } });
+    expect(refused).toEqual({ kind: "refuse", refusal: { rule: "unopened-text", segment: text, source: "the value of a variable", asCommand, cause } });
     const shown = refused.kind === "refuse" ? renderSubagentAuthorityRefusal(refused.refusal, PROTECTED_DIR_CONTEXT) : "";
     expect(shown).toContain("Rule: unopened-text");
-    expect(shown).toContain(`The rule \`${asCommand}\` refuses it as a command`);
+    expect(shown).toContain(`The rule \`${asCommand}\` refuses it as a command${cause === null ? "" : `: ${cause}`}.`);
     expect(shown).toContain("a program on the line may run it");
     expect(shown).toContain("a Bash call of its own");
   });
 
   it("says that it did not read what is nested too deeply, for both guards", () => {
     const line = `${"x $(".repeat(MAX_SUBSTITUTION_DEPTH + 1)}ls${")".repeat(MAX_SUBSTITUTION_DEPTH + 1)}; bash`;
-    expect(guardMessage(line)).toContain("a command nested in this line: it is nested too deeply");
     expect(authority(line, PROTECTED_DIR_CONTEXT)).toBe("refuse");
+    // The authority guard's detailed reading refuses this line before the net is asked.
+    const unread = {
+      rule: "unread-program", reader: "anyone",
+      segment: displayText(line), source: displayText("a command nested in this line"), reason: displayText("it is nested too deeply"),
+    } as const;
+    for (const message of [guardMessage(line), renderSubagentAuthorityRefusal(unread, PROTECTED_DIR_CONTEXT)]) {
+      expect(message).toContain("could not read a command nested in this line: it is nested too deeply");
+      expect(message).not.toContain("shell is given");
+    }
   });
 
-  it("says that a brace expansion left words out, for both guards", () => {
-    const line = `echo {x,${"e".repeat(300)}}${"{,,,,,,,,}".repeat(3)} | ./filter | bash`;
-    expect(guardMessage(line)).toContain("a brace expansion: it has more words than the guard reads");
-    expect(decideSubagentAuthority(line, PROTECTED_DIR_CONTEXT)).toMatchObject({ kind: "refuse", refusal: { rule: "unread-program", source: "a brace expansion" } });
-  });
 });
 
 describe("what the net leaves alone", () => {
@@ -130,6 +138,11 @@ describe("what the net leaves alone", () => {
     ["only the text speaks of a shell", (text) => `cat <<'E'\n${text}\nbash, source: eval\nE`],
     ["only what is printed speaks of a shell", (text) => `echo "bash -c ${text.replaceAll('"', '\\"')}"; echo 'eval ${text}'; ls -la`],
     ["the text is a message of Git", (text) => `git -C /repo commit -F - <<'E'\n${text}\nE\ntrap - EXIT`],
+    ["the text is the message of a tag", (text) => `git tag -a v1 -F - <<'E'\n${text}\nE\ntrap - EXIT`],
+    ["the text is a note", (text) => `git notes add -F - <<'E'\n${text}\nE\ntrap - EXIT`],
+    ["the text is the body of an issue", (text) => `gh issue create --body-file - <<'E'\n${text}\nE\ntrap - EXIT`],
+    ["the text is the notes of a release", (text) => `gh release create v1 --notes-file - <<'E'\n${text}\nE\ntrap - EXIT`],
+    ["the text is the body of a request", (text) => `gh api repos/o/r/issues --input - <<'E'\n${text}\nE\ntrap - EXIT`],
     ["the text is piped into a message", (text) => `printf '%s' '${text}' | gh pr create --body-file -; trap - EXIT`],
     ["the text is an operand of another command", (text) => `git log --grep '${text}'; trap - EXIT`],
     ["an interpreter beside a value", (text) => `x='${text}'; python3 -V`],
@@ -147,6 +160,12 @@ describe("what the net leaves alone", () => {
     const line = (move: string): string => `cat <<<'rm led"g"er.json'; eval "$x"${move}`;
     expect(authority(line(`; cd "$D"`), PROTECTED_DIR_CONTEXT)).toBe("allow");
     expect(authority(`cat <<<'rm d"i"r/x'; eval "$x"; cd "$D"`)).toBe("refuse");
+  });
+
+  it("what a text leaves to its runtime, though the same is refused where it is typed: nobody knows that it runs", () => {
+    const operation = `loom helper "$H" verify`;
+    expect(authority(operation, PROTECTED_DIR_CONTEXT)).toBe("refuse");
+    expect(authority(`x=${single(operation)}; eval "$x"`, PROTECTED_DIR_CONTEXT)).toBe("allow");
   });
 
   it("a text that only reads, and a value of one word", () => {
@@ -287,14 +306,6 @@ describe("looseTexts", () => {
     expect(looseTexts(nested(MAX_SUBSTITUTION_DEPTH + 1, "ls"), readingBudget())).toEqual([]);
   });
 
-  it("says that it did not read the rest of a brace expansion, where words are printed or kept", () => {
-    const rest = [{ kind: "unread", source: "a brace expansion", reason: "it has more words than the guard reads, or others in another bash" }];
-    const unread = (line: string) => looseTexts(line, readingBudget()).filter(({ kind }) => kind === "unread");
-    const many = "{1..99}{1..99}{1..99}";
-    for (const line of [`set -- ${many}; eval "$1"`, `x=(${many}); eval "$x"`, `f() { eval "$1"; }; f ${many}`, `echo ${many} | ./filter | bash`]) expect(unread(line), line).toEqual(rest);
-    for (const line of [`touch ${many}; bash x.sh`, `set -- ${many}; ls`, `echo ${many} > f; bash x.sh`, `set -- ${many}; python3 x.py`, "set -- {1..99}; eval \"$1\""]) expect(unread(line), line).toEqual([]);
-  });
-
   it("shows a text without what a program further in takes off it", () => {
     expect(texts(`cat <<<'a"b" \\x63 \\144 \\u0065\\tf\\ng \\h'; bash`)).toEqual([`a"b" \\x63 \\144 \\u0065\\tf\\ng \\h`, "ab c d e\tf\ng h"]);
   });
@@ -303,13 +314,16 @@ describe("looseTexts", () => {
     expect(texts(`printf "$f" 'a b'; bash`)).toEqual(["$f a b"]);
   });
 
-  it("spends its reading from the budget, and stops at its end", () => {
+  it("spends its reading from the budget, and says so where it stops at its end", () => {
+    const tooMuch = { kind: "unread", source: "the rest of this command", reason: "it is too much to read" };
     const budget = readingBudget();
     const whole = budget.charactersLeft;
     looseTexts("echo a b; bash", budget);
     expect(budget.charactersLeft).toBeLessThan(whole);
     // Not enough to look at the command, and enough for that but not to read it.
-    for (const charactersLeft of [3, "echo a b; bash".length]) expect(looseTexts("echo a b; bash", { charactersLeft }), `${charactersLeft}`).toEqual([]);
+    for (const charactersLeft of [3, "echo a b; bash".length]) expect(looseTexts("echo a b; bash", { charactersLeft }), `${charactersLeft}`).toEqual([tooMuch]);
+    // What was found before it ended stands beside it.
+    expect(looseTexts("printf '%60000d' 1; bash", { charactersLeft: 60_000 })).toMatchObject([{ kind: "literal" }, tooMuch]);
   });
 
   it("pays for what a printer prints, and has none printed once nothing is left", () => {

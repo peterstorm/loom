@@ -374,8 +374,9 @@ interpreter code built at runtime, a pattern that matches only an ancestor of
 an authority root and that a program hands to a shell (`watch "rm -rf /tm*"`)
 or that code expands in a way the guard does not read
 (`glob.glob("/" + "t*")`), or a script whose text is runtime-built.
-`engine/tests/core/subagent-authority.test.ts` pins each of these as a known
-gap. What `printf` and `echo` print for a shell is read with its escapes
+`engine/tests/core/subagent-authority.test.ts` pins an example of most of these
+as a known gap. A command of which the guard cannot tell every word, such as one
+with a very large brace expansion, is refused (ADR-0179). What `printf` and `echo` print for a shell is read with its escapes
 decoded. On a line that also runs a shell or an interpreter, what is printed,
 a here-document and a here-string are judged even where no known route leads
 to it, and beside a shell the value of a variable too (ADR-0179). That net is

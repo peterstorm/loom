@@ -278,7 +278,7 @@ describe("a refused reading says so", () => {
     const text = renderSubagentAuthorityRefusal(refused.refusal, PROTECTED_DIR_CONTEXT);
     expect(text).toContain("Rule: too-much-to-read");
     expect(text).toContain(ADVICE);
-    expect(text).toContain('Command: "cd {1..16}');
+    expect(text).toContain('Command: "cd \\"{1..16}');
     expect(text).not.toMatch(/may not change|cannot be parsed|Do not retry/);
     expect(text.length).toBeLessThan(1_000);
   });
@@ -296,7 +296,7 @@ describe("a refused reading says so", () => {
     expect(write).toMatchObject({ effect: { kind: "unread-line", cause: "too-much" }, repository: null });
     expect(sharedTreeGitRefusal("T1", write)).toContain(ADVICE);
     expect(sharedTreeGitRefusal("T1", write)).not.toContain("it names a Git command");
-    expect(decideProtectedPathWrite(SPENDING_COMMAND, context, ["/repo/src/a.ts"])).toMatchObject({ kind: "too-much", segment: expect.stringContaining("cd {1..16}") });
+    expect(decideProtectedPathWrite(SPENDING_COMMAND, context, ["/repo/src/a.ts"])).toMatchObject({ kind: "too-much", segment: expect.stringContaining('cd "{1..16}') });
   });
 });
 

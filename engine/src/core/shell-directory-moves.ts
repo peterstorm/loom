@@ -45,7 +45,6 @@
 import { match, P } from "ts-pattern";
 import {
   analyzeCommandHead,
-  commandName,
   loopHeader,
   MAX_EVAL_DEPTH,
   mayBindUnseenName,
@@ -54,6 +53,7 @@ import {
   resolvedCommand,
   shellWords,
   unquote,
+  withoutQuotes,
   withoutReservedWords,
   type CutCommand,
 } from "./shell-command-head";
@@ -258,7 +258,7 @@ function writtenAt(segment: string, depth: number): WrittenMove {
   if (analyzed === null || loopHeader(shellWords(withoutReservedWords(segment))) !== null) return STAYS;
   let command: MoveCommand = analyzed;
   for (let first = command.args[0]; IN_SHELL_RUNNERS.has(command.head) && first !== undefined && !unquote(first).startsWith("-"); first = command.args[0]) {
-    command = { cut: command.cut, head: commandName(first), args: command.args.slice(1) };
+    command = { cut: command.cut, head: withoutQuotes(first), args: command.args.slice(1) };
   }
   // `command -v cd` / `command -V cd` describes the command; it runs nothing.
   if (command.head === "command" && /^-[A-Za-z]*[vV]/.test(unquote(command.args[0] ?? ""))) return STAYS;

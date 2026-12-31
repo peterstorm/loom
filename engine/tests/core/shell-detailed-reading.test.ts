@@ -62,6 +62,7 @@ describe("a here-document is given to the segment its opener stands in", () => {
 
   it.each([
     "bash <<'E'", "ls; bash <<'E'; cat a", "cat a | bash <<'E' | wc -l", "ls && { bash <<'E'; }", "cat <<'E' | bash", "cat a; cat <<'E' | bash; ls", "{ cat <<'E'; } | bash",
+    "while command read -r l; do eval \"$l\"; done <<'E'", "while read -r l; do builtin eval \"$l\"; done <<'E'", "while builtin read -r l; do command eval \"$l\"; done <<'E'",
     "echo \"$(ls)\" $(ls); bash <<'E'", "bash 0<<'E' && ls", "cat <<'F' <<'E' | bash; ls\nx\nF",
   ])("which runs it: %s", (line) => {
     expect(guardDecision(documented(line))).toBe("block");

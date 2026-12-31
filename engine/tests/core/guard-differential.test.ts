@@ -57,12 +57,14 @@ describe("the list of verdicts that moved between two goldens", () => {
     entry("allowed", "block 1", ["rule 1", "rule 1"], "0 1"), entry("another rule", "block 1", ["rule 1"], "1 1"), entry("unverified", "block 1", ["rule 1"], "2 1"), entry("gone", "block 1", [], "0 1"),
   ];
 
-  it("names each guard and context that moved, and which moves are toward allow", () => {
-    expect(verdictMoves(BEFORE, [
+  it("names each guard and context that moved, which moves are toward allow, and how many commands only one golden holds", () => {
+    const { moves, onlyBefore, onlyAfter } = verdictMoves(BEFORE, [
       BEFORE[0], entry("other text", "block 2", ["rule 2"], "1 2"), entry("refused", "block 1", ["allow 1"], "1 1"),
       entry("allowed", "block 1", ["rule 1", "allow 1"], "0 1"), entry("another rule", "block 1", ["other 1"], "1 1"),
-      entry("unverified", "block 1", ["rule 1"], "1 1"), entry("new", "allow 1", ["allow 1"], "0 1"),
-    ])).toEqual([
+      entry("unverified", "block 1", ["rule 1"], "1 1"), entry("new", "allow 1", ["allow 1"], "0 1"), entry("newer", "allow 1", ["allow 1"], "0 1"),
+    ]);
+    expect({ onlyBefore, onlyAfter }).toEqual({ onlyBefore: 1, onlyAfter: 2 });
+    expect(moves).toEqual([
       { command: "refused", places: ["state: allow -> block", "verify runs: 0 -> 1"], isTowardAllow: false },
       { command: "allowed", places: ["authority 1: rule -> allow"], isTowardAllow: true },
       { command: "another rule", places: ["authority 0: rule -> other"], isTowardAllow: false },
@@ -219,6 +221,20 @@ describe("the operand of a redirect", () => {
     expect(decisionsRespelled(command, "< .)", "< f)")).toBe(decisionsRespelled(command.replace("< .)", "< f)"), "< .)", "< f)"));
     // On a line that does rebind a name, the same `cd` is still not trusted.
     expect(answers(`hash -p ./x cd; ${command}`).subagent).toEqual(["authority-path-write", "authority-path-write", "authority-path-write"]);
+  });
+});
+
+/**
+ * A command of which some words are not known is refused whole (`unspelled-words`, ADR-0179), and is one verification run that
+ * nobody can read, however many its parts would have been. So this golden command moved from two such runs to one. The import
+ * gate refuses a line for the first run that it cannot place, so that is no way past it.
+ */
+describe("a command of which some words are not known", () => {
+  it("is one verification run that cannot be placed, whatever its parts are", () => {
+    const command = GOLDEN.map((entry) => entry.command).find((line) => line.includes("helper mark-tests-passed .claude/{state,x})\" $(tee ")) ?? "";
+    expect(decisionKinds(command)).toEqual({ state: "block", subagent: Array(3).fill("unspelled-words") });
+    expect(guardDecisions(command).verify).toMatchObject([{ kind: "unresolved" }]);
+    expect(guardDecisions(command.replace("{state,x}", "state")).verify).toMatchObject([{ kind: "unresolved" }, { kind: "unresolved" }]);
   });
 });
 

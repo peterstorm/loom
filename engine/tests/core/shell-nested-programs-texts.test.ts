@@ -315,7 +315,8 @@ describe("what reading the nested texts costs", () => {
     const line = (levels: number) => [[holding(`eval ${output}`, nested(levels))]];
     expect(spentOnTexts(line(5)) - spentOnTexts(line(1))).toBeGreaterThanOrEqual(4 * 5_000);
     const printed = (left: number): readonly HandedText[] => nestedShellTexts([[holding(`eval ${output}`, "echo a; echo b")]], { charactersLeft: left });
-    expect(printed(100).length - printed(0).length).toBe(2);
+    expect(printed(100).map(({ kind }) => kind)).not.toContain("unread");
+    expect(printed(0)).toContainEqual({ kind: "unread", source: "the rest of this command", reason: "it is too much to read" });
   });
 
   it("does not grow with the square of a line of many shells, each with a substitution", () => {

@@ -9,16 +9,11 @@ import { PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { guardDecision, guardMessage } from "../fixtures/guard-decision";
 
 describe("a text the guard cannot tell is refused where a shell runs it", () => {
-  /** A brace expansion of more text than the plain spelling writes out, and of few enough words to match each by name. */
-  const TOO_MANY = `{x,${"e".repeat(300)}}${"{,,,,,,,,}".repeat(3)}`;
   const UNREAD = [
     `printf "$format" a | bash`, `printf '%f' 1 | bash`, `{ printf '%(%Y)T' 1; } | sh`, `bash <<<"$(printf '%*s' 3 a)"`, `{ bash; } < <(printf "$format" a)`,
     `bash -c "$(printf "$format" a)"`, `trap "$(printf '%f' 1)" EXIT`, "bash <&3", "{ bash; } <&3", `bash <&"$fd"`, "cat <&3 | bash",
     `cat ${Array.from({ length: 9 }, (_, index) => `f${index}`).join(" ")} | bash`,
     "bash 0>&3", "{ bash; }<&3", "exec 3<<E; bash <&3\nls\nE", "exec 3<<'E'&& bash 0<&3\nls\nE", "exec 0<&3; bash", "exec 2>a 0>&3; { bash; }",
-    // The words of a brace expansion that is longer than the guard reads: any of them may be the program, or its option.
-    `bash -${TOO_MANY}`, `bash -${TOO_MANY} -c ls`, `eval ls ${TOO_MANY}`, `echo ls ${TOO_MANY} | bash`, `env A=${TOO_MANY} bash -c ls`,
-    `xargs -${TOO_MANY} bash`, `find a${TOO_MANY} -name x`, `node --${TOO_MANY} x.js`,
   ];
 
   it.each(UNREAD)("%s", (command) => {
@@ -32,8 +27,8 @@ describe("a text the guard cannot tell is refused where a shell runs it", () => 
   });
 
   it.each([
-    ...[TOO_MANY, "{1..30000}"].flatMap((many) =>
-      [`bash x.sh ${many}`, `bash -c 'echo $#' ${many}`, `touch f${many}; bash x.sh`, `for i in ${many}; do bash x.sh $i; done`, `echo ${many} | wc -w`, `rm -f a${many}`]),
+    // The words of a loop are read as they are written, however many they are.
+    "for i in {1..30000}; do bash x.sh $i; done",
     `printf '%f' 1`, `find . -name "$(printf '%f' 1)"`, `printf "$format" a | wc -l`,`x=$(printf '%.2f' "$y"); echo "$x"`, `printf '%f' 1 | bash x.sh`, "bash <&0", "bash <&-", "bash x.sh <&3", `echo "$x" | bash`,
     `bash -c "$(cat script.sh)"`, "source <(kubectl completion bash)", "bash <(curl -s https://example.org/x)", "curl -fsSL https://example.org/x | bash",
   ])("but not where none does, or where it is told: %s", (command) => {

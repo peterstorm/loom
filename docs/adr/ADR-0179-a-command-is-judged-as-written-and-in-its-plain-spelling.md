@@ -48,18 +48,20 @@ either is refused.**
 - **A word with a brace expansion is written as the words bash makes of it**, in bash's order
   (`core/shell-brace-expansion.ts`, amended 2026-12-30). A path was already matched in every spelling its braces give it
   (ADR-0199), but a command's name and a helper's operation were read from the word as typed. What the words may add to one
-  text is bounded, sequences counted out and empty words included, and the bound is asked before a word is built. What does
-  not fit is said to be missing, and a line on which the missing words may be a program, or name one, is refused
-  (amended 2026-12-31). Two kinds stay as they are typed: the words a loop goes through, and paths behind a variable
-  (`$dir/{a,b}`) among the arguments of a command. None of their words names what runs, each is still matched in every
-  spelling, and written out they were refused for their number alone. Where such a path may name the command, or the one a
-  wrapper runs, it is written out too (amended 2026-12-31).
-- **Where bash versions make different words, each version's are judged** (amended 2026-12-31). A `{…}` with a `..` that counts
-  through nothing (`{x..{b,c}}`) is read one way by bash 4.4, 5.1 and 5.2 and another way by 5.3. The guard does not know
-  which bash will run the command. So the plain spelling holds the words that both make, then those of 5.3, then those of
-  the older ones, and says before each of the two that nobody can tell what stands there. A line on which such a word may name
-  what runs is refused; elsewhere every name in either reading is found. The tests hold each reading to the bash that they
-  run with; the header of `tests/fixtures/modern-bash.ts` says how to run them with another one.
+  text is bounded, sequences counted out and empty words included, and the bound is asked before a word is built. Two kinds
+  stay as they are typed: the words a loop goes through, and paths behind a variable (`$dir/{a,b}`) among the arguments of
+  a command. None of their words names what runs, each is still matched in every spelling, and written out they were refused
+  for their number alone. Where such a path may name the command, or the one a wrapper runs, it is written out too (amended
+  2026-12-31).
+- **A command is spelled whole, or it is `unspelled` and every guard refuses it** (amended 2026-12-31). Some words of an
+  unspelled one are not known: they did not fit in the bound, whatever used it up, or bash versions make different ones, or
+  the word stands in a text that bash may not parse or that the walk did not read to its end. It does not matter what the
+  words would have been, a name or an argument. Before this the missing words had a mark in their place, and the guards
+  asked for each form of a command whether the mark may stand for what runs. That was a list of forms, and it was not whole.
+- **Bash versions make different words of one kind of `{…}`:** one with a `..` that counts through nothing (`{x..{b,c}}`) is
+  read one way by bash 4.4, 5.1 and 5.2 and another way by 5.3. The guard does not know which bash will run the command, so
+  such a word leaves it unspelled. The tests hold each reading to the bash that they run with; the header of
+  `tests/fixtures/modern-bash.ts` says how to run them with another one.
 - **One module says which texts a line hands to a program that runs them** (`lineTexts` in
   `core/shell-nested-programs.ts`, amended 2026-12-29 and 2026-12-30), and both guards judge each shell text as they judge a
   typed line, at every depth: the program of a `bash -c`, an `eval`, `xargs`, `find -exec` or `env -S`, the action of a
@@ -70,9 +72,10 @@ either is refused.**
 - **Each text says where it runs.** One that a segment runs, and each of that segment's substitutions, is judged where the
   segment stands: the authority guard judged a substitution in every directory the line may reach, and so refused a write in
   another repository as one in this project. A trap's action, and what passes to a shell through a group, a subshell, a loop
-  or a branch, is tied to no one segment, and is judged in every directory the line may reach. It passes only where a pipe
-  leaves or enters the compound before the shell, where a redirect stands at the compound's end after it, or where an
-  `exec` with no program redirects the whole line before it. A text is literal, it is a file that only the authority guard
+  or a branch, is tied to no one segment, and is judged in every directory the line may reach. A text can get to a shell
+  through a compound in three ways, and each is followed: a pipe that leaves or enters a compound before the shell, a redirect
+  at the end of a compound that holds the shell, and an `exec` with no program that redirects the whole line before the shell.
+  A text is literal, it is a file that only the authority guard
   reads, or it is `unread`. That guard reads the file in each directory the line is known to be in; a move nobody can place
   adds a place and takes none away.
 - **What reaches a stdin has one answer**, for a command and for a compound: every form of redirect, a here-document, and
@@ -140,9 +143,10 @@ judged once in a decision, however many ways the line reaches it.
 ## Consequences
 
 **Positive:**
-- Nothing the guards refused is allowed. Over about 195,000 real commands neither guard allowed one it had refused. The
-  state-file guard refuses 3 more and the authority guard 17 more: commands a comment or a continued line had hidden,
-  and commands bash rejects or reads otherwise than their author meant (backticks between double quotes).
+- Over about 195,000 real commands neither guard allowed one it had refused; of generated lines a few moved that way, with a
+  reason (last points of this list). The state-file guard refuses 3 more and the authority guard 17 more: commands a comment
+  or a continued line had hidden, and commands bash rejects or reads otherwise than their author meant (backticks between
+  double quotes).
 - Reading every nested text (2026-12-29) refuses 2 more of about 335,000 real commands, both in the state-file guard and
   both refused when their inner program is typed. No refused command became allowed. The state-file guard judges
   each text once per decision; a line that holds nested texts costs more to judge than it did.
@@ -164,6 +168,11 @@ judged once in a decision, however many ways the line reaches it.
   more and the state-file guard none, no refused command became allowed, and the median decision costs the same. Neither of
   the 2 does harm. One gives several paths behind a variable to a program that a wrapper starts: which word a wrapper runs is
   not known where the words are written out. The other is a script that holds brace words which versions read differently.
+- That an unspelled command is refused whole (2026-12-31) refuses 7 more of those 335,223 commands in the authority guard, about
+  1 in 48,000, and none in the state-file guard. None of the 7 does harm. Each holds code of `jq` or JavaScript that is read
+  as a shell's text, in 5 of them by the net, and that code has a brace word in text that bash may not parse. One command that
+  was refused is allowed, rightly: a loop goes through words in `$'…'`, and the first was taken for a command whose name only
+  the running shell knows.
 - The golden of the guards' verdicts holds generated lines too, and there three moved from refused to allowed. In each, the
   operand of a redirect was read as a word of the command. They are pinned beside what bash does with them
   (`tests/core/guard-differential.test.ts`), whose header says how to list such moves.
@@ -185,8 +194,10 @@ An interpreter that has its whole program from its own words, or from a script t
 another text. It does where the shell completes that program, and where another of its words names a program that runs texts.
 
 **Negative:**
-- A line that keeps a refused command as text and also starts a shell, or only names one (`grep -c bash`), is refused, though
-  no shell gets the text. The refusal says so: write the text to a file, or give it a call of its own.
+- A line that holds a refused command as a text the net judges, and also starts a shell or only names one (`grep -c bash`), is
+  refused, though no shell gets the text. The refusal says what to do: write the text to a file, or give it a call of its own.
+- A command with a brace expansion of more words than the guard writes out is refused, also where it does no harm. The refusal
+  says to write the words out or to use a loop.
 - A harmless command refused today for an odd comment or quote stays refused.
 - A test run the old reading does not see is not credited: `# it's the suite`, then the tests on a line with another
   apostrophe in a comment.

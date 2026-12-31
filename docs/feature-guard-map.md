@@ -374,7 +374,9 @@ the State File through the old contract). Design, verified in source:
 - **Brace expansion** is read one word at a time, as bash does it (`braceWords`), so a script full of object
   literals is not refused for its size, and a group inside a function body or a group command is expanded:
   `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199). The plain spelling writes the words out
-  (`core/shell-brace-expansion.ts`, ADR-0179), so a command's name and its operation are read from them too.
+  (`core/shell-brace-expansion.ts`, ADR-0179), so a command's name and its operation are read from them too. A command
+  of which some words are not known, because they are too many or because bash versions make different ones, is refused by
+  every guard, whatever part of it they stand in.
 - **One decision reads its command within one budget** (`ReadingBudget` in `core/shell-match-views.ts`, ADR-0199),
   in this guard and in the subagent authority guard. What a guard spells out, matches, places, parses, resolves or reads
   from a script is charged before it is done, as so many characters. A command that costs more is refused for its size:

@@ -452,12 +452,12 @@ function inlineProgramRun(family: InterpreterFamily, taken: readonly InlineProgr
 }
 
 /** What one inline program of an interpreter runs of its stdin, read as written and in its plain spelling (ADR-0179).
- *  A shell's program that bash may not parse may run all of it. */
+ *  A shell's program that bash may not parse, or whose words are not all known, may run all of it. */
 function programRun(family: InterpreterFamily, program: string, depth: number): StdinRun {
   const plain = plainReading(program);
-  if (plain.kind === "unreadable" && family === "shell") return SHELL_RUN;
+  if (plain.kind !== "readable" && family === "shell") return SHELL_RUN;
   const written = commandsExecuteStdin(program, depth);
-  return plain.text === program ? written : strongest(written, commandsExecuteStdin(plain.text, depth));
+  return plain.kind === "unspelled" || plain.text === program ? written : strongest(written, commandsExecuteStdin(plain.text, depth));
 }
 
 /**
@@ -647,7 +647,8 @@ export function executedShellTexts(command: string): readonly string[] {
       texts.add(written);
       continue;
     }
-    for (const text of new Set([written, plainReading(written).text])) {
+    const plain = plainReading(written);
+    for (const text of new Set([written, plain.kind === "unspelled" ? plain.shown : plain.text])) {
       const { shown, nested } = readOneText(text);
       texts.add(shown);
       for (const body of nested) waiting.add(body);

@@ -69,12 +69,21 @@ function decoded(text: string, reader: EscapeReader): Readonly<{ text: string; i
 
 // ── printf ───────────────────────────────────────────────────────────────────
 
+/** A plain decimal number as each integer conversion prints it. */
+const INTEGER_PRINTERS = Object.freeze({
+  d: String, i: String, u: String,
+  o: (value: number) => value.toString(8), x: (value: number) => value.toString(16), X: (value: number) => value.toString(16).toUpperCase(),
+});
+/** The conversions this module knows: those of a text, and those of an integer. */
+type Conversion = "s" | "b" | "c" | "q" | keyof typeof INTEGER_PRINTERS;
+const isConversion = (letter: string): letter is Conversion => /^[sbcq]$/.test(letter) || Object.hasOwn(INTEGER_PRINTERS, letter);
+
 /** A piece of a format: text to print, or a directive that prints the next word. */
 type FormatPiece =
   | Readonly<{ kind: "text"; text: string }>
-  | Readonly<{ kind: "word"; flags: string; width: number; precision: number | null; conversion: string }>;
+  | Readonly<{ kind: "word"; flags: string; width: number; precision: number | null; conversion: Conversion }>;
 
-const DIRECTIVE = /%(?:(%)|([-+ #0']*)(\d*)(?:\.(\d*))?([sbcqdiuoxX]))/y;
+const DIRECTIVE = /%(?:(%)|([-+ #0']*)(\d*)(?:\.(\d*))?([^]))/y;
 
 /** The pieces of a format, or null for one that holds a directive this module does not know, or bash rejects. */
 function formatPieces(format: string): readonly FormatPiece[] | null {
@@ -90,18 +99,14 @@ function formatPieces(format: string): readonly FormatPiece[] | null {
     const found = DIRECTIVE.exec(format);
     if (found === null) return null;
     const [directive, percent, flags, width, precision, conversion] = found;
-    pieces.push(percent !== undefined
-      ? { kind: "text", text: "%" }
-      : { kind: "word", flags, width: Number(width), precision: precision === undefined ? null : Number(precision), conversion });
+    if (percent !== undefined) pieces.push({ kind: "text", text: "%" });
+    else if (isConversion(conversion)) {
+      pieces.push({ kind: "word", flags, width: Number(width), precision: precision === undefined ? null : Number(precision), conversion });
+    } else return null;
     from = next + directive.length;
   }
   return pieces;
 }
-
-/** A plain decimal number as each integer conversion prints it. */
-const INTEGER_PRINTERS: Readonly<Record<string, (value: number) => string>> = Object.freeze({
-  d: String, i: String, u: String, o: (value) => value.toString(8), x: (value) => value.toString(16), X: (value) => value.toString(16).toUpperCase(),
-});
 
 /** What a directive makes of a word before it is padded: the text, whether it ends all output, or null where it cannot be told. */
 function converted({ flags, precision, conversion }: Extract<FormatPiece, { kind: "word" }>, word: string): Readonly<{ text: string; isEnd: boolean }> | null {
@@ -194,7 +199,7 @@ export const isPrinter = (head: string): boolean => PRINTERS.has(head);
 /**
  * Every text that `head` may print of `words`, each word with its quotes; none for a command that prints other things.
  * What is printed is paid for from `budget`, since a short format may print much (`PRINTED_ROOM` holds one of them), and
- * once that is spent nothing more is printed: the decision that owns the budget then refuses the command.
+ * once that is spent nothing more is printed: who reads a line's texts then says that some are missing.
  */
 export function printedBy(head: string, words: readonly string[], budget: ReadingBudget): readonly Printed[] {
   const print = PRINTERS.get(head);

@@ -47,14 +47,6 @@ import {
   type SegmentOp,
 } from "./shell-command";
 
-/**
- * A command WORD as the shell resolves it before lookup: backslash escapes
- * removed (`\loom`, `l\oom` and `\rm` name `loom` and `rm` — bash drops an
- * unquoted backslash and keeps the character after it). Applied to heads
- * only: an escaped head must not slip past a name-based judgment.
- */
-export const unescapeCommandWord = (word: string): string => word.replace(/\\(.)/gs, "$1");
-
 /** Strip one layer of surrounding quotes from a token (`"…"` / `'…'`). */
 export function unquote(token: string): string {
   const first = token[0];
@@ -69,8 +61,9 @@ const QUOTED_UNIT = /'([^']*)'|\$'((?:[^'\\]|\\[^])*)'|\$?"((?:[^"\\]|\\[^])*)"|
 
 /**
  * The text of `word` once bash has removed its quotes, every expansion in it left as written: what a shell receives
- * as its program (`bash -c "echo \"it's\""` runs `echo "it's"`). Where `unquote` takes one pair of quotes off for a
- * judgment by name, this reads them all.
+ * as its program (`bash -c "echo \"it's\""` runs `echo "it's"`), and the NAME that a command's first word is looked up by
+ * (`\loom`, `l\oom` and `"rm"` are `loom` and `rm`). Every judgment of a head in this module reads the name so, since a
+ * quote or an escape that stays in it hides it, wherever in the word it stands. `unquote` takes one pair of quotes off.
  */
 export const withoutQuotes = (word: string): string =>
   word.replace(QUOTED_UNIT, (_, literal?: string, ansi?: string, double?: string, escaped?: string) => {
@@ -87,13 +80,6 @@ export const evaluatedWords = (words: readonly string[]): readonly string[] =>
 export const evaluatedText = (words: readonly string[]): string => evaluatedWords(words).map(withoutQuotes).join(" ");
 
 /**
- * The command NAME one head word resolves to: one layer of surrounding quotes
- * stripped, then backslash escapes removed. The one word-to-name rule every
- * head judgment in this module applies (analyzeCommandHead and hasReadOnlyHead).
- */
-export const commandName = (word: string): string => unescapeCommandWord(unquote(word));
-
-/**
  * Does the segment write no local file and run no program, by its head? Either
  * a read-only head (READ_ONLY_STATE_COMMANDS) or a read-only git/gh invocation
  * (`isReadOnlySubcommandInvocation`). Exact-name
@@ -104,7 +90,7 @@ export const commandName = (word: string): string => unescapeCommandWord(unquote
  * seed of every cross-segment indirection, and a read never needs it.
  *
  * The head is the segment's LITERAL first shell word, resolved to a name by
- * the same rule analyzeCommandHead applies (commandName), so an escaped read
+ * the same rule analyzeCommandHead applies (withoutQuotes), so an escaped read
  * (`\cat`) is judged as the command bash runs. It deliberately does NOT walk
  * past compound syntax the way analyzeCommandHead does: that walker
  * over-resolves on purpose (finding MORE interpreters is its fail-closed
@@ -115,7 +101,7 @@ export const commandName = (word: string): string => unescapeCommandWord(unquote
  */
 export function hasReadOnlyHead(segment: string, spell: WordSpelling): boolean {
   const head = shellWords(stripEnvPrefix(segment))[0];
-  return head !== undefined && (READ_ONLY_STATE_COMMANDS.has(commandName(head)) || isReadOnlySubcommandInvocation(segment, spell));
+  return head !== undefined && (READ_ONLY_STATE_COMMANDS.has(withoutQuotes(head)) || isReadOnlySubcommandInvocation(segment, spell));
 }
 
 /** The caller's static spelling of one word, or null when it has none: a decision's own spends from its budget (`spellingWithin`). */
@@ -272,11 +258,12 @@ export function commandNamesRebound(line: string, budget: ReadingBudget): boolea
   return reboundAt(line, 0, budget);
 }
 
-/** A line of its own, as written or in its plain spelling; one bash may not parse may do anything. */
+/** A line of its own, as written or in its plain spelling; one that bash may not parse, or whose words are not all known, may
+ *  do anything. */
 function reboundAt(line: string, depth: number, budget: ReadingBudget): boolean {
   if (!spend(budget, line.length * PARSED_COST)) return true;
   const plain = plainReading(line);
-  return plain.kind === "unreadable" || readingRebinds(line, depth, budget) || (plain.text !== line && readingRebinds(plain.text, depth, budget));
+  return plain.kind !== "readable" || readingRebinds(line, depth, budget) || (plain.text !== line && readingRebinds(plain.text, depth, budget));
 }
 
 function readingRebinds(line: string, depth: number, budget: ReadingBudget): boolean {
@@ -545,7 +532,7 @@ function directoryOption(head: string, word: string, next: string | undefined): 
  *  START with a recognized wrapper. `env -S 'cmd…'` re-splits the option
  *  value as a command line. */
 function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
-  const head = headBase(commandName(tokens[0] ?? ""));
+  const head = headBase(withoutQuotes(tokens[0] ?? ""));
   if (!COMMAND_WRAPPERS.has(head)) return null;
   const consume = WRAPPER_FLAG_ARGS[head] ?? [];
   const directories: (string | null)[] = [];
@@ -630,7 +617,7 @@ export function resolvedInterpreter(head: string, args: readonly string[]): Reso
   // to `bash`, which only errs fail-closed: the body is judged as a script.)
   const rawHead = unquote(tokens[0]);
   const split = splitFusedRedirect(rawHead);
-  return { head: headBase(unescapeCommandWord(split?.head ?? rawHead)), args: tokens.slice(1), directories };
+  return { head: headBase(withoutQuotes(split?.head ?? rawHead)), args: tokens.slice(1), directories };
 }
 
 /**
@@ -806,7 +793,8 @@ export function splitFusedRedirect(word: string): { readonly head: string; reado
 }
 
 /** Every redirect operator, longest first. */
-const REDIRECT_OPERATOR = /^(?:<<<|<<-|<<|&>>|&>|>>|>\||<>|>&|<&|>|<)/;
+const REDIRECT_OPERATORS = ["<<<", "<<-", "<<", "&>>", "&>", ">>", ">|", "<>", ">&", "<&", ">", "<"] as const;
+export type RedirectOperator = (typeof REDIRECT_OPERATORS)[number];
 
 /**
  * The first redirect of a raw word: `before`, the word it is glued to when that
@@ -814,14 +802,14 @@ const REDIRECT_OPERATOR = /^(?:<<<|<<-|<<|&>>|&>|>>|>\||<>|>&|<&|>|<)/;
  * descriptor, a number or a `{name}`, or empty; its operator; and what the word
  * holds of its operand, empty when that is the next word.
  */
-export type WordRedirect = Readonly<{ before: string; fd: string; operator: string; inline: string }>;
+export type WordRedirect = Readonly<{ before: string; fd: string; operator: RedirectOperator; inline: string }>;
 
 /** The one parse of a word's redirect, or null when it holds none. A quoted `<` or `>` is word text, so
  *  `perl -e '<STDIN>; …'` keeps its program word. */
 export function redirectIn(word: string): WordRedirect | null {
   const fused = splitFusedRedirect(word);
-  if (fused === null) return null;
-  const operator = REDIRECT_OPERATOR.exec(fused.rest)?.[0] ?? fused.rest;
+  const operator = REDIRECT_OPERATORS.find((one) => fused?.rest.startsWith(one));
+  if (fused === null || operator === undefined) return null;
   const isDescribed = !operator.startsWith("&") && REDIRECT_DESCRIPTOR.test(fused.head);
   return {
     before: isDescribed ? "" : fused.head, fd: isDescribed ? fused.head : "", operator, inline: fused.rest.slice(operator.length),
@@ -858,7 +846,7 @@ const analyzedCommand = <Cut extends WordCut>(
   tokens: readonly CommandToken[],
   at: number,
   prefixed: boolean,
-): AnalyzedCommand<Cut> => ({ cut, head: commandName(head), args: ARGUMENT_CUTS[cut](text, tokens, at), prefixed });
+): AnalyzedCommand<Cut> => ({ cut, head: withoutQuotes(head), args: ARGUMENT_CUTS[cut](text, tokens, at), prefixed });
 
 /** The head token (and remaining argument words, in the cut the caller
  *  names) of a simple-command slice, after comments, env assignments, compound keywords, `case`

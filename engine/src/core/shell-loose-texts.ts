@@ -14,7 +14,7 @@
  * needs no entry here.
  *
  * What of the command was not read is said (`unread`), and a guard refuses it: a
- * line nested too deeply, and words that a brace expansion left out.
+ * line nested too deeply, and what the reading budget did not hold.
  *
  * The net is not whole. Left out, because it hands no program a text or because
  * refusing it cost too many commands that change nothing (ADR-0179 has the
@@ -27,16 +27,15 @@
  * Pure.
  */
 
-import { standsForLeftOut } from "./shell-brace-expansion";
-import { ASSIGNMENT_WORD, commandAsSplit, commandName, headBase, placedPipeChains, segmentWords, withoutQuotes } from "./shell-command-head";
+import { ASSIGNMENT_WORD, commandAsSplit, headBase, placedPipeChains, segmentWords, withoutQuotes } from "./shell-command-head";
 import { functionNames, MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import {
   INTERPRETER_HEADS, inlinePrograms, isShell, readInterpreter, runsStdin, type InlineProgram, type InterpreterFamily,
 } from "./shell-inline-program";
 import { plainReading } from "./shell-line-lexer";
-import { hasRuntimePart, PARSED_COST, spend, type ReadingBudget } from "./shell-match-views";
+import { hasRuntimePart, isSpent, PARSED_COST, spend, type ReadingBudget } from "./shell-match-views";
 import {
-  calledCommand, LEFT_OUT_WORDS, placeNested, trapActions, wordPrograms, type SegmentWithNested, type ShellText,
+  calledCommand, placeNested, TOO_MUCH_TO_READ, trapActions, wordPrograms, type SegmentWithNested, type ShellText,
 } from "./shell-nested-programs";
 import { isPrinter, printedBy } from "./shell-printed-text";
 import { redirectOperands } from "./shell-redirects";
@@ -47,6 +46,7 @@ import { READ_ONLY_STATE_COMMANDS } from "./tool-vocabulary";
 /** A text on a line that no reading of the line opened, and where it stands; or, `unread`, what of the line was not read.
  *  A guard refuses an unread one: whatever it is, a program on the line may run it. */
 export type LooseText = ShellText;
+type WrittenText = Extract<LooseText, { kind: "literal" }>;
 
 /** What stands deeper in a line than the guards read. */
 const TOO_DEEP: LooseText = Object.freeze({ kind: "unread", source: "a command nested in this line", reason: "it is nested too deeply" });
@@ -108,9 +108,9 @@ const isBuiltAtRuntime = ({ word }: InlineProgram, family: InterpreterFamily): b
  * script may start a program that they name. An applet of busybox is judged by
  * its own name.
  */
-function launchingWords(segment: string): string {
+function launchingWords({ segment, command }: Command): string {
   if (textRunner(segment) === null) return "";
-  const { head, args } = commandAsSplit(calledCommand(segment)) ?? { head: "", args: [] };
+  const { head, args } = commandAsSplit(command) ?? { head: "", args: [] };
   const reading = readInterpreter(head, args);
   const isBusybox = head === "busybox";
   if (reading === null && !isBusybox) return segment;
@@ -138,7 +138,7 @@ const goesToFile = (command: string, namesDevice: boolean): boolean => redirectO
 /** Is `command` one that runs nothing of what it is given, whatever its words are (`READ_ONLY_STATE_COMMANDS`)? Only by its
  *  exact name, and where the line gives that name to no function. */
 const onlyReads = (command: string, functions: ReadonlySet<string>): boolean => {
-  const name = commandName(segmentWords(command)[0] ?? "");
+  const name = withoutQuotes(segmentWords(command)[0] ?? "");
   return READ_ONLY_STATE_COMMANDS.has(name) && !functions.has(name);
 };
 
@@ -161,58 +161,59 @@ const isCommandLine = (value: string): boolean => /[\s<>;&|]/.test(value.trim())
 /** A command whose words are each a value for a variable: a loop's, the line's own (`set --`), an array's. */
 const KEEPS_WORDS = /^(?:for|select|set)\s|(?:^|\s)[A-Za-z_]\w*\+?=\(/;
 
-/** One command of a line, the here-documents it is redirected from, and what its brace expansions left out. */
-type Command = Readonly<{ command: string; documents: SegmentWithNested["documents"]; leftOut: readonly LooseText[] }>;
+/** One command of a line, the segment it stands in, and the here-documents it is redirected from. */
+type Command = Readonly<{ segment: string; command: string; documents: SegmentWithNested["documents"] }>;
 
-const literalText = (text: string, source: string): LooseText => ({ kind: "literal", text, source });
+const writtenText = (text: string, source: string): WrittenText => ({ kind: "literal", text, source });
 
 /** The values `command` gives to variables, the words of a call to one of the command's `functions` among them. */
-function keptValues({ command, leftOut }: Command, functions: ReadonlySet<string>): readonly LooseText[] {
+function keptValues({ command }: Command, functions: ReadonlySet<string>): readonly WrittenText[] {
   const words = segmentWords(command);
   const keepsAll = KEEPS_WORDS.test(command) || functions.has(withoutQuotes(words[0] ?? ""));
-  const values = words
+  return words
     .flatMap((word) => (keepsAll ? [word.replace(/\)$/, "")] : ASSIGNMENT_WORD.test(word) ? [word.slice(word.indexOf("=") + 1)] : []))
-    .map(withoutQuotes).filter(isCommandLine).map((text) => literalText(text, "the value of a variable"));
-  return keepsAll ? [...values, ...leftOut] : values;
+    .map(withoutQuotes).filter(isCommandLine).map((text) => writtenText(text, "the value of a variable"));
 }
 
 /** What `echo` or `printf` prints; the words it is given where that cannot be told. */
-function printedTexts({ command, leftOut }: Command, budget: ReadingBudget): readonly LooseText[] {
+function printedTexts({ command }: Command, budget: ReadingBudget): readonly WrittenText[] {
   const { head, args } = commandAsSplit(command) ?? { head: "", args: [] };
   if (!isPrinter(head)) return [];
   const words = args.map(withoutQuotes).join(" ");
-  return [...printedBy(head, args, budget).map((one) => literalText(one.kind === "text" ? one.text : words, `what ${head} prints`)), ...leftOut];
+  return printedBy(head, args, budget).map((one) => writtenText(one.kind === "text" ? one.text : words, `what ${head} prints`));
 }
 
 /** The texts that a command prints or is given on a stdin. */
-const passedTexts = (one: Command, budget: ReadingBudget): readonly LooseText[] => [
+const passedTexts = (one: Command, budget: ReadingBudget): readonly WrittenText[] => [
   ...printedTexts(one, budget),
   ...redirectOperands(one.command).flatMap(({ operator, operand }) =>
-    (operator === "<<<" && operand !== undefined ? [literalText(withoutQuotes(operand), "a here-string")] : [])),
-  ...one.documents.flatMap(({ text }) => (text === null ? [] : [literalText(text, "a here-document")])),
+    (operator === "<<<" && operand !== undefined ? [writtenText(withoutQuotes(operand), "a here-string")] : [])),
+  ...one.documents.flatMap(({ text }) => (text === null ? [] : [writtenText(text, "a here-document")])),
 ];
 
-/** One line as its commands, chain by chain, the segments they stand in, and the lines nested in it. */
-type ReadLine = Readonly<{ chains: readonly (readonly Command[])[]; segments: readonly string[]; nested: readonly string[] }>;
+/** One line as its commands, chain by chain, and the lines nested in it. */
+type ReadLine = Readonly<{ chains: readonly (readonly Command[])[]; nested: readonly string[] }>;
 
 function readLine(line: string): ReadLine {
   const heredocs = splitHeredocs(line);
   const scan = scanSubstitutions(heredocs.stripped, () => [OPAQUE_PART]);
-  const { chains } = placeNested(placedPipeChains(scan.rebuilt), scan.rebuilt, scan, heredocs.documents);
-  const commands = chains.map((chain) => chain.map(({ text, documents, bodies }): Command =>
-    ({ command: calledCommand(text), documents, leftOut: bodies.some(standsForLeftOut) ? [LEFT_OUT_WORDS] : [] })));
+  const placed = placeNested(placedPipeChains(scan.rebuilt), scan.rebuilt, scan, heredocs.documents);
+  const chains = placed.chains.map((chain) => chain.map(({ text, documents }): Command => ({ segment: text, command: calledCommand(text), documents })));
   return {
-    chains: commands,
-    segments: chains.flat().map(({ text }) => text),
+    chains,
     nested: [
       ...scan.bodies, ...heredocs.bodies.map(({ text }) => text), ...heredocs.documents.flatMap(({ substitutions }) => substitutions),
-      ...commands.flat().flatMap(({ command }) => [...wordPrograms(command), ...trapActions(command)]),
+      ...chains.flat().flatMap(({ command }) => [...wordPrograms(command), ...trapActions(command)]),
     ],
   };
 }
 
-/** A text as it is written and in its plain spelling (core/shell-line-lexer), each once: a guard judges both. */
-const spellingsOf = (text: string): readonly string[] => [...new Set([text, plainReading(text).text])];
+/** A text as it is written and in its plain spelling (core/shell-line-lexer), each once: a guard judges both. One of which
+ *  some words are not known has no plain spelling, and the guard that judges it refuses it for that. */
+const spellingsOf = (text: string): readonly string[] => {
+  const plain = plainReading(text);
+  return plain.kind === "unspelled" ? [text] : [...new Set([text, plain.text])];
+};
 
 /** Each of `spellings` of one command and every line nested in them, in both spellings and each once, as far as `budget`
  *  goes; null where one is nested more deeply than a guard reads. */
@@ -232,8 +233,8 @@ function readLines(spellings: readonly string[], budget: ReadingBudget): readonl
 }
 
 /** Does `echo` or `printf` print here, and into no file and no variable? */
-function onlyPrints(segment: string): boolean {
-  const { head, args } = commandAsSplit(calledCommand(segment)) ?? { head: "", args: [] };
+function onlyPrints({ segment, command }: Command): boolean {
+  const { head, args } = commandAsSplit(command) ?? { head: "", args: [] };
   return isPrinter(head) && !args.some((word) => withoutQuotes(word).startsWith("-v")) &&
     !redirectOperands(segment).some(({ operator }) => WRITES_FILE.has(operator));
 }
@@ -241,10 +242,10 @@ function onlyPrints(segment: string): boolean {
 /** What of a command that was read as `lines` may run a text. What it prints is a name of a program only where one of its
  *  words is a program that the shell names at runtime (`$(f) <<E`, `timeout 5 $x`). */
 function launching(lines: readonly ReadLine[]): string {
-  const segments = lines.flatMap((line) => line.segments);
-  const printers = new Set(segments.filter(onlyPrints));
-  const mayRunPrinted = segments.some((segment) => !printers.has(segment) && hasRuntimePart(segment));
-  return segments.filter((segment) => mayRunPrinted || !printers.has(segment)).map(launchingWords).join("\n");
+  const commands = lines.flatMap(({ chains }) => chains.flat());
+  const others = commands.filter((one) => !onlyPrints(one));
+  const mayRunPrinted = others.some(({ segment }) => hasRuntimePart(segment));
+  return (mayRunPrinted ? commands : others).map(launchingWords).join("\n");
 }
 
 /**
@@ -252,15 +253,16 @@ function launching(lines: readonly ReadLine[]): string {
  * does not know, each once, as it stands and without the marks that may hide a
  * name in it (`withoutMarks`), and what of the command was not read. None on a
  * command that runs no text: what a here-document says of a shell runs nothing.
- * The reading is paid from `budget`, and ends with it.
+ * The reading is paid from `budget`, and says so where it ends with it.
  */
 export function looseTexts(command: string, budget: ReadingBudget, isJudged: (text: string) => boolean = () => false): readonly LooseText[] {
-  if (!spend(budget, command.length)) return [];
+  if (!spend(budget, command.length)) return [TOO_MUCH_TO_READ];
   const spellings = spellingsOf(command);
   if (spellings.every((one) => textRunner(one) === null)) return [];
   const lines = readLines(spellings, budget);
   // What was not read may hold the program as well as its text.
   if (lines === null) return [TOO_DEEP];
+  if (isSpent(budget)) return [TOO_MUCH_TO_READ];
   const runner = textRunner(launching(lines));
   if (runner === null) return [];
   const whole = spellings.join("\n");
@@ -272,12 +274,12 @@ export function looseTexts(command: string, budget: ReadingBudget, isJudged: (te
     const passed = isMessage(chain.map((one) => one.command)) ? [] : chain.filter((one) => !isKept(one.command)).flatMap((one) => passedTexts(one, budget));
     return [...passed, ...(runner === "shell" ? chain.flatMap((one) => keptValues(one, functions)) : [])];
   });
-  const found = new Map<string, LooseText>();
-  for (const one of texts) {
-    if (one.kind !== "literal" || isJudged(one.text)) continue;
-    for (const form of [one.text, withoutMarks(one.text)]) {
-      if (form.trim() !== "" && !found.has(form)) found.set(form, literalText(form, one.source));
+  const found = new Map<string, WrittenText>();
+  for (const { text, source } of texts) {
+    if (isJudged(text)) continue;
+    for (const form of [text, withoutMarks(text)]) {
+      if (form.trim() !== "" && !found.has(form)) found.set(form, writtenText(form, source));
     }
   }
-  return [...found.values(), ...new Set(texts.filter(({ kind }) => kind === "unread"))];
+  return isSpent(budget) ? [...found.values(), TOO_MUCH_TO_READ] : [...found.values()];
 }
