@@ -120,7 +120,7 @@ describe.each(GUARDS)("%s", (script) => {
 
   it("allows, answers and refuses as its engine does, which reads the call unchanged", () => {
     const heard = join(directory(), "heard");
-    const hearing = (then: string) => run(script, { bin: bunThat(`cat > '${heard}'; echo "$2 $3" >> '${heard}.route'; ${then}`) });
+    const hearing = (then: string) => run(script, { bin: bunThat(`cat > '${heard}'; echo "$3 $4" >> '${heard}.route'; ${then}`) });
     expect(hearing("exit 0")).toEqual({ status: 0, stdout: "", stderr: "" });
     expect(readFileSync(heard, "utf8")).toBe(CALL);
     expect(readFileSync(`${heard}.route`, "utf8")).toBe(`pre-tool-use ${nameOf(script)}\n`);
@@ -163,7 +163,7 @@ it("reads the whole call before it refuses for want of a runtime, so Claude Code
 
 it("runs the whole gate on a spawn marker without a State File, and refuses when that dies", () => {
   const marked = { input: JSON.stringify({ tool_name: "Agent", tool_input: { prompt: "LOOM_REVIEW_REQUEST: r1" } }), env: NO_GRAPH };
-  expect(run("validate-task-execution.sh", { ...marked, bin: bunThat("[ \"$3\" = validate-task-execution ] && cat") })).toEqual({ status: 0, stdout: `${marked.input}\n`, stderr: "" });
+  expect(run("validate-task-execution.sh", { ...marked, bin: bunThat("[ \"$4\" = validate-task-execution ] && cat") })).toEqual({ status: 0, stdout: `${marked.input}\n`, stderr: "" });
   expect(run("validate-task-execution.sh", { ...marked, bin: bunThat("exit 137") })).toEqual(refusal("validate-task-execution.sh", "it was killed"));
 });
 
@@ -257,7 +257,7 @@ describe("the route that only adds an answer format (ADR-0214)", () => {
     run("validate-task-execution.sh", { bin: bunThat(body), input: spawn, env: { ...NO_GRAPH, ...env } });
 
   it("passes on what its engine adds", () => {
-    expect(adding("[ \"$3\" = state-answer-format ] && cat")).toEqual({ status: 0, stdout: `${spawn}\n`, stderr: "" });
+    expect(adding("[ \"$4\" = state-answer-format ] && cat")).toEqual({ status: 0, stdout: `${spawn}\n`, stderr: "" });
     expect(adding("exit 0")).toEqual({ status: 0, stdout: "", stderr: "" });
   });
 
@@ -288,7 +288,7 @@ describe("lint-file.sh, which runs once the edit is on disk", () => {
     });
 
   it("answers as its engine does", () => {
-    expect(run(LINT, { bin: bunThat("[ \"$2 $3\" = 'post-tool-use lint-file' ] && cat") })).toEqual({ status: 0, stdout: `${CALL}\n`, stderr: "" });
+    expect(run(LINT, { bin: bunThat("[ \"$3 $4\" = 'post-tool-use lint-file' ] && cat") })).toEqual({ status: 0, stdout: `${CALL}\n`, stderr: "" });
     expect(run(LINT, { bin: bunThat("echo violation >&2; exit 2") })).toEqual({ status: 2, stdout: "", stderr: "violation\n" });
   });
 

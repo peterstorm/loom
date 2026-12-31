@@ -572,12 +572,19 @@
     },
     {
       "module": "engine/src/cli.ts",
-      "description": "The process entry point and engine launcher (ADR-0115): picks the engine a pinned TaskGraph's invocation runs, then loads that engine's cli-main. Imports only the launcher shell, then its own routed CLI when no copy runs, so nothing else of the moving checkout's engine loads before the choice.",
+      "description": "The process entry point and engine launcher (ADR-0115): picks the engine a pinned TaskGraph's invocation runs, then loads that engine's cli-main. Imports only the entry into the session's directory and the launcher shell, then its own routed CLI when no copy runs, so nothing else of the moving checkout's engine loads before the choice.",
       "allow": [
         "engine/src/engine-launch",
+        "engine/src/session-directory",
         "engine/src/cli-main",
         "node:"
       ],
+      "deny": []
+    },
+    {
+      "module": "engine/src/session-directory.ts",
+      "description": "Enters the session's directory a hook script names, before the engine is chosen (ADR-0229). Runs first on every invocation, so it imports nothing.",
+      "allow": [],
       "deny": []
     },
     {
