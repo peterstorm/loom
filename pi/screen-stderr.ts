@@ -11,31 +11,44 @@ import { dirname } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { describeCause } from "../engine/src/utils/describe-cause";
 
-type StderrStream = Pick<NodeJS.WriteStream, "write">;
+type StderrStream = Pick<NodeJS.WriteStream, "write" | "isTTY">;
+
+/** What became of a text that was taken off the screen. */
+export type OffScreen =
+  | Readonly<{ kind: "kept" }>
+  | Readonly<{ kind: "lost"; text: string; why: string }>;
 
 export type ScreenStderrPorts = Readonly<{
   stream: StderrStream;
-  /** Whether Pi draws on the terminal right now. It does not after a crash, at its end, or while an editor is open. */
+  /** Whether Pi draws on its terminal right now. It does not after a crash, at its end, or while an editor is open. */
   isDrawing: () => boolean;
   /** Keeps what was written; throws when it cannot. */
   keep: (text: string) => void;
-  /** Tells the operator, on Pi's screen, that something was kept. */
-  kept: () => void;
-  /** Tells the operator, on Pi's screen, what could not be kept and why. */
-  lost: (text: string, why: string) => void;
+  /** Tells the operator on Pi's screen. */
+  tell: (became: OffScreen) => void;
 }>;
 
-/** Takes the stream's writes while Pi draws. Returns how to give them back. */
-export function keepStderrOffScreen({ stream, isDrawing, keep, kept, lost }: ScreenStderrPorts): () => void {
+function keepText(keep: ScreenStderrPorts["keep"], text: string): OffScreen {
+  try {
+    keep(text);
+    return { kind: "kept" };
+  } catch (cause) {
+    return { kind: "lost", text, why: describeCause(cause) };
+  }
+}
+
+/** Takes the stream's writes while Pi draws, where they would land on its screen. Returns how to give them back. */
+export function keepStderrOffScreen({ stream, isDrawing, keep, tell }: ScreenStderrPorts): () => void {
   const original = stream.write;
+  let isOver = false;
   const guarded = ((chunk: string | Uint8Array, encoding?: unknown, callback?: unknown): boolean => {
-    if (!isDrawing()) return Reflect.apply(original, stream, [chunk, encoding, callback]);
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    const writeThrough = (): boolean => Reflect.apply(original, stream, [chunk, encoding, callback]);
+    if (isOver || !stream.isTTY || !isDrawing()) return writeThrough();
     try {
-      keep(text);
-      kept();
-    } catch (cause) {
-      lost(text, describeCause(cause));
+      tell(keepText(keep, typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8")));
+    } catch {
+      // unread-failure: a screen that takes no notice leaves the terminal as the one place to write to
+      return writeThrough();
     }
     const done = typeof encoding === "function" ? encoding : callback;
     if (typeof done === "function") process.nextTick(done);
@@ -43,7 +56,8 @@ export function keepStderrOffScreen({ stream, isDrawing, keep, kept, lost }: Scr
   }) as typeof stream.write;
   stream.write = guarded;
   return () => {
-    // Somebody who took the writes after this one still counts on it.
+    isOver = true;
+    // Somebody who took the writes after this one still counts on it, and gets them written through.
     if (stream.write === guarded) stream.write = original;
   };
 }
@@ -59,23 +73,24 @@ export function appendToLog(path: string, text: string, maxBytes: number = LOG_M
   appendFileSync(path, text, { mode: 0o600 });
 }
 
-/** The guard of the session that runs in this process: one at a time, and Pi's screen names the log once it holds something. */
-export function createScreenStderr(path: string): Readonly<{
-  start: (ui: Pick<ExtensionUIContext, "notify" | "setStatus">) => void;
-  end: () => void;
-}> {
-  let giveBack = (): void => {};
+/** The guard of the session that runs in this process, one at a time. Pi's footer names the log once it holds something. */
+export function createScreenStderr(
+  path: string,
+  { stderr, stdin }: Readonly<{ stderr: StderrStream; stdin: Pick<NodeJS.ReadStream, "isRaw"> }> = process,
+): Readonly<{ start: (ui: Pick<ExtensionUIContext, "notify" | "setStatus">) => void; end: () => void }> {
+  let end = (): void => {};
   return {
     start: (ui) => {
-      giveBack();
-      giveBack = keepStderrOffScreen({
-        stream: process.stderr,
-        isDrawing: () => process.stdin.isRaw === true,
+      end();
+      end = keepStderrOffScreen({
+        stream: stderr,
+        isDrawing: () => stdin.isRaw === true,
         keep: (text) => appendToLog(path, text),
-        kept: () => ui.setStatus("loom-stderr", `loom log: ${path}`),
-        lost: (text, why) => ui.notify(`${text.trimEnd()}\n(not in ${path}: ${why})`, "warning"),
+        tell: (became) => became.kind === "kept"
+          ? ui.setStatus("loom-stderr", `loom log: ${path}`)
+          : ui.notify(`${became.text.trimEnd()}\n(not in ${path}: ${became.why})`, "warning"),
       });
     },
-    end: () => giveBack(),
+    end: () => end(),
   };
 }

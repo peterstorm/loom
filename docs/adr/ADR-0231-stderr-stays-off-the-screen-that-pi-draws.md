@@ -30,7 +30,8 @@ them back last when it ends.
 and while an editor is open, so what is written then reaches the terminal as before. In the modes without a screen (`print`,
 `json`, `rpc`), as in every child, the terminal is never in raw mode, and nothing changes there.
 
-A line that the log does not take is shown as a notice, with the reason. The log is for its user alone. Once it has reached
+Stderr that the operator sent to a file or a pipe is left alone. A line that the log does not take is shown as a notice, with
+the reason. The log is for its user alone. Once it has reached
 1 MB it becomes `loom-stderr.log.old`, in place of the one before.
 
 ## Consequences
@@ -38,4 +39,5 @@ A line that the log does not take is shown as a notice, with the reason. The log
 - The writes are taken for the whole process, so what Pi or another extension writes to stderr while Pi draws is in the log
   too. It would have broken the screen as well.
 - Sessions that run at the same time share the log, and their lines do not say which session wrote them.
+  When two of them find the log full at the same moment, the older lines can be lost.
 - A child process that inherits the terminal still writes to it directly.
