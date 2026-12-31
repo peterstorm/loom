@@ -1244,6 +1244,27 @@ describe("routine work in a checkout that holds a protected directory (#177)", (
     });
   });
 
+  describe("the / Loom's own script is started in is no path the command reaches (ADR-0230)", () => {
+    const CLI_IN_ROOT = `bun --cwd=/ ${LOOM}/engine/src/cli.ts`;
+
+    it.each([
+      ["written out", `${CLI_IN_ROOT} helper mutation-check --task T1`],
+      ["behind run", `bun --cwd=/ run ${LOOM}/engine/src/cli.ts helper mutation-check --task T1`],
+      ["behind a wrapper", `timeout 60 ${CLI_IN_ROOT} helper mutation-check --task T1`],
+    ])("allows it %s", (_name, command) => {
+      expect(verdict(command)).toBe("allow");
+    });
+
+    it.each([
+      ["another script's", "bun --cwd=/ /tmp/x.ts out.json"],
+      ["another script's, beside Loom's own", `bun --cwd=/ /tmp/x.ts out.json ${CLI_IN_ROOT}`],
+      ["that of a script behind a variable of the line", `L=${LOOM}; bun --cwd=/ "$L/engine/src/cli.ts" helper mutation-check --task T1`],
+      ["that of a line that may have bun preload a script", `BUN_OPTIONS="--preload x.ts" ${CLI_IN_ROOT} helper mutation-check --task T1`],
+    ])("still counts %s", (_name, command) => {
+      expect(verdict(command)).toBe("authority-path-write");
+    });
+  });
+
   describe("a segment after `cd X &&` runs in X only", () => {
     it.each([
       ["a type check in another checkout", "cd /work/clone && npx tsc --noEmit -p ."],

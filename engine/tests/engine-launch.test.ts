@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { locateDeclaredTaskGraph } from "../src/config";
-import { BUN_IN_ROOT, ROOT_START } from "../src/core/bun-root-start";
+import { BUN_IN_ROOT } from "../src/core/bun-root-start";
 import { engineRevisionOf } from "../src/core/engine-revision-pin";
 import {
   ENGINE_LAUNCHER_ROOT_VARIABLE,
@@ -21,7 +21,7 @@ import {
 } from "../src/core/engine-store";
 import { canonicalTaskGraphPath } from "../src/core/engine-owned-paths";
 import { cliMainModule, launchNotice, launchTaskGraphPath, resolveEngineLaunch } from "../src/engine-launch";
-import { SESSION_DIRECTORY_VARIABLE, enterSessionDirectory } from "../src/session-directory";
+import { SESSION_DIRECTORY_VARIABLE } from "../src/session-directory";
 import { canonicalTempDir } from "./fixtures/canonical-temp-dir";
 
 const REV_A = engineRevisionOf(`sha256:${"a".repeat(64)}`);
@@ -332,47 +332,5 @@ describe("the launcher, end to end", () => {
 
   it("names its routed CLI module by package root", () => {
     expect(cliMainModule("/s/abc")).toBe("/s/abc/engine/src/cli-main.ts");
-  });
-});
-
-describe("enterSessionDirectory", () => {
-  const started = (env: Record<string, string | undefined>, ...execArgv: readonly string[]) => ({ env, execArgv });
-  const never = (): void => { throw new Error("entered"); };
-
-  it("enters what a hook names, once, and stays where bun was started when nothing names a directory", () => {
-    const entered: string[] = [];
-    const enter = (directory: string): void => { entered.push(directory); };
-    const env: Record<string, string | undefined> = { [SESSION_DIRECTORY_VARIABLE]: "/repo", PWD: "/elsewhere" };
-    expect(enterSessionDirectory(started(env), enter)).toEqual({ kind: "entered", directory: "/repo" });
-    expect(enterSessionDirectory(started(env), enter)).toEqual({ kind: "unnamed" });
-    expect({ entered, env }).toEqual({ entered: ["/repo"], env: { PWD: "/elsewhere" } });
-  });
-
-  it("enters the shell's directory when bun was started in /, unless a hook names another", () => {
-    const enter = (): void => {};
-    expect(enterSessionDirectory(started({ PWD: "/repo" }, ROOT_START), enter)).toEqual({ kind: "entered", directory: "/repo" });
-    expect(enterSessionDirectory(started({ PWD: "/", [SESSION_DIRECTORY_VARIABLE]: "/repo" }, ROOT_START), enter)).toEqual({ kind: "entered", directory: "/repo" });
-  });
-
-  it.each([
-    ["", "the hook script found no working directory; it may have been removed"],
-    [".", "it is not an absolute path"],
-    ["repo", "it is not an absolute path"],
-  ])("refuses %j from a hook, which would be looked up from the directory the runtime started in", (directory, cause) => {
-    expect(enterSessionDirectory(started({ [SESSION_DIRECTORY_VARIABLE]: directory, PWD: "/repo" }, ROOT_START), never))
-      .toEqual({ kind: "refused", directory, cause });
-  });
-
-  it.each([
-    [undefined, "", `the shell exports no PWD; name the directory in ${SESSION_DIRECTORY_VARIABLE}`],
-    ["repo", "repo", "it is not an absolute path"],
-  ])("refuses a PWD of %j when a command was started in /", (PWD, directory, cause) => {
-    expect(enterSessionDirectory(started({ PWD }, ROOT_START), never)).toEqual({ kind: "refused", directory, cause });
-  });
-
-  it("says which directory it could not enter, and why, and still takes the name out", () => {
-    const env: Record<string, string | undefined> = { [SESSION_DIRECTORY_VARIABLE]: "/gone" };
-    expect(enterSessionDirectory(started(env), () => { throw new Error("ENOENT"); })).toEqual({ kind: "refused", directory: "/gone", cause: "ENOENT" });
-    expect(env).toEqual({});
   });
 });
