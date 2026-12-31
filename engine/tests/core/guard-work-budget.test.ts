@@ -228,7 +228,7 @@ describe("the price of a reading", () => {
 
   it.each([
     ["a read", "cat a.txt", 1_215],
-    ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_093],
+    ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_099],
     ["a pattern", "cat /a/.*/b*", 1_564],
     ["a line with another spelling", "cat $'a b' # c", 2_885],
     ["a script", "bash run.sh", 5_918],

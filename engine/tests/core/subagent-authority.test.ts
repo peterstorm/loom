@@ -755,6 +755,40 @@ describe("fence normalisations (F)", () => {
       expect(twentyMore(50) - twentyMore(0)).toBeGreaterThanOrEqual(20 * 50 * 16);
     });
 
+    it("pays for the length of the directories it puts an entry in, known or not", () => {
+      const cost = (move: string, entries: number): number => {
+        const budget = { charactersLeft: 100_000_000 };
+        expect(readAuthorityLine(`${move}; bun ${"b/cli.ts ".repeat(entries)}"$1"`, context(), budget).decision()).toEqual({ kind: "allow" });
+        return 100_000_000 - budget.charactersLeft;
+      };
+      /** What twenty more entries cost after a move to a directory with a name of so many characters under `root`. */
+      const twentyMore = (root: string, length: number): number => {
+        const move = `cd "${root}/${"a".repeat(length)}"`;
+        return cost(move, 21) - cost(move, 1);
+      };
+      for (const root of ["$X", "/srv"]) expect(twentyMore(root, 4_000) - twentyMore(root, 1), root).toBeGreaterThanOrEqual(20 * 3_999);
+    });
+
+    it("holds the words of a command once, however many of them may name a helper", () => {
+      /** How many words are copied out of an array while the command is judged. */
+      const copied = (words: number): number => {
+        const slice = Array.prototype.slice;
+        let count = 0;
+        Array.prototype.slice = function (this: unknown[], ...range) {
+          const part = slice.apply(this, range);
+          count += part.length;
+          return part;
+        };
+        try {
+          expect(decide(`bun cli.ts ${"helper x ".repeat(words)}`)).toEqual({ kind: "allow" });
+        } finally {
+          Array.prototype.slice = slice;
+        }
+        return count;
+      };
+      expect(copied(400) / copied(100)).toBeLessThan(5);
+    });
+
     it("judges a path with more values than it spells out by its end", () => {
       const roots = Array.from({ length: 17 }, (_, index) => `r${index}`).join(" ");
       const script = (path: string): SubagentAuthorityContext => context({ filesystem: scriptReading(`for r in ${roots}; do bun "$r/${path}" "$1"; done\n`) });
@@ -868,6 +902,29 @@ describe("fence normalisations (F)", () => {
 
       it("refuses when one of the roots the line binds is Loom's", () => {
         expect(decide(`for r in ${OTHER} ${LOOM}; do bun "$r/engine/src/cli.ts" "$1"; done`, context(named(ANOTHER)))).toMatchObject(refusedAs(null));
+      });
+
+      it.each([
+        ["reads it", `r=${OTHER}; read r`], ["reads it behind a prefix", `r=${OTHER}; IFS= read -r r`], ["reads it before", `read r; r=${OTHER}`],
+        ["adds to it", `r=${OTHER}; r+=/x`], ["prints into it", `r=${OTHER}; printf -v r %s "$X"`], ["gives it a default", `r=${OTHER}; unset r; : "\${r:=$X}"`],
+        ["reads a name nobody knows", `r=${OTHER}; read "$n"`], ["runs a file that may bind it", `r=${OTHER}; . ./env.sh`],
+        ["counts it", `r=${OTHER}; for ((r = 0; r < 1; r++)); do :; done`],
+      ])("refuses a root that the line binds and may bind again: %s", (_name, line) => {
+        const reading = context({ filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => path === `${OTHER}/engine/package.json` ? { kind: "text", text: ANOTHER } : { kind: "text", text: "" } } });
+        expect(decide(`${line}; bun "$r/engine/src/cli.ts" "$1"`, reading)).toMatchObject(refusedAs(null));
+        expect(decide(`${line}; bun "$r/tool/src/cli.ts" "$1"`, reading)).toEqual({ kind: "allow" });
+      });
+
+      it("refuses a root that the environment holds and the line may bind again", () => {
+        const inherited = context({ ...named(ANOTHER), environment: parseInheritedEnvironment({ ROOT: OTHER }) });
+        expect(decide("bun \"$ROOT/engine/src/cli.ts\" \"$1\"", inherited)).toEqual({ kind: "allow" });
+        expect(decide("read ROOT; bun \"$ROOT/engine/src/cli.ts\" \"$1\"", inherited)).toMatchObject(refusedAs(null));
+        expect(decide(": \"${ROOT:=$X}\"; bun \"$ROOT/engine/src/cli.ts\" \"$1\"", inherited)).toMatchObject(refusedAs(null));
+      });
+
+      it("refuses a root that a script binds again, where the line that runs it binds one", () => {
+        const reading = context({ filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => ({ kind: "text", text: path.endsWith("package.json") ? ANOTHER : "read r; bun \"$r/engine/src/cli.ts\" \"$1\"\n" }) } });
+        expect(decide(`export r=${OTHER}; bash s.sh`, reading)).toMatchObject(refusedAs(null));
       });
 
       it("refuses where the directory is known only at runtime", () => {

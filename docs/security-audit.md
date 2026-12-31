@@ -273,7 +273,8 @@ notice naming why and which policy applies.
   counts as part of the path (`cd`, `env -C`, a runner's `--cwd`, `-C`, `--dir`
   or `--prefix`), and a path known only in part is judged by the end that can be
   read: `cd "$ROOT/engine" && bun src/cli.ts "$1"` is refused, `cd "$ROOT" && bun
-  src/cli.ts "$1"` is not. Another project's CLI may be given a first word known
+  src/cli.ts "$1"` is not. A variable that the line gives a value and may bind
+  again counts as known only in part. Another project's CLI may be given a first word known
   only at runtime (`node dist/cli.js "$FILE"`, a package manager's shim); a hook
   type, or words that may spell a `helper` operation, are refused there too.
   `echo`, `grep`, a commit message or a test filter that mentions a route stays

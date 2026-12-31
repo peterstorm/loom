@@ -525,14 +525,15 @@ type HelperInvocation = Readonly<{
   rest: readonly string[];
 }>;
 
-/** One `helper <name> …` a simple command may give the Loom CLI: the raw word naming the helper, and the raw words after it. */
-type HelperCall = Readonly<{ name: string; rest: readonly string[] }>;
+/** One `helper <name> …` a simple command may give the Loom CLI: the raw word naming the helper, and where in `words`, the
+ *  raw words of the CLI, those after it start. Any word may name a helper, so a call holds no copy of the words. */
+type HelperCall = Readonly<{ name: string; words: readonly string[]; after: number }>;
 
 /** Every `helper <name> …` a simple command may give the Loom CLI, in order; none when it runs another program. */
 function helperCalls(head: string, args: readonly string[], reading: WordReading): readonly HelperCall[] {
-  const cliArgs = loomCliArguments(head, args, reading.mode) ?? [];
-  return cliArgs.slice(0, -1).flatMap((word, index) =>
-    namesLiteral(word, "helper", reading) ? [{ name: cliArgs[index + 1], rest: cliArgs.slice(index + 2) }] : []);
+  const words = loomCliArguments(head, args, reading.mode) ?? [];
+  return words.slice(0, -1).flatMap((word, index) =>
+    namesLiteral(word, "helper", reading) ? [{ name: words[index + 1], words, after: index + 2 }] : []);
 }
 
 /** The governed helper invocation a simple command makes, or null. */
@@ -542,9 +543,10 @@ function helperInvocation(
   args: readonly string[],
   reading: WordReading,
 ): HelperInvocation | null {
-  for (const { name, rest: [operation, ...rest] } of helperCalls(head, args, reading)) {
+  for (const { name, words, after } of helperCalls(head, args, reading)) {
     const helper = helperNamed(name, reading.budget);
     if (helper === null || (reading.mode === "script" && helper === "unresolved")) continue;
+    const [operation, ...rest] = words.slice(after);
     return { helper, operation: operation ?? null, verdict: operationVerdict(operations, helper, operation, reading.budget), rest };
   }
   return null;
@@ -1037,16 +1039,28 @@ const assignmentsAt = (sites: readonly SegmentSite[]): readonly Assignment[] =>
  * judged with the value in its place as well as as written, so binding an
  * ancestor and writing beneath it (`T=/tmp; rm -rf $T/claude-subagents`) is
  * the write it spells. An environment prefix binds nothing for the rest of the
- * line. `writtenValues` holds the values that do not splice too.
+ * line. `writtenValues` holds the values that do not splice too, and for a name
+ * the line may bind to a value it does not write (`reboundNames`) the name's
+ * own plain read: what it holds then is known only at runtime. A name still
+ * pinned on this line (`stillPinned`) was searched for already.
  */
-function lineVariables(sites: readonly SegmentSite[], inherited: LineShell, budget: ReadingBudget): Pick<LineShell, "variables" | "writtenValues"> {
+function lineVariables(text: string, sites: readonly SegmentSite[], inherited: LineShell, budget: ReadingBudget): Pick<LineShell, "variables" | "writtenValues"> {
   const bound = assignmentsAt(sites).filter(({ form }) => form !== "prefix")
     .map(({ name, value }) => ({ name, value, spliced: spliceable(value) }));
+  const written = withBindings(inherited.writtenValues, bound.map(({ name, value, spliced }) => ({ name, value: spliced ?? value })), budget);
+  const rebound = reboundNames(text, [...written.keys()].filter((name) => !inherited.pinned.has(name)), budget);
   return {
     variables: withBindings(inherited.variables, bound.flatMap(({ name, spliced }) => (spliced === null ? [] : [{ name, value: spliced }])), budget),
-    writtenValues: withBindings(inherited.writtenValues, bound.map(({ name, value, spliced }) => ({ name, value: spliced ?? value })), budget),
+    writtenValues: withBindings(written, rebound.map((name) => ({ name, value: `$${name}` })), budget),
   };
 }
+
+/** Those of `names` that `text` may bind to a value it does not write: any mention but a plain read, an assignment or a
+ *  `for` header may (`read r`, `r+=x`), and a builtin given its name at runtime may bind each. So may a text past the budget. */
+const reboundNames = (text: string, names: readonly string[], budget: ReadingBudget): readonly string[] =>
+  mayBindUnseenName(text) || !spend(budget, Math.ceil(names.length * text.length / SEARCHED_PER_CHARACTER))
+    ? names
+    : names.filter((name) => text.includes(name) && !readsOnlyPlainly(text, name));
 
 /** `inherited` with each of the values a line binds behind those its name may hold already. */
 function withBindings(inherited: BoundVariables, bindings: readonly Readonly<{ name: string; value: string }>[], budget: ReadingBudget): BoundVariables {
@@ -1179,12 +1193,13 @@ function withLineShell(line: ParsedText, scope: PathScope): PathScope {
   const { text: command } = line;
   if (!spend(budget, command.length + Math.ceil(command.length * shell.pinned.size / SEARCHED_PER_CHARACTER))) return scope;
   const sites = line.chains.flat();
+  const pinned = stillPinned(command, shell.pinned);
   return {
     ...scope,
     home: mayRebind(command, "HOME") ? null : scope.home,
     shell: {
-      ...lineVariables(sites, shell, budget),
-      pinned: stillPinned(command, shell.pinned),
+      ...lineVariables(command, sites, { ...shell, pinned }, budget),
+      pinned,
       workingDirectoryRebound: shell.workingDirectoryRebound || mayRebindWorkingDirectory(command),
       inertNames: inertNamesOf(line, budget),
       searchPathRebound: shell.searchPathRebound || mayRebind(command, CD_SEARCH_VARIABLE),
@@ -1845,7 +1860,7 @@ function mayBeLoomEngine(manifest: ScriptRead): boolean {
 /** Is the file at this absolute path a Loom package's CLI? By where it is, or its link leads, unless the package there
  *  gives another name. Nothing is looked at past the budget: the command is then refused for its size. */
 function isLoomCliAt(place: string, scope: PathScope, filesystem: LiteralFilesystem): boolean {
-  const cli = spend(scope.budget, PLACE_COST) ? [scope.canonicalize(place), place].find((path) => LOOM_CLI_PATH.test(path)) : undefined;
+  const cli = spend(scope.budget, PLACE_COST + place.length) ?[scope.canonicalize(place), place].find((path) => LOOM_CLI_PATH.test(path)) : undefined;
   return cli !== undefined && spend(scope.budget, SCRIPT_COST) && mayBeLoomEngine(filesystem.readScript(absoluteUnder(cli, "../../package.json")));
 }
 
@@ -1865,12 +1880,13 @@ function mayNameLoomCli(word: string, runners: readonly RunnerDirectory[], scope
   const directories = runners.flatMap((runner) => runner.paths);
   const paths = named.flatMap((path) =>
     isAbsolute(path) || path.startsWith("~") ? [path] : [path, ...directories.map((directory) => `${directory}/${path}`)]);
-  return paths.some((path) => {
-    if (!spend(scope.budget, (scope.unplacedEnds.length + 1) * PLACE_COST)) return false;
+  const ends = writtenLength(scope.unplacedEnds);
+  const mayBeLooms = (path: string): boolean => {
     const endsAsLoom = [path, ...scope.unplacedEnds.map((end) => `${end}/${path}`)].some((one) => LOOM_CLI_PATH.test(normalize(one)));
     const { known, mayBeElsewhere } = scriptLocations(path, scope);
     return (endsAsLoom && mayBeElsewhere) || known.some((place) => isLoomCliAt(place, scope, filesystem));
-  });
+  };
+  return paths.some((path) => spend(scope.budget, ends + (scope.unplacedEnds.length + 1) * (PLACE_COST + path.length)) && mayBeLooms(path));
 }
 
 /**
