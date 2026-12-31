@@ -240,3 +240,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0225](ADR-0225-a-process-still-exiting-was-not-left-behind.md) | A process still exiting was not left behind | Accepted (2026-12-30) | serves ADR-0163 |
 | [ADR-0226](ADR-0226-a-guard-that-reaches-no-verdict-refuses-the-call.md) | A guard that reaches no verdict refuses the call | Accepted (2026-12-30) | extends ADR-0003; follows ADR-0124, ADR-0214 |
 | [ADR-0227](ADR-0227-a-contract-built-untested-for-two-waves-needs-a-reason.md) | A contract built untested for two Waves needs a reason | Accepted (2026-12-30) | closes loom#278; extends ADR-0129 |
+| [ADR-0229](ADR-0229-a-hook-starts-no-runtime-in-the-repository.md) | A hook starts no runtime in the repository | Accepted (2026-12-31) | follows ADR-0115, ADR-0226 |

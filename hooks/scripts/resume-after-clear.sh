@@ -18,4 +18,4 @@ if ! command -v bun > /dev/null 2>&1; then
   exit 1
 fi
 
-exec bun "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" session-start resume-after-clear
+LOOM_SESSION_DIRECTORY="$(pwd -P)" exec bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts" session-start resume-after-clear
