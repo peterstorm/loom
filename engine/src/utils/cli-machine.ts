@@ -9,7 +9,11 @@ import { programPath } from "./cli-login";
 import { describeCause } from "./describe-cause";
 import { lstatOrNull } from "./path-presence";
 
-/** Where `agy` looks for customizations of the operator's own: an empty folder or file is none. */
+/**
+ * Where `agy` looks for customizations of the operator's own: an empty folder or file is none.
+ * `~/.gemini/GEMINI.md` is left out: an agent with `inheritCustomizations: false`, as all of Loom's
+ * are, was measured not to be given it (ADR-0183). None of the others was measured.
+ */
 const GLOBAL_AGY_ENTRIES = Object.freeze([
   { path: ".gemini/config/hooks.json", kind: "file" },
   { path: ".gemini/config/plugins", kind: "folder" },
@@ -24,7 +28,6 @@ const GLOBAL_AGY_ENTRIES = Object.freeze([
   { path: ".gemini/config/workflows", kind: "folder" },
   { path: ".gemini/config/workflows.json", kind: "file" },
   { path: ".gemini/AGENTS.md", kind: "file" },
-  { path: ".gemini/GEMINI.md", kind: "file" },
   { path: ".agents/skills", kind: "folder" },
   { path: ".gemini/skills", kind: "folder" },
   { path: ".gemini/antigravity-cli/skills", kind: "folder" },

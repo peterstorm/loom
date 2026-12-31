@@ -27,6 +27,7 @@ shape, and MCP/process environment.
 | `fixture/.../scripts/hook.mjs` | Probe hook for all six events. Logs every payload + process context to `$LOOM_PROBE_LOG_DIR/events.jsonl` (plus raw stdin to `raw.jsonl`) and returns decisions driven by `$LOOM_PROBE_LOG_DIR/control.json`. |
 | `fixture/.../scripts/mcp-server.mjs` | Minimal stdio MCP server exposing `probe_echo`; logs its lifecycle and `tools/call` to `$LOOM_PROBE_LOG_DIR/mcp.jsonl`. |
 | `probe.mjs` | Headless scenario driver (`001`–`031`). Copies the fixture into a throwaway workspace, writes per-scenario `control.json`, runs `agy`, and snapshots raw evidence into `recordings/<NNN>-<slug>/`. |
+| `global-instructions.ts` | Asks whether Loom's agents are given `~/.gemini/GEMINI.md` (ADR-0183): `bun probes/antigravity-cli/global-instructions.ts <word that only that file has>`. Three live calls. |
 | `recordings/<NNN>-<slug>/` | Frozen raw evidence: `control.json`, `events.jsonl` (hook calls with payload + env/cwd/ppid + transcript metadata), `out.json` / `out.ndjson`, `err.txt`, `mcp.jsonl` when relevant, `transcripts/<conversationId>.jsonl`, TUI pane captures, and `metadata.json`. |
 | `REPORT.md` | Verdicts for the nine probe question groups, Loom integration implications, risks, and what was not probed. |
 
