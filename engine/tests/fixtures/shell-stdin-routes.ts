@@ -52,10 +52,23 @@ const JOINTS: readonly (readonly [name: string, line: (producer: Producer, consu
   ["the stdin of the whole line", ({ command, after }, consumer) => `exec < <(${command}${after}); ${consumer}`],
 ];
 
-/** Each producer × joint × consumer. */
-export const STDIN_ROUTES: readonly (readonly [name: string, line: (text: string) => string])[] =
-  PRODUCERS.flatMap(([printed, prints]) => JOINTS.flatMap(([joint, join]) => CONSUMERS.map(([reader, { before, command }]) =>
-    [`${printed}, ${joint}, to ${reader}`, (text: string) => `${before}${join(prints(text), command)}`] as const)));
+/** A way to hand a text to a shell: its name, and the line that hands `text` on. */
+export type Route = readonly [name: string, line: (text: string) => string];
+
+const routeOf = ([printed, prints]: (typeof PRODUCERS)[number], [joint, join]: (typeof JOINTS)[number], [reader, { before, command }]: (typeof CONSUMERS)[number]): Route =>
+  [`${printed}, ${joint}, to ${reader}`, (text) => `${before}${join(prints(text), command)}`];
+
+/** Each producer × joint × consumer. They take a while: `guard-stdin-routes.test.ts` asks them all. */
+export const STDIN_ROUTES: readonly Route[] =
+  PRODUCERS.flatMap((producer) => JOINTS.flatMap((joint) => CONSUMERS.map((consumer) => routeOf(producer, joint, consumer))));
+
+/** A ninth of them, in which each two of a producer, a joint and a consumer still meet: for a suite that has to be quick. */
+export const STDIN_ROUTE_PAIRS: readonly Route[] =
+  PRODUCERS.flatMap((producer, row) => CONSUMERS.map((consumer, column) => routeOf(producer, JOINTS[(row + column) % JOINTS.length], consumer)));
+
+/** Each of `texts`, as it is typed and on every one of `routes`, for which `isRight` does not hold. */
+export const wrongOn = (routes: readonly Route[], texts: readonly string[], isRight: (command: string) => boolean): readonly string[] =>
+  [...texts, ...routes.flatMap(([, line]) => texts.map(line))].filter((command) => !isRight(command));
 
 /** Texts that a guard refuses when they are typed. Quotes stand inside the paths, which only the shell that gets the text
  *  takes off; those of the authority guard are paths of `PROTECTED_DIR_CONTEXT` seen from /protected. */

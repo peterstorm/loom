@@ -6,7 +6,8 @@
  *
  * The mirror of `shell-loose-texts.test.ts`, which takes the detailed reading
  * away. Without this file a route that is no longer followed would show only in
- * another rule's name.
+ * another rule's name. `guard-stdin-routes.test.ts` asks the same of the whole
+ * product of the routes.
  */
 import { describe, expect, it, vi } from "vitest";
 import { decideSharedTreeGit } from "../../src/core/shared-tree-git";
@@ -15,7 +16,7 @@ import { readingBudget } from "../../src/core/shell-match-views";
 import { decideSubagentAuthority, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
 import { PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { guardDecision } from "../fixtures/guard-decision";
-import { HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, STDIN_ROUTES } from "../fixtures/shell-stdin-routes";
+import { HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, STDIN_ROUTE_PAIRS, wrongOn } from "../fixtures/shell-stdin-routes";
 
 vi.mock("../../src/core/shell-loose-texts", async (original) => ({
   ...await original<typeof import("../../src/core/shell-loose-texts")>(),
@@ -33,25 +34,23 @@ const authority = (command: string, context: SubagentAuthorityContext): string =
 };
 const git = (command: string): string => (decideSharedTreeGit(command, PROTECTED_DIR_CONTEXT, () => ({ kind: "project" })) === null ? "allow" : "refuse");
 
-/** Each command, `texts` on every route to a stdin, that `isRight` does not hold for. */
-const wrong = (texts: readonly string[], isRight: (command: string) => boolean): readonly string[] =>
-  STDIN_ROUTES.flatMap(([, line]) => texts.map(line)).filter((command) => !isRight(command));
+const wrong = (texts: readonly string[], isRight: (command: string) => boolean): readonly string[] => wrongOn(STDIN_ROUTE_PAIRS, texts, isRight);
 
 describe("with no net under it, the detailed reading follows a text to the shell that runs it", () => {
   it("and the net is away", () => expect(looseTexts("x='a b'; bash -c \"$x\"", readingBudget())).toEqual([]));
 
-  it("for the state-file guard, on every route to a stdin", () => {
+  it("for the state-file guard, on every pair of what makes a route to a stdin", () => {
     expect(wrong(REFUSED_BY_STATE, (command) => guardDecision(command) === "block")).toEqual([]);
   }, 120_000);
 
-  it("for the authority guard, on every route to a stdin", () => {
+  it("for the authority guard, on every pair of what makes a route to a stdin", () => {
     expect(wrong(REFUSED_BY_AUTHORITY, (command) => authority(command, inside) !== "allow")).toEqual([]);
     // On a line that concerns authority, a file that nobody can read (`<(…)`) is refused first, whoever gets the text. This text
     // concerns none, so only who follows it to its shell refuses it.
     expect(wrong(["claude -p hi"], (command) => authority(command, outside) === "nested-harness")).toEqual([]);
   }, 120_000);
 
-  it("for the Git rule, on every route to a stdin", () => {
+  it("for the Git rule, on every pair of what makes a route to a stdin", () => {
     expect(wrong(["git st\"as\"h", "cd src && git -C . add -A"], (command) => git(command) === "refuse")).toEqual([]);
     expect(wrong([...HARMLESS, "git status --short"], (command) => git(command) === "allow")).toEqual([]);
   }, 120_000);

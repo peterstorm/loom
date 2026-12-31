@@ -6,7 +6,8 @@
  *
  * The mock stands for a route the detailed reading does not know. Everything
  * else of the guards is the code as it runs. `shell-detailed-reading.test.ts` is
- * the mirror: the same routes with the net taken away.
+ * the mirror: the same routes with the net taken away. `guard-stdin-routes.test.ts`
+ * asks the same of the whole product of the routes.
  */
 import { describe, expect, it, vi } from "vitest";
 import { MAX_SUBSTITUTION_DEPTH } from "../../src/core/shell-heredoc";
@@ -16,7 +17,7 @@ import { quoteShellArgument as single } from "../../src/core/shell-quoting";
 import { decideSubagentAuthority, readAuthorityLine, renderSubagentAuthorityRefusal, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
 import { PROTECTED, PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { guardDecision, guardMessage } from "../fixtures/guard-decision";
-import { HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, STDIN_ROUTES } from "../fixtures/shell-stdin-routes";
+import { HARMLESS, REFUSED_BY_AUTHORITY, REFUSED_BY_STATE, STDIN_ROUTE_PAIRS, wrongOn, type Route } from "../fixtures/shell-stdin-routes";
 
 vi.mock("../../src/core/shell-heredoc", async (original) => ({
   ...await original<typeof import("../../src/core/shell-heredoc")>(),
@@ -31,7 +32,7 @@ const literalTexts = (found: ReturnType<typeof looseTexts>): readonly string[] =
 const texts = (command: string): readonly string[] => literalTexts(looseTexts(command, readingBudget()));
 
 /** Routes that no detailed answer of either guard follows. */
-const UNKNOWN_ROUTES: readonly (readonly [name: string, line: (text: string) => string])[] = [
+const UNKNOWN_ROUTES: readonly Route[] = [
   ["a variable that a shell runs", (text) => `x=${single(text)}; bash -c "$x"`],
   ["a variable that eval runs", (text) => `x=${single(text)}; eval "$x"`],
   ["an exported variable that a shell runs", (text) => `export x=${single(text)}; bash -c 'eval "$x"'`],
@@ -51,28 +52,24 @@ const UNKNOWN_ROUTES: readonly (readonly [name: string, line: (text: string) => 
 ];
 
 describe("a text that no detailed answer follows is refused where a program on the line may run it", () => {
-  /** Each command that `isRight` does not hold for. */
-  const wrong = (routes: typeof STDIN_ROUTES, given: readonly string[], isRight: (command: string) => boolean): readonly string[] =>
-    routes.flatMap(([, line]) => given.map(line)).filter((command) => !isRight(command));
-
-  it("the state-file guard, on every route to a stdin", () => {
-    expect(wrong(STDIN_ROUTES, REFUSED_BY_STATE, (command) => state(command) === "block")).toEqual([]);
+  it("the state-file guard, on every pair of what makes a route to a stdin", () => {
+    expect(wrongOn(STDIN_ROUTE_PAIRS, REFUSED_BY_STATE, (command) => state(command) === "block")).toEqual([]);
   }, 120_000);
 
-  it("the authority guard, on every route to a stdin", () => {
-    expect(wrong(STDIN_ROUTES, REFUSED_BY_AUTHORITY, (command) => authority(command) === "refuse")).toEqual([]);
+  it("the authority guard, on every pair of what makes a route to a stdin", () => {
+    expect(wrongOn(STDIN_ROUTE_PAIRS, REFUSED_BY_AUTHORITY, (command) => authority(command) === "refuse")).toEqual([]);
   }, 120_000);
 
-  it("both allow what is harmless on every route to a stdin", () => {
-    expect(wrong(STDIN_ROUTES, HARMLESS, (command) => state(command) === "allow")).toEqual([]);
-    expect(wrong(STDIN_ROUTES, HARMLESS, (command) => authority(command, PROTECTED_DIR_CONTEXT) === "allow")).toEqual([]);
+  it("both allow what is harmless on every pair of what makes a route to a stdin", () => {
+    expect(wrongOn(STDIN_ROUTE_PAIRS, HARMLESS, (command) => state(command) === "allow")).toEqual([]);
+    expect(wrongOn(STDIN_ROUTE_PAIRS, HARMLESS, (command) => authority(command, PROTECTED_DIR_CONTEXT) === "allow")).toEqual([]);
   }, 120_000);
 
-  it.each(UNKNOWN_ROUTES)("%s", (_name, line) => {
-    const route = [["", line]] as const;
-    expect(wrong(route, REFUSED_BY_STATE, (command) => state(command) === "block")).toEqual([]);
-    expect(wrong(route, REFUSED_BY_AUTHORITY, (command) => authority(command) === "refuse")).toEqual([]);
-    expect(wrong(route, HARMLESS, (command) => state(command) === "allow" && authority(command, PROTECTED_DIR_CONTEXT) === "allow")).toEqual([]);
+  it.each(UNKNOWN_ROUTES)("%s", (name, line) => {
+    const route: readonly Route[] = [[name, line]];
+    expect(wrongOn(route, REFUSED_BY_STATE, (command) => state(command) === "block")).toEqual([]);
+    expect(wrongOn(route, REFUSED_BY_AUTHORITY, (command) => authority(command) === "refuse")).toEqual([]);
+    expect(wrongOn(route, HARMLESS, (command) => state(command) === "allow" && authority(command, PROTECTED_DIR_CONTEXT) === "allow")).toEqual([]);
   });
 
   it("refuses a text in which only an escape hides the name", () => {

@@ -742,6 +742,8 @@
         "tests/core/shell-printed-text.test.ts",
         "tests/core/guard-brace-words.test.ts",
         "tests/core/shell-nested-programs.test.ts",
+        "tests/core/shell-nested-programs-texts.test.ts",
+        "tests/core/guard-unread-texts.test.ts",
         "--outputFile=../.loom/completion-reports/guard-routes-one-reader-repair.xml"
       ],
       "cwd": "engine",
@@ -761,8 +763,9 @@
         "--",
         "tests/core/shell-heredoc.test.ts",
         "tests/core/shell-redirects.test.ts",
-        "tests/core/shell-nested-programs.test.ts",
+        "tests/core/shell-nested-programs-texts.test.ts",
         "tests/core/shell-loose-texts.test.ts",
+        "tests/core/guard-stdin-routes.test.ts",
         "--outputFile=../.loom/completion-reports/guard-routes-net-repair.xml"
       ],
       "cwd": "engine",
@@ -780,8 +783,9 @@
         "run",
         "test:report",
         "--",
-        "tests/core/shell-nested-programs.test.ts",
+        "tests/core/shell-nested-programs-texts.test.ts",
         "tests/core/shell-loose-texts.test.ts",
+        "tests/core/guard-stdin-routes.test.ts",
         "--outputFile=../.loom/completion-reports/host-tools-probe-repair.xml"
       ],
       "cwd": "engine",
