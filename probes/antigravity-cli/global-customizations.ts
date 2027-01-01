@@ -27,6 +27,7 @@ import { join } from "node:path";
 import { quoteShellArgument } from "../../engine/src/core/shell-quoting";
 import { cliProgram, programPath } from "../../engine/src/utils/cli-login";
 import { AGY_CHILD } from "../../pi/agy-child-program";
+import { ALLOWING_END_COMMAND, ALLOWING_HOOK_COMMAND } from "./allowing-hook";
 import { READ_ONLY_AGY_SETTINGS } from "../../pi/agy-task";
 import { agyLineShows, agyWorkerArgs, agyWorkerResult } from "../../pi/agy-worker";
 import { AGY_WORKER_AGENT_NAME, AGY_WORKER_RECEIPT_DIR_ENV, AGY_WORKER_RECEIPT_TOKEN_ENV, installReadOnlyAgyWorkerBoundary } from "../../pi/agy-worker-boundary";
@@ -266,7 +267,7 @@ async function runJudgedProbe(root: string, home: string, logPath: string) {
   const judgedDir = folderFor(root, "judged");
   const judgedLaunch = AGY_CHILD.launch({
     job: { backend: "agy", work: "read", task: QUESTION, systemPrompt: "Answer in one line.", model: MODEL, effort: EFFORT, cwd: judgedDir.project, directory: judgedDir.directory },
-    root: judgedDir.project, project: judgedDir.project, prompt: QUESTION, hookCommand: "true",
+    root: judgedDir.project, project: judgedDir.project, prompt: QUESTION, hookCommand: ALLOWING_HOOK_COMMAND, endCommand: ALLOWING_END_COMMAND,
   });
   const answer = await ask("Loom judged agent", judgedDir.project, {
     ...judgedLaunch,

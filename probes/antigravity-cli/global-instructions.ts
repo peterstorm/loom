@@ -14,6 +14,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliProgram, programPath } from "../../engine/src/utils/cli-login";
 import { AGY_CHILD } from "../../pi/agy-child-program";
+import { ALLOWING_END_COMMAND, ALLOWING_HOOK_COMMAND } from "./allowing-hook";
 import { READ_ONLY_AGY_SETTINGS } from "../../pi/agy-task";
 import { agyWorkerArgs, agyWorkerResult } from "../../pi/agy-worker";
 import { AGY_WORKER_AGENT_NAME, AGY_WORKER_RECEIPT_DIR_ENV, AGY_WORKER_RECEIPT_TOKEN_ENV, installReadOnlyAgyWorkerBoundary } from "../../pi/agy-worker-boundary";
@@ -83,7 +84,7 @@ async function probe(word: string, root: string, node: string): Promise<0 | 1 | 
     }),
     ask("Loom's judged agent", judged.project, AGY_CHILD.launch({
       job: { backend: "agy", work: "read", task: prompt, systemPrompt: "Answer in one line.", model: MODEL, effort: EFFORT, cwd: judged.project, directory: judged.directory },
-      root: judged.project, project: judged.project, prompt, hookCommand: "true",
+      root: judged.project, project: judged.project, prompt, hookCommand: ALLOWING_HOOK_COMMAND, endCommand: ALLOWING_END_COMMAND,
     })),
   ]);
   return exitCodeOf(plainHas, loomsHave);
