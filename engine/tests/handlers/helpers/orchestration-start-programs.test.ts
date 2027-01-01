@@ -22,6 +22,17 @@ const runCli = (args: readonly string[], cwd: string) => {
   return spawnSync("bun", [cli, "helper", "orchestration", ...args], { cwd, encoding: "utf8", env });
 };
 
+it("declares every start program once in canonical order", () => {
+  expect(ORCHESTRATION_START_PROGRAMS).toEqual([
+    "standalone-review",
+    "wave-gate",
+    "remediation",
+    "standalone-disposition",
+    "security-verification",
+    "architecture-panel",
+  ]);
+});
+
 it("parses only the declared start programs", () => {
   for (const program of ORCHESTRATION_START_PROGRAMS) expect(parseOrchestrationStartProgram(program)).toBe(program);
   for (const unknown of [undefined, "", "toString", "constructor", "__proto__"]) expect(parseOrchestrationStartProgram(unknown)).toBeNull();

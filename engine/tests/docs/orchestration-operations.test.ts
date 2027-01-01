@@ -2,9 +2,9 @@
  * The orchestration façade the architecture guide lists is the helper's own
  * table: every operation `ORCHESTRATION_OPERATIONS` declares, once, and every
  * program `start` accepts, in order. The engine internals guide links to that
- * one list instead of keeping a second one: none of its fences, tables or
- * bullet lists names more than one orchestration operation, and none names a
- * retired one.
+ * one list instead of keeping a second one: in its façade section, no fence,
+ * table or bullet list names more than one orchestration operation, and none
+ * names a retired one.
  */
 import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -56,14 +56,31 @@ const mentions = (text: string, name: string): boolean =>
 const operationNamesIn = (text: string): readonly string[] =>
   Object.keys(ORCHESTRATION_OPERATIONS).filter((operation) => mentions(text, operation));
 
-/** Consecutive bulleted or numbered prose lines, each run one unit. */
+/**
+ * Bullet lists as one unit each: a bulleted line starts one, an indented
+ * continuation line or a single blank line between bullets keeps it open, and
+ * any other text line closes it. A wrapped or loose list is therefore judged
+ * as one list, never as one unit per line.
+ */
 const bulletListsOf = (prose: readonly { line: number; text: string }[]): readonly { where: string; text: string }[] => {
-  const runs: { first: number; lines: string[] }[] = [];
+  const runs: { first: number; lastLine: number; lines: string[] }[] = [];
+  let open: { first: number; lastLine: number; lines: string[] } | undefined;
   for (const { line, text } of prose) {
-    if (!/^\s*(?:[-*+]|\d+[.)])\s+/.test(text)) continue;
-    const last = runs.at(-1);
-    if (last !== undefined && last.first + last.lines.length === line) last.lines.push(text);
-    else runs.push({ first: line, lines: [text] });
+    const isBullet = /^\s*(?:[-*+]|\d+[.)])\s+/.test(text);
+    if (isBullet && open !== undefined && line - open.lastLine <= 2) {
+      open.lines.push(text);
+      open.lastLine = line;
+    } else if (isBullet) {
+      open = { first: line, lastLine: line, lines: [text] };
+      runs.push(open);
+    } else if (/^\s*$/.test(text)) {
+      // A blank line keeps the list open; the next bullet's line gap tells a loose list from a new one.
+    } else if (open !== undefined && line - open.lastLine === 1 && /^\s+\S/.test(text)) {
+      open.lines.push(text);
+      open.lastLine = line;
+    } else {
+      open = undefined;
+    }
   }
   return runs.map(({ first, lines }) => ({ where: `bullet list at line ${first}`, text: lines.join("\n") }));
 };
@@ -73,9 +90,20 @@ it("lists every operation the orchestration table declares, once", () => {
   expect([...listed].sort()).toEqual(Object.keys(ORCHESTRATION_OPERATIONS).sort());
 });
 
-it("lists every program the start operation accepts, once", () => {
+it("lists every program the start operation accepts, once and in order", () => {
   const listed = listedStartProgramsOf(readSection("docs/architecture.md", "One façade"));
-  expect([...listed].sort()).toEqual([...ORCHESTRATION_START_PROGRAMS].sort());
+  expect(listed).toEqual([...ORCHESTRATION_START_PROGRAMS]);
+});
+
+it("judges a wrapped or loose bullet list as one unit", () => {
+  const [list, ...more] = bulletListsOf([
+    { line: 1, text: "- `status` and" },
+    { line: 2, text: "  `brief`" },
+    { line: 3, text: "" },
+    { line: 4, text: "- `inspect`" },
+  ]);
+  expect(more).toEqual([]);
+  expect([...operationNamesIn(list?.text ?? "")].sort()).toEqual(["brief", "inspect", "status"]);
 });
 
 it("keeps one canonical list, linked from the engine internals guide", () => {

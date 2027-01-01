@@ -37,7 +37,7 @@ import {
   type RemediationStartRequest,
 } from './remediation-registration';
 import type { ProgramParse } from './program-result';
-import { parseOrchestrationStartProgram } from '../orchestration-operations';
+import { parseOrchestrationStartProgram, type OrchestrationStartProgram } from '../orchestration-operations';
 import { parseRegisteredPanelJudgingProgram, type RegisteredPanelJudgingProgram } from '../../../core/panel-judging';
 import { parseRegisteredSecurityVerificationProgram, type RegisteredSecurityVerificationProgram } from '../../../core/security-verification';
 
@@ -92,6 +92,17 @@ export const readObligated = (registration: RegisteredStandaloneProgram): boolea
 
 export type RegisteredFacadeProgram = RegisteredStandaloneProgram | RegisteredRemediationProgram | RegisteredWaveGateProgram |
   RegisteredStandaloneDispositionProgram | RegisteredSecurityVerificationProgram | RegisteredPanelJudgingProgram;
+
+type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+type AssertTrue<T extends true> = T;
+
+/**
+ * Compile-time proof that the start-program vocabulary and the registered
+ * façade program kinds are the same set: a kind added to or renamed on either
+ * side fails typecheck here rather than compiling into a start or registration
+ * parser that silently refuses it.
+ */
+export type RegisteredFacadeProgramsAreStartPrograms = AssertTrue<Equal<RegisteredFacadeProgram["kind"], OrchestrationStartProgram>>;
 
 /**
  * The registered review program whose ISSUED protocol descriptor names a
