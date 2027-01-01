@@ -1219,10 +1219,10 @@ Two tiers, **both fail closed**: the immediate tier (regex + immediate programma
 rules) runs after every edit (`lint-file.sh`) and returns a **block** carrying the
 violations (or the engine error) — the edit has landed, but the model is told at once
 and the run cannot treat it as clean; the full tier runs at every Task's stop and
-settlement (`ADR-0164`), in the Change Gate (`ADR-0162`), at the Wave Gate
-(`lint-wave-gate`), and in whole-project scans (`lint-project`), with **lint runtime
-skew** detection (whether the lint that judged a branch ran over the same bytes now
-current).
+settlement (ADR-0164), in the Change Gate (ADR-0162), at the Wave Gate
+(`lint-wave-gate`), and in whole-project scans (`lint-project`). At Task settlement
+and the Wave Gate a refusal carries **lint runtime skew** detection (whether the
+lint that judged a branch ran over the same bytes now current).
 
 Scoping model — "everything is linted; exclusions are explicit and reasoned":
 
@@ -1372,7 +1372,7 @@ per-mechanism *why it works* and *what remains*.
 | 1 | Agent says "done" | Engine-derived proof obligations (§4.6) | Completion is a pure derivation from evidence the engine minted, not a claim | Semantic correctness of the work is still the model's |
 | 2 | Transcript *looks* green | Ledger TestRun facts + structured reports + trust rules (§4.5) | Ground truth (report bytes + call-scoped freshness + exit ownership) outranks prose | Ledger covers logged facts only (§8.2) |
 | 3 | `npm test \|\| true` grades itself | Exit-ownership rule at real head position | Runner inside `$(…)`, after `\|\| true`, or backgrounded never owns the exit | Unclassified spellings (e.g. `npm --prefix <dir> run verify`) fall to untrusted, the safe side — §8.1 |
-| 4 | Test-first skipped | I6 red-then-green over the attempt epoch, held in flight by `guard-red-then-green` (ADR-0124) | The red run must precede the first logged implementation write; the write that would break the order is refused before it lands | A write made and undone between runs is invisible (§8.2) |
+| 4 | Test-first skipped | I6 red-then-green over the attempt epoch, held in flight by `guard-red-then-green` (ADR-0124) | The red run must precede the first implementation write (a ledger write, or a run whose Run Scope shows an implementation file at new bytes); a ledger write that would break the order is refused before it lands | A write made and undone between runs, or any unlogged write without engine-run scopes, is invisible (§8.2) |
 | 5 | Agent authors its own test report | Self-author veto + artifact freshness window | A report the agent wrote this epoch cannot vouch for itself | Same-call forgery residuals documented; sandbox receipts bind artifact, don't authenticate author (§8.6) |
 | 6 | Review rerun omits the old blocker | Review Generation + packet + mandatory prior-id assessments | Omission is structurally impossible: every reviewer must assess every prior id | — |
 | 7 | Caller swaps/skips panel verdicts | Exact slots + complete-roster parser | A partial or foreign roster has no representation | — |

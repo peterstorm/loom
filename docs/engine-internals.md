@@ -268,21 +268,9 @@ Among the shipped machines: `code-implementer-agent` (read-context → implement
 
 ### 5.1 The façade
 
-`helper orchestration <operation>` (`engine/src/handlers/helpers/orchestration.ts`) is the parent-facing interface:
+`helper orchestration <operation>` (`engine/src/handlers/helpers/orchestration.ts`) is the parent-facing interface. Its operations, with what each does and which ADR governs it, are listed once in [Architecture → One façade](architecture.md#one-façade); `engine/src/handlers/helpers/orchestration-operations.ts` (`ORCHESTRATION_OPERATIONS`) is the table the dispatcher, the CLI route layer and the subagent write guard read.
 
-```text
-status        brief         inspect        start <standalone-review|
-                                           standalone-disposition|wave-gate|remediation|
-                                           security-verification|architecture-panel>
-resume        restart       recover-orphan abandon       submit       correlate
-decide        disposition   remediate      attest        reopen-task  rescope-task
-add-dependency amend-export-binding        add-task      withdraw-task
-relocate-phase-artifacts    refresh-skeletons            adopt-engine-run-tests
-adopt-engine-revision       adopt-red-window-waivers     rescope-reopening
-answer-report hand-report   raise-time-limit
-```
-
-`status`, `brief`, `inspect` are read-only. `restart` asks the exhausted slots of a Wave Gate or a standalone review again; `recover-orphan` rebuilds a Wave Gate whose Run Directory vanished; `abandon` retires a run; the seven before `refresh-skeletons` are audited protected-state edits (plan edits, reopenings) described in [Recovery operations](reference/recovery.md); `refresh-skeletons` rewrites untouched engine skeletons after an engine update (ADR-0138); `adopt-engine-run-tests` adopts engine-run test evidence on a pre-existing graph whose manifest declares an `affectedRunner`; `adopt-engine-revision` moves a pinned graph to the running engine revision under audit (ADR-0115); `adopt-red-window-waivers` gives a pending Task an older engine added inside an Acceptance Contract's red window the waiver `add-task` now stamps (ADR-0146); `rescope-reopening` re-scopes a pending full reopening of a comment fix to comments only, or of a behaviour-preserving fix to a refactor, keeping its attempt history, restores such a scope that an escalation ended, or widens a scoped one to a full re-implementation (ADR-0149, ADR-0151, ADR-0159, ADR-0189); `answer-report` records the operator's one answer to a Problem Report (ADR-0178); `hand-report` hands an open one to the pending Task that repairs it (ADR-0193); `raise-time-limit` raises the time limit of one Wave check for the rest of the run (ADR-0200).
+`status`, `brief` and `inspect` are read-only. Protected-state edits, reopenings, adoptions and recovery operations, with their flags, are in [Operations](operations.md#run-directory-operations) and [Recovery operations](reference/recovery.md).
 
 ### 5.2 The four actions
 
