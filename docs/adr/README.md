@@ -196,10 +196,10 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0180](ADR-0180-a-routing-target-may-list-backends-to-try-in-order.md) | A routing target may list backends to try in order | Accepted (2026-12-25) | amends ADR-0023 |
 | [ADR-0181](ADR-0181-what-changed-while-a-batch-was-out-is-named.md) | What changed while a batch was out is named | Accepted (2026-12-25) | closes loom#481 |
 | [ADR-0182](ADR-0182-a-reviewers-citation-is-typed-and-checked-at-admission.md) | A reviewer's citation is typed, and checked at admission | Accepted (2026-12-25) | part of loom#331 (A4, A10); amends ADR-0009, ADR-0128; amended by ADR-0206 |
-| [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md) | `agy` and `claude` run read-only subagents | Accepted (2026-12-25) | amends ADR-0180 |
+| [ADR-0183](ADR-0183-agy-and-claude-run-read-only-subagents.md) | `agy` and `claude` run read-only subagents | Accepted (2026-12-25) | amends ADR-0180; amended by ADR-0184, ADR-0192, ADR-0232 |
 | [ADR-0184](ADR-0184-claude-runs-implementers.md) | `claude` runs implementers | Accepted (2026-12-26) | amends ADR-0183 |
 | [ADR-0185](ADR-0185-a-contract-revision-records-only-tests-that-load.md) | A Contract Revision records only tests that load | Accepted (2026-12-26) | closes loom#376; adds to ADR-0057 |
-| [ADR-0186](ADR-0186-agy-runs-implementers.md) | `agy` runs implementers | Accepted (2026-12-26) | amends ADR-0184 |
+| [ADR-0186](ADR-0186-agy-runs-implementers.md) | `agy` runs implementers | Accepted (2026-12-26) | amends ADR-0184; amended by ADR-0192, ADR-0196, ADR-0232 |
 | [ADR-0187](ADR-0187-a-refused-packet-read-says-whose-fault-it-is.md) | A refused packet read says whose fault it is | Accepted (2026-12-26) | closes loom#508; amends ADR-0022 |
 | [ADR-0188](ADR-0188-a-task-leaves-attestation-with-the-policy-it-entered-with.md) | A Task leaves attestation with the policy it entered with | Accepted (2026-12-26) | closes loom#396; amends ADR-0081, ADR-0086 |
 | [ADR-0189](ADR-0189-a-scoped-reopening-widens-without-spending-an-attempt.md) | A scoped reopening widens without spending an attempt | Accepted (2026-12-26) | closes loom#395; amends ADR-0093, ADR-0149, ADR-0151, ADR-0159 |
@@ -243,3 +243,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0229](ADR-0229-a-hook-starts-no-runtime-in-the-repository.md) | A hook starts no runtime in the repository | Accepted (2026-12-31) | follows ADR-0115, ADR-0226; completed by ADR-0230 |
 | [ADR-0230](ADR-0230-a-typed-loom-command-starts-no-runtime-in-the-repository.md) | A typed Loom command starts no runtime in the repository | Accepted (2026-12-31) | completes ADR-0229; amends ADR-0178 |
 | [ADR-0231](ADR-0231-stderr-stays-off-the-screen-that-pi-draws.md) | Stderr stays off the screen that Pi draws | Accepted (2026-12-31) | amends ADR-0017 |
+| [ADR-0232](ADR-0232-global-agy-plugins-without-mcp-do-not-stop-agy-subagents.md) | Global `agy` plugins without MCP servers do not stop `agy` subagents | Accepted (2027-01-01) | amends ADR-0183, ADR-0186 |

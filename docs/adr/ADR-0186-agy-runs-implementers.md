@@ -3,7 +3,7 @@
 ## Status
 Accepted (2026-12-26). Amends [ADR-0184](ADR-0184-claude-runs-implementers.md), which kept `agy` read-only until its hooks
 were shown to do what `claude`'s do.
-Amended by [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which judges reviewers the same way, and by [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md), which adds documents.
+Amended by [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which judges reviewers the same way, by [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md), which adds documents, and by [ADR-0232](ADR-0232-global-agy-plugins-without-mcp-do-not-stop-agy-subagents.md), which narrows global customization refusal to global MCP server configurations.
 
 ## Context
 `agy` 1.6.1 was probed headless in throwaway repositories, with an agent and hooks of ours in a plugin outside the
