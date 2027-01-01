@@ -1519,10 +1519,11 @@ A file written through `dd of=`, a `$VAR` destination, an interpreter
 (`python -c 'open(…).write(…)'`), a generator, or a build step leaves **no** FileWrite.
 Every judgment over the ledger inherits this: the self-author veto, pass demotion,
 changed-files derivations and, without an engine-run test run, I6. Under an
-`engine-run` graph (ADR-0127) a TestRun's Run Scope shows each implementation file's
-bytes before and after the runner, and an admitted run whose scope shows an
-implementation file at bytes no baseline holds witnesses the write as well
-(ADR-0154). What remains invisible is what neither fact holds: a write made and
+`engine-run` graph (ADR-0127) a TestRun's Run Scope captures each implementation
+file's bytes before and after the runner, recording the bytes it ran over or that
+the file moved, and an admitted run whose scope shows an implementation file at
+bytes no baseline holds witnesses the write as well (ADR-0154). What remains
+invisible is what neither fact holds: a write made and
 undone between runs, and any unlogged write in a graph without engine-run scopes. Deliberate
 trade-off (text-level observability, no FS watcher), honestly documented; the effect
 is that the honest path is the cheap one, and cheating is a *deliberate unlogged

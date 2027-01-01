@@ -84,6 +84,11 @@ export const ORCHESTRATION_START_PROGRAMS = Object.freeze([
 
 export type OrchestrationStartProgram = (typeof ORCHESTRATION_START_PROGRAMS)[number];
 
+/** The start program an argument names, or null when it names none. */
+export function parseOrchestrationStartProgram(value: string | undefined): OrchestrationStartProgram | null {
+  return value === undefined ? null : ORCHESTRATION_START_PROGRAMS.find((program) => program === value) ?? null;
+}
+
 /** The operation an argument names, or null when it names none. */
 export function parseOrchestrationOperation(value: string | undefined): OrchestrationOperation | null {
   return value !== undefined && Object.hasOwn(ORCHESTRATION_OPERATIONS, value)

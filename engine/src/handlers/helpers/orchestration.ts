@@ -257,7 +257,7 @@ import { summaryWithUnanswered, withUnansweredFindings } from "../../orchestrati
 import { observeRepositoryTree, settleBatchTree, type ObserveTree } from "../../orchestration/batch-tree-store";
 import type { PrintedStep, TreeChangeReport } from "../../core/batch-tree";
 import { parseBoundedReviewerJson } from '../../core/reviewer-protocol';
-import { ORCHESTRATION_START_PROGRAMS, parseOrchestrationOperation, type OrchestrationOperation, type OrchestrationStartProgram } from "./orchestration-operations";
+import { ORCHESTRATION_START_PROGRAMS, parseOrchestrationOperation, parseOrchestrationStartProgram, type OrchestrationOperation, type OrchestrationStartProgram } from "./orchestration-operations";
 import { remediateOperation } from "./remediate-implementation-escalation";
 import { attestOperation } from "./attest-implementation";
 import { reopenTaskOperation } from "./reopen-task";
@@ -1683,11 +1683,9 @@ const START_PROGRAMS = Object.freeze({
   "architecture-panel": startPanelJudging,
 } satisfies Record<OrchestrationStartProgram, ProgramStart>);
 
-const isStartProgram = (program: string): program is OrchestrationStartProgram => Object.hasOwn(START_PROGRAMS, program);
-
 async function startOperation(stdin: string, args: readonly string[], emission: Emission): Promise<HookResult> {
-  const program = args[0];
-  if (program === undefined || !isStartProgram(program)) {
+  const program = parseOrchestrationStartProgram(args[0]);
+  if (program === null) {
     return { kind: "error", message: `start requires ${ORCHESTRATION_START_PROGRAMS.join(", ")}` };
   }
   return START_PROGRAMS[program](stdin, args.slice(1), emission);
