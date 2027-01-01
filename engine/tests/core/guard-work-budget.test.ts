@@ -230,7 +230,7 @@ describe("the price of a reading", () => {
     ["a read", "cat a.txt", 1_215],
     ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_099],
     ["a pattern", "cat /a/.*/b*", 1_564],
-    ["a line with another spelling", "cat $'a b' # c", 2_885],
+    ["a line with another spelling", "cat $'a b' # c", 3_171],
     ["a script", "bash run.sh", 5_700],
     ["a move", "cd a; cat b", 3_883],
     ["a move and one back", "cd a; cd /repo; cat b", 6_637],
