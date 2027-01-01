@@ -449,6 +449,46 @@ function piBashOutcome(event: PiToolResultEvent): BashToolOutcome {
   return { kind: "exited", exit: failed ? 1 : 0, stdout };
 }
 
+/**
+ * Pi's spill of a large Bash result (the twin of Claude Code's
+ * `persistedBashOutput`): over its inline budget (2000 lines or 50 KiB,
+ * probed in Pi 1.10) Pi keeps the tail of the output in the result text and
+ * writes the whole combined output to `fullOutputPath`, `truncation.totalBytes`
+ * long. The tail, where `helper run-tests` prints its receipt as the last
+ * line, is then only in that file.
+ */
+export type PiPersistedBashOutput = Readonly<{ path: string; bytes: number; tail: string }>;
+
+/** The spill a successful Pi Bash result reports, or null when its output is
+ *  inline (or the result is any other tool, or a failure). */
+export function piPersistedBashOutput(event: PiToolResultEvent): PiPersistedBashOutput | null {
+  if (event.isError === true || toolOf(PI_TOOLS, event.toolName) !== "Bash") return null;
+  if (!isRecord(event.details)) return null;
+  const { fullOutputPath: path, truncation } = event.details;
+  if (!isRecord(truncation)) return null;
+  const { truncated, totalBytes, content: tail } = truncation;
+  return typeof path === "string" && path !== "" && truncated === true &&
+    typeof totalBytes === "number" && Number.isSafeInteger(totalBytes) && totalBytes > 0 &&
+    typeof tail === "string" && tail !== ""
+    ? { path, bytes: totalBytes, tail }
+    : null;
+}
+
+/**
+ * The event with its spilled output restored: `whole` replaces the truncated
+ * text only when it is the whole output this event's own spill reported,
+ * exactly `bytes` bytes of UTF-8 that end with the tail the harness kept. The
+ * spill is read from the event itself, so a spill cannot be paired with
+ * another call's output. Anything else (no spill, or a file rewritten,
+ * truncated or swapped since the call) returns `null`, and the event keeps
+ * its truncated text, which carries no receipt and so mints nothing.
+ */
+export function withPersistedPiBashOutput(event: PiToolResultEvent, whole: string): PiToolResultEvent | null {
+  const spill = piPersistedBashOutput(event);
+  if (spill === null || Buffer.byteLength(whole, "utf8") !== spill.bytes || !whole.endsWith(spill.tail)) return null;
+  return { ...event, content: [{ type: "text", text: whole }] };
+}
+
 /** One Pi tool call as `tool`, its outcome read from the result alone. */
 function piCallAs(tool: HarnessToolCall["tool"], event: PiToolResultEvent, cwd: string): HarnessToolCall {
   return normalized(

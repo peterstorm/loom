@@ -53,6 +53,7 @@ function childRuns(attempt: ArmedClaudeImplementation, command: string): void {
   });
   createPiEvidenceRecorder(grants, {
     registry: fsSessionRegistry, nowMs: () => Date.now(), isEngineCli: (_cwd, word) => word === CLI, writeStderr: () => undefined,
+    readPersistedOutput: () => ({ kind: "unreadable", error: "no spill" }),
   }).recordToolResult({
     toolName: "bash", toolCallId: "child-call-1", input: { command }, isError: false, details: undefined,
     content: [{ type: "text", text: `report-problem: T1 reports a bug\n${receiptLine(attempt.authority, BUG)}\n` }],

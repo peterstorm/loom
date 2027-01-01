@@ -23,7 +23,14 @@
  * its own ledger for settlement (I6) and the report-only stop check (I7).
  */
 
-import { piToolCall, type PiToolResultEvent } from "../engine/src/core/harness-tool-call";
+import { readFileSync, statSync } from "node:fs";
+import {
+  piPersistedBashOutput,
+  piToolCall,
+  withPersistedPiBashOutput,
+  type PiPersistedBashOutput,
+  type PiToolResultEvent,
+} from "../engine/src/core/harness-tool-call";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import type { AgentId } from "../engine/src/machine/evidence";
 import { NOTHING_MINTED, unstoredReceipts } from "../engine/src/machine/extract-evidence";
@@ -75,13 +82,39 @@ const NO_RECORD_EXPLANATION: Readonly<Record<PiEvidenceNoRecordReason, string>> 
   "cleanup-pending": "this child's binding survives only as cleanup debt",
 });
 
-export type PiEvidenceRecorderPorts = ToolEvidencePorts & Readonly<{ writeStderr: (line: string) => void }>;
+/** What reading a spilled Pi Bash output's file found: its text when the file is readable within the cap, else why not. */
+export type PiPersistedOutputRead =
+  | Readonly<{ kind: "read"; text: string }>
+  | Readonly<{ kind: "over-cap"; bytes: number }>
+  | Readonly<{ kind: "unreadable"; error: string }>;
+
+export type ReadPiPersistedOutput = (spill: PiPersistedBashOutput) => PiPersistedOutputRead;
+
+/** The largest spilled Pi Bash output the recorder reads back; a test run's output is far below it. */
+const MAX_PERSISTED_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+/** The production reader: the file's whole text, when its size is under the read-back cap. */
+export const readPiPersistedOutputFile: ReadPiPersistedOutput = (spill) => {
+  try {
+    const size = statSync(spill.path).size;
+    if (size > MAX_PERSISTED_OUTPUT_BYTES || spill.bytes > MAX_PERSISTED_OUTPUT_BYTES) return { kind: "over-cap", bytes: size };
+    return { kind: "read", text: readFileSync(spill.path, "utf8") };
+  } catch (error) {
+    return { kind: "unreadable", error: error instanceof Error ? error.message : String(error) };
+  }
+};
+
+export type PiEvidenceRecorderPorts = ToolEvidencePorts & Readonly<{
+  writeStderr: (line: string) => void;
+  readPersistedOutput: ReadPiPersistedOutput;
+}>;
 
 const productionPorts: PiEvidenceRecorderPorts = Object.freeze({
   registry: fsSessionRegistry,
   nowMs: () => Date.now(),
   isEngineCli: isEngineCliScript,
   writeStderr: (line: string): void => { process.stderr.write(line); },
+  readPersistedOutput: readPiPersistedOutputFile,
 });
 
 type PiSessionContext = Readonly<{ cwd: string; sessionManager: Readonly<{ getSessionId: () => string | undefined }> }>;
@@ -99,6 +132,18 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 
 const unexpectedFailure = (error: unknown): string =>
   `loom(pi): evidence recorder: UNEXPECTED failure — evidence for this call may be lost: ${messageOf(error)}\n`;
+
+/**
+ * The event with a Pi-spilled Bash output restored when its file holds exactly
+ * the output the event reports. A spill that cannot be read or does not match
+ * leaves the truncated event, which carries no receipt and so mints nothing.
+ */
+function restoredBashEvent(event: PiToolResultEvent, ports: PiEvidenceRecorderPorts): PiToolResultEvent {
+  const spill = piPersistedBashOutput(event);
+  if (spill === null) return event;
+  const found = ports.readPersistedOutput(spill);
+  return found.kind === "read" ? withPersistedPiBashOutput(event, found.text) ?? event : event;
+}
 
 /** The call recorded, or the helper receipt lost because it could not be: the child was told that its helper succeeded. */
 function recorded(target: EvidenceTarget, call: HarnessToolCall, ports: PiEvidenceRecorderPorts): MintedEvidence {
@@ -150,7 +195,7 @@ export function createPiEvidenceRecorder(
           explain(raw, decision.reason);
           return NOTHING_MINTED;
         }
-        return recorded(decision, piToolCall(event, ctx.cwd), ports);
+        return recorded(decision, piToolCall(restoredBashEvent(event, ports), ctx.cwd), ports);
       } catch (error) {
         ports.writeStderr(unexpectedFailure(error));
         return NOTHING_MINTED;

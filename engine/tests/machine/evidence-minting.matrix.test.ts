@@ -260,6 +260,7 @@ async function deliverToPi(): Promise<void> {
     nowMs: () => Date.now(),
     isEngineCli: () => false,
     writeStderr: () => undefined,
+    readPersistedOutput: () => ({ kind: "unreadable", error: "no spill" }),
   });
   const ctx = { cwd: repo, sessionManager: { getSessionId: () => childSession } };
   for (const [index, row] of ROWS.entries()) {
