@@ -17,6 +17,7 @@ import fc from "fast-check";
 import {
   piPersistedBashOutput,
   piToolCall,
+  piTruncatedOutputSaveError,
   withPersistedPiBashOutput,
   type PiToolResultEvent,
 } from "../../src/core/harness-tool-call";
@@ -24,12 +25,17 @@ import {
 const PATH = "/tmp/pi-bash-0123456789abcdef.log";
 const RECEIPT = 'LOOM_TEST_RUN_RECEIPT {"schemaVersion":3}';
 const WHOLE = `${"[ERROR] cannot find symbol\n".repeat(1_600)}${RECEIPT}\n`;
-const TAIL = WHOLE.slice(-50 * 1024);
-
 const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
+/**
+ * The kept tail Pi 1.10 reports in `truncation.content`: the last 50 KiB of the
+ * output with the empty line after a final newline dropped.
+ */
+const piTail = (whole: string): string => (whole.endsWith("\n") ? whole.slice(0, -1) : whole).slice(-50 * 1024);
+const TAIL = piTail(WHOLE);
+
 /** The tool_result event Pi sends for one spilled Bash output: the display tail plus Pi's truncation notice. */
-function spilled(whole: string, tail = whole.slice(-50 * 1024), overrides: Readonly<Record<string, unknown>> = {}): PiToolResultEvent {
+function spilled(whole: string, tail = piTail(whole), overrides: Readonly<Record<string, unknown>> = {}): PiToolResultEvent {
   return {
     type: "tool_result",
     toolName: "bash",
@@ -71,6 +77,17 @@ describe("piPersistedBashOutput — the spill marker", () => {
   });
 });
 
+describe("piTruncatedOutputSaveError — the spill that could not be written", () => {
+  it("reads Pi's fullOutputError when a truncated bash result has no spill file", () => {
+    const failedSave = spilled(WHOLE, TAIL, { fullOutputPath: undefined, fullOutputError: "EACCES" });
+    expect(piTruncatedOutputSaveError(failedSave)).toBe("EACCES");
+    expect(piTruncatedOutputSaveError(spilled(WHOLE))).toBeNull();
+    expect(piTruncatedOutputSaveError({ ...failedSave, isError: true })).toBeNull();
+    expect(piTruncatedOutputSaveError({ ...failedSave, toolName: "read" })).toBeNull();
+    expect(piTruncatedOutputSaveError(spilled(WHOLE, TAIL, { fullOutputPath: undefined, fullOutputError: "EACCES", truncation: { truncated: false, content: TAIL, totalBytes: 10 } }))).toBeNull();
+  });
+});
+
 describe("withPersistedPiBashOutput — restoring the whole output", () => {
   it("replaces the truncated tail with the whole output, so the receipt is the last line again", () => {
     const restored = withPersistedPiBashOutput(spilled(WHOLE), WHOLE);
@@ -78,6 +95,16 @@ describe("withPersistedPiBashOutput — restoring the whole output", () => {
     const call = piToolCall(restored!, "/repo");
     expect(call.tool === "Bash" && call.outcome).toEqual({ kind: "exited", exit: 0, stdout: WHOLE });
     expect(WHOLE.trimEnd().split("\n").at(-1)).toBe(RECEIPT);
+  });
+
+  it("restores a Pi 1.10 spill whose kept tail omits the trailing newline of the file", () => {
+    const event = spilled(WHOLE);
+    expect(WHOLE.endsWith("\n")).toBe(true);
+    expect(piTail(WHOLE).endsWith("\n")).toBe(false);
+    const restored = withPersistedPiBashOutput(event, WHOLE);
+    expect(restored).not.toBeNull();
+    const call = piToolCall(restored!, "/repo");
+    expect(call.tool === "Bash" && call.outcome).toEqual({ kind: "exited", exit: 0, stdout: WHOLE });
   });
 
   it("refuses an event that spilled nothing", () => {
@@ -123,6 +150,14 @@ describe("withPersistedPiBashOutput — restoring the whole output", () => {
           const call = piToolCall(restored!, "/repo");
           expect(call.tool === "Bash" && call.outcome).toEqual({ kind: "exited", exit: 0, stdout: whole });
           expect(withPersistedPiBashOutput(event, `${whole}!`)).toBeNull();
+          // Pi's tail truncation drops the empty line after a final newline.
+          if (whole.endsWith("\n")) {
+            const stripped = { ...event, details: { truncation: { truncated: true, totalBytes: utf8Bytes(whole), content: whole.slice(0, -1) }, fullOutputPath: PATH } };
+            const withNewline = withPersistedPiBashOutput(stripped, whole);
+            expect(withNewline).not.toBeNull();
+            const strippedCall = piToolCall(withNewline!, "/repo");
+            expect(strippedCall.tool === "Bash" && strippedCall.outcome).toEqual({ kind: "exited", exit: 0, stdout: whole });
+          }
         },
       ),
     );

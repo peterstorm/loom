@@ -23,7 +23,7 @@
  *   token and returns that epoch's facts, or an unreadable observation.
  */
 
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { graphFixture } from "../fixtures/task-lifecycle";
@@ -223,7 +223,7 @@ describe("createPiEvidenceRecorder — the Pi child's tool_result recorder", () 
       files: ["a.test.ts"], exit: 0, report: null, testcases: [], scope: { kind: "unobserved", reason: "test" },
     })}`;
     const whole = `${"runner output\n".repeat(4_000)}${receipt}\n`;
-    const tail = whole.slice(-50 * 1024);
+    const tail = whole.slice(0, -1).slice(-50 * 1024);
     const spills: string[] = [];
     const recorder = createPiEvidenceRecorder(grants, {
       ...ports,
@@ -252,7 +252,7 @@ describe("createPiEvidenceRecorder — the Pi child's tool_result recorder", () 
   });
 
   it("leaves the truncated event when the spill cannot be restored, so the lost receipt is told", () => {
-    const { registry, ports } = harness();
+    const { registry, stderr, ports } = harness();
     const grants = createPiChildWriteGrants();
     grants.active.set(child, activeGrant);
     const recorder = createPiEvidenceRecorder(grants, { ...ports, isEngineCli: (_cwd, word) => word === "/loom/cli.ts" });
@@ -265,18 +265,71 @@ describe("createPiEvidenceRecorder — the Pi child's tool_result recorder", () 
     }, ctx(child));
 
     expect(registry.readEvidence(parent)).toEqual([]);
-    expect(minted.unreadReceipts).toEqual([{ helper: "run-tests", cause: { kind: "unparsed", error: expect.any(String) } }]);
+    expect(stderr.join("")).toContain("could not be read back whole (the file is unreadable: no spill)");
+    expect(minted.unreadReceipts).toEqual([
+      { helper: "run-tests", cause: { kind: "output-cut", detail: expect.stringContaining("could not be read back whole (the file is unreadable: no spill)") } },
+    ]);
+  });
+
+  it("reports cut output when the spill fails integrity or exceeds the cap", () => {
+    const whole = `${"runner output\n".repeat(4_000)}LOOM_TEST_RUN_RECEIPT {"schemaVersion":3}\n`;
+    const tail = whole.slice(0, -1).slice(-50 * 1024);
+    const event = {
+      type: "tool_result", toolName: "bash", toolCallId: "call-truncated",
+      input: { command: "bun /loom/cli.ts helper run-tests --files a.test.ts" },
+      content: [{ type: "text", text: `${tail}\n\n[Showing last 50KB. Full output: /tmp/spill.log]` }],
+      isError: false,
+      details: { truncation: { truncated: true, totalBytes: Buffer.byteLength(whole, "utf8"), content: tail }, fullOutputPath: "/tmp/spill.log" },
+    };
+    for (const read of [
+      { kind: "read" as const, text: `${whole.slice(0, -2)}X\n` },
+      { kind: "over-cap" as const, bytes: 64 * 1024 * 1024 + 1 },
+    ]) {
+      const { registry, stderr, ports } = harness();
+      const grants = createPiChildWriteGrants();
+      grants.active.set(child, activeGrant);
+      const recorder = createPiEvidenceRecorder(grants, {
+        ...ports, isEngineCli: (_cwd, word) => word === "/loom/cli.ts", readPersistedOutput: () => read,
+      });
+      const minted = recorder.recordToolResult(event, ctx(child));
+      expect(registry.readEvidence(parent)).toEqual([]);
+      expect(minted.unreadReceipts).toEqual([{ helper: "run-tests", cause: { kind: "output-cut", detail: expect.any(String) } }]);
+      expect(stderr.join("")).toContain("could not be read back whole");
+    }
+  });
+
+  it("tells a truncated bash result whose spill file could not be saved, and maps its lost receipt to cut output", () => {
+    const { registry, stderr, ports } = harness();
+    const grants = createPiChildWriteGrants();
+    grants.active.set(child, activeGrant);
+    const recorder = createPiEvidenceRecorder(grants, { ...ports, isEngineCli: (_cwd, word) => word === "/loom/cli.ts" });
+    const minted = recorder.recordToolResult({
+      type: "tool_result", toolName: "bash", toolCallId: "call-nosave",
+      input: { command: "bun /loom/cli.ts helper run-tests --files a.test.ts" },
+      content: [{ type: "text", text: "tail\n\n[Showing last 50KB. Could not save the full output: EACCES]" }],
+      isError: false,
+      details: { truncation: { truncated: true, totalBytes: 100, content: "tail" }, fullOutputError: "EACCES" },
+    }, ctx(child));
+
+    expect(registry.readEvidence(parent)).toEqual([]);
+    expect(stderr.join("")).toContain("could not save this truncated Bash output to a file (EACCES)");
+    expect(minted.unreadReceipts).toEqual([{ helper: "run-tests", cause: { kind: "output-cut", detail: expect.stringContaining("EACCES") } }]);
   });
 
   it("the production spill reader reads a file whole and refuses a missing file or one over the cap", () => {
     const root = canonicalTempDir("loom-pi-spill-read-");
+    const cap = 64 * 1024 * 1024;
     try {
       const path = join(root, "spill.log");
       writeFileSync(path, "whole output\n");
-      const spill = { path, bytes: Buffer.byteLength("whole output\n", "utf8"), tail: "output\n" };
+      const spill = { path, bytes: Buffer.byteLength("whole output\n", "utf8"), tail: "whole output\n" };
       expect(readPiPersistedOutputFile(spill)).toEqual({ kind: "read", text: "whole output\n" });
       expect(readPiPersistedOutputFile({ ...spill, path: join(root, "missing.log") }).kind).toBe("unreadable");
-      expect(readPiPersistedOutputFile({ ...spill, bytes: 64 * 1024 * 1024 + 1 }).kind).toBe("over-cap");
+      expect(readPiPersistedOutputFile({ ...spill, bytes: cap + 1 })).toEqual({ kind: "over-cap", bytes: cap + 1 });
+      const bigPath = join(root, "big.log");
+      writeFileSync(bigPath, "");
+      truncateSync(bigPath, cap + 1);
+      expect(readPiPersistedOutputFile({ ...spill, path: bigPath, bytes: 13 })).toEqual({ kind: "over-cap", bytes: cap + 1 });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

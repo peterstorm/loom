@@ -24,13 +24,16 @@
  */
 
 import { readFileSync, statSync } from "node:fs";
+import { match } from "ts-pattern";
 import {
   piPersistedBashOutput,
   piToolCall,
+  piTruncatedOutputSaveError,
   withPersistedPiBashOutput,
   type PiPersistedBashOutput,
   type PiToolResultEvent,
 } from "../engine/src/core/harness-tool-call";
+import { withCutOutput } from "../engine/src/core/unread-receipt";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import type { AgentId } from "../engine/src/machine/evidence";
 import { NOTHING_MINTED, unstoredReceipts } from "../engine/src/machine/extract-evidence";
@@ -93,11 +96,12 @@ export type ReadPiPersistedOutput = (spill: PiPersistedBashOutput) => PiPersiste
 /** The largest spilled Pi Bash output the recorder reads back; a test run's output is far below it. */
 const MAX_PERSISTED_OUTPUT_BYTES = 64 * 1024 * 1024;
 
-/** The production reader: the file's whole text, when its size is under the read-back cap. */
+/** The production reader: the file's whole text, when it is under the read-back cap. */
 export const readPiPersistedOutputFile: ReadPiPersistedOutput = (spill) => {
+  if (spill.bytes > MAX_PERSISTED_OUTPUT_BYTES) return { kind: "over-cap", bytes: spill.bytes };
   try {
     const size = statSync(spill.path).size;
-    if (size > MAX_PERSISTED_OUTPUT_BYTES || spill.bytes > MAX_PERSISTED_OUTPUT_BYTES) return { kind: "over-cap", bytes: size };
+    if (size > MAX_PERSISTED_OUTPUT_BYTES) return { kind: "over-cap", bytes: size };
     return { kind: "read", text: readFileSync(spill.path, "utf8") };
   } catch (error) {
     return { kind: "unreadable", error: error instanceof Error ? error.message : String(error) };
@@ -133,16 +137,50 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 const unexpectedFailure = (error: unknown): string =>
   `loom(pi): evidence recorder: UNEXPECTED failure — evidence for this call may be lost: ${messageOf(error)}\n`;
 
+/** A Bash event after spill restoration: the event to read, and why its output is still cut, or null when it is whole. */
+type RestoredBashEvent = Readonly<{ event: PiToolResultEvent; cut: string | null }>;
+
+/**
+ * A request whose spilled output could not be read back whole is told to the
+ * operator on stderr and to the caller, so a helper's lost receipt is named as
+ * cut output rather than pretended unparsed. A spill that does not match the
+ * event's own report is read as unreadable output, never trusted.
+ */
+function unrestoredCause(found: PiPersistedOutputRead): string {
+  return match(found)
+    .returnType<string>()
+    .with({ kind: "read" }, () => "the file does not hold exactly the output this event reported")
+    .with({ kind: "over-cap" }, ({ bytes }) => `it is over the ${MAX_PERSISTED_OUTPUT_BYTES}-byte read-back cap (${bytes} bytes)`)
+    .with({ kind: "unreadable" }, ({ error }) => `the file is unreadable: ${error}`)
+    .exhaustive();
+}
+
 /**
  * The event with a Pi-spilled Bash output restored when its file holds exactly
  * the output the event reports. A spill that cannot be read or does not match
- * leaves the truncated event, which carries no receipt and so mints nothing.
+ * leaves the truncated event, which carries no receipt and so mints nothing;
+ * the operator hears why on stderr, and the caller gets the cut detail.
  */
-function restoredBashEvent(event: PiToolResultEvent, ports: PiEvidenceRecorderPorts): PiToolResultEvent {
+function restoredBashEvent(event: PiToolResultEvent, ports: PiEvidenceRecorderPorts): RestoredBashEvent {
   const spill = piPersistedBashOutput(event);
-  if (spill === null) return event;
-  const found = ports.readPersistedOutput(spill);
-  return found.kind === "read" ? withPersistedPiBashOutput(event, found.text) ?? event : event;
+  if (spill !== null) {
+    const found = ports.readPersistedOutput(spill);
+    const restored = found.kind === "read" ? withPersistedPiBashOutput(event, found.text) : null;
+    if (restored !== null) return { event: restored, cut: null };
+    const cause = unrestoredCause(found);
+    ports.writeStderr(
+      `loom(pi): evidence recorder: Pi spilled this Bash output (${spill.bytes} bytes) to ${spill.path}, but it could not be read back whole (${cause}); only its kept tail was recorded\n`,
+    );
+    return { event, cut: `Pi moved its long output to a file, which could not be read back whole (${cause})` };
+  }
+  const saveError = piTruncatedOutputSaveError(event);
+  if (saveError !== null) {
+    ports.writeStderr(
+      `loom(pi): evidence recorder: Pi could not save this truncated Bash output to a file (${saveError}); only its kept tail was recorded\n`,
+    );
+    return { event, cut: `Pi could not save its truncated long output to a file (${saveError})` };
+  }
+  return { event, cut: null };
 }
 
 /** The call recorded, or the helper receipt lost because it could not be: the child was told that its helper succeeded. */
@@ -195,7 +233,11 @@ export function createPiEvidenceRecorder(
           explain(raw, decision.reason);
           return NOTHING_MINTED;
         }
-        return recorded(decision, piToolCall(restoredBashEvent(event, ports), ctx.cwd), ports);
+        const restored = restoredBashEvent(event, ports);
+        const minted = recorded(decision, piToolCall(restored.event, ctx.cwd), ports);
+        return restored.cut === null
+          ? minted
+          : { events: minted.events, unreadReceipts: withCutOutput(minted.unreadReceipts, restored.cut) };
       } catch (error) {
         ports.writeStderr(unexpectedFailure(error));
         return NOTHING_MINTED;

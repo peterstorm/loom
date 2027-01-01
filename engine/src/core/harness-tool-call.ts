@@ -477,16 +477,29 @@ export function piPersistedBashOutput(event: PiToolResultEvent): PiPersistedBash
 /**
  * The event with its spilled output restored: `whole` replaces the truncated
  * text only when it is the whole output this event's own spill reported,
- * exactly `bytes` bytes of UTF-8 that end with the tail the harness kept. The
- * spill is read from the event itself, so a spill cannot be paired with
- * another call's output. Anything else (no spill, or a file rewritten,
- * truncated or swapped since the call) returns `null`, and the event keeps
- * its truncated text, which carries no receipt and so mints nothing.
+ * exactly `bytes` bytes of UTF-8 that end with the tail the harness kept. Pi's
+ * tail truncation joins the kept lines with a newline and drops the empty line
+ * after a final newline, so a spill file that ended with `\n` ends with the
+ * kept tail followed by that newline. The spill is read from the event itself,
+ * so a spill cannot be paired with another call's output. Anything else (no
+ * spill, or a file rewritten, truncated or swapped since the call) returns
+ * `null`, and the event keeps its truncated text, which carries no receipt and
+ * so mints nothing.
  */
 export function withPersistedPiBashOutput(event: PiToolResultEvent, whole: string): PiToolResultEvent | null {
   const spill = piPersistedBashOutput(event);
-  if (spill === null || Buffer.byteLength(whole, "utf8") !== spill.bytes || !whole.endsWith(spill.tail)) return null;
+  if (spill === null || Buffer.byteLength(whole, "utf8") !== spill.bytes) return null;
+  if (!whole.endsWith(spill.tail) && !whole.endsWith(`${spill.tail}\n`)) return null;
   return { ...event, content: [{ type: "text", text: whole }] };
+}
+
+/** The save error of a truncated Pi Bash result whose spill file could not be written, or null. */
+export function piTruncatedOutputSaveError(event: PiToolResultEvent): string | null {
+  if (event.isError === true || toolOf(PI_TOOLS, event.toolName) !== "Bash") return null;
+  if (!isRecord(event.details)) return null;
+  const { fullOutputPath: path, fullOutputError: error, truncation } = event.details;
+  if (!isRecord(truncation) || truncation.truncated !== true) return null;
+  return (typeof path !== "string" || path === "") && typeof error === "string" && error !== "" ? error : null;
 }
 
 /** One Pi tool call as `tool`, its outcome read from the result alone. */
