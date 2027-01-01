@@ -1108,7 +1108,7 @@ describe("orchestration CLI", () => {
     modelFreePlan(root);
     writeFileSync(join(root, ".claude", "state", "active_task_graph.json"), JSON.stringify(executeGraph()));
 
-    const listed = await runCli(["brief"], "", root);
+    const listed = await runCli(["brief"], "", root, { HOME: root, LOOM_AGY_MODEL_ROUTING: undefined });
     expect(listed.status, listed.stderr).toBe(0);
     const output = JSON.parse(listed.stdout) as { wave: number; briefs: readonly Record<string, unknown>[] };
     expect(output).toEqual({
@@ -1119,6 +1119,7 @@ describe("orchestration CLI", () => {
         dispatch: { kind: "initial-implementation", taskId: "T2", semanticAttempt: 1, promptAppendix: null },
         pi: { agent: "code-implementer-agent", task: "LOOM_IMPLEMENTATION_BRIEF: T2" },
         claude: { subagent_type: "loom:code-implementer-agent", model: "opus", description: "Implement T2", prompt: "LOOM_IMPLEMENTATION_BRIEF: T2" },
+        agy: { TypeName: "code-implementer-agent", Role: "Implement T2", Model: "Gemini Neon (High)", Prompt: "LOOM_IMPLEMENTATION_BRIEF: T2" },
       }],
     });
 

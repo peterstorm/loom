@@ -65,7 +65,8 @@ emit_fail() {
 }
 
 if ! command -v bun >/dev/null 2>&1; then
-  emit_fail "bun is not in PATH"
+  LOOM_WHY="bun is not in PATH"
+  emit_fail "$LOOM_WHY"
 fi
 
 case "$EVENT" in
@@ -87,16 +88,15 @@ trap cleanup EXIT INT TERM
 STDOUT_FILE="$(mktemp "${TMPDIR:-/tmp}/loom-agy-hook.XXXXXX")" || emit_fail "mktemp stdout failed"
 STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/loom-agy-hook-err.XXXXXX")" || emit_fail "mktemp stderr failed"
 
-SESSION_DIR="$(pwd -P)"
 if command -v timeout >/dev/null 2>&1; then
-  LOOM_SESSION_DIRECTORY="$SESSION_DIR" timeout -k 1s "${TIMEOUT_SECS}s" bun --cwd=/ "$LOOM_ROOT/engine/src/agy-hook.ts" "$EVENT" >"$STDOUT_FILE" 2>"$STDERR_FILE"
+  LOOM_SESSION_DIRECTORY="$(pwd -P)" timeout -k 1s "${TIMEOUT_SECS}s" bun --cwd=/ "$LOOM_ROOT/engine/src/agy-hook.ts" "$EVENT" >"$STDOUT_FILE" 2>"$STDERR_FILE"
   STATUS=$?
 else
   # Portable POSIX process-group watchdog fallback (macOS without GNU timeout),
   # mirroring hooks/scripts/guard-verdict.sh so stdin reaches bun and no leaked
   # sleep process can keep stdout open past agy's hook timeout.
   set -m
-  LOOM_SESSION_DIRECTORY="$SESSION_DIR" bun --cwd=/ "$LOOM_ROOT/engine/src/agy-hook.ts" "$EVENT" <&0 >"$STDOUT_FILE" 2>"$STDERR_FILE" &
+  LOOM_SESSION_DIRECTORY="$(pwd -P)" bun --cwd=/ "$LOOM_ROOT/engine/src/agy-hook.ts" "$EVENT" <&0 >"$STDOUT_FILE" 2>"$STDERR_FILE" &
   CHILD_PID=$!
   (
     measured=0

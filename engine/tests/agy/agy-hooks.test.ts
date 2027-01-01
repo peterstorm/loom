@@ -871,7 +871,7 @@ describe("hooks/scripts/agy-hook.sh fail-closed shell shim", () => {
 
     const fakeBin = join(root, "fake-bin");
     mkdirSync(fakeBin, { recursive: true });
-    for (const cmd of ["dirname", "mkdir", "date", "mktemp", "cat", "head", "tr", "rm", "chmod", "timeout"]) {
+    for (const cmd of ["dirname", "mkdir", "date", "mktemp", "cat", "head", "tr", "rm", "chmod", "sleep", "timeout"]) {
       const resolved = resolveExecutable(cmd);
       if (resolved !== null) symlinkSync(resolved, join(fakeBin, cmd));
     }
