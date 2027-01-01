@@ -72,6 +72,37 @@ export const ORCHESTRATION_OPERATIONS = Object.freeze({
 
 export type OrchestrationOperation = keyof typeof ORCHESTRATION_OPERATIONS;
 
+/** Every program `start` accepts, in the order the usage line and refusal name them. */
+export const ORCHESTRATION_START_PROGRAMS = Object.freeze([
+  "standalone-review",
+  "wave-gate",
+  "remediation",
+  "standalone-disposition",
+  "security-verification",
+  "architecture-panel",
+] as const);
+
+export type OrchestrationStartProgram = (typeof ORCHESTRATION_START_PROGRAMS)[number];
+
+type Unique<Names extends readonly string[], Seen = never> =
+  Names extends readonly [infer Head extends string, ...infer Rest extends readonly string[]]
+    ? Head extends Seen ? false : Unique<Rest, Seen | Head>
+    : Names extends readonly [] ? true : false;
+type AssertTrue<T extends true> = T;
+
+/**
+ * Compile-time proof that the tuple names every start program once. A
+ * duplicated kind fails typecheck here; `RegisteredFacadeProgramsAreStartPrograms`
+ * in `programs/registration.ts` proves the bidirectional equivalence with every
+ * registered façade program kind.
+ */
+export type StartProgramsAreUnique = AssertTrue<Unique<typeof ORCHESTRATION_START_PROGRAMS>>;
+
+/** The start program an argument names, or null when it names none. */
+export function parseOrchestrationStartProgram(value: string | undefined): OrchestrationStartProgram | null {
+  return ORCHESTRATION_START_PROGRAMS.find((program) => program === value) ?? null;
+}
+
 /** The operation an argument names, or null when it names none. */
 export function parseOrchestrationOperation(value: string | undefined): OrchestrationOperation | null {
   return value !== undefined && Object.hasOwn(ORCHESTRATION_OPERATIONS, value)

@@ -6,9 +6,9 @@ Documentation for Loom 1.1. Runbooks live in `commands/` and `skills/`; these do
 
 | Document | Read it for |
 |---|---|
-| [Project README](../README.md) | What Loom is, installation, the commands |
-| [Workflows](workflows.md) | What each command does: the `/loom` lifecycle, panels, the Wave Gate, standalone review, remediation |
-| [Using Loom with Pi](pi-usage.md) | Installing and operating on Pi: write grants, the route gate, emission readiness, troubleshooting |
+| [Project README](../README.md) | What Loom is, key capabilities, installation, the commands |
+| [Workflows](workflows.md) | What each command does: the `/loom` lifecycle, panels, the Wave Gate, standalone review, Change Gate, remediation |
+| [Using Loom with Pi](pi-usage.md) | Installing and operating on Pi: write grants, `/backends` and CLI workers (`claude`/`agy`), the route gate, child stop checks, emission readiness, troubleshooting |
 | [Running a security audit](security-audit.md) | The `security-audit` program: operations, run directory, blockers, sandbox receipts, limits |
 
 ## Operating Loom
@@ -16,8 +16,8 @@ Documentation for Loom 1.1. Runbooks live in `commands/` and `skills/`; these do
 | Document | Read it for |
 |---|---|
 | [Operations](operations.md) | Prerequisites, status, Run Directories, protected state, operating states and recovery |
-| [Verification](verification.md) | The verification manifest, stop checks, owner verification, the distill pass, Acceptance Contracts and skeletons |
-| [Standalone review](standalone-review.md) | The reviewer protocol, read coverage, standalone lineage, the plan design review, remediation |
+| [Verification](verification.md) | The verification manifest, Change Gate, five stop checks, attempt worktrees, multi-toolchain runners, owner verification, Problem Reports, the distill pass, Acceptance Contracts and skeletons |
+| [Standalone review](standalone-review.md) | Reviewer Protocol v6, read coverage, Fix Round convergence, Branch Review and import-graph splitting, standalone lineage, the plan design review, remediation |
 | [Read-only helpers](reference/helpers.md) | The helpers that print what the engine knows |
 | [Recovery operations](reference/recovery.md) | The commands that change protected state to recover a run: remediation, reopening a Task or a completed Wave, upgrading or amending the spec trace |
 | [Model profiles and calibration](model-profiles-and-calibration.md) | Model policy per Agent, emission route classes and qualification, the calibration corpus |

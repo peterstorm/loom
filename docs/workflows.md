@@ -12,6 +12,8 @@ Loom supports one full feature-delivery lifecycle and several standalone quality
 | Wave quality gate | `/wave-gate` | Yes | Yes | Advance, await decision, or block |
 | Standalone review | `/review-pr` | No | Yes | Adjudicated `result.json` |
 | Review and remediation | `/review-and-fix` | No feature graph | Review + remediation runs | Verified Git index, commit, optional push |
+| Diff quality gate | `helper change-check [--fix]` | No | Receipt outside repo | Lint, typecheck, affected tests, changed-line mutation, optional fix-proof ([ADR-0162](adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)) |
+| Branch review check | `helper branch-review` | No | Reads review records | Verifies every changed file's present bytes were read; prints Fix Review or import-split full review inputs ([ADR-0166](adr/ADR-0166-a-branch-is-reviewed-when-its-present-bytes-were-read.md)) |
 | Security audit | `/security-audit` | No | Yes | Verified findings and a coverage-accounted report |
 | Spec alignment | `/spec-check` | Reads active context when present | No standalone program | Per-requirement drift findings |
 | Requirements only | `/specify`, `/clarify`, `/brainstorming` | Only when invoked by `/loom` | No | Requirements/design artifact |
@@ -317,7 +319,7 @@ When invoked inside `/loom`, their phase Agents and hooks update protected phase
 
 ## Lint workflow
 
-The immediate tier runs automatically after Edit/Write, followed by advisory type diagnostics for TypeScript sources ([operations](operations.md#advisory-type-diagnostics)). The full tier runs at Wave Gate. For an explicit project scan:
+The immediate tier (regex rules plus immediate-tier programmatic rules) runs automatically after Edit/Write, followed by advisory type diagnostics for TypeScript sources ([operations](operations.md#advisory-type-diagnostics)). The full tier runs at every Task's stop and settlement ([ADR-0164](adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)), in the Change Gate ([ADR-0162](adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)), and at the Wave Gate. For an explicit project scan:
 
 ```bash
 bun scripts/lint-project.ts <path>
