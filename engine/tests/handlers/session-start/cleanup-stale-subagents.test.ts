@@ -28,6 +28,7 @@ import {
   sweepStaleSessions,
 } from "../../../src/handlers/session-start/cleanup-stale-subagents";
 import {
+  AGY_SPAWN_SUFFIX,
   IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX,
   parseSessionId,
   STOP_CHECK_NOTE_SUFFIX,
@@ -81,17 +82,23 @@ describe("sessionGroupOfTrackingFile (pure)", () => {
     expect(sessionGroupOfTrackingFile("random.txt")).toBeNull();
   });
 
-  it("groups a stop-check note sidecar with its session", () => {
+  it("groups a stop-check note sidecar and an agy spawn sidecar with their session", () => {
     expect(sessionGroupOfTrackingFile(`s-1.aa5f1a5b83ae82b33${STOP_CHECK_NOTE_SUFFIX}`)).toBe("s-1");
     expect(sessionGroupOfTrackingFile(`s-1.${STOP_CHECK_NOTE_SUFFIX}`)).toBeNull();
     expect(sessionGroupOfTrackingFile(`.agent${STOP_CHECK_NOTE_SUFFIX}`)).toBeNull();
     expect(sessionGroupOfTrackingFile(STOP_CHECK_NOTE_SUFFIX)).toBeNull();
+
+    expect(sessionGroupOfTrackingFile(`${sidecarKey("s-1")}.${sidecarKey("child-1")}${AGY_SPAWN_SUFFIX}`)).toBe("s-1");
+    expect(sessionGroupOfTrackingFile(`s-1.${AGY_SPAWN_SUFFIX}`)).toBeNull();
+    expect(sessionGroupOfTrackingFile(`.child${AGY_SPAWN_SUFFIX}`)).toBeNull();
+    expect(sessionGroupOfTrackingFile(AGY_SPAWN_SUFFIX)).toBeNull();
   });
 
   it("classifies every file of one session to ONE key, whatever its spelling", () => {
     const attempt = `s.1.${Buffer.from("agent-1").toString("hex")}${IMPLEMENTATION_ATTEMPT_SIDECAR_SUFFIX}`;
     const note = `${sidecarKey("s.1")}.agent1${STOP_CHECK_NOTE_SUFFIX}`;
-    const groups = ["s.1.evidence.jsonl", "s.1.machine", attempt, note].map(sessionGroupOfTrackingFile);
+    const agySpawn = `${sidecarKey("s.1")}.${sidecarKey("child.1")}${AGY_SPAWN_SUFFIX}`;
+    const groups = ["s.1.evidence.jsonl", "s.1.machine", attempt, note, agySpawn].map(sessionGroupOfTrackingFile);
     expect(new Set(groups)).toEqual(new Set([sessionGroupKey("s.1")]));
     expect(sessionGroupKey("s.1")).toBe("s_1");
   });

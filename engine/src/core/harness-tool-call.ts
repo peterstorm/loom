@@ -43,6 +43,7 @@
  *   every other `tool_result` handler, so it reads the tool's own result.
  */
 
+import { agyCommandOutcome, agySpill, restoreAgySpill, type ReadAgySpill } from "./agy-child-tools";
 import { parseErr, parseOk, type LineParseResult } from "./parse-result";
 import { isRecord } from "./plain-record";
 import type {
@@ -528,4 +529,78 @@ export function piPendingToolCall(toolName: string, input: unknown, cwd: string)
  *  (`piTranscriptTool`). */
 export function piTranscriptToolCall(event: PiToolResultEvent, cwd: string): HarnessToolCall {
   return piCallAs(piTranscriptTool(event.toolName), event, cwd);
+}
+
+// ─── Antigravity CLI (`agy`) ──────────────────────────────────────────────
+
+const AGY_TOOLS: Readonly<Record<string, HarnessToolCall["tool"]>> = Object.freeze({
+  read_file: "Read",
+  write_file: "Write",
+  edit_file: "Edit",
+  run_command: "Bash",
+});
+
+/** Normalize `agy`'s PascalCase tool args into the shared `file_path`/`command` vocabulary. */
+function agyNormalizedInput(tool: HarnessToolCall["tool"], rawArgs: unknown): Readonly<Record<string, unknown>> {
+  const args = recordOrEmpty(rawArgs);
+  if (tool === "Bash") {
+    return Object.freeze({ ...args, ...(typeof args.CommandLine === "string" ? { command: args.CommandLine } : {}) });
+  }
+  if (tool === "Read" || tool === "Write" || tool === "Edit" || tool === "MultiEdit") {
+    const target = typeof args.Path === "string" ? args.Path : undefined;
+    return Object.freeze({
+      ...args,
+      ...(target === undefined ? {} : { file_path: target, path: target }),
+      ...(typeof args.Content === "string" ? { content: args.Content } : {}),
+    });
+  }
+  return args;
+}
+
+/** The `agy` PostToolUse hook payload fields `agyToolCall` reads. */
+export type AgyToolPayload = Readonly<{
+  toolName: string;
+  toolArgs?: unknown;
+  result?: unknown;
+  error?: unknown;
+  conversationId?: unknown;
+  stepIdx?: unknown;
+  cwd: string;
+}>;
+
+const AGY_BACKGROUNDED = /^Tool is running as a background task with task id:/u;
+
+function agyBashOutcome(payload: AgyToolPayload, readSpill: ReadAgySpill): BashToolOutcome {
+  const args = recordOrEmpty(payload.toolArgs);
+  if (args.IsDaemon === true) return { kind: "backgrounded" };
+  const resultText = typeof payload.result === "string" ? payload.result : "";
+  const errorText = typeof payload.error === "string" ? payload.error : "";
+  if (resultText === "" && errorText !== "") return { kind: "exit-unknown", stdout: errorText };
+  if (AGY_BACKGROUNDED.test(resultText)) return { kind: "backgrounded" };
+  const conversationId = typeof payload.conversationId === "string" ? payload.conversationId : "";
+  const stepIdx = typeof payload.stepIdx === "number" ? payload.stepIdx : -1;
+  const spill = conversationId !== "" && stepIdx >= 0 ? agySpill(resultText, conversationId, stepIdx) : null;
+  const whole = spill === null ? resultText : restoreAgySpill(spill, readSpill);
+  return agyCommandOutcome(whole);
+}
+
+/** Normalize an `agy` PostToolUse payload into the harness-neutral `HarnessToolCall`. */
+export function agyToolCall(payload: AgyToolPayload, readSpill: ReadAgySpill = () => null): HarnessToolCall {
+  const tool = toolOf(AGY_TOOLS, payload.toolName);
+  const callId = typeof payload.conversationId === "string" && payload.conversationId !== "" && typeof payload.stepIdx === "number"
+    ? parseToolCallId(`${payload.conversationId}:${payload.stepIdx}`)
+    : null;
+  const hasError = typeof payload.error === "string" && payload.error.trim() !== "";
+  return normalized(
+    tool,
+    { input: agyNormalizedInput(tool, payload.toolArgs), callId, cwd: payload.cwd },
+    () => (hasError ? { kind: "failed" } : { kind: "succeeded" }),
+    () => agyBashOutcome(payload, readSpill),
+  );
+}
+
+/** Normalize an `agy` PreToolUse payload into the call its PostToolUse will carry. */
+export function agyPendingToolCall(toolName: string, toolArgs: unknown, cwd: string): PendingToolCall {
+  const tool = toolOf(AGY_TOOLS, toolName);
+  return Object.freeze({ tool, input: agyNormalizedInput(tool, toolArgs), cwd });
 }

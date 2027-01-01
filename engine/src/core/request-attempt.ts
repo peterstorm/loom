@@ -50,6 +50,7 @@ export type AttemptHarness = HarnessResultIdentity["harness"];
 export const PARENT_HARNESS: Readonly<Record<AttemptHarness, Harness>> = Object.freeze({
   pi: "pi",
   claude: "claude-code",
+  agy: "agy",
 });
 
 declare const NATIVE_CHILD_ID: unique symbol;
@@ -64,7 +65,7 @@ const isAttemptHarness = (raw: unknown): raw is AttemptHarness =>
 
 /** Parse an attempt's child: the one way an `AttemptSpawn` is minted. */
 export function parseAttemptSpawn(harness: unknown, nativeId: unknown): DomainResult<AttemptSpawn, string> {
-  if (!isAttemptHarness(harness)) return failure(`attempt child harness ${JSON.stringify(harness)} is neither pi nor claude`);
+  if (!isAttemptHarness(harness)) return failure(`attempt child harness ${JSON.stringify(harness)} is not one of pi, claude, or agy`);
   if (typeof nativeId !== "string" || nativeId.length === 0) {
     return failure("attempt child native id must be a non-empty string");
   }

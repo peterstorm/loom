@@ -37,6 +37,7 @@ export {
   phaseGateTarget,
   type EvidenceAttribution,
   SESSION_SUFFIXES,
+  AGY_SPAWN_SUFFIX,
   STOP_CHECK_NOTE_SUFFIX,
   sidecarKey,
   sessionGroupKey,

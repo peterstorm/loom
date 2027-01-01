@@ -122,9 +122,9 @@ type AgySpill = Readonly<{ path: string; preview: string }>;
 
 const SPILLED = /^The tool's output was truncated due to being too long\. You can find the full output in a file at file:\/\/(\/[^\n]+)\.\n\nHere is a preview with the middle of the output truncated:\n/u;
 
-/** Where `agy` keeps the whole result of one step. Any other file is one that a command could have named. */
+/** Where `agy` keeps the whole result of one step (honoring custom `ANTIGRAVITY_APP_DATA_DIR`). */
 const isOwnFile = (path: string, conversation: string, step: number): boolean =>
-  path.endsWith(`/.gemini/antigravity-cli/brain/${conversation}/.system_generated/steps/${step}/output.txt`) && !path.includes("/../");
+  path.startsWith("/") && path.endsWith(`/brain/${conversation}/.system_generated/steps/${step}/output.txt`) && !path.includes("/../");
 
 /** The spill in a step's result, or null when the result is whole. */
 export function agySpill(result: string, conversation: string, step: number): AgySpill | null {
@@ -137,14 +137,14 @@ const EXITED = /^(?:Duration: [^\n]*\n)?Command exited with code (-?\d+)\.\n\n(?
 const STOPPED = /^(?:Duration: [^\n]*\n)?Command was terminated by signal or canceled\./u;
 
 /** How a command ended. `agy` says so before the output, so no output can pass for it. It runs commands in a terminal, which ends each line with two characters. */
-function commandOutcome(result: string): BashToolOutcome {
+export function agyCommandOutcome(result: string): BashToolOutcome {
   const exited = EXITED.exec(result);
   if (exited !== null) return { kind: "exited", exit: Number(exited[1]), stdout: result.slice(exited[0].length).replaceAll("\r\n", "\n") };
   return STOPPED.test(result) ? { kind: "interrupted" } : { kind: "exit-unknown", stdout: result };
 }
 
 /** Reads the file of a spilled result; null when there is none, or when `isWhole` says it is not that result's. */
-type ReadSpill = (path: string, isWhole: (text: string) => boolean) => string | null;
+export type ReadAgySpill = (path: string, isWhole: (text: string) => boolean) => string | null;
 
 const CUT = /\n<truncated \d+ of (\d+) bytes from the middle of the output>\n/u;
 
@@ -157,20 +157,21 @@ function isCutFrom(whole: string, preview: string): boolean {
 }
 
 /** The whole result where the file still holds it, else what stands in for it, which says how the command ended too. */
-const restored = ({ path, preview }: AgySpill, readSpill: ReadSpill): string => readSpill(path, (text) => isCutFrom(text, preview)) ?? preview;
+export const restoreAgySpill = ({ path, preview }: AgySpill, readSpill: ReadAgySpill): string =>
+  readSpill(path, (text) => isCutFrom(text, preview)) ?? preview;
 
 const textOf = (value: unknown): string => typeof value === "string" ? value : "";
 
 /** A finished call. A command that was stopped has an error and a result, any other failure only an error. */
-export function agyChildResult(payload: UnknownRecord, readSpill: ReadSpill = () => null): DomainResult<PiChildResult, string> {
+export function agyChildResult(payload: UnknownRecord, readSpill: ReadAgySpill = () => null): DomainResult<PiChildResult, string> {
   const call = readCall(payload);
   if (!call.ok) return failure(call.error);
   const { tool, toolName, toolCallId, input } = call.value;
   const [error, result] = [textOf(payload.error), textOf(payload.result)];
   const spill = agySpill(result, textOf(payload.conversationId), Number(payload.stepIdx));
-  const whole = spill === null ? result : restored(spill, readSpill);
+  const whole = spill === null ? result : restoreAgySpill(spill, readSpill);
   const said = tool === "run_command" && result !== ""
-    ? bashSaid(commandOutcome(whole), "agy")
+    ? bashSaid(agyCommandOutcome(whole), "agy")
     : { text: error === "" ? whole : error, isError: error !== "" || tool === "run_command", details: undefined };
   return success(Object.freeze({
     type: "tool_result", toolName, toolCallId, input,
@@ -191,7 +192,7 @@ const toldOf = (tool: string, error: string | null, result: string): string =>
 const printed = (value: UnknownRecord): HookAnswer => Object.freeze({ exit: 0, stdout: JSON.stringify(value), stderr: "" });
 
 /** The extension's word on a finished call. `agy` can show its model another result, which the stream then shows too. */
-function endedIn(payload: UnknownRecord, readSpill: ReadSpill): DomainResult<EndedCall, string> {
+function endedIn(payload: UnknownRecord, readSpill: ReadAgySpill): DomainResult<EndedCall, string> {
   const read = agyChildResult(payload, readSpill);
   if (!read.ok) return failure(read.error);
   const own = read.value;
@@ -220,7 +221,7 @@ function callIn(id: string, tool: string, parameters: UnknownRecord): Said {
 /** A result as its model got it, a command's in Pi's words. What `agy` cut out of the middle stays out. */
 function shownIn(tool: string, result: string, step: UnknownRecord): string {
   const shown = agySpill(result, textOf(step.conversation_id), Number(step.step_index))?.preview ?? result;
-  return tool === "run_command" ? bashSaid(commandOutcome(shown), "agy").text : shown;
+  return tool === "run_command" ? bashSaid(agyCommandOutcome(shown), "agy").text : shown;
 }
 
 /** How one step ended, or null while it runs. */
@@ -271,7 +272,7 @@ export function agyTurns(stdout: string): readonly ChildTurn[] {
 }
 
 /** How `agy` speaks. A payload that is no call's is refused in the words that keep a call from running. */
-export const agyDialect = (readSpill: ReadSpill): ChildDialect => Object.freeze({
+export const agyDialect = (readSpill: ReadAgySpill): ChildDialect => Object.freeze({
   program: "agy",
   read: (payload) => {
     const event = isRecord(payload) ? payload.hookEventName : undefined;

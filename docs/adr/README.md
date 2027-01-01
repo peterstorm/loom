@@ -244,3 +244,4 @@ The table is derived from the files: the title is the ADR's H1, the status is th
 | [ADR-0230](ADR-0230-a-typed-loom-command-starts-no-runtime-in-the-repository.md) | A typed Loom command starts no runtime in the repository | Accepted (2026-12-31) | completes ADR-0229; amends ADR-0178 |
 | [ADR-0231](ADR-0231-stderr-stays-off-the-screen-that-pi-draws.md) | Stderr stays off the screen that Pi draws | Accepted (2026-12-31) | amends ADR-0017 |
 | [ADR-0232](ADR-0232-global-agy-plugins-without-mcp-do-not-stop-agy-subagents.md) | Global `agy` plugins without MCP servers do not stop `agy` subagents | Accepted (2027-01-01) | amends ADR-0183, ADR-0186 |
+| [ADR-0233](ADR-0233-antigravity-cli-is-a-native-loom-parent-harness.md) | Antigravity CLI (`agy`) is a native Loom parent harness | Accepted (2027-01-01) | extends ADR-0023, ADR-0024, ADR-0232 |

@@ -64,7 +64,7 @@ import {
 } from "./task-local-completion";
 
 export type ExactImplementationTransportFacts = Readonly<{
-  transport: "Claude" | "Pi";
+  transport: "Claude" | "Pi" | "Antigravity CLI";
   authority: ImplementationAttemptAuthority;
   observedAt: IsoInstant;
   parserModifiedPaths: readonly string[];

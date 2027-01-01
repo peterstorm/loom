@@ -59,13 +59,16 @@ export type PiRouteGateFacts = Readonly<{
  * the variable stops announcing Pi, and that process is not a Pi parent to
  * any Loom seam (session binding, emission route, runtime handshake) either.
  */
-export type AnnouncedParent = PiParent | ClaudeCodeParent;
+export type AnnouncedParent = PiParent | ClaudeCodeParent | AgyParent;
 
 /** A Pi parent: its spawn batches are gated on their routes (`gateEmission`). */
 export type PiParent = Readonly<{ harness: "pi"; sessionId: string | null }>;
 
 /** A Claude Code parent: nothing it emits is gated. */
 export type ClaudeCodeParent = Readonly<{ harness: "claude-code"; sessionId: string | null }>;
+
+/** An Antigravity CLI parent: nothing it emits is gated. */
+export type AgyParent = Readonly<{ harness: "agy"; sessionId: string | null }>;
 
 /** The harness parenting this façade invocation, as its environment announces it. */
 export type EmissionParent = AnnouncedParent | Readonly<{ harness: "unannounced" }>;
@@ -81,12 +84,24 @@ export type EmissionEnvironment = Readonly<{
 export const SESSION_VARIABLE: Readonly<Record<AnnouncedParent["harness"], string>> = Object.freeze({
   "pi": "PI_SESSION_ID",
   "claude-code": "CLAUDE_CODE_SESSION_ID",
+  "agy": "ANTIGRAVITY_ROOT_CONVERSATION_ID",
 });
 
-/** The parent harness a process announces, read from its environment variables (Pi first: a Pi process launched from Claude Code is Pi). */
+/** The parent harness a process announces, read from its environment variables (Pi first, then Claude Code, then Antigravity CLI). */
 export function announcedParentHarness(env: Readonly<Record<string, string | undefined>>): AnnouncedParent | null {
-  const harness = env.PI_CODING_AGENT === "true" ? "pi" : env.CLAUDECODE === "1" ? "claude-code" : null;
-  return harness === null ? null : Object.freeze({ harness, sessionId: env[SESSION_VARIABLE[harness]] ?? null });
+  if (env.PI_CODING_AGENT === "true") {
+    return Object.freeze({ harness: "pi" as const, sessionId: env.PI_SESSION_ID ?? null });
+  }
+  if (env.CLAUDECODE === "1") {
+    return Object.freeze({ harness: "claude-code" as const, sessionId: env.CLAUDE_CODE_SESSION_ID ?? null });
+  }
+  const agyConv = env.ANTIGRAVITY_CONVERSATION_ID;
+  const agyRoot = env.ANTIGRAVITY_ROOT_CONVERSATION_ID;
+  if ((typeof agyConv === "string" && agyConv !== "") || (typeof agyRoot === "string" && agyRoot !== "")) {
+    const sessionId = (typeof agyRoot === "string" && agyRoot !== "" ? agyRoot : agyConv) ?? null;
+    return Object.freeze({ harness: "agy" as const, sessionId });
+  }
+  return null;
 }
 
 /** What the gate decides on: a Pi parent's spawn batch, its request authorities parsed once. */

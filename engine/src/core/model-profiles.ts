@@ -52,13 +52,50 @@ export const RECORDED_LLM_PROFILE_IDS = Object.freeze([...LLM_PROFILE_IDS, ...RE
 export type RecordedLlmProfileId = (typeof RECORDED_LLM_PROFILE_IDS)[number];
 
 export type ClaudeCodeModel = "haiku" | "sonnet" | "opus";
-export type Harness = "claude-code" | "pi";
+export type Harness = "claude-code" | "pi" | "agy";
 
 /** The operator-facing name of each harness, used in every diagnostic that names one. */
 export const HARNESS_LABEL: Readonly<Record<Harness, string>> = Object.freeze({
   "claude-code": "Claude Code",
   "pi": "Pi",
+  "agy": "Antigravity CLI",
 });
+
+/**
+ * Valid Antigravity CLI (`agy`) model display names accepted by
+ * `invoke_subagent`'s `Model` argument, mapped to the canonical model id `agy`
+ * records in `transcript_full.jsonl` (`PLANNER_RESPONSE.model`).
+ */
+export const AGY_MODEL_CATALOG = Object.freeze({
+  "Gemini Neon (XHigh)": "gemini-4-neon-xhigh",
+  "Gemini Neon (High)": "gemini-4-neon-high",
+  "Gemini Neon (Medium)": "gemini-4-neon-medium",
+  "Gemini Neon (Low)": "gemini-4-neon-low",
+  "Gemini Carbon (High)": "gemini-4-carbon-high",
+  "Gemini Carbon (Medium)": "gemini-4-carbon-medium",
+  "Gemini Carbon (Low)": "gemini-4-carbon-low",
+  "Gemini Helium (XHigh)": "gemini-4-helium-xhigh",
+  "Gemini Helium (High)": "gemini-4-helium-high",
+  "Gemini Helium (Medium)": "gemini-4-helium-medium",
+  "Gemini Helium (Low)": "gemini-4-helium-low",
+  "Gemini Hydrogen (XHigh)": "gemini-4-hydrogen-xhigh",
+  "Gemini Hydrogen (High)": "gemini-4-hydrogen-high",
+  "Gemini Hydrogen (Medium)": "gemini-4-hydrogen-medium",
+  "Gemini Hydrogen (Low)": "gemini-4-hydrogen-low",
+  "Orchestrator (Neon)": "orchestrator-neon",
+  "Orchestrator (Carbon)": "orchestrator-carbon",
+} as const);
+
+export type AgyModelDisplayName = keyof typeof AGY_MODEL_CATALOG;
+export type AgyModelId = (typeof AGY_MODEL_CATALOG)[AgyModelDisplayName];
+
+export const isAgyModelDisplayName = (raw: unknown): raw is AgyModelDisplayName =>
+  typeof raw === "string" && Object.hasOwn(AGY_MODEL_CATALOG, raw);
+
+export type AgyTarget = Readonly<{
+  model: AgyModelDisplayName;
+  modelId: AgyModelId;
+}>;
 
 /**
  * The one local vLLM deployment the catalog targets: the single owner of its
@@ -96,6 +133,7 @@ export type LlmProfile = Readonly<{
   id: LlmProfileId;
   claudeCode: ClaudeCodeTarget;
   pi: LocalPiTarget;
+  agy: AgyTarget;
 }>;
 
 export type ClaudeCodeBinding = Readonly<{
@@ -112,7 +150,10 @@ export type LocalPiBinding = Readonly<{ harness: "pi" } & LocalPiTarget>;
  */
 export type PiBinding = Readonly<{ harness: "pi" } & PiTarget>;
 
-export type HarnessBinding = ClaudeCodeBinding | PiBinding;
+/** The Antigravity CLI binding a profile lowers to. */
+export type AgyBinding = Readonly<{ harness: "agy" } & AgyTarget>;
+
+export type HarnessBinding = ClaudeCodeBinding | PiBinding | AgyBinding;
 
 /**
  * Why a model-policy parse refused. `malformed-spawn-input` is a boundary
@@ -145,6 +186,7 @@ const invalid = (errors: readonly string[]): PolicyValidation =>
   Object.freeze({ ok: false, errors: Object.freeze([...errors]) });
 
 const claudeTarget = (model: ClaudeCodeModel): ClaudeCodeTarget => Object.freeze({ model });
+const agyTarget = (model: AgyModelDisplayName): AgyTarget => Object.freeze({ model, modelId: AGY_MODEL_CATALOG[model] });
 const LOCAL_PI_TARGET: LocalPiTarget = Object.freeze({ ...DESKTOP_VLLM_ROUTE, thinking: "high" });
 
 /**
@@ -183,10 +225,11 @@ export const CURRENT_PI_CATALOG = Object.freeze({
   lowering: Object.freeze(Object.fromEntries(LLM_PROFILE_IDS.map((id) => [id, LOCAL_PI_TARGET])) as Record<LlmProfileId, LocalPiTarget>),
 } as const) satisfies PiCatalog;
 
-const profile = (id: LlmProfileId, claudeCode: ClaudeCodeModel): LlmProfile => Object.freeze({
+const profile = (id: LlmProfileId, claudeCode: ClaudeCodeModel, agy: AgyModelDisplayName): LlmProfile => Object.freeze({
   id,
   claudeCode: claudeTarget(claudeCode),
   pi: CURRENT_PI_CATALOG.lowering[id],
+  agy: agyTarget(agy),
 });
 
 /** Each catalog profile's Claude Code model — total over `LlmProfileId` by construction. */
@@ -202,14 +245,26 @@ const CLAUDE_MODEL_BY_PROFILE = Object.freeze({
   "spec-check-review": "sonnet",
 } satisfies Record<LlmProfileId, ClaudeCodeModel>);
 
+/** Each catalog profile's default Antigravity CLI model — total over `LlmProfileId` by construction. */
+const AGY_MODEL_BY_PROFILE = Object.freeze({
+  "implementation": "Gemini Neon (High)",
+  "architecture-finalize": "Gemini Neon (High)",
+  "general-review": "Gemini Carbon (High)",
+  "focused-review": "Gemini Carbon (High)",
+  "panel-design": "Gemini Neon (High)",
+  "panel-judge": "Gemini Neon (High)",
+  "refutation": "Gemini Neon (High)",
+  "mechanical": "Gemini Hydrogen (Low)",
+  "spec-check-review": "Gemini Carbon (High)",
+} satisfies Record<LlmProfileId, AgyModelDisplayName>);
+
 /**
  * Exact targets per harness; none is an alias for a parent model. Claude
- * Code runs Claude models. Pi runs the one local route, so every profile
- * shares it and the profiles differ only in their Claude model. One entry per
- * id, in `LLM_PROFILE_IDS` order.
+ * Code runs Claude models, `agy` runs explicit Gemini model + effort bindings,
+ * and Pi runs the one local route. One entry per id, in `LLM_PROFILE_IDS` order.
  */
 export const LLM_PROFILES: readonly LlmProfile[] = Object.freeze(
-  LLM_PROFILE_IDS.map((id) => profile(id, CLAUDE_MODEL_BY_PROFILE[id])),
+  LLM_PROFILE_IDS.map((id) => profile(id, CLAUDE_MODEL_BY_PROFILE[id], AGY_MODEL_BY_PROFILE[id])),
 );
 
 /** `LLM_PROFILES` keyed by id; total because `LLM_PROFILES` maps every `LLM_PROFILE_IDS` entry. */
@@ -647,9 +702,31 @@ export function piAgentNameRefusal(raw: unknown): string | null {
   return `Pi registers Loom's agents by their bare names: spawn agent ${JSON.stringify(agent)}, not ${JSON.stringify(raw)}`;
 }
 
+/**
+ * Why `agy`'s plugin registry would know no Agent by this name, or null when it
+ * is not this rule's: `agy` registers plugin subagents by bare catalog name,
+ * never `loom:<agent>`.
+ */
+export function agyAgentNameRefusal(raw: unknown): string | null {
+  const agent = agentUnderAnyNamespace(raw);
+  if (agent === null || raw === agent) return null;
+  return `Antigravity CLI registers Loom's agents by their bare names: spawn TypeName ${JSON.stringify(agent)}, not ${JSON.stringify(raw)}`;
+}
+
 /** The name `harness` launches a Loom Agent by. */
-export const spawnableAgentName = (agent: string, harness: Harness): string =>
-  harness === "pi" ? agent : claudeAgentType(agent);
+export const spawnableAgentName = (agent: string, harness: Harness): string => {
+  switch (harness) {
+    case "pi":
+    case "agy":
+      return agent;
+    case "claude-code":
+      return claudeAgentType(agent);
+    default: {
+      const unknownHarness: never = harness;
+      return unknownHarness;
+    }
+  }
+};
 
 /** Parse a Loom agent name. The harness namespace is accepted, arbitrary namespaces are not. */
 export function parseAgentName(raw: unknown): PolicyResult<LoomAgentName> {
@@ -694,10 +771,21 @@ export function catalogProfileOfAgent(raw: unknown): LlmProfileId | null {
 /** Lower a validated profile to a harness-specific binding with no inherited fields. */
 export function lowerModelProfile(profileValue: LlmProfile, harness: "claude-code"): ClaudeCodeBinding;
 export function lowerModelProfile(profileValue: LlmProfile, harness: "pi"): LocalPiBinding;
+export function lowerModelProfile(profileValue: LlmProfile, harness: "agy"): AgyBinding;
 export function lowerModelProfile(profileValue: LlmProfile, harness: Harness): HarnessBinding;
 export function lowerModelProfile(profileValue: LlmProfile, harness: Harness): HarnessBinding {
-  if (harness === "claude-code") return Object.freeze({ harness, model: profileValue.claudeCode.model });
-  return Object.freeze({ harness, ...profileValue.pi });
+  switch (harness) {
+    case "claude-code":
+      return Object.freeze({ harness, model: profileValue.claudeCode.model });
+    case "pi":
+      return Object.freeze({ harness, ...profileValue.pi });
+    case "agy":
+      return Object.freeze({ harness, ...profileValue.agy });
+    default: {
+      const unknownHarness: never = harness;
+      return unknownHarness;
+    }
+  }
 }
 
 export function piModelPattern(target: PiTarget | PiBinding): string {
@@ -708,7 +796,17 @@ export function expectedSpawnModel(agent: unknown, harness: Harness): PolicyResu
   const profile = resolveAgentProfile(agent);
   if (!profile.ok) return profile;
   const binding = lowerModelProfile(profile.value, harness);
-  return success(binding.harness === "claude-code" ? binding.model : piModelPattern(binding));
+  switch (binding.harness) {
+    case "claude-code":
+    case "agy":
+      return success(binding.model);
+    case "pi":
+      return success(piModelPattern(binding));
+    default: {
+      const unknownBinding: never = binding;
+      return unknownBinding;
+    }
+  }
 }
 
 /** A spawn is explicit only when its requested model exactly matches policy. */

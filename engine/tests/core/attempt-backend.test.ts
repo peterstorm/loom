@@ -2,13 +2,13 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  attemptBackendPath, backendLabel, claudeAttemptBackend, parseAttemptBackend, piAttemptBackend, serializeAttemptBackend, unknownBackend,
+  agyAttemptBackend, attemptBackendPath, backendLabel, claudeAttemptBackend, parseAttemptBackend, piAttemptBackend, serializeAttemptBackend, unknownBackend,
   type AttemptBackend,
 } from "../../src/core/attempt-backend";
 import { parseAttemptSpawn, type AttemptSpawn } from "../../src/core/request-attempt";
 import { agentRequestAuthority } from "../fixtures/agent-request-authority";
 
-const child = (harness: "pi" | "claude", nativeId: string): AttemptSpawn => {
+const child = (harness: "pi" | "claude" | "agy", nativeId: string): AttemptSpawn => {
   const parsed = parseAttemptSpawn(harness, nativeId);
   if (!parsed.ok) throw new Error(parsed.error);
   return parsed.value;
@@ -52,10 +52,17 @@ describe("claudeAttemptBackend", () => {
   });
 });
 
+describe("agyAttemptBackend", () => {
+  it("takes the last non-empty model named and returns unknown when none is present", () => {
+    expect(agyAttemptBackend(["gemini-4-carbon-high", "gemini-4-neon-high", undefined, ""])).toEqual(known("agy", "gemini-4-neon-high"));
+    expect(agyAttemptBackend([undefined, 4, ""])).toEqual({ kind: "unknown", reason: "the transcript names no model" });
+  });
+});
+
 describe("the record", () => {
   const name = fc.stringMatching(/^[A-Za-z0-9._:/-]{1,40}$/);
   const backend: fc.Arbitrary<AttemptBackend> = fc.oneof(fc.tuple(name, name).map(([provider, model]) => known(provider, model)), fc.string().map(unknownBackend));
-  const spawn = fc.tuple(fc.constantFrom("pi" as const, "claude" as const), fc.string({ minLength: 1 })).map(([harness, nativeId]) => child(harness, nativeId));
+  const spawn = fc.tuple(fc.constantFrom("pi" as const, "claude" as const, "agy" as const), fc.string({ minLength: 1 })).map(([harness, nativeId]) => child(harness, nativeId));
 
   it("reads back what was written, for the child it was written for alone", () => {
     fc.assert(fc.property(spawn, spawn, backend, (writer, reader, value) => {

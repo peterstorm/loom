@@ -20,7 +20,7 @@
  *                               --request <request-id> --slot <slot-id>
  *                               --attempt <1|2>   (raw bytes on stdin)
  *   helper orchestration correlate --run <run-directory> --runs-root <root>
- *                                  --request <request-id> --harness <pi|claude>
+ *                                  --request <request-id> --harness <pi|claude|agy>
  *                                  --native-id <harness-native-id> --agent <role>
  *   helper orchestration decide --run <run-directory> --runs-root <root>
  *                               --request <decision-id>   (decision on stdin)
@@ -208,7 +208,9 @@ import {
   type EffectIntent,
 } from "../../core/orchestration-contract";
 import { claudeAgentType, expectedSpawnModel, HARNESS_LABEL, type Harness } from "../../core/model-profiles";
-import { captureKey } from "../../core/harness-capture";
+import { captureKey, isCaptureHarness } from "../../core/harness-capture";
+import { resolveEffectiveAgyBinding, type AgyModelRoutingConfig } from "../../core/agy-model-routing";
+import { loadAgyModelRouting } from "../../utils/agy-model-routing";
 import { runDirectoryEffectRunner } from "./programs/run-directory-effects";
 import {
   applyWaveFacadeSubmission,
@@ -373,7 +375,7 @@ function usage(): HookResult {
       "          --runs-root <root> --run <run-directory> selects read-only Run inspection",
       "  brief   [--task <task-id> [--note <text>]...] [--prompt]",
       "          (pure read: engine-rendered implementation brief + spawn invocation for each owed dispatch;",
-      "          both harnesses pass the LOOM_IMPLEMENTATION_BRIEF marker, which the spawn gate expands; --prompt adds the full brief to read;",
+      "          all harnesses pass the LOOM_IMPLEMENTATION_BRIEF marker, which the spawn gate expands; --prompt adds the full brief to read;",
       "          each --note becomes a LOOM_OPERATOR_NOTE line of that Task's marker and an item of its brief's Operator Note section)",
       "  inspect --runs-root <root> --run <run-directory> [--json]",
       "          (pure read: program, state, per-slot capture and rejection diagnostics, event tail)",
@@ -399,7 +401,7 @@ function usage(): HookResult {
       "          (a completed standalone review or disposition is recorded for --repo, by default the working directory)",
       "  submit  --runs-root <root> --run <run-directory> --request <id> --slot <id> --attempt <1|2>",
       "          (idempotent: a repeat for a captured attempt keeps the stored bytes)",
-      "  correlate --runs-root <root> --run <run-directory> --request <id> --harness <pi|claude> --native-id <id> --agent <role>",
+      "  correlate --runs-root <root> --run <run-directory> --request <id> --harness <pi|claude|agy> --native-id <id> --agent <role>",
       "  decide  --runs-root <root> --run <run-directory> --request <decision-id>",
       "          (a Wave Gate's approval is refused while any advisory it issued has no disposition)",
       "  disposition < {\"dispositions\":[{\"finding\":\"<task>:<finding-id>\",\"decision\":\"fixed|deferred|dismissed\",\"reason\":\"<why>\",\"target\":\"<pending Task of a later Wave>|after-run\"}]}",
@@ -794,6 +796,7 @@ export type BriefInvocation = Readonly<{
   dispatch: ImplementationBrief["dispatch"];
   pi: Readonly<{ agent: string; task: string }>;
   claude: Readonly<{ subagent_type: string; model: string; description: string; prompt: string }>;
+  agy: Readonly<{ TypeName: string; Role: string; Model: string; Prompt: string }>;
   /** The rendered brief itself, for reading; no spawn passes it. */
   prompt?: string;
 }>;
@@ -830,14 +833,21 @@ export function briefInvocation(
   operatorNotes: readonly OperatorNote[],
   claudeModel: string,
   withPrompt: boolean,
+  agyModel?: string,
 ): BriefInvocation {
   const marker = renderImplementationBriefRequest({ taskId: brief.taskId, operatorNotes });
+  const resolvedAgy = agyModel ?? (() => {
+    const expected = expectedSpawnModel(brief.agent, "agy");
+    if (!expected.ok) throw new Error(expected.error.message);
+    return expected.value;
+  })();
   return Object.freeze({
     taskId: brief.taskId,
     agent: brief.agent,
     dispatch: brief.dispatch,
     pi: Object.freeze({ agent: brief.agent, task: marker }),
     claude: Object.freeze({ subagent_type: claudeAgentType(brief.agent), model: claudeModel, description: `Implement ${brief.taskId}`, prompt: marker }),
+    agy: Object.freeze({ TypeName: brief.agent, Role: `Implement ${brief.taskId}`, Model: resolvedAgy, Prompt: marker }),
     ...(withPrompt ? { prompt: brief.prompt } : {}),
   });
 }
@@ -850,6 +860,28 @@ export function briefInvocation(
  * spawn gate still registers and authorizes the attempt. Any argument outside
  * that grammar, a status selector included, is refused.
  */
+function loadBriefAgyRouting(): DomainResult<AgyModelRoutingConfig | null, string> {
+  const agyRouting = loadAgyModelRouting();
+  if (agyRouting.ok) return { ok: true, value: agyRouting.value };
+  const agyRequired = emissionParentOf(process.env).harness === "agy"
+    || Boolean(process.env.LOOM_AGY_MODEL_ROUTING?.trim());
+  if (agyRequired) return { ok: false, error: `cannot load agy model routing config: ${agyRouting.error}` };
+  process.stderr.write(`loom: warning: ignoring invalid agy model routing config: ${agyRouting.error}\n`);
+  return { ok: true, value: null };
+}
+
+function resolveBriefAgyModel(
+  agent: string,
+  agyRouting: AgyModelRoutingConfig | null,
+): DomainResult<string, string> {
+  if (agyRouting !== null) {
+    const agyBinding = resolveEffectiveAgyBinding(agent, agyRouting);
+    return agyBinding.ok ? { ok: true, value: agyBinding.value.model } : agyBinding;
+  }
+  const fallback = expectedSpawnModel(agent, "agy");
+  return fallback.ok ? { ok: true, value: fallback.value } : { ok: false, error: fallback.error.message };
+}
+
 async function briefOperation(args: readonly string[]): Promise<HookResult> {
   const unconsumed = unconsumedValueArguments(args, BRIEF_VALUE_FLAGS).filter((token) => !BRIEF_SWITCHES.has(token));
   if (unconsumed.length > 0) {
@@ -878,6 +910,8 @@ async function briefOperation(args: readonly string[]): Promise<HookResult> {
     };
   }
   const withPrompt = hasFlag(args, "--prompt");
+  const routingConfig = loadBriefAgyRouting();
+  if (!routingConfig.ok) return { kind: "error", message: routingConfig.error };
   const briefs: BriefInvocation[] = [];
   for (const dispatch of dispatches) {
     const request = { taskId: dispatch.taskId, operatorNotes: operatorNotes.value };
@@ -885,7 +919,9 @@ async function briefOperation(args: readonly string[]): Promise<HookResult> {
     if (!rendered.ok) return { kind: "error", message: rendered.error };
     const claudeModel = expectedSpawnModel(rendered.value.agent, "claude-code");
     if (!claudeModel.ok) return { kind: "error", message: claudeModel.error.message };
-    briefs.push(briefInvocation(rendered.value, request.operatorNotes, claudeModel.value, withPrompt));
+    const agyModel = resolveBriefAgyModel(rendered.value.agent, routingConfig.value);
+    if (!agyModel.ok) return { kind: "error", message: agyModel.error };
+    briefs.push(briefInvocation(rendered.value, request.operatorNotes, claudeModel.value, withPrompt, agyModel.value));
   }
   process.stdout.write(`${JSON.stringify({ wave: recovery.wave, briefs }, null, 2)}\n`);
   return { kind: "allow" };
@@ -1424,26 +1460,42 @@ const publishedUnder = (verdict: EmissionVerdict, failure: string | null): Emiss
  * harness, so here the repository's files are kept as a batch goes out and
  * compared with them on the run's next action (`withTreeChanges`, ADR-0181).
  */
+/** Attach non-persisted `agy` spawn hints (`TypeName`, `Model`) to emitted `spawn-batch` requests under an `agy` parent. */
+function withAgySpawnHints(action: FacadeAction, parent: EmissionParent): DomainResult<FacadeAction, string> {
+  if (parent.harness !== "agy" || action.kind !== "spawn-batch") return { ok: true, value: action };
+  const routing = loadAgyModelRouting();
+  if (!routing.ok) return { ok: false, error: `cannot load agy model routing config: ${routing.error}` };
+  const requests = [];
+  for (const request of action.requests) {
+    const binding = resolveEffectiveAgyBinding(request.authority.role, routing.value);
+    if (!binding.ok) return { ok: false, error: binding.error };
+    requests.push(Object.freeze({ ...request, agy: Object.freeze({ TypeName: request.authority.role, Model: binding.value.model }) }));
+  }
+  return { ok: true, value: Object.freeze({ ...action, requests: Object.freeze(requests) }) as FacadeAction };
+}
+
 export async function emitRunAction(handle: RunDirHandle, action: FacadeAction, emission: Emission, repository: string = process.cwd()): Promise<HookResult> {
   const { bindingDir, parent } = emission.environment;
   const verdict = await match({ parent, action })
     .returnType<Promise<EmissionVerdict>>()
-    .with({ parent: { harness: P.union("pi", "claude-code") }, action: { kind: "spawn-batch" } }, async ({ parent: announced, action: spawn }) => {
+    .with({ parent: { harness: P.union("pi", "claude-code", "agy") }, action: { kind: "spawn-batch" } }, async ({ parent: announced, action: spawn }) => {
       const batch = parseSpawnBatch(HARNESS_LABEL[announced.harness], handle.runId, spawn.requests.map(({ authority }) => authority));
       const gated = await spawnGate(announced, batch, emission);
       return gated.kind === "refuse" ? gated : publishedUnder(gated, await publishSpawnBinding(bindingDir, announced, handle, batch));
     })
-    .with({ parent: { harness: P.union("pi", "claude-code") }, action: { kind: "done" } }, async ({ parent: announced, action: done }) =>
+    .with({ parent: { harness: P.union("pi", "claude-code", "agy") }, action: { kind: "done" } }, async ({ parent: announced, action: done }) =>
       publishedUnder(UNGATED, await publishCompletionBinding(bindingDir, announced, handle, done)))
     .otherwise(async () => UNGATED);
   if (verdict.kind === "refuse") return { kind: "error", message: verdict.message };
+  const hinted = withAgySpawnHints(action, parent);
+  if (!hinted.ok) return { kind: "error", message: hinted.error };
   for (const event of verdict.events) emission.output.stderr(`${JSON.stringify(event)}\n`);
-  const notKept = await keepCompletion(handle, action, repository);
+  const notKept = await keepCompletion(handle, hinted.value, repository);
   if (notKept !== null) {
     const retry = "resume this Run with --repo <the repository it reviewed>";
     emission.output.stderr(`${JSON.stringify({ kind: "branch-review-not-recorded", runId: handle.runId, reason: notKept, retry })}\n`);
   }
-  const reported = await withTreeChanges(handle, action, emission, repository);
+  const reported = await withTreeChanges(handle, hinted.value, emission, repository);
   return printed(
     emission.output,
     reportUnverifiedRoutes(withSpawnChunks(withReviewRequestMarkers(withUnansweredFindings(handle, reported), parent, emission), parent), verdict.unverified),
@@ -1923,7 +1975,7 @@ type ReservedRequestBinding = Readonly<{
 const verifierSlotRefusal = (operation: SlotWriteOperation): HookResult => ({
   kind: "error",
   message: `orchestration ${operation} refused: security-verification verifier output is captured natively only ` +
-    "(Claude Code SubagentStop or the Pi extension), never written through the CLI (ADR-0067)",
+    "(Claude Code SubagentStop, the Pi extension, or Antigravity CLI Child Stop), never written through the CLI (ADR-0067)",
 });
 
 /**
@@ -2130,8 +2182,8 @@ async function correlateOperation(args: readonly string[]): Promise<HookResult> 
   const requestId = argumentValue(args, "--request");
   const harness = argumentValue(args, "--harness");
   const nativeId = argumentValue(args, "--native-id");
-  if (requestId === null || (harness !== "pi" && harness !== "claude") || nativeId === null) {
-    return { kind: "error", message: "--request, --harness (pi or claude), and --native-id are required" };
+  if (requestId === null || !isCaptureHarness(harness) || nativeId === null) {
+    return { kind: "error", message: "--request, --harness (pi, claude, or agy), and --native-id are required" };
   }
   const bindingResult = bindReservedRequest(bound.value.handle, requestId, "correlate");
   if (!bindingResult.ok) return bindingResult.result;

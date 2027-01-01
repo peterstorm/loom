@@ -28,7 +28,7 @@ import type { RequestId } from "../../src/core/orchestration-contract";
 
 const request = { requestId: "wave-request:91ed0068:1" as RequestId, attempt: 1 as const };
 
-const child = (harness: "pi" | "claude", nativeId: string): AttemptSpawn => {
+const child = (harness: "pi" | "claude" | "agy", nativeId: string): AttemptSpawn => {
   const parsed = parseAttemptSpawn(harness, nativeId);
   if (!parsed.ok) throw new Error(parsed.error);
   return parsed.value;
@@ -36,7 +36,7 @@ const child = (harness: "pi" | "claude", nativeId: string): AttemptSpawn => {
 
 /** Children minted through the one parser production uses. */
 const spawnArb: fc.Arbitrary<AttemptSpawn> = fc.tuple(
-  fc.constantFrom("pi" as const, "claude" as const),
+  fc.constantFrom("pi" as const, "claude" as const, "agy" as const),
   fc.stringMatching(/^[a-z0-9-]{1,12}$/),
 ).map(([harness, nativeId]) => child(harness, nativeId));
 
@@ -58,18 +58,19 @@ const observationArb: fc.Arbitrary<SpawnObservation> = fc.oneof(
 const takesSpawns = (state: RequestAttemptState): boolean => state.kind === "unspawned" || state.kind === "withdrawn";
 
 describe("parseAttemptSpawn: the one way a child is minted", () => {
-  it("accepts either child spelling with a non-empty id, and nothing else", () => {
+  it("accepts any supported child spelling with a non-empty id, and nothing else", () => {
     expect(parseAttemptSpawn("pi", "roster-1")).toEqual({ ok: true, value: { harness: "pi", nativeId: "roster-1" } });
     expect(parseAttemptSpawn("claude", "agent-1")).toEqual({ ok: true, value: { harness: "claude", nativeId: "agent-1" } });
+    expect(parseAttemptSpawn("agy", "child-1")).toEqual({ ok: true, value: { harness: "agy", nativeId: "child-1" } });
     expect(parseAttemptSpawn("claude", "")).toEqual({ ok: false, error: "attempt child native id must be a non-empty string" });
     expect(parseAttemptSpawn("claude-code", "agent-1"))
-      .toEqual({ ok: false, error: 'attempt child harness "claude-code" is neither pi nor claude' });
+      .toEqual({ ok: false, error: 'attempt child harness "claude-code" is not one of pi, claude, or agy' });
     expect(parseAttemptSpawn("pi", 7)).toMatchObject({ ok: false });
     expect(parseAttemptSpawn("toString", "agent-1")).toMatchObject({ ok: false });
   });
 
   it("maps every child spelling to its parent harness, totally", () => {
-    expect(PARENT_HARNESS).toEqual({ pi: "pi", claude: "claude-code" });
+    expect(PARENT_HARNESS).toEqual({ pi: "pi", claude: "claude-code", agy: "agy" });
   });
 });
 

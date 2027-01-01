@@ -164,12 +164,18 @@ export function parseFinalPayload(
  * looked up from engine-written authority. What the adapter does claim is the
  * native id, and the checks below re-verify that claim against issued authority.
  */
+/** Every harness spelling stored in correlators, receipts, capture-source records, and attestations. */
+export const ATTEMPT_HARNESSES = Object.freeze(["pi", "claude", "agy"] as const);
+export type CaptureHarness = (typeof ATTEMPT_HARNESSES)[number];
+export const isCaptureHarness = (raw: unknown): raw is CaptureHarness =>
+  typeof raw === "string" && (ATTEMPT_HARNESSES as readonly string[]).includes(raw);
+
 export type HarnessResultIdentity = Readonly<{
-  harness: "pi" | "claude";
+  harness: CaptureHarness;
   /** The request this result CLAIMS to answer. Verified, never trusted. */
   requestId: string;
   attempt: number;
-  /** Opaque native correlator, recorded for audit (toolCallId / agent_id). */
+  /** Opaque native correlator, recorded for audit (toolCallId / agent_id / child conversationId). */
   nativeId: string;
 }>;
 
@@ -183,7 +189,7 @@ export function captureKey(slotId: string, attempt: SemanticAttempt): CaptureKey
 export type CaptureReceipt = Readonly<{
   schemaVersion: typeof CAPTURE_SCHEMA_VERSION;
   kind: "capture-receipt";
-  harness: "pi" | "claude";
+  harness: CaptureHarness;
   requestId: RequestId;
   slotId: AgentRequestAuthority["slotId"];
   attempt: SemanticAttempt;

@@ -355,13 +355,17 @@ export function decideRulesGate(query: GateQuery, ports: GatePorts): GateDecisio
 // ---------------------------------------------------------------------------
 
 /** The harness asking: decides which loading mechanism the block text names. */
-export type GateHarness = "claude-code" | "pi";
+export type GateHarness = "claude-code" | "pi" | "agy";
 
 type HarnessVocabulary = Readonly<{
   /** How rules (and SKILL.md files) are loaded. */
   readTool: string;
   /** The shell tool — its commands carry the marker verbatim. */
   shellTool: string;
+  /** Maximum lines returned by one read tool call. */
+  maxLines: number;
+  /** How the agent specifies a continuation line range. */
+  rangeParam: string;
   /** The ways this harness loads a skill, given its SKILL.md path when on disk. */
   loadSkill: (name: string, skillFile: string | null) => string;
 }>;
@@ -370,6 +374,8 @@ const VOCABULARY: Readonly<Record<GateHarness, HarnessVocabulary>> = {
   "claude-code": {
     readTool: "the Read tool",
     shellTool: "the Bash tool",
+    maxLines: READ_TOOL_MAX_LINES,
+    rangeParam: "`offset`",
     loadSkill: (name, skillFile) =>
       `invoke the Skill tool with "${name}"${skillFile === null ? "" : `, or Read ${skillFile} in full`}`,
   },
@@ -377,10 +383,22 @@ const VOCABULARY: Readonly<Record<GateHarness, HarnessVocabulary>> = {
     // Pi has no Skill tool: the agent reads SKILL.md itself; only the user can run `/skill:<name>`.
     readTool: "the read tool",
     shellTool: "the bash tool",
+    maxLines: READ_TOOL_MAX_LINES,
+    rangeParam: "`offset`",
     loadSkill: (name, skillFile) =>
       skillFile === null
         ? `ask the user to run /skill:${name}`
         : `read ${skillFile} in full (or ask the user to run /skill:${name})`,
+  },
+  agy: {
+    readTool: "the read_file tool",
+    shellTool: "the run_command tool",
+    maxLines: 800,
+    rangeParam: "`StartLine`/`EndLine`",
+    loadSkill: (name, skillFile) =>
+      skillFile === null
+        ? `read the "${name}" SKILL.md in full`
+        : `read ${skillFile} in full with read_file`,
   },
 };
 
@@ -407,7 +425,7 @@ export function renderGateBlock(
         decision.missing.map(requirementLine(vocabulary)).join("\n") +
         `\nNotes: loads must have completed before this operation (one in the same message does not count). ` +
         `The whole file must have been shown: a read counts only for the lines it returned, partial reads add up, and a read may stop early ` +
-        `(at ${READ_TOOL_MAX_LINES} lines, or sooner by size). Read the lines listed as still unread with \`offset\`. ` +
+        `(at ${vocabulary.maxLines} lines, or sooner by size). Read the lines listed as still unread with ${vocabulary.rangeParam}. ` +
         `If the target file exists and you have not read it fully, read it first. ` +
         `Evidence resets at context compaction.`
     : `BLOCKED by loom-rules-gate: no adherence marker in context for ${action}.\n` +

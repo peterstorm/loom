@@ -23,7 +23,7 @@ import { sha256Hex } from "./digest";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { SECURITY_VERIFICATION_PROGRAM } from "./orchestration-contract/programs";
 import type { AgentRequestAuthority } from "./orchestration-contract/roster";
-import type { CaptureReceipt } from "./harness-capture";
+import { isCaptureHarness, type CaptureHarness, type CaptureReceipt } from "./harness-capture";
 import { isWireRecord } from "./security-audit-contract";
 import {
   SECURITY_VERIFIER_ROLE,
@@ -47,7 +47,7 @@ type CaptureAttestationRecord = Readonly<{
   slotId: string;
   attempt: 1 | 2;
   role: typeof SECURITY_VERIFIER_ROLE;
-  harness: "claude" | "pi";
+  harness: CaptureHarness;
   /** The harness's own id for the spawn whose output was captured. */
   nativeId: string;
   /** SHA-256 of the exact captured transcript bytes. */
@@ -117,7 +117,7 @@ export const renderCaptureAttestation = (attestation: CaptureAttestation): strin
  */
 export function mintCaptureAttestation(fields: CaptureAttestationFields): DomainResult<CaptureAttestation, string> {
   const { runId, runDirectory, requestId, slotId, attempt, harness, nativeId, digest, byteLength } = fields;
-  if ((attempt !== 1 && attempt !== 2) || (harness !== "claude" && harness !== "pi")) {
+  if ((attempt !== 1 && attempt !== 2) || !isCaptureHarness(harness)) {
     return failure("is not a schemaVersion 1 security-verification verifier attestation");
   }
   if (typeof runId !== "string" || typeof requestId !== "string" || typeof slotId !== "string" ||

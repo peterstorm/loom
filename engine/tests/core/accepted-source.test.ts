@@ -98,7 +98,7 @@ describe("the capture-source record", () => {
   const request = catalogAuthority({ role: "review-verifier-agent", program: "refutation-panel", requestId: "request:source-1" });
   const payload = { digest: sha256Hex("accepted bytes"), byteLength: 14 };
   const subject = { request, payload };
-  const stored = (source: AcceptedSource, harness: "pi" | "claude" = "pi"): Record<string, unknown> =>
+  const stored = (source: AcceptedSource, harness: "pi" | "claude" | "agy" = "pi"): Record<string, unknown> =>
     JSON.parse(canonicalJson(captureSourceRecord(subject, harness, source)));
 
   it("is one flat record, named by its request and the bytes it describes", () => {
@@ -110,7 +110,7 @@ describe("the capture-source record", () => {
   });
 
   it("round-trips every source for the bytes it describes (property)", () => {
-    fc.assert(fc.property(anySource, fc.constantFrom("pi" as const, "claude" as const), (source, harness) => {
+    fc.assert(fc.property(anySource, fc.constantFrom("pi" as const, "claude" as const, "agy" as const), (source, harness) => {
       expect(parseCaptureSourceRecord(stored(source, harness), subject)).toEqual({ ok: true, value: source });
     }));
   });

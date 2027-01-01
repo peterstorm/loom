@@ -13,7 +13,7 @@
 import { match } from "ts-pattern";
 import type { IngestionSelection } from "./emission-ingestion";
 import { EMISSION_SCHEMA_VERSIONS, type EmissionSchemaVersion, type IssuedEmissionBinding } from "./emission-tool";
-import type { HarnessResultIdentity } from "./harness-capture";
+import { isCaptureHarness, type HarnessResultIdentity } from "./harness-capture";
 import {
   canonicalRecord,
   parseArtifactDigest,
@@ -159,7 +159,7 @@ export const captureSourceRecord = (
 export function parseCaptureSourceRecord(raw: unknown, subject: CaptureSourceSubject): DomainResult<AcceptedSource, string> {
   if (!isRecord(raw)) return failure("a capture-source record must be an exact data record");
   const { harness, ...rest } = raw;
-  if (harness !== "pi" && harness !== "claude") return failure("a capture-source record names no known harness");
+  if (!isCaptureHarness(harness)) return failure("a capture-source record names no known harness");
   const expected: Readonly<Record<string, unknown>> = subjectFields(subject);
   const foreign = Object.keys(expected).filter((field) => rest[field] !== expected[field]);
   if (foreign.length > 0) return failure(`the capture-source record does not describe this attempt's accepted bytes (${foreign.join(", ")})`);
