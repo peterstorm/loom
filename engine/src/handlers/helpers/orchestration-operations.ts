@@ -92,8 +92,9 @@ type AssertTrue<T extends true> = T;
 
 /**
  * Compile-time proof that the tuple names every start program once. A
- * duplicated kind fails typecheck here; the registration parse proves the
- * bidirectional equivalence with every registered façade program kind.
+ * duplicated kind fails typecheck here; `RegisteredFacadeProgramsAreStartPrograms`
+ * in `programs/registration.ts` proves the bidirectional equivalence with every
+ * registered façade program kind.
  */
 export type StartProgramsAreUnique = AssertTrue<Unique<typeof ORCHESTRATION_START_PROGRAMS>>;
 

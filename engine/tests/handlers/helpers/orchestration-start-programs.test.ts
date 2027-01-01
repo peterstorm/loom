@@ -6,14 +6,23 @@
  */
 import { expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { ENGINE } from "../../fixtures/repository-roots";
 import { ORCHESTRATION_START_PROGRAMS, parseOrchestrationStartProgram } from "../../../src/handlers/helpers/orchestration-operations";
 
-const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));
-const cli = join(repoRoot, "engine/src/cli.ts");
+const cli = join(ENGINE, "src/cli.ts");
+
+/** Run `body` in a fresh scratch directory and remove it afterwards. */
+const withTempDir = (prefix: string, body: (base: string) => void): void => {
+  const base = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    body(base);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+};
 
 const runCli = (args: readonly string[], cwd: string) => {
   const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT: "" };
@@ -39,37 +48,28 @@ it("parses only the declared start programs", () => {
 });
 
 it.each([[[]], [["toString"]], [["constructor"]]])("refuses start with program %j and creates no Run Directory", (program) => {
-  const base = mkdtempSync(join(tmpdir(), "loom-start-programs-"));
-  const runDirectory = join(base, "runs", "run.1");
-  try {
+  withTempDir("loom-start-programs-", (base) => {
+    const runDirectory = join(base, "runs", "run.1");
     const result = runCli(["start", ...program, "--runs-root", join(base, "runs"), "--run", runDirectory], base);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(`start requires ${ORCHESTRATION_START_PROGRAMS.join(", ")}`);
     expect(existsSync(runDirectory)).toBe(false);
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
+  });
 });
 
 it("refuses a bare start with no program and creates no Run Directory", () => {
-  const base = mkdtempSync(join(tmpdir(), "loom-start-bare-"));
-  try {
+  withTempDir("loom-start-bare-", (base) => {
     const result = runCli(["start"], base);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(`start requires ${ORCHESTRATION_START_PROGRAMS.join(", ")}`);
-    expect(existsSync(join(base, "runs"))).toBe(false);
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
+    expect(readdirSync(base)).toEqual([]);
+  });
 });
 
 it("names every accepted program in the usage line", () => {
-  const base = mkdtempSync(join(tmpdir(), "loom-start-usage-"));
-  try {
+  withTempDir("loom-start-usage-", (base) => {
     const result = runCli(["not-an-operation"], base);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(`start   <${ORCHESTRATION_START_PROGRAMS.join("|")}>`);
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
+  });
 });

@@ -100,25 +100,28 @@ it("keeps malformed fence entries so a stray name is reported", () => {
   expect(operationsOf(fence)).toEqual(["status", "add_task"]);
 });
 
-it("judges a wrapped or loose bullet list as one unit", () => {
-  const [list, ...more] = bulletListsOf([
-    { line: 1, text: "- `status` and" },
-    { line: 2, text: "  `brief`" },
-    { line: 3, text: "" },
-    { line: 4, text: "- `inspect`" },
-  ]);
-  expect(more).toEqual([]);
-  expect([...operationNamesIn(list?.text ?? "")].sort()).toEqual(["brief", "inspect", "status"]);
-});
-
-it("judges a multi-paragraph loose bullet list as one unit", () => {
-  const [list, ...more] = bulletListsOf([
-    { line: 1, text: "- `status`" },
-    { line: 2, text: "" },
-    { line: 3, text: "  `brief`" },
-    { line: 4, text: "" },
-    { line: 5, text: "- `inspect`" },
-  ]);
+it.each([
+  {
+    shape: "a wrapped or loose bullet list",
+    prose: [
+      { line: 1, text: "- `status` and" },
+      { line: 2, text: "  `brief`" },
+      { line: 3, text: "" },
+      { line: 4, text: "- `inspect`" },
+    ],
+  },
+  {
+    shape: "a multi-paragraph loose bullet list",
+    prose: [
+      { line: 1, text: "- `status`" },
+      { line: 2, text: "" },
+      { line: 3, text: "  `brief`" },
+      { line: 4, text: "" },
+      { line: 5, text: "- `inspect`" },
+    ],
+  },
+])("judges $shape as one unit", ({ prose }) => {
+  const [list, ...more] = bulletListsOf(prose);
   expect(more).toEqual([]);
   expect([...operationNamesIn(list?.text ?? "")].sort()).toEqual(["brief", "inspect", "status"]);
 });
