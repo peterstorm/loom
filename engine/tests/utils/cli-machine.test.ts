@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_AGY_CONFIG_BYTES } from "../../src/core/agy-global-mcp";
@@ -309,5 +309,33 @@ describe("what this machine has for a CLI run", () => {
     mkdirSync(join(oversizeManifest, ".gemini", "config"), { recursive: true });
     writeFileSync(join(oversizeManifest, ".gemini", "config", "plugins.json"), " ".repeat(MAX_AGY_CONFIG_BYTES + 1));
     expect(customizationsIn(oversizeManifest)).toEqual({ ok: false, error: expect.stringContaining("configuration read limit") });
+  });
+
+  it("reports unreadable config files as errors rather than non-files and closes file descriptors after bounded reads", () => {
+    const home = tempDir();
+    const configDir = join(home, ".gemini", "config");
+    mkdirSync(configDir, { recursive: true });
+    const mcpPath = join(configDir, "mcp_config.json");
+    writeFileSync(mcpPath, "{}");
+
+    // Repeated bounded reads must close their file descriptor instead of leaking one per call.
+    const probe = join(home, "fd-probe");
+    writeFileSync(probe, "x");
+    const fdBefore = openSync(probe, "r");
+    closeSync(fdBefore);
+    for (let i = 0; i < 10; i++) expect(customizationsIn(home)).toEqual(found());
+    const fdAfter = openSync(probe, "r");
+    closeSync(fdAfter);
+    expect(fdAfter - fdBefore).toBeLessThan(5);
+
+    // An unreadable regular file (EACCES) must fail closed as a check error, not misclassify as EISDIR/non-file.
+    if (process.getuid?.() !== 0) {
+      chmodSync(mcpPath, 0o000);
+      try {
+        expect(customizationsIn(home)).toEqual({ ok: false, error: expect.stringMatching(/EACCES|permission/i) });
+      } finally {
+        chmodSync(mcpPath, 0o644);
+      }
+    }
   });
 });
