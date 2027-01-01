@@ -46,6 +46,7 @@ import { match, P } from "ts-pattern";
 import {
   analyzeCommandHead,
   calledCommand,
+  evaluatedWords,
   loopHeader,
   MAX_EVAL_DEPTH,
   mayBindUnseenName,
@@ -303,7 +304,7 @@ function builtinMove({ head, args: written }: MoveCommand, prefixed: boolean): W
  * name built at runtime may be a move; anything else that moves is unplaced.
  */
 function evalMove(words: readonly string[], depth: number): WrittenMove {
-  const program = words.map(unquote).join(" ");
+  const program = evaluatedWords(words).map(unquote).join(" ");
   const segments = pipeChains(program).flat();
   const runtimeHead = segments.some((segment) => {
     const analyzed = analyzeCommandHead(segment, "as-bash-splits");

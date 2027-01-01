@@ -5,7 +5,10 @@
  * bindings that only the loose-text net reads.
  */
 import { describe, expect, it } from "vitest";
-import { decideSubagentAuthority, parseInheritedEnvironment, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
+import {
+  decideSubagentAuthority, gitInvocations, LEXICAL_FILESYSTEM, parseInheritedEnvironment, securityAuditVerifyInvocations, type SubagentAuthorityContext,
+} from "../../src/core/subagent-authority";
+import { decideSharedTreeGit } from "../../src/core/shared-tree-git";
 import { PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { guardDecision } from "../fixtures/guard-decision";
 
@@ -28,6 +31,11 @@ describe("guard-state-file — quoted words and fused redirects reach the comman
     ["an indexed array element", `a[0]='rm -rf .claude/state'; eval "\${a[0]}"`],
     ["an array-append literal", `a+=('rm -rf .claude/state'); eval "\${a[0]}"`],
     ["a multi-command substitution that reads stdin", `eval "$(true; cat)" <<'EOF'\nrm -rf .claude/state\nEOF`],
+    ["an assignment word carrying a redirect", `x=1> /dev/null bash -c 'rm -rf ".claude"/state'`],
+    ["an unread printf result", `a="$(printf '%*s' 0 'rm -rf .claude/state')"; eval "$a"`],
+    ["a printf -v with an output redirect", `printf -v x '%s' 'rm -rf .claude/state' > notes; eval "$x"`],
+    ["a later device redirect overriding a file", `echo 'rm -rf .claude/state' > notes > /dev/stdout; bash`],
+    ["a later fd duplication overriding a file", `echo 'rm -rf .claude/state' > notes >&2; bash`],
   ])("%s → block", (_label, command) => {
     expect(guardDecision(command)).toBe("block");
   });
@@ -65,6 +73,13 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     ["multiple assignments after an array assignment", `a=(1) D=/protected/other; rm -rf "$D/../dir/x"`, "authority-path-write"],
     ["an array binding replacing an earlier path", `r=/other; r=(/opt/loom) s=1; bun "$r/engine/src/cli.ts" "$1"`, "harness-hook-entrypoint"],
     ["a multi-word array binding replacing an earlier path", `r=/other; r=(/opt/loom a); bun "$r/engine/src/cli.ts" "$1"`, "harness-hook-entrypoint"],
+    ["an eval move behind --", `eval -- 'cd /protected/dir'; rm -rf x`, "authority-path-write"],
+    ["an assignment word carrying a redirect", `x=1> /dev/null bash -c 'rm -rf /protected/dir/x'`, "authority-path-write"],
+    ["an unread printf result", `a="$(printf '%*s' 0 'claude -p hi')"; eval "$a"`, "unread-program"],
+    ["a printf -v with an output redirect", `printf -v x '%s' 'rm -rf /protected/dir/x' > notes; eval "$x"`, "authority-path-write"],
+    ["a later device redirect overriding a file", `echo 'rm -rf /protected/dir/x' > notes > /dev/stdout; bash`, "unopened-text"],
+    ["a later fd duplication overriding a file", `echo 'rm -rf /protected/dir/x' > notes >&2; bash`, "unopened-text"],
+    ["a wrapped reader in a command substitution", `eval "$(timeout 5 cat)" <<'EOF'\nrm -rf /protected/dir/x\nEOF`, "authority-path-write"],
   ])("%s → %s", (_label, command, rule) => {
     expect(authorityRule(command)).toBe(rule);
   });
@@ -81,7 +96,47 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     };
     expect(ruleIn(context, "head -n 100 < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, "tail -n +1 < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "head -c 100 < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "tail --lines 5 < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "head --bytes 100 < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, "cat /dev/null - < evil.sh | bash")).toBe("authority-helper-operation");
+  });
+
+  it("reads an exec redirect that a later loop iteration reaches", () => {
+    const context: SubagentAuthorityContext = {
+      ...PROTECTED_DIR_CONTEXT,
+      filesystem: {
+        canonicalize: (path) => path,
+        readScript: (path) => path === "/repo/forge.sh"
+          ? { kind: "text", text: "rm -rf /protected/dir/x" }
+          : { kind: "unreadable", reason: "not this script" },
+      },
+    };
+    expect(ruleIn(context, "for i in 1 2; do bash; exec < forge.sh; done")).toBe("authority-path-write");
+  });
+
+  it("reports verify and git invocations reached only through the loose net", () => {
+    expect(securityAuditVerifyInvocations(`a="loom helper security-audit verify --out /repo/run.json --from run.v1"; eval "$a"`, PROTECTED_DIR_CONTEXT))
+      .toMatchObject([{ kind: "unresolved" }]);
+    expect(securityAuditVerifyInvocations(`echo 'loom helper security-audit verify --out /audits/run-1/b.json --from run.verify-w1-a' | $SHELL`, PROTECTED_DIR_CONTEXT))
+      .toMatchObject([{ kind: "unresolved" }]);
+    const gitContext: SubagentAuthorityContext = { ...PROTECTED_DIR_CONTEXT, protectedDirectories: [] };
+    expect(gitInvocations(`b="git reset --hard"; eval "$b"`, gitContext)).toMatchObject([{ kind: "read", origin: "typed" }]);
+    expect(decideSharedTreeGit(`b="git reset --hard"; eval "$b"`, gitContext, () => ({ kind: "project" }))).not.toBeNull();
+  });
+
+  it("does not trust a relative read-only script after a move it cannot place", () => {
+    const context: SubagentAuthorityContext = {
+      ...PROTECTED_DIR_CONTEXT,
+      cwd: "/work/repo",
+      home: "/home/u",
+      runs: { kind: "known", directories: [] },
+      protectedDirectories: ["/protected/dir"],
+      readOnlyScripts: ["/loom/scripts/read-context-packet.ts"],
+      filesystem: LEXICAL_FILESYSTEM,
+    };
+    const command = `printf -v x '%s%s' 'bun ../../../loom/scripts/read-context-packet.ts /pro' 'tected/dir/x'; cd "$(mktemp -d)"; bash -c "$x"`;
+    expect(ruleIn(context, command)).toBe("unopened-text");
   });
 
   it("keeps an unknown home when the plain spelling rebinds it", () => {

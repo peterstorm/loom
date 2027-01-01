@@ -141,14 +141,19 @@ export function stripComment(segment: string): string {
       : CONTINUE) ?? segment;
 }
 
-/** Strip leading shell environment assignments from a simple command. */
+/** Strip leading shell environment assignments from a simple command. An assignment word that carries a redirect
+ *  (`x=1>file`, `x=1> file`) loses only its assignment part; the redirect stays for the head walk. */
 export function stripEnvPrefix(segment: string): string {
   let rest = segment;
   for (;;) {
     const assignment = rest.match(/^[A-Za-z_][A-Za-z0-9_]*=/);
     if (!assignment) return rest;
-    const valueEnd = scanUnquoted<number>(rest, assignment[0].length, (char, index) =>
-      /\s/.test(char) ? halt(index) : CONTINUE) ?? rest.length;
-    rest = rest.slice(valueEnd).trimStart();
+    const valueEnd = scanUnquoted<number>(rest, assignment[0].length, (char, index) => {
+      if (char === ">" || char === "<" || (char === "&" && rest[index + 1] === ">")) return halt(index);
+      return /\s/.test(char) ? halt(index) : CONTINUE;
+    }) ?? rest.length;
+    const trailing = rest.slice(valueEnd);
+    if (valueEnd < rest.length && !/\s/.test(rest[valueEnd] as string)) return trailing;
+    rest = trailing.trimStart();
   }
 }

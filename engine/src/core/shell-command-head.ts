@@ -963,6 +963,12 @@ const analyzedCommand = <Cut extends WordCut>(
   skip = 0,
 ): AnalyzedCommand<Cut> => ({ cut, head: withoutQuotes(head), args: ARGUMENT_CUTS[cut](text, tokens, at, skip), prefixed });
 
+/** How many tokens an assignment word takes: one, and one more for the operand of a redirect glued to it when inline. */
+function assignmentTokens(word: string): number {
+  const redirect = redirectsInWord(word);
+  return 1 + (redirect !== null && redirect.redirects.at(-1)?.inline === "" ? 1 : 0);
+}
+
 /** The head token (and remaining argument words, in the cut the caller
  *  names) of a simple-command slice, after comments, env assignments, compound keywords, `case`
  *  words/patterns, and `name()` function-definition prefixes are stripped.
@@ -999,10 +1005,7 @@ export function analyzeCommandHead<Cut extends WordCut>(segment: string, cut: Cu
     if (w === "case") { inCase = true; i++; continue; }
     // `coproc cmd …` runs cmd; `coproc NAME { …; }` / `coproc NAME ( … )`
     // names the coprocess first, then a compound whose body is the command.
-    if (w === "coproc") {
-      i += words[i + 2] === "{" || words[i + 2] === "(" ? 2 : 1;
-      continue;
-    }
+    if (w === "coproc") { i += words[i + 2] === "{" || words[i + 2] === "(" ? 2 : 1; continue; }
     if (inCase) {
       if (w === "in") inCase = false; // `case … in` — patterns follow
       i++;
@@ -1016,7 +1019,7 @@ export function analyzeCommandHead<Cut extends WordCut>(segment: string, cut: Cu
       continue;
     }
     if (HEAD_KEYWORDS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*\(\)$/.test(w)) { i++; continue; }
-    if (ASSIGNMENT_WORD.test(raw)) { prefixed = true; i++; continue; }
+    if (ASSIGNMENT_WORD.test(raw)) { prefixed = true; i += assignmentTokens(raw); continue; }
     // A fused redirect on the head word: `bash<<'EOF'` → head `bash`, the
     // remainder is redirect syntax and is discarded. A redirect before the
     // head (`2>/dev/null`, `> log`, `{fd}<x`) is skipped with its operand.

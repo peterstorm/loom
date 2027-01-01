@@ -1782,7 +1782,7 @@ function scriptLocations(word: string, scope: PathScope): ScriptLocations {
   if (word.startsWith("~")) return NOWHERE_KNOWN;
   if (isAbsolute(word)) return onlyAt(word);
   const places = scope.cwds.map((cwd) => absoluteUnder(cwd, word));
-  const known = scope.cwdUnresolved ? null : nonEmpty(places);
+  const known = scope.cwdUnresolved || scope.unplacedEnds.length > 0 ? null : nonEmpty(places);
   return known === null
     ? { kind: "maybe-elsewhere", known: places, why: "the directory it is looked for in is not known" }
     : { kind: "only", known };
@@ -2365,13 +2365,17 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
   return later === null ? unreadable : refusing(later);
 }
 
+/** The scope loose texts are judged in: script mode, with the line's own unknown placement kept so a relative script word is
+ *  never reported as only in the directories the guard happens to know. */
+const looseScopeOf = (everywhere: PathScope): PathScope => ({ ...asScript(everywhere), cwdUnresolved: false });
+
 /** Judge every text that no reading of the typed line opened and that a program on it may run (core/shell-loose-texts), by
  *  what it names literally, in every directory the line is known to reach: nobody knows that it runs, so what it leaves to
  *  its runtime is not held against it, nor a move that nobody can place (`eval "$x"`). One that was judged in only some of
  *  those directories is judged again: the line may hold another copy of it, which runs elsewhere. What was not read is
  *  refused, as where a shell is known to get it. */
 function judgeLooseTexts({ line, everywhere }: ScopedLine, parse: LineParser, context: LiteralContext): JudgedRefusal | null {
-  const scope: PathScope = { ...asScript(everywhere), cwdUnresolved: false };
+  const scope = looseScopeOf(everywhere);
   const wasJudged = (text: string): boolean => scope.judgedTexts.covers(text, scope);
   for (const one of looseTexts(line.text, scope.budget, wasJudged)) {
     if (one.kind === "unread") return { rule: "unread-program", segment: commandShown(line.text), reader: "anyone", source: one.source, reason: one.reason };
@@ -2672,6 +2676,13 @@ export type AuthorityLine = Readonly<{
   gitInvocations: () => readonly GitInvocation[];
 }>;
 
+/** The written spelling and its plain spelling widened together, so a move or binding only the plain spelling shows reaches the
+ *  loose texts too. */
+function wideScoped(scoped: ScopedLine, line: ParsedLine, scope: PathScope): ScopedLine {
+  if (line.kind !== "parsed" || line.plain === null) return scoped;
+  return { ...scoped, everywhere: widenScopes(scoped.everywhere, scopedLine(line.plain, scope).everywhere) };
+}
+
 /** The detailed reading of the line in both spellings, then the loose-text net over both: a directory move or binding
  *  only the plain spelling shows reaches the loose texts too. */
 function looseDecision(
@@ -2685,8 +2696,7 @@ function looseDecision(
   if (refused !== null || line.kind !== "parsed" || line.plain === null) {
     return refused ?? judgeLooseTexts(scoped, parse, context);
   }
-  const plain = scopedLine(line.plain, scope);
-  return judgeLooseTexts({ ...scoped, everywhere: widenScopes(scoped.everywhere, plain.everywhere) }, parse, context);
+  return judgeLooseTexts(wideScoped(scoped, line, scope), parse, context);
 }
 
 /** Every name a scope binds, with the values either spelling may give it. */
@@ -2753,7 +2763,11 @@ export function readAuthorityLine(raw: string, observed: SubagentAuthorityContex
   const scoped = line.kind === "parsed" ? scopedLine(line, scope) : null;
   const collected = <Found extends Readonly<{ segment: string }>>(reader: LineReader<Found>): readonly Found[] => {
     const found = scoped === null ? collectFromLine(line, context, scope, reader) : collectReadings(scoped, context, scope, reader);
-    return isSpent(budget) ? [reader.tooMuch(commandShown(command))] : found;
+    const loose = scoped === null ? [] : collectLooseTexts(wideScoped(scoped, line, scope), context, parse, reader);
+    const known = new Set(found.map(foundIdentity));
+    const segments = new Set(found.flatMap((one) => typeof (one as { readonly segment?: unknown }).segment === "string" ? [one.segment] : []));
+    const all = [...found, ...loose.filter((one) => !known.has(foundIdentity(one)) && !segments.has(one.segment))];
+    return isSpent(budget) ? [reader.tooMuch(commandShown(command))] : all;
   };
   return {
     moves: scoped?.chains.map((chain) => chain.map(({ site, move }) => ({ segment: site.segment, move }))) ?? [],
@@ -2847,6 +2861,28 @@ type LineReader<Found> = Readonly<{
  *  runs later (`later`), every pipe-chain segment, the programs a segment executes (`bash -c`,
  *  `eval`, `xargs`, `find -exec`) and the programs it is FED (scripts, pipes,
  *  here-strings, interpreter code). */
+/** The identity of one finding for deduplication across the detailed reading and the loose net. */
+const foundIdentity = <Found extends Readonly<{ segment: string }>>(one: Found): string => JSON.stringify({ ...one, segment: null });
+
+/** Every finding the loose-text net reaches, through the same widened scope the decision judges those texts in. A text read
+ *  at runtime is marked as fed so a static verify invocation is never mistaken for one the shell reads itself. */
+function collectLooseTexts<Found extends Readonly<{ segment: string }>>(
+  { line, everywhere }: ScopedLine,
+  context: LiteralContext,
+  parse: LineParser,
+  reader: LineReader<Found>,
+): readonly Found[] {
+  // The loose net hands these texts to a shell at runtime: a Git invocation found in one is a literal fed to the shell,
+  // not a script file's own words, so its origin is the typed line's while its placement stays what the line reaches.
+  const scope: PathScope = { ...looseScopeOf(everywhere), mode: "typed" };
+  const found: Found[] = [];
+  for (const one of looseTexts(line.text, scope.budget, () => false)) {
+    if (one.kind === "unread") continue;
+    append(found, reader.fed(collectFromLine(parse(one.text, 1), context, scope, reader), one.source));
+  }
+  return found;
+}
+
 function collectFromLine<Found extends Readonly<{ segment: string }>>(
   line: ParsedLine,
   context: LiteralContext,
@@ -2874,9 +2910,8 @@ function collectReadings<Found extends Readonly<{ segment: string }>>(
   const found = collectScoped(written, context, reader);
   const { plain } = written.line;
   if (plain === null) return found;
-  const identity = (one: Found): string => JSON.stringify({ ...one, segment: null });
-  const known = new Set(found.map(identity));
-  return [...found, ...collectFromLine(plain, context, scope, reader).filter((one) => !known.has(identity(one)))];
+  const known = new Set(found.map(foundIdentity));
+  return [...found, ...collectFromLine(plain, context, scope, reader).filter((one) => !known.has(foundIdentity(one)))];
 }
 
 function collectScoped<Found extends Readonly<{ segment: string }>>(

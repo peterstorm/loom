@@ -198,16 +198,19 @@ function keptValues({ command }: Command, functions: ReadonlySet<string>): reado
     .map(withoutQuotes).filter(isCommandLine).map((text) => writtenText(text, "the value of a variable"));
 }
 
-/** What `echo` or `printf` prints; the words it is given where that cannot be told. */
-function printedTexts({ command }: Command, budget: ReadingBudget): readonly WrittenText[] {
+/** What `echo` or `printf` prints, or why the guard cannot tell it. What it cannot tell is kept as unread beside the words
+ *  it was given: a shell must refuse the unread text, while another interpreter meets only the words. */
+function printedTexts({ command }: Command, budget: ReadingBudget): readonly LooseText[] {
   const { head, args } = commandAsSplit(command) ?? { head: "", args: [] };
   if (!isPrinter(head)) return [];
   const words = args.map(withoutQuotes).join(" ");
-  return printedBy(head, args, budget).map((one) => writtenText(one.kind === "text" ? one.text : words, `what ${head} prints`));
+  return printedBy(head, args, budget).flatMap((one): readonly LooseText[] => one.kind === "text"
+    ? [writtenText(one.text, `what ${head} prints`)]
+    : [{ kind: "unread", source: `what ${head} prints`, reason: one.reason }, writtenText(words, `what ${head} prints`)]);
 }
 
 /** The texts that a command prints or is given on a stdin. */
-const passedTexts = (one: Command, budget: ReadingBudget): readonly WrittenText[] => [
+const passedTexts = (one: Command, budget: ReadingBudget): readonly LooseText[] => [
   ...printedTexts(one, budget),
   ...redirectOperands(one.command).flatMap(({ operator, operand }) =>
     (operator === "<<<" && operand !== undefined ? [writtenText(withoutQuotes(operand), "a here-string")] : [])),
@@ -302,13 +305,17 @@ export function looseTexts(command: string, budget: ReadingBudget, isJudged: (te
   const texts = lines.flatMap(({ chains }) => chains).flatMap((chain) => {
     const passed = isMessage(chain.map((one) => one.command)) ? [] : chain.filter((one) => !isKept(one.command)).flatMap((one) => passedTexts(one, budget));
     return [...passed, ...(runner === "shell" ? chain.flatMap((one) => keptValues(one, functions)) : [])];
-  });
+  }).filter((one) => one.kind !== "unread" || runner === "shell");
   const found = new Map<string, WrittenText>();
-  for (const { text, source } of texts) {
+  const unread: LooseText[] = [];
+  for (const one of texts) {
+    if (one.kind === "unread") { unread.push(one); continue; }
+    const { text, source } = one;
     if (isJudged(text)) continue;
     for (const form of [text, withoutMarks(text)]) {
       if (form.trim() !== "" && !found.has(form)) found.set(form, writtenText(form, source));
     }
   }
-  return isSpent(budget) ? [...found.values(), TOO_MUCH_TO_READ] : [...found.values()];
+  const judged = [...unread, ...found.values()];
+  return isSpent(budget) ? [...judged, TOO_MUCH_TO_READ] : judged;
 }
