@@ -633,9 +633,9 @@ function decideBothSpellings(command: string, kind: HeredocBody["kind"], depth: 
   const plain = plainReading(command);
   if (plain.kind === "unspelled" && kind === "shell") return unspelledBlock(plain.reason);
   if (plain.kind === "unreadable" && plain.spellings.some(scope.guardedState)) return BLOCK;
-  const written = judgeReading(command, depth, scope);
+  const written = judgeReading(command, depth, scope, kind);
   const respelled = plain.kind === "unspelled" ? plain.shown : plain.text;
-  return written.kind === "block" || respelled === command ? written : judgeReading(respelled, depth, scope);
+  return written.kind === "block" || respelled === command ? written : judgeReading(respelled, depth, scope, kind);
 }
 
 /** The block for a command of which some words are not known. */
@@ -649,15 +649,18 @@ const unspelledBlock = (reason: string): HookResult => ({
 });
 
 /** The judgment of one spelling of a text. */
-function judgeReading(command: string, depth: number, scope: GuardScope): HookResult {
+function judgeReading(command: string, depth: number, scope: GuardScope, kind: HeredocBody["kind"] = "shell"): HookResult {
   if (!command) return { kind: "allow" };
 
   // Heredoc bodies are data, not command text: strip them BEFORE the front
   // gate so inert prose inside a heredoc (backticked package names, mentions
   // of the state dirs, the review-invocations literal) can never block a
   // command whose only writes are unguarded. Live parts of unquoted bodies
-  // come back through `bodies` below.
-  const hd = splitHeredocs(command);
+  // come back through `bodies` below. Another interpreter's code is no shell
+  // text: a `<<` in it is an operator of its language, never a heredoc opener.
+  const hd = kind === "code"
+    ? { stripped: command, bodies: [] as readonly HeredocBody[], documents: [] as readonly HeredocDocument[], unparseable: false }
+    : splitHeredocs(command);
   if (hd.unparseable && scope.guardedState(hd.stripped)) return BLOCK;
 
   // Unquoted-heredoc bodies: substitutions execute, the rest is data. These

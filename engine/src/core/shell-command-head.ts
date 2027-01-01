@@ -488,8 +488,8 @@ const LONG_DIRECTORY_OPTION = "--chdir";
  *  own directory options name. */
 type Unwrapped = Readonly<{ tokens: readonly string[] }> & Pick<ResolvedCommand, "directories">;
 
-/** A bundle of short `env` options that ends in `-S`; `-u` and `-C` take what is fused to them. */
-const SPLIT_BUNDLE = /^-[^-CuS]*S/;
+/** A bundle of short `env` options that ends in `-S`; `-u`, `-C` and `-a` take what is fused to them. */
+const SPLIT_BUNDLE = /^-[^-CuaS]*S/;
 
 /** What is fused to the option with which `env` splits text into a command line (`-S`, `-iS…`, `--split-string=…` and
  *  every abbreviation of it), empty when that text is the next word, or null when `word` is another word. */
@@ -505,20 +505,69 @@ function splitOptionValue(word: string): string | null {
  * (`flock l env -S '…'`), and an operand may be called `env` too (`chroot /env env -S '…'`). A second `env -S` is a part of
  * that command line, and is found when it is read. Each word is looked at once.
  */
+/** One `env` option word and how many words it takes, or null for a word that is no option. GNU env admits bundled
+ *  short options (`-vu`, `-iC`), `-a`, and abbreviated long options (`--u`, `--c`); a value fused into the word takes
+ *  no following word. `directory` is the value of `-C`/`--chdir`, null when it cannot be read. */
+type EnvOption = Readonly<{ width: 1 | 2; directory?: Readonly<{ value: string | null; fused: boolean }> }>;
+
+function envOption(word: string, next: string | undefined): EnvOption | null {
+  if (word === "--" || word === "-" || !word.startsWith("-")) return null;
+  if (word.startsWith("--")) {
+    const equals = word.indexOf("=");
+    const hasValue = equals !== -1;
+    const value = hasValue ? word.slice(equals + 1) : null;
+    if (word.slice(2, equals === -1 ? undefined : equals) === "") return null;
+    if (namesLongOption(word, ["chdir"])) {
+      return hasValue ? { width: 1, directory: { value, fused: true } } : { width: 2, directory: { value: next ?? null, fused: false } };
+    }
+    if (namesLongOption(word, ["unset", "argv0", "split-string"])) return hasValue ? { width: 1 } : { width: 2 };
+    return { width: 1 };
+  }
+  const body = word.slice(1);
+  for (let index = 0; index < body.length; index++) {
+    const letter = body[index];
+    if (letter === "u" || letter === "C" || letter === "a") {
+      const rest = body.slice(index + 1);
+      if (letter === "C") {
+        if (rest !== "") return { width: 1, directory: { value: index === 0 ? rest : null, fused: true } };
+        return { width: 2, directory: { value: index === 0 ? next ?? null : null, fused: false } };
+      }
+      return rest === "" ? { width: 2 } : { width: 1 };
+    }
+  }
+  return { width: 1 };
+}
+
+/**
+ * The command line that the first `env -S` among a command's `words` splits, as env receives it, with the words after it;
+ * null without one. An `env` counts wherever it stands, since a command that no list knows may run its operands
+ * (`flock l env -S '…'`), and an operand may be called `env` too (`chroot /env env -S '…'`). A second `env -S` is a part of
+ * that command line, and is found when it is read. Each word is looked at once.
+ */
 export function envSplitText(words: readonly string[]): string | null {
   const plain = words.map(withoutQuotes);
   let readsOptions = false;
   for (let at = 0; at < plain.length; at++) {
-    const word = plain[at];
+    const word = plain[at] ?? "";
     if (headBase(word) === "env") {
       readsOptions = true;
       continue;
     }
-    readsOptions &&= word !== "--" && (word.startsWith("-") || ASSIGNMENT_WORD.test(word));
     if (!readsOptions) continue;
+    if (word === "--") {
+      readsOptions = false;
+      continue;
+    }
+    if (ASSIGNMENT_WORD.test(word)) continue;
+    if (word === "-" || !word.startsWith("-")) {
+      readsOptions = false;
+      continue;
+    }
     const fused = splitOptionValue(word);
     if (fused !== null) return [fused, ...plain.slice(at + 1)].join(" ").trim();
-    if (WRAPPER_FLAG_ARGS.env.includes(word)) at++;
+    const option = envOption(word, plain[at + 1]);
+    if (option === null) readsOptions = false;
+    else if (option.width === 2) at++;
   }
   return null;
 }
@@ -533,6 +582,23 @@ function directoryOption(head: string, word: string, next: string | undefined): 
   if (word.startsWith(`${LONG_DIRECTORY_OPTION}=`)) return { directory: word.slice(LONG_DIRECTORY_OPTION.length + 1), width: 1 };
   if (word.startsWith(`-${letter}`)) return { directory: word.slice(2), width: 1 };
   return /^-[A-Za-z]+$/.test(word) && word.includes(letter) ? { directory: null, width: 1 } : null;
+}
+
+/** Take one `env` option word, recording a directory it names: the words it takes, or null when it is no option. */
+function consumeEnvOption(
+  normalized: string,
+  next: string | undefined,
+  written: string,
+  t: string,
+  directories: (string | null)[],
+): 1 | 2 | null {
+  const option = envOption(normalized, next);
+  if (option === null) return null;
+  if (option.directory !== undefined) {
+    // A value fused into a quoted option word (`"-Cdir"`) lost its quoting with the option's: the guard cannot spell it as written.
+    directories.push(option.directory.fused && written !== t ? null : option.directory.value);
+  }
+  return option.width;
 }
 
 /** Unwrap one leading wrapper: skip its options (and option arguments) and
@@ -551,7 +617,8 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
     const written = tokens[i] as string;
     const t = unquote(written);
     if (t === "--") { i++; break; }
-    const fused = head === "env" ? splitOptionValue(withoutQuotes(written)) : null;
+    const normalized = head === "env" ? withoutQuotes(written) : t;
+    const fused = head === "env" ? splitOptionValue(normalized) : null;
     if (fused !== null) {
       // `env -S 'bash -c …'` / `env --split-string '…'`: the option VALUE is
       // the whole command line, so it must be re-split. Split-string is an
@@ -565,6 +632,10 @@ function unwrapWrapper(tokens: readonly string[]): Unwrapped | null {
         tokens: [fused, ...after.map(unquote)].join(" ").split(/\s+/).filter((w) => w !== ""),
         directories,
       };
+    }
+    if (head === "env") {
+      const width = consumeEnvOption(normalized, tokens[i + 1], written, t, directories);
+      if (width !== null) { i += width; continue; }
     }
     const directory = directoryOption(head, t, tokens[i + 1]);
     if (directory !== null) {
@@ -812,23 +883,50 @@ export type RedirectOperator = (typeof REDIRECT_OPERATORS)[number];
  */
 export type WordRedirect = Readonly<{ before: string; fd: string; operator: RedirectOperator; inline: string }>;
 
-/** The one parse of a word's redirect, or null when it holds none. A quoted `<` or `>` is word text, so
+/** The redirect operators whose first unquoted character begins a redirect in a word. */
+const nextRedirectAt = (word: string, from: number): number | null =>
+  scanUnquoted<number>(word, from, (char, index) =>
+    char === "<" || char === ">" || (char === "&" && word[index + 1] === ">") ? halt(index) : CONTINUE);
+
+/** Every redirect of a raw word, in order, with the word's prefix before the first. A word can hold several redirects
+ *  fused together (`2>/dev/null<<<'x'`): the first is read as the head parse, and every one is read for `redirectOperands`. */
+export function redirectsInWord(word: string): Readonly<{ before: string; redirects: readonly WordRedirect[] }> | null {
+  const first = nextRedirectAt(word, 0);
+  if (first === null) return null;
+  const beforeText = word.slice(0, first);
+  const redirects: WordRedirect[] = [];
+  let at: number | null = first;
+  while (at !== null) {
+    const rest = word.slice(at);
+    const operator = REDIRECT_OPERATORS.find((one) => rest.startsWith(one));
+    if (operator === undefined) break;
+    const isFirst = at === first;
+    const isDescribed = isFirst && !operator.startsWith("&") && REDIRECT_DESCRIPTOR.test(beforeText);
+    const afterOperator = at + operator.length;
+    const next = nextRedirectAt(word, afterOperator);
+    const inline = word.slice(afterOperator, next ?? word.length);
+    redirects.push({
+      before: isFirst ? (isDescribed ? "" : beforeText) : "",
+      fd: isDescribed ? beforeText : "",
+      operator,
+      inline,
+    });
+    at = next;
+  }
+  return redirects.length === 0 ? null : { before: redirects[0]?.before ?? "", redirects };
+}
+
+/** The first redirect of a raw word, or null when it holds none. A quoted `<` or `>` is word text, so
  *  `perl -e '<STDIN>; …'` keeps its program word. */
 export function redirectIn(word: string): WordRedirect | null {
-  const fused = splitFusedRedirect(word);
-  const operator = REDIRECT_OPERATORS.find((one) => fused?.rest.startsWith(one));
-  if (fused === null || operator === undefined) return null;
-  const isDescribed = !operator.startsWith("&") && REDIRECT_DESCRIPTOR.test(fused.head);
-  return {
-    before: isDescribed ? "" : fused.head, fd: isDescribed ? fused.head : "", operator, inline: fused.rest.slice(operator.length),
-  };
+  return redirectsInWord(word)?.redirects[0] ?? null;
 }
 
 /** How many of `words` the redirect that opens the one at `at` takes, its operand counted: none when no redirect opens it. */
 function redirectWords(words: readonly string[], at: number): 0 | 1 | 2 {
-  const redirect = redirectIn(words[at]);
-  if (redirect === null || redirect.before !== "") return 0;
-  return redirect.inline === "" ? 2 : 1;
+  const parsed = redirectsInWord(words[at]);
+  if (parsed === null || parsed.before !== "") return 0;
+  return parsed.redirects.at(-1)?.inline === "" ? 2 : 1;
 }
 
 /** The argument words among the words after a head: redirect operators and

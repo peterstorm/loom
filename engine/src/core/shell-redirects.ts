@@ -17,7 +17,7 @@
  */
 
 import { match, P } from "ts-pattern";
-import { redirectIn, segmentWords, type WordRedirect } from "./shell-command-head";
+import { redirectsInWord, segmentWords, type WordRedirect } from "./shell-command-head";
 import { braceCloses, normalizeShellSpan, type BraceCloses, type NormalizedSpan } from "./shell-normalize";
 import { CONTINUE, halt, scanUnquoted, skip } from "./shell-quoting";
 
@@ -59,10 +59,11 @@ export function redirectOperands(segment: string): readonly RedirectOperand[] {
   const words = segmentWords(segment);
   const redirects: RedirectOperand[] = [];
   for (let index = 0; index < words.length; index++) {
-    const redirect = redirectIn(words[index]);
-    if (redirect === null) continue;
-    const { fd, operator, inline } = redirect;
-    redirects.push({ fd, operator, operand: inline !== "" ? inline : words[++index] });
+    const parsed = redirectsInWord(words[index]);
+    if (parsed === null) continue;
+    for (const { fd, operator, inline } of parsed.redirects) {
+      redirects.push({ fd, operator, operand: inline !== "" ? inline : words[++index] });
+    }
   }
   return redirects;
 }

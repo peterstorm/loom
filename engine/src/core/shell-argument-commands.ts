@@ -5,7 +5,7 @@
  * Pure.
  */
 
-import { commandAsSplit, unquote, withoutQuotes } from "./shell-command-head";
+import { commandAsSplit, withoutQuotes } from "./shell-command-head";
 import { namesLongOption } from "./option-words";
 import { READ_ONLY_STATE_COMMANDS } from "./tool-vocabulary";
 
@@ -28,7 +28,7 @@ function takesNextWord(option: string): boolean {
 /** The command `xargs` runs: its words after its own options and their values. */
 function xargsCommand(args: readonly string[]): readonly string[] {
   for (let index = 0; index < args.length; index++) {
-    const word = unquote(args[index]);
+    const word = withoutQuotes(args[index]);
     if (!word.startsWith("-")) return args.slice(index);
     if (takesNextWord(word)) index++;
   }
@@ -47,9 +47,9 @@ export function argumentCommands(head: string, args: readonly string[]): readonl
   if (head !== "find") return [];
   const commands: string[][] = [];
   for (let index = 0; index < args.length; index++) {
-    if (!FIND_EXEC_ACTIONS.has(args[index])) continue;
+    if (!FIND_EXEC_ACTIONS.has(withoutQuotes(args[index]))) continue;
     const command: string[] = [];
-    for (index++; index < args.length && !/^(?:\\?;|\+)$/.test(args[index]); index++) command.push(args[index]);
+    for (index++; index < args.length && !/^(?:;|\+)$/.test(withoutQuotes(args[index])); index++) command.push(args[index]);
     if (command.length > 0) commands.push(command);
   }
   return commands;

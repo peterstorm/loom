@@ -46,25 +46,28 @@ const NAMED: ReadonlyMap<string, string> = new Map(Object.entries({
 /** Characters that a format of `printf` takes the backslash from. */
 const UNQUOTED_IN_FORMAT: ReadonlySet<string> = new Set(['"', "'", "?"]);
 
-/** A text with its escapes decoded, and whether one ends all output (`\c`); null for a byte that is no ASCII character. */
-function decoded(text: string, reader: EscapeReader): Readonly<{ text: string; isEnd: boolean }> | null {
+/** A text with its escapes decoded, whether one ends all output (`\c`), and whether a NUL was dropped; null for a byte
+ *  that is no ASCII character. */
+function decoded(text: string, reader: EscapeReader): Readonly<{ text: string; isEnd: boolean; hasNul: boolean }> | null {
   let out = "";
   let from = 0;
+  let hasNul = false;
   for (const { index, 0: escape, 1: code } of text.matchAll(ESCAPES[reader])) {
     out += text.slice(from, index);
     from = index + escape.length;
-    if (code === "c" && reader !== "format") return { text: out, isEnd: true };
+    if (code === "c" && reader !== "format") return { text: out, isEnd: true, hasNul };
     const isOctal = (reader === "echo" ? /^0/ : /^[0-7]/).test(code);
     if (isOctal || /^[xuU]./.test(code)) {
       const value = isOctal ? parseInt(code, 8) & 0xff : parseInt(code.slice(1), 16);
       if (value > 0x10ffff || (value > 0x7f && (isOctal || code.startsWith("x")))) return null;
       // A shell drops the NUL it reads.
-      out += value === 0 ? "" : literalText(String.fromCodePoint(value));
+      if (value === 0) hasNul = true;
+      else out += literalText(String.fromCodePoint(value));
       continue;
     }
     out += NAMED.get(code) ?? (reader === "format" && UNQUOTED_IN_FORMAT.has(code) ? code : escape);
   }
-  return { text: out + text.slice(from), isEnd: false };
+  return { text: out + text.slice(from), isEnd: false, hasNul };
 }
 
 // ── printf ───────────────────────────────────────────────────────────────────
@@ -118,7 +121,10 @@ function converted({ flags, precision, conversion }: Extract<FormatPiece, { kind
   if (conversion === "c") return { text: word.slice(0, 1), isEnd: false };
   if (conversion === "b") {
     const text = decoded(word, "word");
-    return text === null ? null : { ...text, text: cut(text.text) };
+    if (text === null) return null;
+    // Bash cuts `%b` by UTF-8 bytes before dropping NUL: a cut of decoded non-ASCII or a dropped NUL can differ.
+    if (precision !== null && (text.hasNul || /[^\x00-\x7f]/.test(text.text))) return null;
+    return { text: cut(text.text), isEnd: text.isEnd };
   }
   if (precision !== null) return null;
   if (hasRuntimePart(word)) return { text: word, isEnd: false };
@@ -154,8 +160,9 @@ function printedByFormat(pieces: readonly FormatPiece[], words: readonly string[
   return printedText(out.join(""));
 }
 
-/** A quoted stretch of a word in which `$` is a character, and an escaped one. */
-const NOT_EXPANDED = /"(?:[^"\\]|\\[^])*"|\$?'(?:[^'\\]|\\[^])*'|\\[^]/g;
+/** A quoted stretch of a word in which `$` is a character, and an escaped one. Plain single quotes take a backslash
+ *  literally; only the ANSI-C `$'…'` form escapes one. */
+const NOT_EXPANDED = /"(?:[^"\\]|\\[^])*"|\$'(?:[^'\\]|\\[^])*'|'[^']*'|\\[^]/g;
 
 /** Does the shell complete this word, read with its quotes? */
 const isCompleted = (word: string): boolean =>

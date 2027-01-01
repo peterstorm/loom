@@ -342,7 +342,10 @@ function chainTexts(sites: readonly Site[], readers: readonly StdinReader[]): re
 /** The word a compound other than a group or a subshell begins with, behind what may stand before a pipeline. */
 const COMPOUND_START = /^(?:(?:!|time(?:\s+-p)?)\s+)*(?:if|for|select|while|until|case)(?![^\s<>])/;
 /** The word a segment begins with where a compound other than a subshell ends: what follows is redirected for all of it. */
-const COMPOUND_END = /^(?:fi|done|esac|\})(?![^\s<>])/;
+const COMPOUND_END = /^(?:fi|done|esac|\})(?=$|[\s<>]|&>)/;
+/** A loop opener and closer, around which a later `exec` redirect is seen by a later iteration. */
+const LOOP_START = /^(?:(?:!|time(?:\s+-p)?)\s+)*(?:for|select|while|until)(?=$|[\s<>])/;
+const LOOP_END = /^done(?=$|[\s<>]|&>)/;
 /** Is this an `exec` with no program, whose redirects are those of every command after it? */
 const redirectsTheLine = (command: string): boolean => commandAsSplit(command)?.head === "exec";
 /** What `commandWords` splits off that marks no compound: the braces of a parameter, one that never closes too, those that
@@ -371,9 +374,10 @@ function compoundTexts(chains: readonly (readonly Site[])[], readers: readonly S
   const isReachedByPipe = chains
     .flatMap((chain) => chain.map(({ text }, index) => index > 0 && (endsCompound(chain[index - 1].text) || startsCompound(text))))
     .slice(0, last + 1).includes(true);
+  const loops = sites.some(({ text }) => LOOP_START.test(text)) && sites.some(({ text }) => LOOP_END.test(text));
   return [
     ...stdinTexts(null, isReachedByPipe ? sites : []),
-    ...sites.filter(({ text, command }, at) => (at >= first && endsCompound(text)) || (at < last && redirectsTheLine(command)))
+    ...sites.filter(({ text, command }, at) => (at >= first && endsCompound(text)) || ((at < last || loops) && redirectsTheLine(command)))
       .flatMap((site) => stdinTexts(site, [])),
   ];
 }

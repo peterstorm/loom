@@ -130,10 +130,21 @@ const WRITES_FILE: ReadonlySet<string> = new Set([">", ">>", ">|", "&>", "&>>"])
  *  what else stands in `/dev`, or in another directory of that name, is as good as a file. */
 const DEVICE = /\/dev\/+(?:std|fd\b|tcp\/|udp\/)|(?<![\w.~-])\/dev\/+[$`]|\/proc\//;
 
-/** Does all that `command` prints go to a file? A name the shell completes is one, unless the whole command names a device. */
-const goesToFile = (command: string, namesDevice: boolean): boolean => redirectOperands(command).some(({ fd, operator, operand }) =>
-  WRITES_FILE.has(operator) && /^1?$/.test(fd) && operand !== undefined && !holdsAnyTag(operand) &&
-  !DEVICE.test(withoutQuotes(operand)) && !(namesDevice && hasRuntimePart(operand)));
+/** Does all that `command` prints go to a file? Redirections apply in order: a later fd dup or device redirect overrides
+ *  an earlier file, and one unread target makes the answer no. A name the shell completes is a file, unless the whole
+ *  command names a device. */
+const goesToFile = (command: string, namesDevice: boolean): boolean => {
+  let toFile = false;
+  for (const { fd, operator, operand } of redirectOperands(command)) {
+    if (!/^1?$/.test(fd)) continue;
+    if (WRITES_FILE.has(operator)) {
+      toFile = operand !== undefined && !holdsAnyTag(operand) && !DEVICE.test(withoutQuotes(operand)) && !(namesDevice && hasRuntimePart(operand));
+    } else if (operator === ">&" || operator === "<>") {
+      toFile = false;
+    }
+  }
+  return toFile;
+};
 
 /** Is `command` one that runs nothing of what it is given, whatever its words are (`READ_ONLY_STATE_COMMANDS`)? Only by its
  *  exact name, and where the line gives that name to no function. */
@@ -232,10 +243,15 @@ function readLines(spellings: readonly string[], budget: ReadingBudget): readonl
   return isTooDeep ? null : lines;
 }
 
+/** Does `printf -v` write its text into a variable instead of stdout? */
+const printfToVariable = (command: string): boolean => {
+  const { head, args } = commandAsSplit(command) ?? { head: "", args: [] };
+  return isPrinter(head) && args.some((word) => withoutQuotes(word).startsWith("-v"));
+};
+
 /** Does `echo` or `printf` print here, and into no file and no variable? */
 function onlyPrints({ segment, command }: Command): boolean {
-  const { head, args } = commandAsSplit(command) ?? { head: "", args: [] };
-  return isPrinter(head) && !args.some((word) => withoutQuotes(word).startsWith("-v")) &&
+  return isPrinter(commandAsSplit(command)?.head ?? "") && !printfToVariable(command) &&
     !redirectOperands(segment).some(({ operator }) => WRITES_FILE.has(operator));
 }
 
@@ -268,8 +284,9 @@ export function looseTexts(command: string, budget: ReadingBudget, isJudged: (te
   const whole = spellings.join("\n");
   const functions = functionNames(whole);
   const namesDevice = DEVICE.test(withoutMarks(whole));
-  /** Does what `command` prints and is given end in a file? A program that may run what it is given does not only print it. */
-  const isKept = (one: string): boolean => goesToFile(one, namesDevice) && onlyReads(one, functions);
+  /** Does what `command` prints and is given end in a file? A program that may run what it is given does not only print it,
+   *  and `printf -v` binds a variable rather than printing. */
+  const isKept = (one: string): boolean => !printfToVariable(one) && goesToFile(one, namesDevice) && onlyReads(one, functions);
   const texts = lines.flatMap(({ chains }) => chains).flatMap((chain) => {
     const passed = isMessage(chain.map((one) => one.command)) ? [] : chain.filter((one) => !isKept(one.command)).flatMap((one) => passedTexts(one, budget));
     return [...passed, ...(runner === "shell" ? chain.flatMap((one) => keptValues(one, functions)) : [])];

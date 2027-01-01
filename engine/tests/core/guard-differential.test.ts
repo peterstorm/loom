@@ -276,7 +276,8 @@ describe("the operand of a redirect", () => {
 
   it("before a command is a stdin, and never the builtin `.`", () => {
     const command = goldenCommand("(tee `sed -i s/a/b/ ");
-    expect(answers(command)).toEqual({ state: "block", subagent: ["allow", "authority-path-write", "allow"], verify: 0 });
+    // The loop header now binds `o`, so the checkout after it is judged with `o`'s values too.
+    expect(answers(command)).toEqual({ state: "block", subagent: ["authority-path-write", "authority-path-write", "authority-path-write"], verify: 0 });
     expect(decisionsRespelled(command, "< .)", "< f)")).toBe(decisionsRespelled(command.replace("< .)", "< f)"), "< .)", "< f)"));
     // On a line that does rebind a name, the same `cd` is still not trusted.
     expect(answers(`hash -p ./x cd; ${command}`).subagent).toEqual(["authority-path-write", "authority-path-write", "authority-path-write"]);

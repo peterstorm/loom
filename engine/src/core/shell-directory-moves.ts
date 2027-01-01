@@ -45,6 +45,7 @@
 import { match, P } from "ts-pattern";
 import {
   analyzeCommandHead,
+  calledCommand,
   loopHeader,
   MAX_EVAL_DEPTH,
   mayBindUnseenName,
@@ -253,9 +254,11 @@ type MoveCommand = CutCommand<"as-bash-splits">;
 
 function writtenAt(segment: string, depth: number): WrittenMove {
   if (depth > MAX_EVAL_DEPTH) return shell("indirect", null, false);
-  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
+  // A function body's first command stands behind its definition (`f() { cd …`), wherever the function is called.
+  const body = calledCommand(segment);
+  const analyzed = analyzeCommandHead(body, "as-bash-splits");
   // A loop header binds its name (`for cd in …`); it runs nothing.
-  if (analyzed === null || loopHeader(shellWords(withoutReservedWords(segment))) !== null) return STAYS;
+  if (analyzed === null || loopHeader(shellWords(withoutReservedWords(body))) !== null) return STAYS;
   let command: MoveCommand = analyzed;
   for (let first = command.args[0]; IN_SHELL_RUNNERS.has(command.head) && first !== undefined && !unquote(first).startsWith("-"); first = command.args[0]) {
     command = { cut: command.cut, head: withoutQuotes(first), args: command.args.slice(1) };

@@ -178,6 +178,7 @@ import {
   mayBindUnseenName,
   mayRebind,
   pipeChains,
+  redirectsInWord,
   segmentWords,
   SHELL_STATE_NAMES,
   unquote,
@@ -635,32 +636,47 @@ const PLACE_COST = 16;
 const RESOLVED_LEVEL_COST = 64;
 const SCRIPT_COST = 256;
 
-/** The texts one decision judged as a line (`judgeLine`), each with the directories it was judged in: a relative path in it
+/** What a text was judged with: the directories, home, mode and whether relative paths were left unplaced. A text known
+ *  only in some of these settings is not known in another: a relative `~` or `cd` resolves differently when one differs. */
+type JudgedPlace = Readonly<Pick<PathScope, "cwds" | "home" | "mode" | "cwdUnresolved">>;
+
+/** The texts one decision judged as a line (`judgeLine`), each with the place it was judged in: a relative path in it
  *  names another file in another directory, so a text is known only where it was judged. */
 type JudgedTexts = Readonly<{
-  note: (text: string, cwds: readonly string[]) => void;
-  /** Was `text` judged in every one of `cwds`? */
-  covers: (text: string, cwds: readonly string[]) => boolean;
+  note: (text: string, place: JudgedPlace) => void;
+  /** Was `text` judged in every one of `place.cwds` under the same home, mode and placement? */
+  covers: (text: string, place: JudgedPlace) => boolean;
 }>;
 
 /** The record of one decision, empty. Comparing the directories is paid from `budget`. */
 function judgedTexts(budget: ReadingBudget): JudgedTexts {
-  const places = new Map<string, Set<readonly string[]>>();
+  const places = new Map<string, readonly JudgedPlace[]>();
   return {
-    note: (text, cwds) => {
+    note: (text, place) => {
+      const recorded = { cwds: [...place.cwds], home: place.home, mode: place.mode, cwdUnresolved: place.cwdUnresolved };
       const known = places.get(text);
-      if (known === undefined) places.set(text, new Set([cwds]));
-      else known.add(cwds);
+      if (known === undefined) places.set(text, [recorded]);
+      else places.set(text, [...known, recorded]);
     },
-    covers: (text, cwds) => {
+    covers: (text, place) => {
       const known = places.get(text);
       if (known === undefined) return false;
-      const judgedIn = new Set<string>();
-      for (const place of known) {
-        if (!spend(budget, place.length * STATE_COST)) return false;
-        for (const directory of place) judgedIn.add(directory);
+      for (const judged of known) {
+        if (!spend(budget, judged.cwds.length * STATE_COST)) return false;
       }
-      return cwds.every((directory) => judgedIn.has(directory));
+      // A typed judgment is stricter than a script one, and within one mode an unresolved placement is the stricter
+      // reading of a relative word. A stricter judgment covers a weaker one at the same directories.
+      const compatible = (judged: JudgedPlace): boolean => {
+        if (judged.home !== place.home) return false;
+        if (judged.mode === "typed") {
+          return place.mode === "script" || judged.cwdUnresolved || !place.cwdUnresolved;
+        }
+        return place.mode === "script" &&
+          (judged.cwdUnresolved === place.cwdUnresolved || (place.cwdUnresolved && !judged.cwdUnresolved));
+      };
+      return place.cwds.length === 0
+        ? known.some(compatible)
+        : place.cwds.every((directory) => known.some((judged) => compatible(judged) && judged.cwds.includes(directory)));
     },
   };
 }
@@ -1035,10 +1051,22 @@ function leadingAssignments(words: readonly string[]): number {
 function assignmentsOf(words: readonly string[]): readonly Assignment[] {
   const parse = (word: string, form: Assignment["form"]): Assignment => {
     const equals = word.indexOf("=");
-    return { name: word.slice(0, equals), value: word.slice(equals + 1), form };
+    return { name: word.slice(0, equals).replace(/\+$/, ""), value: word.slice(equals + 1), form };
   };
+  // An array assignment (`r=(a b)`) is a binding too, and its value does not splice.
+  const array = words[0] === undefined ? null : /^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.exec(words[0]);
+  if (array !== null) {
+    const close = words.findIndex((word) => word.endsWith(")"));
+    const last = close === -1 ? 0 : close;
+    return [{ name: array[0].slice(0, array[0].indexOf("=")).replace(/\+$/, ""), value: words.slice(0, last + 1).join(" ").slice(array[0].indexOf("=") + 1), form: last === words.length - 1 ? "bare" : "prefix" }];
+  }
   const loop = loopHeader(words);
-  if (loop !== null) return loop.values.map((value) => ({ name: loop.name, value, form: "bare" }));
+  if (loop !== null) {
+    // `for r` with no `in` word takes its values from `"$@"`: it is not the empty list `for r in` is.
+    return words.length === 2
+      ? [{ name: loop.name, value: "$@", form: "bare" }]
+      : loop.values.map((value) => ({ name: loop.name, value, form: "bare" }));
+  }
   const leading = leadingAssignments(words);
   if (leading === words.length) return words.map((word) => parse(word, "bare"));
   const prefix = words.slice(0, leading).map((word) => parse(word, "prefix"));
@@ -1046,8 +1074,20 @@ function assignmentsOf(words: readonly string[]): readonly Assignment[] {
   return [...prefix, ...words.slice(leading + 1).filter((word) => ASSIGNMENT_WORD.test(word)).map((word) => parse(word, "declaration"))];
 }
 
+/** A segment's words as assignments read them, behind reserved words, function definitions and leading redirects. */
+function assignmentWords(segment: string): readonly string[] {
+  const words = segmentWords(calledCommand(segment));
+  let at = 0;
+  while (at < words.length) {
+    const parsed = redirectsInWord(words[at]);
+    if (parsed === null || parsed.before !== "") break;
+    at += parsed.redirects.at(-1)?.inline === "" ? 2 : 1;
+  }
+  return words.slice(at);
+}
+
 const assignmentsAt = (sites: readonly SegmentSite[]): readonly Assignment[] =>
-  sites.flatMap(({ segment }) => assignmentsOf(segmentWords(segment)));
+  sites.flatMap(({ segment }) => assignmentsOf(assignmentWords(segment)));
 
 /**
  * The values a line binds — bare and declaration assignments whose value
@@ -2189,8 +2229,10 @@ const judgeLine = (line: ParsedLine, context: LiteralContext, scope: PathScope):
     .with({ kind: "too-deep" }, ({ text }) => refuseUnparseable(text))
     .with({ kind: "unspelled" }, ({ text, reason }) => ({ rule: "unspelled-words", segment: commandShown(text), reason }))
     .with({ kind: "parsed" }, (parsed) => {
-      scope.judgedTexts.note(parsed.text, scope.cwds);
-      return judgeReadings(scopedLine(parsed, scope), context, scope);
+      const judged = judgeReadings(scopedLine(parsed, scope), context, scope);
+      // A refused text is not marked as judged, so a later call cannot skip it as already known.
+      if (judged === null) scope.judgedTexts.note(parsed.text, scope);
+      return judged;
     })
     .exhaustive();
 
@@ -2275,7 +2317,7 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
  *  refused, as where a shell is known to get it. */
 function judgeLooseTexts({ line, everywhere }: ScopedLine, parse: LineParser, context: LiteralContext): JudgedRefusal | null {
   const scope: PathScope = { ...asScript(everywhere), cwdUnresolved: false };
-  const wasJudged = (text: string): boolean => scope.judgedTexts.covers(text, scope.cwds);
+  const wasJudged = (text: string): boolean => scope.judgedTexts.covers(text, scope);
   for (const one of looseTexts(line.text, scope.budget, wasJudged)) {
     if (one.kind === "unread") return { rule: "unread-program", segment: commandShown(line.text), reader: "anyone", source: one.source, reason: one.reason };
     const judged = judgeLine(parse(one.text, 1), context, scope);
@@ -2575,6 +2617,61 @@ export type AuthorityLine = Readonly<{
   gitInvocations: () => readonly GitInvocation[];
 }>;
 
+/** The detailed reading of the line in both spellings, then the loose-text net over both: a directory move or binding
+ *  only the plain spelling shows reaches the loose texts too. */
+function looseDecision(
+  scoped: ScopedLine,
+  line: ParsedLine,
+  scope: PathScope,
+  parse: LineParser,
+  context: LiteralContext,
+): JudgedRefusal | null {
+  const refused = judgeReadings(scoped, context, scope);
+  if (refused !== null || line.kind !== "parsed" || line.plain === null) {
+    return refused ?? judgeLooseTexts(scoped, parse, context);
+  }
+  const plain = scopedLine(line.plain, scope);
+  return judgeLooseTexts({ ...scoped, everywhere: widenScopes(scoped.everywhere, plain.everywhere) }, parse, context);
+}
+
+/** Every name a scope binds, with the values either spelling may give it. */
+function widenBindings(first: BoundVariables, second: BoundVariables): BoundVariables {
+  const merged = new Map<string, readonly string[]>();
+  for (const [name, values] of [...first, ...second]) {
+    merged.set(name, [...new Set([...(merged.get(name) ?? []), ...values])]);
+  }
+  return merged;
+}
+
+/** The shell state either spelling may make the line run with: every value either binds, and every warning either raises. */
+function widenLineShell(first: LineShell, second: LineShell): LineShell {
+  return {
+    variables: widenBindings(first.variables, second.variables),
+    writtenValues: widenBindings(first.writtenValues, second.writtenValues),
+    pinned: new Set([...first.pinned].filter((name) => second.pinned.has(name))),
+    workingDirectoryRebound: first.workingDirectoryRebound || second.workingDirectoryRebound,
+    inertNames: new Set([...first.inertNames].filter((name) => second.inertNames.has(name))),
+    searchPathRebound: first.searchPathRebound || second.searchPathRebound,
+    splittingRebound: first.splittingRebound || second.splittingRebound,
+    separatorsUnreliable: first.separatorsUnreliable || second.separatorsUnreliable,
+    commandsRebound: first.commandsRebound || second.commandsRebound,
+    gitRelocated: first.gitRelocated || second.gitRelocated,
+  };
+}
+
+/** What both spellings of one line may reach: every directory, every unplaced end, and every binding either gives, with a
+ *  home known in either when one is. */
+function widenScopes(first: PathScope, second: PathScope): PathScope {
+  return {
+    ...first,
+    cwds: [...new Set([...first.cwds, ...second.cwds])],
+    cwdUnresolved: first.cwdUnresolved || second.cwdUnresolved,
+    unplacedEnds: [...new Set([...first.unplacedEnds, ...second.unplacedEnds])],
+    home: first.home ?? second.home,
+    shell: widenLineShell(first.shell, second.shell),
+  };
+}
+
 /** A judgment as the decision it answers: no refusal is the guard's no-opinion
  *  `allow`, and a refusal is shown (`displayFields`). */
 const decided = (refusal: JudgedRefusal | null): SubagentAuthorityDecision =>
@@ -2608,7 +2705,7 @@ export function readAuthorityLine(raw: string, observed: SubagentAuthorityContex
     decision: () => {
       const judged = scoped === null
         ? judgeLine(line, context, scope)
-        : judgeReadings(scoped, context, scope) ?? judgeLooseTexts(scoped, parse, context);
+        : looseDecision(scoped, line, scope, parse, context);
       return decided(isSpent(budget) ? refuseTooMuch(command) : judged);
     },
     verifyInvocations: () => displayFields(collected(verifyReader(context, budget))),
