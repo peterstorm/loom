@@ -436,9 +436,13 @@ function isStdinDerivedPipeStage(stage: string): boolean {
 /** Is the paired output the runner's own, in the command as written and in its plain spelling (ADR-0179)? A command that
  *  a comment's apostrophe hides (`bun test | tail -5 # it's` and then `echo '5 pass'`) shows in the second alone. */
 function relaxableComposition(command: string, classified: ClassifiedTestCommand): boolean {
-  const plain = plainReading(command).text;
-  const respelled = plain === command ? classified : classifyTestCommandDetailed(plain);
-  return relaxableReading(command, classified) && respelled !== null && relaxableReading(plain, respelled);
+  return match(plainReading(command))
+    .with({ kind: "unspelled" }, () => false)
+    .with({ kind: "readable" }, { kind: "unreadable" }, ({ text }) => {
+      const respelled = text === command ? classified : classifyTestCommandDetailed(text);
+      return relaxableReading(command, classified) && respelled !== null && relaxableReading(text, respelled);
+    })
+    .exhaustive();
 }
 
 /** The same of one spelling. */
