@@ -27,7 +27,7 @@
  * Pure.
  */
 
-import { ASSIGNMENT_WORD, calledCommand, commandAsSplit, headBase, placedPipeChains, segmentWords, withoutQuotes } from "./shell-command-head";
+import { calledCommand, commandAsSplit, headBase, placedPipeChains, segmentWords, withoutQuotes } from "./shell-command-head";
 import { functionNames, MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
 import {
   INTERPRETER_HEADS, inlinePrograms, isShell, readInterpreter, runsStdin, type InlineProgram, type InterpreterFamily,
@@ -171,6 +171,9 @@ const isCommandLine = (value: string): boolean => /[\s<>;&|]/.test(value.trim())
 
 /** A command whose words are each a value for a variable: a loop's, the line's own (`set --`), an array's. */
 const KEEPS_WORDS = /^(?:for|select|set)\s|(?:^|\s)[A-Za-z_]\w*\+?=\(/;
+/** A scalar or subscripted assignment word, `+=` included, and the prefix of an array assignment. */
+const ASSIGNMENT_VALUE = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
+const ARRAY_PREFIX = /^[A-Za-z_][A-Za-z0-9_]*\+?=\(/;
 
 /** One command of a line, the segment it stands in, and the here-documents it is redirected from. */
 type Command = Readonly<{ segment: string; command: string; documents: SegmentWithNested["documents"] }>;
@@ -182,7 +185,16 @@ function keptValues({ command }: Command, functions: ReadonlySet<string>): reado
   const words = segmentWords(command);
   const keepsAll = KEEPS_WORDS.test(command) || functions.has(withoutQuotes(words[0] ?? ""));
   return words
-    .flatMap((word) => (keepsAll ? [word.replace(/\)$/, "")] : ASSIGNMENT_WORD.test(word) ? [word.slice(word.indexOf("=") + 1)] : []))
+    .flatMap((word, index) => {
+      const trimmed = word.replace(/\)$/, "");
+      if (keepsAll) {
+        const array = index === 0 ? ARRAY_PREFIX.exec(trimmed) : null;
+        const value = array === null ? trimmed : trimmed.slice(array[0].length);
+        return value === "" ? [] : [value];
+      }
+      const assignment = ASSIGNMENT_VALUE.exec(trimmed);
+      return assignment === null ? [] : [trimmed.slice(assignment[0].length)];
+    })
     .map(withoutQuotes).filter(isCommandLine).map((text) => writtenText(text, "the value of a variable"));
 }
 

@@ -636,24 +636,55 @@ const PLACE_COST = 16;
 const RESOLVED_LEVEL_COST = 64;
 const SCRIPT_COST = 256;
 
-/** What a text was judged with: the directories, home, mode and whether relative paths were left unplaced. A text known
- *  only in some of these settings is not known in another: a relative `~` or `cd` resolves differently when one differs. */
-type JudgedPlace = Readonly<Pick<PathScope, "cwds" | "home" | "mode" | "cwdUnresolved">>;
+/** One scope's shell state, in a stable text: a binding or flag a spelling adds changes what the same text decides. */
+const sortedBindings = (bindings: ReadonlyMap<string, readonly string[]>): readonly (readonly [string, readonly string[]])[] =>
+  [...bindings].map(([name, values]) => [name, [...values].sort()] as const)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+const sortedNames = (names: ReadonlySet<string>): readonly string[] => [...names].sort();
+const shellStateKey = (shell: LineShell): string => JSON.stringify({
+  variables: sortedBindings(shell.variables),
+  writtenValues: sortedBindings(shell.writtenValues),
+  pinned: sortedNames(shell.pinned),
+  workingDirectoryRebound: shell.workingDirectoryRebound,
+  inertNames: sortedNames(shell.inertNames),
+  searchPathRebound: shell.searchPathRebound,
+  splittingRebound: shell.splittingRebound,
+  separatorsUnreliable: shell.separatorsUnreliable,
+  commandsRebound: shell.commandsRebound,
+  gitRelocated: shell.gitRelocated,
+});
+
+/** What a text was judged with: the directories, home, mode, whether relative paths were left unplaced, the unplaced ends
+ *  and the shell state. A text known only in some of these settings is not known in another: a relative `~`, `cd`, or a
+ *  variable the line binds resolves differently when one differs. */
+type JudgedPlace = Readonly<Pick<PathScope, "cwds" | "home" | "mode" | "cwdUnresolved"> & {
+  unplacedEnds: readonly string[];
+  shellState: string;
+}>;
 
 /** The texts one decision judged as a line (`judgeLine`), each with the place it was judged in: a relative path in it
  *  names another file in another directory, so a text is known only where it was judged. */
 type JudgedTexts = Readonly<{
-  note: (text: string, place: JudgedPlace) => void;
-  /** Was `text` judged in every one of `place.cwds` under the same home, mode and placement? */
-  covers: (text: string, place: JudgedPlace) => boolean;
+  note: (text: string, place: PathScope) => void;
+  /** Was `text` judged in every one of `place.cwds` under the same home, mode, placement, unplaced ends and shell state? */
+  covers: (text: string, place: PathScope) => boolean;
 }>;
+
+const recordedPlace = (place: PathScope): JudgedPlace => ({
+  cwds: [...place.cwds],
+  home: place.home,
+  mode: place.mode,
+  cwdUnresolved: place.cwdUnresolved,
+  unplacedEnds: [...place.unplacedEnds].sort(),
+  shellState: shellStateKey(place.shell),
+});
 
 /** The record of one decision, empty. Comparing the directories is paid from `budget`. */
 function judgedTexts(budget: ReadingBudget): JudgedTexts {
   const places = new Map<string, readonly JudgedPlace[]>();
   return {
     note: (text, place) => {
-      const recorded = { cwds: [...place.cwds], home: place.home, mode: place.mode, cwdUnresolved: place.cwdUnresolved };
+      const recorded = recordedPlace(place);
       const known = places.get(text);
       if (known === undefined) places.set(text, [recorded]);
       else places.set(text, [...known, recorded]);
@@ -661,22 +692,25 @@ function judgedTexts(budget: ReadingBudget): JudgedTexts {
     covers: (text, place) => {
       const known = places.get(text);
       if (known === undefined) return false;
+      const here = recordedPlace(place);
       for (const judged of known) {
         if (!spend(budget, judged.cwds.length * STATE_COST)) return false;
       }
-      // A typed judgment is stricter than a script one, and within one mode an unresolved placement is the stricter
-      // reading of a relative word. A stricter judgment covers a weaker one at the same directories.
+      // A typed judgment is stricter than a script one. Within typed mode an unresolved placement is stricter; within
+      // script mode a resolved placement is stricter. A stricter judgment covers a weaker one at the same shell state.
       const compatible = (judged: JudgedPlace): boolean => {
-        if (judged.home !== place.home) return false;
+        if (judged.home !== here.home || judged.shellState !== here.shellState ||
+          judged.unplacedEnds.length !== here.unplacedEnds.length ||
+          judged.unplacedEnds.some((end, index) => end !== here.unplacedEnds[index])) return false;
         if (judged.mode === "typed") {
-          return place.mode === "script" || judged.cwdUnresolved || !place.cwdUnresolved;
+          return here.mode === "script" || judged.cwdUnresolved || !here.cwdUnresolved;
         }
-        return place.mode === "script" &&
-          (judged.cwdUnresolved === place.cwdUnresolved || (place.cwdUnresolved && !judged.cwdUnresolved));
+        return here.mode === "script" &&
+          (judged.cwdUnresolved === here.cwdUnresolved || (here.cwdUnresolved && !judged.cwdUnresolved));
       };
-      return place.cwds.length === 0
+      return here.cwds.length === 0
         ? known.some(compatible)
-        : place.cwds.every((directory) => known.some((judged) => compatible(judged) && judged.cwds.includes(directory)));
+        : here.cwds.every((directory) => known.some((judged) => compatible(judged) && judged.cwds.includes(directory)));
     },
   };
 }
@@ -1047,31 +1081,52 @@ function leadingAssignments(words: readonly string[]): number {
   return leading;
 }
 
+/** A scalar or subscripted assignment word, `+=` included, and the head of an array assignment. */
+const SCALAR_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=/;
+const ARRAY_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)\+?=\(/;
+
 /** Every assignment one simple command makes. */
 function assignmentsOf(words: readonly string[]): readonly Assignment[] {
-  const parse = (word: string, form: Assignment["form"]): Assignment => {
-    const equals = word.indexOf("=");
-    return { name: word.slice(0, equals).replace(/\+$/, ""), value: word.slice(equals + 1), form };
+  const parse = (word: string, form: Assignment["form"]): Assignment | null => {
+    const match = SCALAR_ASSIGNMENT.exec(word);
+    return match === null ? null : { name: match[1] as string, value: word.slice(word.indexOf("=") + 1), form };
   };
-  // An array assignment (`r=(a b)`) is a binding too, and its value does not splice.
-  const array = words[0] === undefined ? null : /^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.exec(words[0]);
-  if (array !== null) {
-    const close = words.findIndex((word) => word.endsWith(")"));
-    const last = close === -1 ? 0 : close;
-    return [{ name: array[0].slice(0, array[0].indexOf("=")).replace(/\+$/, ""), value: words.slice(0, last + 1).join(" ").slice(array[0].indexOf("=") + 1), form: last === words.length - 1 ? "bare" : "prefix" }];
+  const leading: Assignment[] = [];
+  let at = 0;
+  while (at < words.length) {
+    const word = words[at] as string;
+    const array = ARRAY_ASSIGNMENT.exec(word);
+    if (array !== null) {
+      let end = at;
+      while (end < words.length && !(words[end] as string).endsWith(")")) end++;
+      if (end >= words.length) end = words.length - 1;
+      const value = words.slice(at, end + 1).join(" ").slice(word.indexOf("=") + 1);
+      leading.push({ name: array[1] as string, value, form: "bare" });
+      at = end + 1;
+      continue;
+    }
+    const assignment = parse(word, "bare");
+    if (assignment === null) break;
+    leading.push(assignment);
+    at++;
   }
-  const loop = loopHeader(words);
-  if (loop !== null) {
-    // `for r` with no `in` word takes its values from `"$@"`: it is not the empty list `for r in` is.
-    return words.length === 2
-      ? [{ name: loop.name, value: "$@", form: "bare" }]
-      : loop.values.map((value) => ({ name: loop.name, value, form: "bare" }));
+  if (at === words.length && leading.length > 0) return leading;
+  if (leading.length === 0) {
+    const loop = loopHeader(words);
+    if (loop !== null) {
+      // `for r` with no `in` word takes its values from `"$@"`: it is not the empty list `for r in` is.
+      return words.length === 2
+        ? [{ name: loop.name, value: "$@", form: "bare" }]
+        : loop.values.map((value) => ({ name: loop.name, value, form: "bare" }));
+    }
   }
-  const leading = leadingAssignments(words);
-  if (leading === words.length) return words.map((word) => parse(word, "bare"));
-  const prefix = words.slice(0, leading).map((word) => parse(word, "prefix"));
-  if (!DECLARATION_HEADS.has(unquote(words[leading]))) return prefix;
-  return [...prefix, ...words.slice(leading + 1).filter((word) => ASSIGNMENT_WORD.test(word)).map((word) => parse(word, "declaration"))];
+  const prefix = leading.map((one): Assignment => ({ ...one, form: "prefix" }));
+  if (at >= words.length || !DECLARATION_HEADS.has(unquote(words[at] as string))) return prefix;
+  const declarations = words.slice(at + 1).flatMap((word) => {
+    const assignment = parse(word, "declaration");
+    return assignment === null ? [] : [assignment];
+  });
+  return [...prefix, ...declarations];
 }
 
 /** A segment's words as assignments read them, behind reserved words, function definitions and leading redirects. */
@@ -2667,7 +2722,7 @@ function widenScopes(first: PathScope, second: PathScope): PathScope {
     cwds: [...new Set([...first.cwds, ...second.cwds])],
     cwdUnresolved: first.cwdUnresolved || second.cwdUnresolved,
     unplacedEnds: [...new Set([...first.unplacedEnds, ...second.unplacedEnds])],
-    home: first.home ?? second.home,
+    home: first.home !== null && second.home !== null && first.home === second.home ? first.home : null,
     shell: widenLineShell(first.shell, second.shell),
   };
 }

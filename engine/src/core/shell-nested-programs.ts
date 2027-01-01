@@ -173,12 +173,32 @@ const distinct = <Handed extends HandedText>(texts: readonly Handed[]): readonly
 /** Commands whose OUTPUT is the content of their files, or else of their stdin. */
 const FILE_READERS: ReadonlySet<string> = new Set(["cat", "tac", "head", "tail", "less", "more"]);
 const MAX_PRINTED_FILES = 8;
+/** The options of `head`/`tail` that take the next word as their value, not as a file operand. */
+const FILE_READER_OPTION_VALUE: ReadonlySet<string> = new Set(["-n", "-c", "--lines", "--bytes"]);
+
+/** The file operands of a file reader, `-` kept as the stdin operand; an option's value is no file. */
+function fileOperands({ head, args }: SegmentCommand): readonly string[] {
+  if (!FILE_READERS.has(head)) return [];
+  const operands: string[] = [];
+  let afterEnd = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index] as string;
+    const bare = withoutQuotes(arg);
+    if (afterEnd || bare === "-" || !bare.startsWith("-") || bare.length === 1) {
+      operands.push(arg);
+      continue;
+    }
+    if (bare === "--") { afterEnd = true; continue; }
+    if ((head === "head" || head === "tail") && FILE_READER_OPTION_VALUE.has(bare)) index++;
+  }
+  return operands;
+}
 
 /** The files whose content this command prints, none left out unsaid. */
-function printedFiles({ head, args }: SegmentCommand): readonly HandedText[] {
-  const files = FILE_READERS.has(head) ? args.filter((arg) => !arg.startsWith("-")) : [];
+function printedFiles(given: SegmentCommand): readonly HandedText[] {
+  const files = fileOperands(given).filter((arg) => withoutQuotes(arg) !== "-");
   return files.length > MAX_PRINTED_FILES
-    ? [{ kind: "unread", source: `the output of ${head}`, reason: `it prints more than ${MAX_PRINTED_FILES} files` }]
+    ? [{ kind: "unread", source: `the output of ${given.head}`, reason: `it prints more than ${MAX_PRINTED_FILES} files` }]
     : files.map(fileNamed);
 }
 
@@ -276,7 +296,9 @@ const NOTHING_PRINTED: Site["printed"] = () => [];
 /** What a command prints of what it is redirected from: each text, and a file where it copies its stdin (`cat < f`, or the
  *  `< f` that is all of a `$(< f)`). */
 function passedTexts(command: string, given: SegmentCommand): readonly HandedText[] {
-  const copiesStdin = given.head === "" || (FILE_READERS.has(given.head) && printedFiles(given).length === 0);
+  const operands = fileOperands(given);
+  const copiesStdin = given.head === "" || (FILE_READERS.has(given.head) &&
+    (operands.length === 0 || operands.some((arg) => withoutQuotes(arg) === "-")));
   return redirectedTexts(command, NOTHING_PRINTED).filter(({ kind }) => kind !== "file" || copiesStdin);
 }
 

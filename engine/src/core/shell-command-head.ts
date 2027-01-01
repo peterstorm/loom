@@ -144,13 +144,20 @@ const READ_ONLY_CLASSIFIERS: readonly ReadOnlyClassifier[] = [
 ];
 
 /** A command's words without its redirections: an operator word and the
- *  target after it, and a word fused with its target (`2>/dev/null`, `<in`). */
+ *  target after it, and a word fused with its target (`2>/dev/null`, `<in`). A
+ *  redirect glued to a word (`helper>/dev/null`, `-c>`) keeps the word before
+ *  the redirect and, when the operand is a separate word, skips that word too. */
 function withoutRedirects(words: readonly string[]): readonly string[] {
   const kept: string[] = [];
   for (let index = 0; index < words.length;) {
-    const taken = redirectWords(words, index);
-    if (taken === 0) kept.push(words[index]);
-    index += Math.max(1, taken);
+    const parsed = redirectsInWord(words[index]);
+    if (parsed === null) {
+      kept.push(words[index]);
+      index++;
+      continue;
+    }
+    if (parsed.before !== "") kept.push(parsed.before);
+    index += parsed.redirects.at(-1)?.inline === "" ? 2 : 1;
   }
   return kept;
 }
@@ -939,12 +946,13 @@ const argumentWords = (words: readonly string[]): readonly string[] =>
 /** Each cut's argument words of the command whose head is `tokens[at]` of
  *  `text`. Total over WordCut, so a new cut does not compile until it says how
  *  it cuts. */
-const ARGUMENT_CUTS: { readonly [Cut in WordCut]: (text: string, tokens: readonly CommandToken[], at: number) => readonly string[] } = {
-  "head-judgment": (_text, tokens, at) => argumentWords(tokens.slice(at + 1).map((token) => token.word)).map(unquote),
-  "as-bash-splits": (text, tokens, at) => argumentWords(shellWords(text.slice(tokens[at]?.end ?? text.length)).map(beforeCloser)),
+const ARGUMENT_CUTS: { readonly [Cut in WordCut]: (text: string, tokens: readonly CommandToken[], at: number, skip: number) => readonly string[] } = {
+  "head-judgment": (_text, tokens, at, skip) => argumentWords(tokens.slice(at + 1 + skip).map((token) => token.word)).map(unquote),
+  "as-bash-splits": (text, tokens, at, skip) => argumentWords(shellWords(text.slice(tokens[at + skip]?.end ?? text.length)).map(beforeCloser)),
 };
 
-/** The analyzed command whose head is `tokens[at]` of `text`, its words cut by `cut`. */
+/** The analyzed command whose head is `tokens[at]` of `text`, its words cut by `cut`; `skip` words after the head are
+ *  redirect operands. */
 const analyzedCommand = <Cut extends WordCut>(
   cut: Cut,
   head: string,
@@ -952,7 +960,8 @@ const analyzedCommand = <Cut extends WordCut>(
   tokens: readonly CommandToken[],
   at: number,
   prefixed: boolean,
-): AnalyzedCommand<Cut> => ({ cut, head: withoutQuotes(head), args: ARGUMENT_CUTS[cut](text, tokens, at), prefixed });
+  skip = 0,
+): AnalyzedCommand<Cut> => ({ cut, head: withoutQuotes(head), args: ARGUMENT_CUTS[cut](text, tokens, at, skip), prefixed });
 
 /** The head token (and remaining argument words, in the cut the caller
  *  names) of a simple-command slice, after comments, env assignments, compound keywords, `case`
@@ -1013,8 +1022,11 @@ export function analyzeCommandHead<Cut extends WordCut>(segment: string, cut: Cu
     // head (`2>/dev/null`, `> log`, `{fd}<x`) is skipped with its operand.
     const taken = redirectWords(words, i);
     if (taken > 0) { i += taken; continue; }
-    const glued = redirectIn(raw);
-    if (glued !== null) return analyzedCommand(cut, glued.before, stripped, tokens, i, prefixed);
+    const glued = redirectsInWord(raw);
+    if (glued !== null) {
+      const skip = glued.redirects.at(-1)?.inline === "" ? 1 : 0;
+      return analyzedCommand(cut, glued.before, stripped, tokens, i, prefixed, skip);
+    }
     break;
   }
   if (i >= words.length) return null;

@@ -5,14 +5,15 @@
  * bindings that only the loose-text net reads.
  */
 import { describe, expect, it } from "vitest";
-import { decideSubagentAuthority } from "../../src/core/subagent-authority";
+import { decideSubagentAuthority, parseInheritedEnvironment, type SubagentAuthorityContext } from "../../src/core/subagent-authority";
 import { PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { guardDecision } from "../fixtures/guard-decision";
 
-const authorityRule = (command: string): string => {
-  const decision = decideSubagentAuthority(command, PROTECTED_DIR_CONTEXT);
+const ruleIn = (context: SubagentAuthorityContext, command: string): string => {
+  const decision = decideSubagentAuthority(command, context);
   return decision.kind === "allow" ? "allow" : decision.refusal.rule;
 };
+const authorityRule = (command: string): string => ruleIn(PROTECTED_DIR_CONTEXT, command);
 
 describe("guard-state-file — quoted words and fused redirects reach the command they hide", () => {
   it.each([
@@ -22,6 +23,11 @@ describe("guard-state-file — quoted words and fused redirects reach the comman
     ["xargs with a partially quoted option", `echo x | xargs -n"" 1 sh -c 'rm -rf .claude/state'`],
     ["a here-string after a fused redirect", `sh 2>/dev/null<<<'rm -rf .claude/state'`],
     ["an adjacent input redirect", `sh 2>/dev/null< /dev/null -c 'rm -rf .claude/state'`],
+    ["a redirect glued to the interpreter head", `bash> /dev/null -c 'rm -rf .claude/state'`],
+    ["a scalar append only the loose-text net reads", `a+='rm -rf .claude/state'; eval "$a"`],
+    ["an indexed array element", `a[0]='rm -rf .claude/state'; eval "\${a[0]}"`],
+    ["an array-append literal", `a+=('rm -rf .claude/state'); eval "\${a[0]}"`],
+    ["a multi-command substitution that reads stdin", `eval "$(true; cat)" <<'EOF'\nrm -rf .claude/state\nEOF`],
   ])("%s → block", (_label, command) => {
     expect(guardDecision(command)).toBe("block");
   });
@@ -49,7 +55,60 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     ["an adjacent input redirect", `sh 2>/dev/null< /dev/null -c 'rm -rf /protected/dir/x'`, "authority-path-write"],
     ["a printf format with a plain single-quoted backslash", `F='n%s'; printf 'echo \\'$F'' 'rm -rf /protected/dir/x' | sh`, "unread-program"],
     ["an unspelled interpreter body", `python3 <<'EOF'\ns = {1,2}\n[[\n1]]\ncat = 1 << 2 > 0\nopen("/protected/dir/x", "w").write("x")\nEOF`, "authority-path-write"],
+    ["a redirect glued to the interpreter head", `bash> /dev/null -c 'loom helper security-audit record-verdict'`, "authority-helper-operation"],
+    ["a redirect glued to an argument", `loom helper>/dev/null security-audit record-verdict`, "authority-helper-operation"],
+    ["a redirect glued to the -c option", `bash -c> /dev/null 'rm -rf /protected/dir/x'`, "authority-path-write"],
+    ["a scalar append only the loose-text net reads", `a+='rm -rf /protected/dir/x'; eval "$a"`, "authority-path-write"],
+    ["an indexed array element", `a[0]='rm -rf /protected/dir/x'; eval "\${a[0]}"`, "authority-path-write"],
+    ["an array-append literal", `a+=('rm -rf /protected/dir/x'); eval "\${a[0]}"`, "authority-path-write"],
+    ["a multi-command substitution that reads stdin", `eval "$(true; cat)" <<'EOF'\nrm -rf /protected/dir/x\nEOF`, "authority-path-write"],
+    ["multiple assignments after an array assignment", `a=(1) D=/protected/other; rm -rf "$D/../dir/x"`, "authority-path-write"],
+    ["an array binding replacing an earlier path", `r=/other; r=(/opt/loom) s=1; bun "$r/engine/src/cli.ts" "$1"`, "harness-hook-entrypoint"],
+    ["a multi-word array binding replacing an earlier path", `r=/other; r=(/opt/loom a); bun "$r/engine/src/cli.ts" "$1"`, "harness-hook-entrypoint"],
   ])("%s → %s", (_label, command, rule) => {
     expect(authorityRule(command)).toBe(rule);
+  });
+
+  it("reads an input-redirected script a file reader passes to a shell", () => {
+    const context: SubagentAuthorityContext = {
+      ...PROTECTED_DIR_CONTEXT,
+      filesystem: {
+        canonicalize: (path) => path,
+        readScript: (path) => path === "/repo/evil.sh"
+          ? { kind: "text", text: "loom helper security-audit record-verdict" }
+          : { kind: "unreadable", reason: "not this script" },
+      },
+    };
+    expect(ruleIn(context, "head -n 100 < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "tail -n +1 < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "cat /dev/null - < evil.sh | bash")).toBe("authority-helper-operation");
+  });
+
+  it("keeps an unknown home when the plain spelling rebinds it", () => {
+    const context: SubagentAuthorityContext = {
+      ...PROTECTED_DIR_CONTEXT,
+      home: "/home/user",
+      runs: { kind: "known", directories: ["/tmp/claude-subagents/run-1"] },
+    };
+    const command = "HO\\\nME=$DIR; printf -v x 'rm ~/\\x6cedger.json'; bash -c \"$x\"";
+    expect(ruleIn(context, command)).toBe("unopened-text");
+  });
+
+  it("re-judges a loose text when the widened scope carries a binding", () => {
+    const context: SubagentAuthorityContext = { ...PROTECTED_DIR_CONTEXT, protectedDirectories: ["/tmp/protected"] };
+    const command = `D=/tmp/o\\\nther\n# ; bash -c 'rm "$D/../protected/x"'\nprintf -v CMD 'rm "$D/../protected/x"'\neval "$CMD"`;
+    expect(ruleIn(context, command)).toBe("authority-path-write");
+  });
+
+  it("re-judges a typed allow when the plain spelling widens a variable", () => {
+    const context: SubagentAuthorityContext = {
+      ...PROTECTED_DIR_CONTEXT,
+      home: "/home/u",
+      runs: { kind: "known", directories: [] },
+      protectedDirectories: ["/tmp/protected"],
+      environment: parseInheritedEnvironment({ T: "/safe" }),
+    };
+    const command = `true # '\ntrue '; bash -c "rm -rf $T/protected" # '\nT=/tmp # '\nprintf -v cmd '%s' 'rm -rf $T/protected'\nsh -c "$cmd"`;
+    expect(ruleIn(context, command)).toBe("unopened-text");
   });
 });

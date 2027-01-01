@@ -27,7 +27,7 @@ import { append } from "./append";
 import { givesOnlyArguments } from "./shell-argument-commands";
 import { findClosingBacktick, findClosingParen, scanSubstitutions } from "./shell-substitution";
 import { OPERATOR_WALK_START, readShellOperator, splitCommandSegmentsWithOps, type ShellOperator } from "./shell-command";
-import { analyzeCommandHead, headBase, resolvedCommand, withoutDefinition, withoutQuotes } from "./shell-command-head";
+import { analyzeCommandHead, calledCommand, headBase, resolvedCommand, withoutDefinition, withoutQuotes } from "./shell-command-head";
 import { inlinePrograms, isShell, mayNameDescriptor, readInterpreter, receivedPrograms, runsStdin, type InlineProgram, type InterpreterFamily } from "./shell-inline-program";
 import { DELIMITER_END, plainReading } from "./shell-line-lexer";
 import { holdsAnyTag, OPAQUE_PART, renderWordParts } from "./shell-word-parts";
@@ -359,12 +359,16 @@ function textReadsStdinViaSubstitution(text: string, depth = 0): boolean {
   return false;
 }
 
-/** Is a substitution's output what its first command, or a substitution in it, reads from stdin? One nested too deeply may:
- *  every level is read again for the one round it. */
+/** Is a substitution's output what any command of it, behind wrappers, or a substitution in it, reads from stdin? One
+ *  nested too deeply may: every level is read again for the one round it. */
 function readsStdin(body: string, depth: number): boolean {
   if (depth > MAX_SUBSTITUTION_DEPTH) return true;
-  const analyzed = analyzeCommandHead(body, "head-judgment");
-  return (analyzed !== null && SUBSTITUTION_READER_HEADS.has(analyzed.head)) || textReadsStdinViaSubstitution(body, depth);
+  return splitCommandSegmentsWithOps(body).some(({ text }) => {
+    const segment = calledCommand(text);
+    const analyzed = analyzeCommandHead(segment, "head-judgment");
+    const command = analyzed === null ? null : resolvedCommand(analyzed) ?? analyzed;
+    return (command !== null && SUBSTITUTION_READER_HEADS.has(command.head)) || textReadsStdinViaSubstitution(segment, depth);
+  });
 }
 
 /** Who the commands of a heredoc opener's group have run the body: the
@@ -448,11 +452,10 @@ function commandUse(command: string, depth: number): StdinUse {
 
 /** `StdinUse` of a simple command whose text shows each of its substitutions, `bodies`, as an output: they inherit its stdin. */
 export function stdinUse(command: string, bodies: readonly string[]): StdinUse {
-  const uses = [commandUse(command, 0), ...bodies.map((body) => commandsExecuteStdinUse(body, 1))];
-  return {
-    ...joinUses(uses),
-    reads: uses.some(({ reads }) => reads) || bodies.some((body) => readsStdin(body, 1)),
-  };
+  const own = commandUse(command, 0);
+  const bodyUses = bodies.map((body) => commandsExecuteStdinUse(body, 1));
+  const reads = own.reads || bodyUses.some(({ reads }) => reads) || bodies.some((body) => readsStdin(body, 1));
+  return { ...joinUses([{ ...own, reads }, ...bodyUses]), reads };
 }
 
 /** What an interpreter's inline programs run of the stdin they inherit, whether
