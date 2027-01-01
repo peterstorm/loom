@@ -100,6 +100,22 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     expect(ruleIn(context, "tail --lines 5 < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, "head --bytes 100 < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, "cat /dev/null - < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, `eval "$(< /repo/evil.sh)"`)).toBe("authority-helper-operation");
+    expect(ruleIn(context, `bash -c "$(< /repo/evil.sh)"`)).toBe("authority-helper-operation");
+  });
+
+  it("reads a dash-named file operand after --", () => {
+    const context: SubagentAuthorityContext = {
+      ...PROTECTED_DIR_CONTEXT,
+      filesystem: {
+        canonicalize: (path) => path,
+        readScript: (path) => path === "/repo/-x"
+          ? { kind: "text", text: "rm -rf /protected/dir/x" }
+          : { kind: "unreadable", reason: "not this script" },
+      },
+    };
+    expect(ruleIn(context, "cat -- -x | bash")).toBe("authority-path-write");
+    expect(ruleIn(context, "head -- -x | bash")).toBe("authority-path-write");
   });
 
   it("reads an exec redirect that a later loop iteration reaches", () => {
@@ -123,6 +139,20 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     const gitContext: SubagentAuthorityContext = { ...PROTECTED_DIR_CONTEXT, protectedDirectories: [] };
     expect(gitInvocations(`b="git reset --hard"; eval "$b"`, gitContext)).toMatchObject([{ kind: "read", origin: "typed" }]);
     expect(decideSharedTreeGit(`b="git reset --hard"; eval "$b"`, gitContext, () => ({ kind: "project" }))).not.toBeNull();
+    const moved = { ...gitContext, cwd: "/tmp" };
+    expect(gitInvocations(`cd -; x='git reset --hard'; eval "$x"`, moved)).toMatchObject([{ kind: "read", start: { kind: "unknown" } }]);
+    expect(decideSharedTreeGit(`cd -; x='git reset --hard'; eval "$x"`, moved, () => ({ kind: "unobserved", reason: "test" }))).not.toBeNull();
+  });
+
+  it("reports an unread loose text to both collectors", () => {
+    const verify = securityAuditVerifyInvocations(
+      `a="$(printf '%*s' 0 'loom helper security-audit verify --out /repo/run.json --from run.v1')"; eval "$a"`,
+      PROTECTED_DIR_CONTEXT,
+    );
+    expect(verify).toMatchObject([{ kind: "unresolved" }]);
+    const gitContext: SubagentAuthorityContext = { ...PROTECTED_DIR_CONTEXT, protectedDirectories: [] };
+    expect(gitInvocations(`a="$(printf '%*s' 0 'git reset --hard')"; eval "$a"`, gitContext)).toMatchObject([{ kind: "unread-line" }]);
+    expect(decideSharedTreeGit(`a="$(printf '%*s' 0 'git reset --hard')"; eval "$a"`, gitContext, () => ({ kind: "project" }))).not.toBeNull();
   });
 
   it("does not trust a relative read-only script after a move it cannot place", () => {

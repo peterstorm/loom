@@ -2763,7 +2763,7 @@ export function readAuthorityLine(raw: string, observed: SubagentAuthorityContex
   const scoped = line.kind === "parsed" ? scopedLine(line, scope) : null;
   const collected = <Found extends Readonly<{ segment: string }>>(reader: LineReader<Found>): readonly Found[] => {
     const found = scoped === null ? collectFromLine(line, context, scope, reader) : collectReadings(scoped, context, scope, reader);
-    const loose = scoped === null ? [] : collectLooseTexts(wideScoped(scoped, line, scope), context, parse, reader);
+    const loose = scoped === null ? [] : collectLooseTexts(wideScoped(scoped, line, scope), context, parse, reader, found);
     const known = new Set(found.map(foundIdentity));
     const segments = new Set(found.flatMap((one) => typeof (one as { readonly segment?: unknown }).segment === "string" ? [one.segment] : []));
     const all = [...found, ...loose.filter((one) => !known.has(foundIdentity(one)) && !segments.has(one.segment))];
@@ -2871,13 +2871,21 @@ function collectLooseTexts<Found extends Readonly<{ segment: string }>>(
   context: LiteralContext,
   parse: LineParser,
   reader: LineReader<Found>,
+  existing: readonly Found[],
 ): readonly Found[] {
   // The loose net hands these texts to a shell at runtime: a Git invocation found in one is a literal fed to the shell,
   // not a script file's own words, so its origin is the typed line's while its placement stays what the line reaches.
   const scope: PathScope = { ...looseScopeOf(everywhere), mode: "typed" };
   const found: Found[] = [];
+  const alreadyUnresolved = existing.some((one) => {
+    const kind = (one as { readonly kind?: unknown }).kind;
+    return kind === "unresolved" || kind === "unread-line";
+  });
   for (const one of looseTexts(line.text, scope.budget, () => false)) {
-    if (one.kind === "unread") continue;
+    if (one.kind === "unread") {
+      if (!alreadyUnresolved) append(found, reader.unread({ kind: "unread-program", segment: commandShown(line.text), source: one.source, reason: one.reason }, scope));
+      continue;
+    }
     append(found, reader.fed(collectFromLine(parse(one.text, 1), context, scope, reader), one.source));
   }
   return found;
@@ -3093,9 +3101,9 @@ function gitInvocationsOf({ segment, lookedUp }: SegmentSite, scope: PathScope):
     : invocationOf(body, []);
 }
 
-function gitStart({ cwds, cwdUnresolved, shell }: PathScope): GitStart {
+function gitStart({ cwds, cwdUnresolved, unplacedEnds, shell }: PathScope): GitStart {
   if (shell.gitRelocated) return { kind: "relocated" };
-  const directories = cwdUnresolved ? null : nonEmpty(cwds);
+  const directories = cwdUnresolved || unplacedEnds.length > 0 ? null : nonEmpty(cwds);
   return directories === null ? { kind: "unknown" } : { kind: "known", directories };
 }
 
