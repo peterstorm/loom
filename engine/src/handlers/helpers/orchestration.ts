@@ -7,7 +7,7 @@
  *   helper orchestration inspect --runs-root <root> --convergence --round <run-directory>... [--repo <repository>]
  *   helper orchestration abandon --run <run-directory> --runs-root <root>
  *                                --reason <text> [--superseded-by <run-directory>]
- *   helper orchestration start <standalone-review|wave-gate|remediation|standalone-disposition|security-verification|architecture-panel> --run <run-directory>
+ *   helper orchestration start <program> --run <run-directory>
  *                              --runs-root <root> [--fresh-review] < program.json
  *   helper orchestration restart --run <exhausted-wave-run> --new-run <fresh-run-directory>
  *                                --runs-root <root>
@@ -1670,26 +1670,27 @@ async function startPanelJudging(stdin: string, args: readonly string[], emissio
   return driveCreatedRun(args, emission, (handle) => startPanelJudgingFacade(handle, prepared.value));
 }
 
-/** Every program `start` accepts, one row each: the names come from
- *  `ORCHESTRATION_START_PROGRAMS`, in that order, so the usage line and its
- *  refusal name the same list. */
-const START_PROGRAMS: Readonly<Record<OrchestrationStartProgram, ProgramStart>> = Object.freeze({
+/** Every program `start` accepts, one row each, type-checked exhaustively
+ *  against `OrchestrationStartProgram` so a new name in
+ *  `ORCHESTRATION_START_PROGRAMS` must be added here too. The runtime usage
+ *  line and the refusal interpolate `ORCHESTRATION_START_PROGRAMS`. */
+const START_PROGRAMS = Object.freeze({
   "standalone-review": startStandaloneReview,
   "wave-gate": startWaveGate,
   "remediation": startRemediation,
   "standalone-disposition": startStandaloneDisposition,
   "security-verification": startSecurityVerification,
   "architecture-panel": startPanelJudging,
-});
+} satisfies Record<OrchestrationStartProgram, ProgramStart>);
 
 const isStartProgram = (program: string): program is OrchestrationStartProgram => Object.hasOwn(START_PROGRAMS, program);
 
 async function startOperation(stdin: string, args: readonly string[], emission: Emission): Promise<HookResult> {
   const program = args[0];
-  const start = program !== undefined && isStartProgram(program) ? START_PROGRAMS[program] : undefined;
-  return start === undefined
-    ? { kind: "error", message: `start requires ${ORCHESTRATION_START_PROGRAMS.join(", ")}` }
-    : start(stdin, args.slice(1), emission);
+  if (program === undefined || !isStartProgram(program)) {
+    return { kind: "error", message: `start requires ${ORCHESTRATION_START_PROGRAMS.join(", ")}` };
+  }
+  return START_PROGRAMS[program](stdin, args.slice(1), emission);
 }
 
 async function recoverOrphanOperation(args: readonly string[], emission: Emission): Promise<HookResult> {

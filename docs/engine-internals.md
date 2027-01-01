@@ -268,7 +268,7 @@ Among the shipped machines: `code-implementer-agent` (read-context → implement
 
 ### 5.1 The façade
 
-`helper orchestration <operation>` (`engine/src/handlers/helpers/orchestration.ts`) is the parent-facing interface. Its operations are listed once in [Architecture → One façade](architecture.md#one-façade); `engine/src/handlers/helpers/orchestration-operations.ts` (`ORCHESTRATION_OPERATIONS`, `ORCHESTRATION_START_PROGRAMS`) is the table the dispatcher, the CLI route layer and the subagent write guard read.
+`helper orchestration <operation>` (`engine/src/handlers/helpers/orchestration.ts`) is the parent-facing interface. Its operations are listed once in [Architecture → One façade](architecture.md#one-façade); `engine/src/handlers/helpers/orchestration-operations.ts` (`ORCHESTRATION_OPERATIONS`) is the table the dispatcher, the CLI route layer and the subagent write guard read, and `ORCHESTRATION_START_PROGRAMS` is the ordered list `start` validates its argument against.
 
 `status`, `brief` and `inspect` are read-only. Protected-state edits, reopenings, adoptions and recovery operations, with their flags, are in [Operations](operations.md#run-directory-operations) and [Recovery operations](reference/recovery.md).
 
