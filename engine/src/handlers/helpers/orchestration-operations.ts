@@ -86,7 +86,7 @@ export type OrchestrationStartProgram = (typeof ORCHESTRATION_START_PROGRAMS)[nu
 
 /** The start program an argument names, or null when it names none. */
 export function parseOrchestrationStartProgram(value: string | undefined): OrchestrationStartProgram | null {
-  return value === undefined ? null : ORCHESTRATION_START_PROGRAMS.find((program) => program === value) ?? null;
+  return ORCHESTRATION_START_PROGRAMS.find((program) => program === value) ?? null;
 }
 
 /** The operation an argument names, or null when it names none. */

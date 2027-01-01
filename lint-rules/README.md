@@ -22,7 +22,7 @@ scope by being listed, and nothing is out of scope by being forgotten.
 | Which files must belong to a boundary? | Every file under a `requireGovernance` root — an ungoverned file is a violation, not an allow | `requireGovernance`, `boundaries` |
 | Which rule families must a project decide? | Every opt-in family — `boundaries`, `pureModules`, `requireGovernance`, `docReferences` — is configured, or declined with its reason. One that is neither is a coverage gap, and a gap fails the full tier | `declined: [{ key, reason }]` |
 
-Every subtracting list is checked for decay on each full run: an exclusion, root, shell, boundary, capability grant, external name or baseline entry that names nothing fails the run.
+Every subtracting list is checked for decay on each `lint-project` run: an exclusion, root, shell, boundary, capability grant, external name or baseline entry that names nothing fails the run.
 
 With no project configuration the boundary rule governs nothing and the purity rule holds nothing pure; the other rules apply as shipped. Such a project is not failed for it, but it is not left to forget either: `lint-project` prints a notice, and each session in it starts with a reminder (to the model and the user) until `lint-project --init` turns every family on or the user silences it for the repository (ADR-0075). Nothing Loom-specific is hard-coded: Loom's own roots, shells, boundaries and exclusions are in its `.claude/linter/rules/config.json`.
 
@@ -208,7 +208,7 @@ bun --cwd=/ <loom-plugin-dir>/scripts/lint-project.ts --write-baseline
 
 This writes the seven `…Baseline` lists, keyed relative to the project root. A baselined site costs nothing until it is converted; a new site is held to the rule. A copy across two files has two entries, one per file, and an entry names the copied tokens, so editing one side of a baselined copy makes it a new copy that is reported again. A long function's entry names the function, not its line or length: it stays excused when it moves or grows, and is stale once it is renamed or brought under the limit.
 
-The lists are debt and only shrink: the full tier fails on an entry no live site consumes. Re-running `--write-baseline` removes the entries of converted sites.
+The lists are debt and only shrink: `lint-project` fails on an entry no live site consumes. Re-running `--write-baseline` removes the entries of converted sites.
 
 ## Shipped Rules
 
@@ -559,7 +559,7 @@ reads nothing until `docReferences` names what it governs:
   placeholder is refused, as is an empty group, a group without a reason and a
   name listed twice. Nothing else resolves through the list: not a prefix or an
   extension of a name, not a call of it, and never a path, link, spec id or ADR
-  id. The full run reports an external name no governed document references,
+  id. `lint-project` reports an external name no governed document references,
   and one the source already resolves (it is not external), each with its
   group's reason. While a governed file's references cannot be read (an
   unclosed code fence), no name is reported as unreferenced — a name only that
@@ -619,5 +619,5 @@ For Loom maintainers changing a rule or the engine under `engine/src/linter/`.
 
 - **The edit-time hook reads the installed plugin, not your checkout.** `lintFile` resolves `lint-rules/` and `engine/src/linter/` from the Loom installation the hook was loaded from, so a rule or a `perFileExactAllow` grant written in a worktree is invisible to the hook until it loads your build. Prove a new rule with `bun scripts/lint-project.ts`, which lints the checkout it lives in, and with the rule's own test; a quiet hook proves nothing.
 - **A newer `config.json` can outrun the installed engine.** The strict parser refuses unknown keys only from the version that knows them: an older installed plugin may misread a config that uses a newer key. Prove config changes from the checkout the same way.
-- **A baseline-backed rule registers in `baselineOwners`** (`engine/src/linter/programmatic/index.ts`). That joins it to the stale-entry report and to `--write-baseline`. A baseline's failure mode is silence: a renamed scrutinee or a deleted switch leaves an entry protecting nothing, which is why stale entries fail the full tier. Loom asserts its own lists against its live tree in `tests/linter/programmatic/totality-baseline.test.ts`.
+- **A baseline-backed rule registers in `baselineOwners`** (`engine/src/linter/programmatic/index.ts`). That joins it to the stale-entry report and to `--write-baseline`. A baseline's failure mode is silence: a renamed scrutinee or a deleted switch leaves an entry protecting nothing, which is why stale entries fail `lint-project`. Loom asserts its own lists against its live tree in `tests/linter/programmatic/totality-baseline.test.ts`.
 - **A new JSON example in this file or under `skills/` carries a `wire-example` marker**, and the docs suite parses it with the production loader (`engine/tests/docs/doc-wire-examples.test.ts`).
