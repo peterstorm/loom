@@ -68,6 +68,8 @@ describe("piPersistedBashOutput — the spill marker", () => {
     expect(piPersistedBashOutput({ ...spilled(WHOLE), toolName: "constructor" })).toBeNull();
     expect(piPersistedBashOutput(spilled(WHOLE, TAIL, { fullOutputPath: "" }))).toBeNull();
     expect(piPersistedBashOutput(spilled(WHOLE, TAIL, { truncation: {} }))).toBeNull();
+    expect(piPersistedBashOutput(spilled(WHOLE, TAIL, { truncation: "not a record" }))).toBeNull();
+    expect(piPersistedBashOutput(spilled(WHOLE, TAIL, { truncation: undefined }))).toBeNull();
     expect(piPersistedBashOutput(spilled(WHOLE, TAIL, { truncation: { truncated: false, totalBytes: 1, content: TAIL } }))).toBeNull();
     expect(piPersistedBashOutput(spilled(WHOLE, TAIL, { truncation: { truncated: true, totalBytes: "41799", content: TAIL } }))).toBeNull();
     expect(piPersistedBashOutput(spilled(WHOLE, TAIL, { truncation: { truncated: true, totalBytes: 0, content: TAIL } }))).toBeNull();
@@ -82,6 +84,7 @@ describe("piTruncatedOutputSaveError — the spill that could not be written", (
     const failedSave = spilled(WHOLE, TAIL, { fullOutputPath: undefined, fullOutputError: "EACCES" });
     expect(piTruncatedOutputSaveError(failedSave)).toBe("EACCES");
     expect(piTruncatedOutputSaveError(spilled(WHOLE))).toBeNull();
+    expect(piTruncatedOutputSaveError(spilled(WHOLE, TAIL, { fullOutputError: "EACCES" }))).toBeNull();
     expect(piTruncatedOutputSaveError({ ...failedSave, isError: true })).toBeNull();
     expect(piTruncatedOutputSaveError({ ...failedSave, toolName: "read" })).toBeNull();
     expect(piTruncatedOutputSaveError(spilled(WHOLE, TAIL, { fullOutputPath: undefined, fullOutputError: "EACCES", truncation: { truncated: false, content: TAIL, totalBytes: 10 } }))).toBeNull();
