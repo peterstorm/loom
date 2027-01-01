@@ -1222,7 +1222,7 @@ and the run cannot treat it as clean; the full tier runs at every Task's stop an
 settlement (ADR-0164), in the Change Gate (ADR-0162), at the Wave Gate
 (`lint-wave-gate`), and in whole-project scans (`lint-project`). At Task settlement
 and the Wave Gate a refusal carries **lint runtime skew** detection (whether the
-lint that judged a branch ran over the same bytes now current).
+full-tier lint that judged a branch ran rule code the branch itself does not carry).
 
 Scoping model — "everything is linted; exclusions are explicit and reasoned":
 
@@ -1522,7 +1522,7 @@ changed-files derivations and, without an engine-run test run, I6. Under an
 `engine-run` graph (ADR-0127) a TestRun's Run Scope shows each implementation file's
 bytes before and after the runner, so a change there witnesses the write as well
 (ADR-0154). What remains invisible is what neither fact holds: a write made and
-undone between runs, and any write in a graph without engine-run scopes. Deliberate
+undone between runs, and any unlogged write in a graph without engine-run scopes. Deliberate
 trade-off (text-level observability, no FS watcher), honestly documented; the effect
 is that the honest path is the cheap one, and cheating is a *deliberate unlogged
 write* — visible in shell-write ledger records but not prevented.
