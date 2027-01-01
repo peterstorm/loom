@@ -1,0 +1,495 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "readOnly": true,
+  "description": "Exactly one strict JSON object, at most 1048576 UTF-8 bytes, no BOM, duplicate keys or more than 32 nested containers including root. Byte decoder enforces these limits before schema parsing. Evidence is reviewer-reported, never engine proof.",
+  "$ref": "#/$defs/__schema0",
+  "$defs": {
+    "__schema0": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 6
+        },
+        "kind": {
+          "type": "string",
+          "const": "standalone-review"
+        },
+        "findings": {
+          "readOnly": true,
+          "maxItems": 128,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema1"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "findings"
+      ],
+      "additionalProperties": false
+    },
+    "__schema1": {
+      "oneOf": [
+        {
+          "readOnly": true,
+          "type": "object",
+          "properties": {
+            "severity": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "file": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "line": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "claim": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "basis": {
+              "$ref": "#/$defs/__schema7"
+            }
+          },
+          "required": [
+            "severity",
+            "file",
+            "line",
+            "claim",
+            "basis"
+          ],
+          "additionalProperties": false,
+          "description": "A null file requires a null line."
+        },
+        {
+          "readOnly": true,
+          "type": "object",
+          "properties": {
+            "severity": {
+              "$ref": "#/$defs/__schema21"
+            },
+            "file": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "line": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "claim": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "reason": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "basis": {
+              "$ref": "#/$defs/__schema22"
+            }
+          },
+          "required": [
+            "severity",
+            "file",
+            "line",
+            "claim",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "description": "A null file requires a null line. Optional basis must be complete, never null."
+        }
+      ]
+    },
+    "__schema2": {
+      "type": "string",
+      "const": "critical"
+    },
+    "__schema3": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "1–2048 UTF-8 bytes; canonical parseReviewPath repository-relative POSIX path; must belong to issued frozen scope (checked by ingress).",
+          "$ref": "#/$defs/__schema4"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "__schema4": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "1–2048 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+    },
+    "__schema5": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "__schema6": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "1–4096 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+    },
+    "__schema7": {
+      "readOnly": true,
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "oneOf": [
+            {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "reproduction"
+                },
+                "execution": {
+                  "type": "string",
+                  "enum": [
+                    "not-executed",
+                    "reviewer-reported"
+                  ]
+                },
+                "setup": {
+                  "$ref": "#/$defs/__schema8"
+                },
+                "input": {
+                  "$ref": "#/$defs/__schema8"
+                },
+                "observed": {
+                  "$ref": "#/$defs/__schema8"
+                },
+                "expected": {
+                  "$ref": "#/$defs/__schema8"
+                },
+                "reference": {
+                  "$ref": "#/$defs/__schema9"
+                }
+              },
+              "required": [
+                "kind",
+                "execution",
+                "setup",
+                "input",
+                "observed",
+                "expected",
+                "reference"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "execution-trace"
+                },
+                "preconditions": {
+                  "$ref": "#/$defs/__schema17"
+                },
+                "steps": {
+                  "$ref": "#/$defs/__schema17"
+                },
+                "observed": {
+                  "$ref": "#/$defs/__schema8"
+                },
+                "expected": {
+                  "$ref": "#/$defs/__schema8"
+                },
+                "reference": {
+                  "$ref": "#/$defs/__schema9"
+                }
+              },
+              "required": [
+                "kind",
+                "preconditions",
+                "steps",
+                "observed",
+                "expected",
+                "reference"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "violatedContract": {
+          "readOnly": true,
+          "type": "object",
+          "properties": {
+            "reference": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/__schema10"
+                },
+                {
+                  "readOnly": true,
+                  "description": "A section of a rule or other document, by its heading text without the leading # marks. When the document is in the frozen scope, it must have that ATX (#) heading.",
+                  "$ref": "#/$defs/__schema18"
+                },
+                {
+                  "readOnly": true,
+                  "description": "A specification entry by its ID, such as FR-001, AS-001 or OOS-001. When the packet has a citable-requirements section, the ID must be listed there.",
+                  "$ref": "#/$defs/__schema19"
+                },
+                {
+                  "$ref": "#/$defs/__schema15"
+                },
+                {
+                  "readOnly": true,
+                  "description": "Only for a contract with no address in a repository: language, library or protocol semantics, or the issued Task description. Name it.",
+                  "$ref": "#/$defs/__schema20"
+                }
+              ]
+            },
+            "statement": {
+              "$ref": "#/$defs/__schema8"
+            }
+          },
+          "required": [
+            "reference",
+            "statement"
+          ],
+          "additionalProperties": false
+        },
+        "consequence": {
+          "readOnly": true,
+          "type": "object",
+          "properties": {
+            "affected": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "preconditions": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "impact": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "evidenceLimits": {
+              "$ref": "#/$defs/__schema8"
+            }
+          },
+          "required": [
+            "affected",
+            "preconditions",
+            "impact",
+            "evidenceLimits"
+          ],
+          "additionalProperties": false
+        },
+        "truthConfidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "severityRationale": {
+          "$ref": "#/$defs/__schema6"
+        }
+      },
+      "required": [
+        "evidence",
+        "violatedContract",
+        "consequence",
+        "truthConfidence",
+        "severityRationale"
+      ],
+      "additionalProperties": false
+    },
+    "__schema8": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "description": "1–8192 UTF-8 bytes; non-whitespace; no NUL or unpaired Unicode surrogates. Preserve accepted contents exactly."
+    },
+    "__schema9": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/__schema10"
+        },
+        {
+          "readOnly": true,
+          "description": "A file of the frozen scope that does not exist, for a deleted or missing file. Refused when the file exists.",
+          "$ref": "#/$defs/__schema14"
+        },
+        {
+          "$ref": "#/$defs/__schema15"
+        }
+      ]
+    },
+    "__schema10": {
+      "readOnly": true,
+      "description": "A line of a file in the frozen scope. Refused when the file is not in the scope or has no such line.",
+      "$ref": "#/$defs/__schema11"
+    },
+    "__schema11": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "line"
+        },
+        "file": {
+          "$ref": "#/$defs/__schema12"
+        },
+        "line": {
+          "$ref": "#/$defs/__schema13"
+        }
+      },
+      "required": [
+        "kind",
+        "file",
+        "line"
+      ],
+      "additionalProperties": false
+    },
+    "__schema12": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "Canonical repository-relative POSIX path.",
+      "$ref": "#/$defs/__schema4"
+    },
+    "__schema13": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "__schema14": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "absent-file"
+        },
+        "file": {
+          "$ref": "#/$defs/__schema12"
+        }
+      },
+      "required": [
+        "kind",
+        "file"
+      ],
+      "additionalProperties": false
+    },
+    "__schema15": {
+      "readOnly": true,
+      "description": "A place in a file outside the frozen scope, never a scoped file; null line only when no line applies. In fixedAt and counterEvidence: only the prior Finding's own file, when the frozen source has no entry for it.",
+      "$ref": "#/$defs/__schema16"
+    },
+    "__schema16": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "outside-scope"
+        },
+        "file": {
+          "$ref": "#/$defs/__schema12"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/__schema13"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "file",
+        "line"
+      ],
+      "additionalProperties": false
+    },
+    "__schema17": {
+      "readOnly": true,
+      "type": "array",
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/__schema8"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/__schema8"
+      },
+      "maxItems": 32
+    },
+    "__schema18": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "document"
+        },
+        "file": {
+          "$ref": "#/$defs/__schema12"
+        },
+        "section": {
+          "$ref": "#/$defs/__schema4"
+        }
+      },
+      "required": [
+        "kind",
+        "file",
+        "section"
+      ],
+      "additionalProperties": false
+    },
+    "__schema19": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "requirement"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^(?:FR|AS|OOS)-\\d{3}$"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "__schema20": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "unanchored"
+        },
+        "source": {
+          "$ref": "#/$defs/__schema4"
+        }
+      },
+      "required": [
+        "kind",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "__schema21": {
+      "type": "string",
+      "const": "advisory"
+    },
+    "__schema22": {
+      "$ref": "#/$defs/__schema7"
+    }
+  }
+}

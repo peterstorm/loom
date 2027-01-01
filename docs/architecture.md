@@ -183,7 +183,7 @@ The parent does not build event arrays, retry policy, reviewer lists, model look
 status                  # canonical status; read-only
 brief                   # engine-rendered implementation brief and spawn invocation; read-only
 inspect                 # one run's program, state, captures and event tail; read-only
-start <standalone-review|standalone-disposition|wave-gate|remediation|security-verification|architecture-panel>
+start <standalone-review|wave-gate|remediation|standalone-disposition|security-verification|architecture-panel>
 resume
 restart                 # an exhausted Wave Gate (into --new-run) or standalone review (in its own run)
 recover-orphan          # a Wave Gate whose Run Directory is missing

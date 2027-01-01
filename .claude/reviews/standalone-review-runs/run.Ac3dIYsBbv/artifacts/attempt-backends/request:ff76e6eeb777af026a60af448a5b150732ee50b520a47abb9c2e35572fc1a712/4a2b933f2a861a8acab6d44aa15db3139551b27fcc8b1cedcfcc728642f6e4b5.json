@@ -1,0 +1,1 @@
+{"schemaVersion":1,"kind":"attempt-backend","requestId":"request:ff76e6eeb777af026a60af448a5b150732ee50b520a47abb9c2e35572fc1a712","harness":"pi","nativeId":"[\"call_9b9f0330532fb74849bab51b84efc76a\",5,\"architecture-tech-lead\"]","backend":{"kind":"known","model":{"provider":"agy","model":"gemini-4-neon"}}}

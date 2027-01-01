@@ -1,0 +1,1 @@
+{"schemaVersion":1,"kind":"attempt-backend","requestId":"request:87a396a704bd3cf07f6386ba86555807641e8476fa8f2ed5e25c043457ca34a2","harness":"pi","nativeId":"[\"call_9b9f0330532fb74849bab51b84efc76a\",4,\"comment-analyzer\"]","backend":{"kind":"known","model":{"provider":"desktop-vllm","model":"deepseek-v4.1-flash-1214-trellismx-tp2"}}}

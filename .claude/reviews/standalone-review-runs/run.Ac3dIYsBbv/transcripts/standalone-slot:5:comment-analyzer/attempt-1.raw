@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 6,
+  "kind": "standalone-review",
+  "findings": [
+    {
+      "severity": "advisory",
+      "file": "README.md",
+      "line": 19,
+      "claim": "The Change Gate row says `helper change-check` runs fix-proof over every diff, but fix-proof is owed only with `--fix` or a pull request title whose first word is fix, fixes or fixed.",
+      "reason": "docs/verification.md's Change Gate table and docs/reference/helpers.md both limit fix-proof to those cases, and README.md line 158 and docs/workflows.md call it optional; without the condition a reader expects a step the engine records as not owed. Say 'and, with --fix or a fix-declaring PR title, fix-proof' or 'optional fix-proof'."
+    },
+    {
+      "severity": "advisory",
+      "file": "docs/roadmap.md",
+      "line": 64,
+      "claim": "The Shipped Change Gate row lists fix-proof as an unconditional step, but the Change Gate owes fix-proof only with `--fix` or a pull request title that declares a fix.",
+      "reason": "The gate's own docs (docs/verification.md#the-change-gate and docs/reference/helpers.md) make fix-proof conditional and docs/workflows.md calls it optional. Mark it optional or name the condition so the summary does not overstate what a plain `helper change-check` run does."
+    },
+    {
+      "severity": "advisory",
+      "file": "README.md",
+      "line": 17,
+      "claim": "The row says the proof obligations are 'backed by five stop checks', but the stop checks are explicitly not completion evidence and settlement does not read them (docs/verification.md#stop-checks).",
+      "reason": "This blurs the proof-versus-stop-check distinction the docs rely on; a reader could think the five checks determine `implemented`. Rewrite the trailing clause as '— with up to five stop checks holding the agent open on both Claude Code and Pi 0.87+ before it settles (ADR-0216); none is completion evidence'."
+    },
+    {
+      "severity": "advisory",
+      "file": "docs/feature-guard-map.md",
+      "line": 1523,
+      "claim": "The sentence says a Run Scope's before and after snapshots mean 'a change there' witnesses the write, but ADR-0154's witness is any admitted run whose scope shows an implementation file at bytes matching neither the attempt baseline nor the proof baseline, including a write made before the run when both snapshots already hold the new bytes.",
+      "reason": "As written it suggests only a before/after change counts; the common case is a write between runs, identical in both snapshots. Rewrite to 'a run whose scope shows an implementation file at bytes no baseline holds witnesses the write as well (ADR-0154)', matching the I6 bullet at line 604."
+    }
+  ]
+}

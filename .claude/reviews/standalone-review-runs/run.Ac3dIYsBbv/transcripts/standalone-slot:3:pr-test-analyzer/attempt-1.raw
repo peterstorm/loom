@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 6,
+  "kind": "standalone-review",
+  "findings": [
+    {
+      "severity": "advisory",
+      "file": "engine/tests/docs/orchestration-operations.test.ts",
+      "line": 28,
+      "claim": "The new orchestration façade test pins top-level operation names in docs/architecture.md but ignores the angle-bracket program list on the start line.",
+      "reason": "Because operationsOf keeps only line.split(/\\s+/)[0], it drops `<standalone-review|standalone-disposition|wave-gate|remediation|security-verification|architecture-panel>` on line 186 of docs/architecture.md. Now that docs/engine-internals.md §5.1 removes its copy and links to One façade as the single canonical list, adding or retiring a program in START_PROGRAMS (engine/src/handlers/helpers/orchestration.ts) would silently drift from docs/architecture.md. Export the start program names alongside ORCHESTRATION_OPERATIONS and add a test (`lists every registered program the start operation accepts, once`) that parses `<a|b|...>` from the start line in One façade and asserts exact, duplicate-free equality with START_PROGRAMS."
+    },
+    {
+      "severity": "advisory",
+      "file": "README.md",
+      "line": 170,
+      "claim": "README.md now enumerates every immediate-tier and full-tier-only programmatic lint rule by name without a doc-contract test binding that split to the linter's rule registry.",
+      "reason": "Unlike README.md's lens catalogs (pinned by engine/tests/prose-contract-round14.test.ts) and docs/architecture.md's façade list (pinned by engine/tests/docs/orchestration-operations.test.ts), listing all 7 immediate and 5 full-only programmatic rules inline in README.md duplicates the tier assignment in engine/src/linter/programmatic/index.ts and lint-rules/README.md. If a programmatic rule is added, renamed, or promoted between full and immediate, README.md will silently report the wrong tier. Add a doc-contract test in engine/tests/docs/ (e.g., `README.md lists every programmatic lint rule in its actual tier`) that parses the backticked rule lists in the `Two-tier linter and edit-time feedback` section and asserts they match the immediate and full-only programmatic rule sets from loadRules, or keep the exhaustive inventory in lint-rules/README.md alone."
+    }
+  ]
+}

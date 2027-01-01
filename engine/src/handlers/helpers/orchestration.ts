@@ -1673,7 +1673,7 @@ async function startPanelJudging(stdin: string, args: readonly string[], emissio
 /** Every program `start` accepts, one row each, in the order the usage line
  *  names them: a new program is one row here, not an edit across a name list,
  *  an `Exclude` and an if-chain. */
-const START_PROGRAMS: ReadonlyMap<string, ProgramStart> = new Map<string, ProgramStart>([
+export const START_PROGRAMS: ReadonlyMap<string, ProgramStart> = new Map<string, ProgramStart>([
   ["standalone-review", startStandaloneReview],
   ["wave-gate", startWaveGate],
   ["remediation", startRemediation],

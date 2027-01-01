@@ -601,8 +601,8 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   test files (frozen test-file classification per ADR-0025) before the first
   implementation write, then green? The judge (`red-then-green.ts`) reads the
   ledger epoch view and, under an engine-run graph, the Run Scope bytes too (ADR-0154):
-  a run whose scope shows an implementation file changed since its pre-implementation
-  bytes witnesses the write. *Honest residual:* without engine-run scopes a write made
+  an admitted run whose scope shows an implementation file at bytes that match neither
+  the attempt baseline nor the proof baseline witnesses the write. *Honest residual:* without engine-run scopes a write made
   through an interpreter or generator leaves no FileWrite, and even with them a write
   made and undone between runs is invisible — see §8.2.
   Since ADR-0124 the verdict is the last step of one fold, `readRedThenGreen`, which says
@@ -1520,7 +1520,8 @@ A file written through `dd of=`, a `$VAR` destination, an interpreter
 Every judgment over the ledger inherits this: the self-author veto, pass demotion,
 changed-files derivations and, without an engine-run test run, I6. Under an
 `engine-run` graph (ADR-0127) a TestRun's Run Scope shows each implementation file's
-bytes before and after the runner, so a change there witnesses the write as well
+bytes before and after the runner, and an admitted run whose scope shows an
+implementation file at bytes no baseline holds witnesses the write as well
 (ADR-0154). What remains invisible is what neither fact holds: a write made and
 undone between runs, and any unlogged write in a graph without engine-run scopes. Deliberate
 trade-off (text-level observability, no FS watcher), honestly documented; the effect
