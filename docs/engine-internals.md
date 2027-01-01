@@ -270,7 +270,7 @@ Among the shipped machines: `code-implementer-agent` (read-context → implement
 
 `helper orchestration <operation>` (`engine/src/handlers/helpers/orchestration.ts`) is the parent-facing interface. Its operations are listed once in [Architecture → One façade](architecture.md#one-façade); `engine/src/handlers/helpers/orchestration-operations.ts` (`ORCHESTRATION_OPERATIONS`) is the table the dispatcher, the CLI route layer and the subagent write guard read. `start` parses its argument with `parseOrchestrationStartProgram` against `ORCHESTRATION_START_PROGRAMS` and dispatches through `START_PROGRAMS`, whose keys are type-checked against that program type; the usage line and refusal interpolate `ORCHESTRATION_START_PROGRAMS`.
 
-The read-only operations are safe during runtime skew. Protected-state edits, reopenings, adoptions and recovery operations, with their flags, are in [Operations](operations.md#run-directory-operations) and [Recovery operations](reference/recovery.md).
+`status`, `brief` and `inspect` are read-only and safe during runtime skew. Protected-state edits, reopenings, adoptions and recovery operations, with their flags, are in [Operations](operations.md#run-directory-operations) and [Recovery operations](reference/recovery.md).
 
 ### 5.2 The four actions
 

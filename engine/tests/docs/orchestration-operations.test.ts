@@ -1,9 +1,10 @@
 /**
  * The orchestration façade the architecture guide lists is the helper's own
- * table: every operation `ORCHESTRATION_OPERATIONS` declares, once, every
- * program `start` accepts, and no retired name left behind. The engine
- * internals guide links to that one list instead of keeping a second copy that
- * drifts.
+ * table: every operation `ORCHESTRATION_OPERATIONS` declares, once, and every
+ * program `start` accepts, in order. The engine internals guide links to that
+ * one list instead of keeping a second one: none of its fences, tables or
+ * bullet lists names more than one orchestration operation, and none names a
+ * retired one.
  */
 import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -44,9 +45,28 @@ const listedStartProgramsOf = (facade: MarkdownSource): readonly string[] => {
   return programs.split("|");
 };
 
-/** The orchestration operation names `text` mentions as whole tokens. */
+/** The operation name the guide once listed and the façade later retired. */
+const RETIRED_OPERATION_NAMES = ["complete"] as const;
+
+/** Whether `text` names `name` as a whole token. */
+const mentions = (text: string, name: string): boolean =>
+  new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(text);
+
+/** The orchestration operation names `text` mentions. */
 const operationNamesIn = (text: string): readonly string[] =>
-  Object.keys(ORCHESTRATION_OPERATIONS).filter((operation) => new RegExp(`(?<![\\w-])${operation}(?![\\w-])`).test(text));
+  Object.keys(ORCHESTRATION_OPERATIONS).filter((operation) => mentions(text, operation));
+
+/** Consecutive bulleted or numbered prose lines, each run one unit. */
+const bulletListsOf = (prose: readonly { line: number; text: string }[]): readonly { where: string; text: string }[] => {
+  const runs: { first: number; lines: string[] }[] = [];
+  for (const { line, text } of prose) {
+    if (!/^\s*(?:[-*+]|\d+[.)])\s+/.test(text)) continue;
+    const last = runs.at(-1);
+    if (last !== undefined && last.first + last.lines.length === line) last.lines.push(text);
+    else runs.push({ first: line, lines: [text] });
+  }
+  return runs.map(({ first, lines }) => ({ where: `bullet list at line ${first}`, text: lines.join("\n") }));
+};
 
 it("lists every operation the orchestration table declares, once", () => {
   const listed = operationsOf(readSection("docs/architecture.md", "One façade"));
@@ -64,7 +84,7 @@ it("keeps one canonical list, linked from the engine internals guide", () => {
   const tables = orFail(tablesOf(internals), describeMarkdownError);
   expect(scanned.prose.map(({ text }) => text).join("\n")).toContain("](architecture.md#one-façade)");
   const units: readonly { where: string; text: string }[] = [
-    ...scanned.prose.map(({ line, text }) => ({ where: `prose line ${line}`, text })),
+    ...bulletListsOf(scanned.prose),
     ...scanned.fences.map(({ line, body }) => ({ where: `fence at line ${line}`, text: body })),
     ...tables.map(({ line, columns, rows }) => ({
       where: `table at line ${line}`,
@@ -74,5 +94,7 @@ it("keeps one canonical list, linked from the engine internals guide", () => {
   for (const { where, text } of units) {
     const named = operationNamesIn(text);
     expect(named.length, `${where} names more than one orchestration operation: ${named.join(", ")}`).toBeLessThanOrEqual(1);
+    const retired = RETIRED_OPERATION_NAMES.filter((name) => mentions(text, name));
+    expect(retired, `${where} names a retired orchestration operation: ${retired.join(", ")}`).toEqual([]);
   }
 });

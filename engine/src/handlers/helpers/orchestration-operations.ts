@@ -1,8 +1,9 @@
 /**
  * The orchestration helper's operation table: every `helper orchestration
  * <operation>`, each declaring the traits that the CLI route layer and the
- * subagent write guard consult. Pure data with no imports, so `handler-routes`
- * can read it on every CLI start without loading the helper itself.
+ * subagent write guard consult. Pure data: its one import is type-only and
+ * erased, so `handler-routes` can read it on every CLI start without loading
+ * the helper itself.
  *
  * The helper's dispatcher matches exhaustively over these names, and every
  * trait is required, so a new operation cannot be added without declaring each
@@ -10,6 +11,7 @@
  * skew-available operations are exactly the subagent-runnable ones, but that
  * is a coincidence of two facts, not one fact stated twice.
  */
+import type { RegisteredFacadeProgram } from "./programs";
 
 export type OrchestrationOperationTraits = Readonly<{
   /**
@@ -72,17 +74,22 @@ export const ORCHESTRATION_OPERATIONS = Object.freeze({
 
 export type OrchestrationOperation = keyof typeof ORCHESTRATION_OPERATIONS;
 
-/** Every program `start` accepts, in the order the usage line and refusal name them. */
-export const ORCHESTRATION_START_PROGRAMS = Object.freeze([
+/**
+ * Every program `start` accepts, in the order the usage line and refusal name
+ * them. Its type is the registered façade program's own kind union, so a
+ * renamed kind fails to compile here and a new one fails in the registration
+ * dispatch.
+ */
+export const ORCHESTRATION_START_PROGRAMS: readonly OrchestrationStartProgram[] = Object.freeze([
   "standalone-review",
   "wave-gate",
   "remediation",
   "standalone-disposition",
   "security-verification",
   "architecture-panel",
-] as const);
+]);
 
-export type OrchestrationStartProgram = (typeof ORCHESTRATION_START_PROGRAMS)[number];
+export type OrchestrationStartProgram = RegisteredFacadeProgram["kind"];
 
 /** The start program an argument names, or null when it names none. */
 export function parseOrchestrationStartProgram(value: string | undefined): OrchestrationStartProgram | null {

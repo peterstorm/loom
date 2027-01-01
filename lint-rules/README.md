@@ -22,7 +22,7 @@ scope by being listed, and nothing is out of scope by being forgotten.
 | Which files must belong to a boundary? | Every file under a `requireGovernance` root — an ungoverned file is a violation, not an allow | `requireGovernance`, `boundaries` |
 | Which rule families must a project decide? | Every opt-in family — `boundaries`, `pureModules`, `requireGovernance`, `docReferences` — is configured, or declined with its reason. One that is neither is a coverage gap, and a gap fails the full tier | `declined: [{ key, reason }]` |
 
-Every subtracting list is checked for decay on each `lint-project` run: an exclusion, root, shell, boundary, capability grant, external name or baseline entry that names nothing fails the run.
+Every subtracting list is checked for decay on a full-tier `lint-project` run (skipped with `--no-baseline-check`; `--tier=immediate` checks none): an exclusion, root, shell, boundary, capability grant, external name or baseline entry that names nothing fails the run.
 
 With no project configuration the boundary rule governs nothing and the purity rule holds nothing pure; the other rules apply as shipped. Such a project is not failed for it, but it is not left to forget either: `lint-project` prints a notice, and each session in it starts with a reminder (to the model and the user) until `lint-project --init` turns every family on or the user silences it for the repository (ADR-0075). Nothing Loom-specific is hard-coded: Loom's own roots, shells, boundaries and exclusions are in its `.claude/linter/rules/config.json`.
 
@@ -200,7 +200,7 @@ The parse is strict: an unknown key (at the top level, in a boundary, an exempti
 
 ### Baselines
 
-`switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`, `no-wire-cast`, `no-unread-failure` and `max-function-lines` apply without configuration, and `no-dangling-doc-reference` applies as soon as `docReferences` is written, so the sites that predate them in an existing codebase would block the next edit to each file (or, for `max-function-lines`, the next Wave Gate that touches it). Record them once:
+`switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`, `no-wire-cast`, `no-unread-failure` and `max-function-lines` apply without configuration, and `no-dangling-doc-reference` applies as soon as `docReferences` is written, so the sites that predate them in an existing codebase would block the next edit to each file (or, for `max-function-lines`, the next full-tier run that reads the file). Record them once:
 
 ```bash
 bun --cwd=/ <loom-plugin-dir>/scripts/lint-project.ts --write-baseline

@@ -601,8 +601,9 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   test files (frozen test-file classification per ADR-0025) before the first
   implementation write, then green? The judge (`red-then-green.ts`) reads the
   ledger epoch view and, under an engine-run graph, the Run Scope bytes too (ADR-0154):
-  an admitted run whose scope shows an implementation file at bytes that match neither
-  the attempt baseline nor the proof baseline witnesses the write. *Honest residual:* without engine-run scopes a write made
+  an admitted run whose scope observed an implementation file that every
+  pre-implementation baseline records, at bytes none of them holds, witnesses the
+  write. *Honest residual:* without engine-run scopes a write made
   through an interpreter or generator leaves no FileWrite, and even with them a write
   made and undone between runs is invisible — see §8.2.
   Since ADR-0124 the verdict is the last step of one fold, `readRedThenGreen`, which says
@@ -1222,7 +1223,7 @@ and the run cannot treat it as clean; the full tier runs at every Task's stop an
 settlement (ADR-0164), in the Change Gate (ADR-0162), at the Wave Gate
 (`lint-wave-gate`), and in whole-project scans (`lint-project`). At Task settlement
 and the Wave Gate a refusal carries **lint runtime skew** detection (whether the
-full-tier lint that judged a branch ran rule code the branch itself does not carry).
+branch's rule files differ from those of the runtime that judged it).
 
 Scoping model — "everything is linted; exclusions are explicit and reasoned":
 
@@ -1230,8 +1231,9 @@ Scoping model — "everything is linted; exclusions are explicit and reasoned":
   governed Markdown; exclusions are a parsed, validated list (`exclude-pattern.ts`:
   suffix vs directory entries; an entry that would not mean what its author wrote is
   **refused by name** — empty, bare `/`, `.`/`..` segments, byte-for-byte globs);
-- every subtracting list is **decay-checked**: an exclusion, root, shell, boundary,
-  capability grant, external name, or baseline entry that names nothing fails the run
+- every subtracting list is **decay-checked by `lint-project`**: an exclusion, root,
+  shell, boundary, capability grant, external name, or baseline entry that names nothing
+  fails the run
   (ADR-0079: a word that lives outside the source is listed as an external name);
 - every opt-in rule family (`boundaries`, `pureModules`, `requireGovernance`,
   `docReferences`) is configured or declined-with-reason; neither is a coverage gap
@@ -1246,8 +1248,8 @@ be named by a boundary — an ungoverned file is a violation), `no-io-in-pure-mo
 `switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`,
 `no-wire-cast`, `no-unread-failure`, `no-dangling-doc-reference` (every reference in a governed doc/code
 resolves), `fugue-generated-integrity`, `max-function-lines`, `prefer-array-methods`,
-`no-nested-ternary`. Grandfathered violations live in **baselines** that decay-check
-on every full run.
+`no-nested-ternary`. Grandfathered violations live in **baselines** that a full-tier
+`lint-project` run decay-checks.
 
 **ReDoS safety (ADR-0002)**: static regex analysis plus a runtime timeout wrapper —
 a project-supplied regex rule cannot hang the edit loop.
@@ -1521,8 +1523,9 @@ Every judgment over the ledger inherits this: the self-author veto, pass demotio
 changed-files derivations and, without an engine-run test run, I6. Under an
 `engine-run` graph (ADR-0127) a TestRun's Run Scope captures each implementation
 file's bytes before and after the runner, recording the bytes it ran over or that
-the file moved, and an admitted run whose scope shows an implementation file at
-bytes no baseline holds witnesses the write as well (ADR-0154). What remains
+the file moved, and an admitted run whose scope observed an implementation file
+that every pre-implementation baseline records, at bytes none holds, witnesses the
+write as well (ADR-0154). What remains
 invisible is what neither fact holds: a write made and
 undone between runs, and any unlogged write in a graph without engine-run scopes. Deliberate
 trade-off (text-level observability, no FS watcher), honestly documented; the effect
