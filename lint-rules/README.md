@@ -579,8 +579,9 @@ backticks, or baseline it. The rule does not guess which names are history.
 
 The source corpus is built once per process, on the first governed file
 (`firstCallSetup`), so no per-file deadline is charged for it. On the edit
-hook it costs about 400 ms on a 2,300-file tree. The edit hook and the Wave
-Gate lint only the files they touch; `lint-project` (and so `npm run verify`
+hook it costs about 400 ms on a 2,300-file tree. The edit hook lints the file
+that was edited, Task stop/settlement and the Change Gate lint changed files,
+and the Wave Gate lints the Wave's `files_modified`; `lint-project` (and so `npm run verify`
 and CI) reads the whole tree, which is where a doc made stale by an edit
 elsewhere is caught. `lint-project` walks a governed or plan path inside a directory the
 walk otherwise skips (`.claude/plans/`), lints a Markdown file only where the

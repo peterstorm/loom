@@ -85,7 +85,7 @@ This map states no sizes: every change moves them, and the tree itself answers.
 | `/spec-check` | Read-only implementation-vs-requirements audit | reads | No |
 | `/brainstorming`, `/specify`, `/clarify` | Requirements-only phases | only under `/loom` | No |
 | `/lint-project` | Set up + run the two-tier linter | No | No |
-| `/retro [--wave <N>]` | Retrospective from engine-recorded friction | reads | No |
+| `/retro [--wave <N>]` | Retrospective from engine-recorded friction | reads, records `retro_records` | No |
 
 Skip flags are explicit lifecycle bypasses recorded in the State File at `init-state`
 (`--skip-specify` implies brainstorm+specify+clarify). `--complete`/`--abort` are
@@ -599,9 +599,12 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   no policy waives artifact proof or review.
 - **I6 red-then-green**: did one attempt epoch show a behavioral red on the Task's own
   test files (frozen test-file classification per ADR-0025) before the first
-  implementation write, then green? The judge (`red-then-green.ts`) reads only the
-  ledger epoch view. *Honest residual:* it proves the **logged history** shows
-  test-first work; an unlogged write (interpreter, generator) is invisible — see §8.2.
+  implementation write, then green? The judge (`red-then-green.ts`) reads the
+  ledger epoch view and, under an engine-run graph, the Run Scope bytes too (ADR-0154):
+  a run whose scope shows an implementation file changed since its pre-implementation
+  bytes witnesses the write. *Honest residual:* without engine-run scopes a write made
+  through an interpreter or generator leaves no FileWrite, and even with them a write
+  made and undone between runs is invisible — see §8.2.
   Since ADR-0124 the verdict is the last step of one fold, `readRedThenGreen`, which says
   where an epoch stands (`RedThenGreenProgress`: red-owed, implementation-open,
   order-broken, green-owed, shown, no-test-files). The in-flight feedback reads the same
@@ -1215,9 +1218,11 @@ records receipts; on resume an already-receipted effect is **reconciled, not rer
 Two tiers, **both fail closed**: the immediate tier (regex + immediate programmatic
 rules) runs after every edit (`lint-file.sh`) and returns a **block** carrying the
 violations (or the engine error) — the edit has landed, but the model is told at once
-and the run cannot treat it as clean; the full tier runs at the Wave Gate
-(`lint-wave-gate`), with **lint runtime skew** detection (whether the lint that judged
-a branch ran over the same bytes now current).
+and the run cannot treat it as clean; the full tier runs at every Task's stop and
+settlement (`ADR-0164`), in the Change Gate (`ADR-0162`), at the Wave Gate
+(`lint-wave-gate`), and in whole-project scans (`lint-project`), with **lint runtime
+skew** detection (whether the lint that judged a branch ran over the same bytes now
+current).
 
 Scoping model — "everything is linted; exclusions are explicit and reasoned":
 
@@ -1367,7 +1372,7 @@ per-mechanism *why it works* and *what remains*.
 | 1 | Agent says "done" | Engine-derived proof obligations (§4.6) | Completion is a pure derivation from evidence the engine minted, not a claim | Semantic correctness of the work is still the model's |
 | 2 | Transcript *looks* green | Ledger TestRun facts + structured reports + trust rules (§4.5) | Ground truth (report bytes + call-scoped freshness + exit ownership) outranks prose | Ledger covers logged facts only (§8.2) |
 | 3 | `npm test \|\| true` grades itself | Exit-ownership rule at real head position | Runner inside `$(…)`, after `\|\| true`, or backgrounded never owns the exit | Unclassified spellings (e.g. `npm --prefix <dir> run verify`) fall to untrusted, the safe side — §8.1 |
-| 4 | Test-first skipped | I6 red-then-green over the attempt epoch, held in flight by `guard-red-then-green` (ADR-0124) | The red run must precede the first logged implementation write; the write that would break the order is refused before it lands | Unlogged writes invisible (§8.2) |
+| 4 | Test-first skipped | I6 red-then-green over the attempt epoch, held in flight by `guard-red-then-green` (ADR-0124) | The red run must precede the first logged implementation write; the write that would break the order is refused before it lands | A write made and undone between runs is invisible (§8.2) |
 | 5 | Agent authors its own test report | Self-author veto + artifact freshness window | A report the agent wrote this epoch cannot vouch for itself | Same-call forgery residuals documented; sandbox receipts bind artifact, don't authenticate author (§8.6) |
 | 6 | Review rerun omits the old blocker | Review Generation + packet + mandatory prior-id assessments | Omission is structurally impossible: every reviewer must assess every prior id | — |
 | 7 | Caller swaps/skips panel verdicts | Exact slots + complete-roster parser | A partial or foreign roster has no representation | — |
@@ -1513,8 +1518,11 @@ still cannot mint trusted evidence from that spelling.
 A file written through `dd of=`, a `$VAR` destination, an interpreter
 (`python -c 'open(…).write(…)'`), a generator, or a build step leaves **no** FileWrite.
 Every judgment over the ledger inherits this: the self-author veto, pass demotion,
-changed-files derivation, and I6. Red-then-green proves the logged history shows
-test-first work — not that no code was written before the red run. Deliberate
+changed-files derivations and, without an engine-run test run, I6. Under an
+`engine-run` graph (ADR-0127) a TestRun's Run Scope shows each implementation file's
+bytes before and after the runner, so a change there witnesses the write as well
+(ADR-0154). What remains invisible is what neither fact holds: a write made and
+undone between runs, and any write in a graph without engine-run scopes. Deliberate
 trade-off (text-level observability, no FS watcher), honestly documented; the effect
 is that the honest path is the cheap one, and cheating is a *deliberate unlogged
 write* — visible in shell-write ledger records but not prevented.
