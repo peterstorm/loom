@@ -72,6 +72,18 @@ export const ORCHESTRATION_OPERATIONS = Object.freeze({
 
 export type OrchestrationOperation = keyof typeof ORCHESTRATION_OPERATIONS;
 
+/** Every program `start` accepts, in the order the usage line and refusal name them. */
+export const ORCHESTRATION_START_PROGRAMS = Object.freeze([
+  "standalone-review",
+  "wave-gate",
+  "remediation",
+  "standalone-disposition",
+  "security-verification",
+  "architecture-panel",
+] as const);
+
+export type OrchestrationStartProgram = (typeof ORCHESTRATION_START_PROGRAMS)[number];
+
 /** The operation an argument names, or null when it names none. */
 export function parseOrchestrationOperation(value: string | undefined): OrchestrationOperation | null {
   return value !== undefined && Object.hasOwn(ORCHESTRATION_OPERATIONS, value)

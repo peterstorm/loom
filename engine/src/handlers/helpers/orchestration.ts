@@ -7,7 +7,7 @@
  *   helper orchestration inspect --runs-root <root> --convergence --round <run-directory>... [--repo <repository>]
  *   helper orchestration abandon --run <run-directory> --runs-root <root>
  *                                --reason <text> [--superseded-by <run-directory>]
- *   helper orchestration start <standalone-review|standalone-disposition|wave-gate|remediation|security-verification|architecture-panel> --run <run-directory>
+ *   helper orchestration start <standalone-review|wave-gate|remediation|standalone-disposition|security-verification|architecture-panel> --run <run-directory>
  *                              --runs-root <root> [--fresh-review] < program.json
  *   helper orchestration restart --run <exhausted-wave-run> --new-run <fresh-run-directory>
  *                                --runs-root <root>
@@ -257,7 +257,7 @@ import { summaryWithUnanswered, withUnansweredFindings } from "../../orchestrati
 import { observeRepositoryTree, settleBatchTree, type ObserveTree } from "../../orchestration/batch-tree-store";
 import type { PrintedStep, TreeChangeReport } from "../../core/batch-tree";
 import { parseBoundedReviewerJson } from '../../core/reviewer-protocol';
-import { parseOrchestrationOperation, type OrchestrationOperation } from "./orchestration-operations";
+import { ORCHESTRATION_START_PROGRAMS, parseOrchestrationOperation, type OrchestrationOperation, type OrchestrationStartProgram } from "./orchestration-operations";
 import { remediateOperation } from "./remediate-implementation-escalation";
 import { attestOperation } from "./attest-implementation";
 import { reopenTaskOperation } from "./reopen-task";
@@ -386,7 +386,7 @@ function usage(): HookResult {
       "          Git runs in --repo, the repository the rounds reviewed, by default the working directory)",
       "  abandon --runs-root <root> --run <run-directory> --reason <text> [--superseded-by <run-directory>]",
       "          (terminal marker; deletes nothing and refuses every operation that would advance the run)",
-      "  start   <standalone-review|standalone-disposition|wave-gate|remediation|security-verification|architecture-panel> --runs-root <root> --run <run-directory> < program.json",
+      `  start   <${ORCHESTRATION_START_PROGRAMS.join("|")}> --runs-root <root> --run <run-directory> < program.json`,
       "          (wave-gate: carries each unchanged Task's accepted review from the abandoned or reopened run it succeeds;",
       "          --fresh-review carries nothing and reviews every Task in full;",
       "          standalone-disposition: [--repo <repository>] names the repository the chain's Fix Rounds are read, blamed and recorded in, by default the working directory)",
@@ -1670,23 +1670,25 @@ async function startPanelJudging(stdin: string, args: readonly string[], emissio
   return driveCreatedRun(args, emission, (handle) => startPanelJudgingFacade(handle, prepared.value));
 }
 
-/** Every program `start` accepts, one row each, in the order the usage line
- *  names them: a new program is one row here, not an edit across a name list,
- *  an `Exclude` and an if-chain. */
-export const START_PROGRAMS: ReadonlyMap<string, ProgramStart> = new Map<string, ProgramStart>([
-  ["standalone-review", startStandaloneReview],
-  ["wave-gate", startWaveGate],
-  ["remediation", startRemediation],
-  ["standalone-disposition", startStandaloneDisposition],
-  ["security-verification", startSecurityVerification],
-  ["architecture-panel", startPanelJudging],
-]);
+/** Every program `start` accepts, one row each: the names come from
+ *  `ORCHESTRATION_START_PROGRAMS`, in that order, so the usage line and its
+ *  refusal name the same list. */
+const START_PROGRAMS: Readonly<Record<OrchestrationStartProgram, ProgramStart>> = Object.freeze({
+  "standalone-review": startStandaloneReview,
+  "wave-gate": startWaveGate,
+  "remediation": startRemediation,
+  "standalone-disposition": startStandaloneDisposition,
+  "security-verification": startSecurityVerification,
+  "architecture-panel": startPanelJudging,
+});
+
+const isStartProgram = (program: string): program is OrchestrationStartProgram => Object.hasOwn(START_PROGRAMS, program);
 
 async function startOperation(stdin: string, args: readonly string[], emission: Emission): Promise<HookResult> {
   const program = args[0];
-  const start = program === undefined ? undefined : START_PROGRAMS.get(program);
+  const start = program !== undefined && isStartProgram(program) ? START_PROGRAMS[program] : undefined;
   return start === undefined
-    ? { kind: "error", message: `start requires ${[...START_PROGRAMS.keys()].join(", ")}` }
+    ? { kind: "error", message: `start requires ${ORCHESTRATION_START_PROGRAMS.join(", ")}` }
     : start(stdin, args.slice(1), emission);
 }
 

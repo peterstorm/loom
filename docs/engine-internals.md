@@ -126,7 +126,7 @@ run.<id>/
 
 `orchestration/run-directory-handle.ts` anchors every access: direct-child relation verified, unsafe identity/path shapes rejected, path components reopened **no-follow** (Linux `/proc/self/fd` descriptor-relative; macOS `O_NOFOLLOW_ANY`). Authority, request, context, section-blob, transcript, event and receipt slots are immutable/exclusive — a symlink swap, a duplicate publication or a mismatched run identity fails closed.
 
-**Program durability** (ADR-0029): durable history is an append-only journal of dedup-keyed events (`orchestration/program-journal.ts`); the checkpoint is only a projection beside it. Because an append is idempotent on its dedup key, a crash between publishing an artifact and journalling its event resumes by republishing the same bytes and journalling once. Refutation panels persist as a checkpoint whose event prefix must replay exactly to the recorded state and is re-proved on every read; the architecture panel is not a registered program (ADR-0096).
+**Program durability** (ADR-0029): durable history is an append-only journal of dedup-keyed events (`orchestration/program-journal.ts`); the checkpoint is only a projection beside it. Because an append is idempotent on its dedup key, a crash between publishing an artifact and journalling its event resumes by republishing the same bytes and journalling once. Refutation panels persist as a checkpoint whose event prefix must replay exactly to the recorded state and is re-proved on every read; the architecture panel is not a registered program as a whole (ADR-0096) — its judging stage alone runs as the registered `architecture-panel` program (ADR-0213), while the interview, the designers and the finalizer stay outside it.
 
 **Effects and idempotency**: reducers emit typed effect intents; `orchestration/effect-runner.ts` executes them and records receipts. On resume, an already-receipted effect is *reconciled*, not run again. This separates "the domain authorizes this effect" from "the shell performed it". Each effect reaches only the adapter it needs (RunDirHandle for artifacts, StateManager for protected state, the Git adapter for index operations).
 
@@ -268,7 +268,7 @@ Among the shipped machines: `code-implementer-agent` (read-context → implement
 
 ### 5.1 The façade
 
-`helper orchestration <operation>` (`engine/src/handlers/helpers/orchestration.ts`) is the parent-facing interface. Its operations, with what each does and, where one exists, the ADR that governs it, are listed once in [Architecture → One façade](architecture.md#one-façade); `engine/src/handlers/helpers/orchestration-operations.ts` (`ORCHESTRATION_OPERATIONS`) is the table the dispatcher, the CLI route layer and the subagent write guard read.
+`helper orchestration <operation>` (`engine/src/handlers/helpers/orchestration.ts`) is the parent-facing interface. Its operations are listed once in [Architecture → One façade](architecture.md#one-façade); `engine/src/handlers/helpers/orchestration-operations.ts` (`ORCHESTRATION_OPERATIONS`, `ORCHESTRATION_START_PROGRAMS`) is the table the dispatcher, the CLI route layer and the subagent write guard read.
 
 `status`, `brief` and `inspect` are read-only. Protected-state edits, reopenings, adoptions and recovery operations, with their flags, are in [Operations](operations.md#run-directory-operations) and [Recovery operations](reference/recovery.md).
 
