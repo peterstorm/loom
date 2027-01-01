@@ -93,7 +93,7 @@ export const readObligated = (registration: RegisteredStandaloneProgram): boolea
 export type RegisteredFacadeProgram = RegisteredStandaloneProgram | RegisteredRemediationProgram | RegisteredWaveGateProgram |
   RegisteredStandaloneDispositionProgram | RegisteredSecurityVerificationProgram | RegisteredPanelJudgingProgram;
 
-type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type AssertTrue<T extends true> = T;
 
 /**
@@ -424,7 +424,7 @@ function parseFacadeRegistration(raw: unknown): FacadeRegistrationParse {
 
   if (program === "wave-gate") return parseRegisteredWaveGateProgram(raw);
   const unhandled: never = program;
-  return invalidRegistration(`unhandled facade program kind: ${String(unhandled)}`);
+  return unhandled;
 }
 
 function parseRegisteredWaveGateProgram(raw: unknown): FacadeRegistrationParse {

@@ -30,11 +30,11 @@ const entryLines = (source: MarkdownSource): readonly string[] => {
     .map((line) => line.trim());
 };
 
-/** The operation names the façade section's `text` fence lists. */
+/** The operation names the façade section's `text` fence lists, comments excepted. */
 const operationsOf = (facade: MarkdownSource): readonly string[] =>
   entryLines(facade)
-    .map((line) => line.split(/\s+/)[0] ?? "")
-    .filter((token) => /^[a-z][a-z-]+$/.test(token));
+    .filter((line) => !line.startsWith("#"))
+    .map((line) => line.split(/\s+/)[0] ?? "");
 
 /** The program names the façade section's `start` line lists. */
 const listedStartProgramsOf = (facade: MarkdownSource): readonly string[] => {
@@ -75,7 +75,7 @@ const bulletListsOf = (prose: readonly { line: number; text: string }[]): readon
       runs.push(open);
     } else if (/^\s*$/.test(text)) {
       // A blank line keeps the list open; the next bullet's line gap tells a loose list from a new one.
-    } else if (open !== undefined && line - open.lastLine === 1 && /^\s+\S/.test(text)) {
+    } else if (open !== undefined && line - open.lastLine <= 2 && /^\s+\S/.test(text)) {
       open.lines.push(text);
       open.lastLine = line;
     } else {
@@ -95,12 +95,29 @@ it("lists every program the start operation accepts, once and in order", () => {
   expect(listed).toEqual([...ORCHESTRATION_START_PROGRAMS]);
 });
 
+it("keeps malformed fence entries so a stray name is reported", () => {
+  const fence = markdown("fixture.md", "```text\nstatus\nadd_task # typo\n# complete\n```");
+  expect(operationsOf(fence)).toEqual(["status", "add_task"]);
+});
+
 it("judges a wrapped or loose bullet list as one unit", () => {
   const [list, ...more] = bulletListsOf([
     { line: 1, text: "- `status` and" },
     { line: 2, text: "  `brief`" },
     { line: 3, text: "" },
     { line: 4, text: "- `inspect`" },
+  ]);
+  expect(more).toEqual([]);
+  expect([...operationNamesIn(list?.text ?? "")].sort()).toEqual(["brief", "inspect", "status"]);
+});
+
+it("judges a multi-paragraph loose bullet list as one unit", () => {
+  const [list, ...more] = bulletListsOf([
+    { line: 1, text: "- `status`" },
+    { line: 2, text: "" },
+    { line: 3, text: "  `brief`" },
+    { line: 4, text: "" },
+    { line: 5, text: "- `inspect`" },
   ]);
   expect(more).toEqual([]);
   expect([...operationNamesIn(list?.text ?? "")].sort()).toEqual(["brief", "inspect", "status"]);

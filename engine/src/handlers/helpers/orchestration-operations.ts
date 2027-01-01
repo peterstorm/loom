@@ -86,8 +86,8 @@ export type OrchestrationStartProgram = (typeof ORCHESTRATION_START_PROGRAMS)[nu
 
 type Unique<Names extends readonly string[], Seen = never> =
   Names extends readonly [infer Head extends string, ...infer Rest extends readonly string[]]
-    ? Head extends Seen ? never : Unique<Rest, Seen | Head>
-    : true;
+    ? Head extends Seen ? false : Unique<Rest, Seen | Head>
+    : Names extends readonly [] ? true : false;
 type AssertTrue<T extends true> = T;
 
 /**
