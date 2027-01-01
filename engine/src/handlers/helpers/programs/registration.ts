@@ -424,7 +424,7 @@ function parseFacadeRegistration(raw: unknown): FacadeRegistrationParse {
 
   if (program === "wave-gate") return parseRegisteredWaveGateProgram(raw);
   const unhandled: never = program;
-  return unhandled;
+  throw new Error(`unhandled facade program kind: ${String(unhandled)}`);
 }
 
 function parseRegisteredWaveGateProgram(raw: unknown): FacadeRegistrationParse {

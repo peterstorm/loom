@@ -66,6 +66,8 @@ const bulletListsOf = (prose: readonly { line: number; text: string }[]): readon
   const runs: { first: number; lastLine: number; lines: string[] }[] = [];
   let open: { first: number; lastLine: number; lines: string[] } | undefined;
   for (const { line, text } of prose) {
+    // A blank line keeps the list open; the next bullet's line gap tells a loose list from a new one.
+    if (/^\s*$/.test(text)) continue;
     const isBullet = /^\s*(?:[-*+]|\d+[.)])\s+/.test(text);
     if (isBullet && open !== undefined && line - open.lastLine <= 2) {
       open.lines.push(text);
@@ -73,8 +75,6 @@ const bulletListsOf = (prose: readonly { line: number; text: string }[]): readon
     } else if (isBullet) {
       open = { first: line, lastLine: line, lines: [text] };
       runs.push(open);
-    } else if (/^\s*$/.test(text)) {
-      // A blank line keeps the list open; the next bullet's line gap tells a loose list from a new one.
     } else if (open !== undefined && line - open.lastLine <= 2 && /^\s+\S/.test(text)) {
       open.lines.push(text);
       open.lastLine = line;

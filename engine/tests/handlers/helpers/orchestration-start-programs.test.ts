@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ENGINE } from "../../fixtures/repository-roots";
 import { ORCHESTRATION_START_PROGRAMS, parseOrchestrationStartProgram } from "../../../src/handlers/helpers/orchestration-operations";
+import { PI_EXTENSION_RUNTIME_REVISION_ENV, PI_EXTENSION_RUNTIME_ROOT_ENV } from "../../../src/runtime-compatibility";
 
 const cli = join(ENGINE, "src/cli.ts");
 
@@ -26,8 +27,8 @@ const withTempDir = (prefix: string, body: (base: string) => void): void => {
 
 const runCli = (args: readonly string[], cwd: string) => {
   const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT: "" };
-  delete env.LOOM_PI_EXTENSION_RUNTIME_ROOT;
-  delete env.LOOM_PI_EXTENSION_RUNTIME_REVISION;
+  delete env[PI_EXTENSION_RUNTIME_ROOT_ENV];
+  delete env[PI_EXTENSION_RUNTIME_REVISION_ENV];
   return spawnSync("bun", [cli, "helper", "orchestration", ...args], { cwd, encoding: "utf8", env });
 };
 

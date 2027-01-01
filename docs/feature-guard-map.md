@@ -1221,7 +1221,7 @@ rules) runs after every edit (`lint-file.sh`) and returns a **block** carrying t
 violations (or the engine error) — the edit has landed, but the model is told at once
 and the run cannot treat it as clean; the full tier runs at every Task's stop and
 settlement (ADR-0164), in the Change Gate (ADR-0162), at the Wave Gate
-(`lint-wave-gate`), and in whole-project scans (`lint-project`). At Task settlement
+(`lint-wave-gate`), and in whole-project scans (`lint-project`). At Task stop, settlement,
 and the Wave Gate a refusal carries **lint runtime skew** detection (whether the
 branch's rule files differ from those of the runtime that judged it).
 
