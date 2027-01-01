@@ -10,7 +10,7 @@
  * untrusted hooks, plugins, MCP config, custom agents, rules, skills,
  * workflows and prompt files from the disposable worktree before launch;
  * `observeAgyCustomizations` (`engine/src/utils/cli-machine.ts`) lets the caller fail
- * closed on user-global executable or prompt customizations it cannot strip.
+ * closed on user-global MCP server configurations it cannot isolate (ADR-0232).
  */
 
 import { randomUUID } from "node:crypto";

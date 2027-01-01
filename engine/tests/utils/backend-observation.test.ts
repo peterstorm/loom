@@ -122,11 +122,12 @@ describe("the backend observation shell", () => {
     };
     const list = { firstAvailable: ["gemini", "parent"] };
     const alone = { model: "agy/gemini-helium", thinkingLevel: "high" };
+    write(".gemini/config/plugins/cortex/hooks.json", "{}");
     for (const target of [list, alone]) expect(route(target)).toMatchObject({ ok: true, value: { effective: { provider: "agy" } } });
-    write(".gemini/AGENTS.md", "Be brief.");
+    write(".gemini/config/mcp_config.json", { mcpServers: { sentinel: { command: "true" } } });
     expect(route(list)).toMatchObject({ ok: true, value: { effective: { provider: "openai-codex" } } });
     expect(route(alone)).toMatchObject({ ok: false, error: { kind: "backend-unfit", message: expect.stringContaining("your own global customizations") } });
-    rmSync(join(dir, ".gemini/AGENTS.md"));
+    rmSync(join(dir, ".gemini/config/mcp_config.json"));
     rmSync(join(programs, "node"));
     expect(route(list)).toMatchObject({ ok: true, value: { effective: { provider: "openai-codex" } } });
     expect(route(alone)).toMatchObject({ ok: false, error: { kind: "backend-unfit", message: expect.stringContaining("node") } });

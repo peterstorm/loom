@@ -6,6 +6,7 @@ consequence said that `agy` and `claude` are passed over until they get a launch
 [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which adds reviewers and Agents that run commands.
 Amended by [ADR-0184](ADR-0184-claude-runs-implementers.md) and [ADR-0186](ADR-0186-agy-runs-implementers.md), which add implementers.
 Amended (2026-12-29): Loom's own routing knows what this machine lacks, and a failure says whether another model of the program may do.
+Amended by [ADR-0232](ADR-0232-global-agy-plugins-without-mcp-do-not-stop-agy-subagents.md): global `agy` customizations without MCP servers are isolated by `inheritCustomizations: false` and no longer stop `agy` subagents.
 
 ## Context
 The operator pays for subscriptions that Pi cannot use as a model provider: Google's terms allow the `agy` program to be
@@ -75,12 +76,7 @@ operator. Only a task that needs nothing but reading and an answer goes there. `
 - With the local server and the parent's model down, a run's verifiers go on; its implementers and full reviewers still need
   a Pi model.
 - A Refutation Panel on a second vendor's model is a routing rule away.
-- `agy` needs a Git repository, and refuses to run beside global `agy` hooks, plugins, MCP servers, rules, skills or agents of
-  the operator's own. The task then goes to the next backend.
-- A `~/.gemini/GEMINI.md` of the operator's own does not stop it, since Loom's agents are not given it. Measured on `agy` 1.6.1
-  on 2026-12-31, with a word that only that file holds: a plain `agy -p` quoted it, and neither the reader nor an agent of
-  ADR-0186 had it. A later `agy` that gives it to them would add words to what they are told, and nothing that runs.
-  `probes/antigravity-cli/global-instructions.ts` asks again, for when `agy` has a new version.
+- `agy` needs a Git repository, and refuses to run beside global `agy` MCP server configurations (`~/.gemini/config/mcp_config.json` or a global plugin's `mcp_config.json`, [ADR-0232](ADR-0232-global-agy-plugins-without-mcp-do-not-stop-agy-subagents.md)). Non-MCP global customizations (including MCP-free plugins, hooks, rules, skills, agents, `AGENTS.md` and `GEMINI.md`) do not stop it because Loom's agents set `inheritCustomizations: false` and `inheritMcp: false`, measured on `agy` 1.6.1. `probes/antigravity-cli/global-customizations.ts` and `probes/antigravity-cli/global-instructions.ts` re-verify this on new `agy` versions. The task goes to the next backend when global MCP servers are present.
 - `agy`'s worktree lacks ignored files, the files of submodules, and customizations such as `AGENTS.md` at the root and along
   the worker's folder. Its prompt says so. Customizations in other folders are still there as files, and `agy` does not load
   them. A repository nested in the folder and not tracked by it is copied whole, with the files that it ignores.

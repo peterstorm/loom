@@ -460,6 +460,7 @@ describe("agy's own setup", () => {
     expect(optionOf("--agent")).toMatch(/^loom-[0-9a-f-]{36}$/);
     expect(log.instructions).toContain("You implement.");
     expect(log.instructions).toContain("inheritCustomizations: false");
+    expect(log.instructions).toContain("inheritMcp: false");
     expect(log.outerBashEnv).toBe(join(PACKAGE, "hooks/scripts/plain-shell.sh"));
   });
 
@@ -502,14 +503,27 @@ describe("agy's own setup", () => {
     } finally { undo(); }
   });
 
-  it("does not run at all beside customizations of the user's own", async () => {
+  it("runs beside MCP-free global plugins and refuses global MCP servers of the user's own", async () => {
     const own = join(temp, "home/.gemini/config");
-    mkdirSync(own, { recursive: true });
-    writeFileSync(join(own, "hooks.json"), "{}");
+    mkdirSync(join(own, "plugins", "cortex"), { recursive: true });
+    writeFileSync(join(own, "plugins", "cortex", "plugin.json"), '{"name":"cortex"}');
+    writeFileSync(join(own, "plugins", "cortex", "hooks.json"), '{"hooks":{}}');
+    writeFileSync(join(own, "hooks.json"), '{"hooks":{}}');
+    writeFileSync(join(own, "mcp_config.json"), '{"mcpServers":{}}');
+    writeFileSync(join(temp, "home/.gemini/AGENTS.md"), "Be brief.");
     try {
+      writeFileSync(at("calls"), JSON.stringify([running("true"), writing("src/one.ts")]));
+      expect(await port()).toMatchObject({ outcome: "success", evidence: "agy-transcript" });
+      expect(existsSync(at("log"))).toBe(true);
+      rmSync(at("log"));
+
+      writeFileSync(join(own, "mcp_config.json"), JSON.stringify({ mcpServers: { sentinel: { command: "true" } } }));
       expect(await port()).toMatchObject({ outcome: "failed", errorMessage: expect.stringContaining("your own global customizations") });
       expect(existsSync(at("log"))).toBe(false);
-    } finally { rmSync(own, { recursive: true }); }
+    } finally {
+      rmSync(own, { recursive: true, force: true });
+      rmSync(join(temp, "home/.gemini/AGENTS.md"), { force: true });
+    }
   });
 
   it("tells each call and piece of its answer as the launcher reads them", () => {

@@ -262,8 +262,8 @@ A diagnostic beginning `cannot check Pi route reachability:` means the gate coul
 | `is not installed or not signed in` | run `agy` or `claude` once in a terminal and sign in. `AGY_BIN` and `CLAUDE_BIN` name a program that is not on `PATH` |
 | `writes code, which claude does only in an attempt's own worktree`, or the same of `agy` | turn `attemptWorktrees` on in the project's verification manifest, or use a Pi model |
 | `needs bun, and there is none in PATH`, or the same of `node` | install it, or start Pi with it on `PATH` |
-| `agy would also run your own global customizations` | remove the files it names from `~/.gemini` or `~/.agents`, or use another backend. A `~/.gemini/GEMINI.md` may stay |
-| `whether agy can run here could not be checked` | the reason names the file or folder in `~/.gemini` or `~/.agents` that could not be read; make it readable |
+| `agy would also run your own global customizations` | remove or unlink the global MCP configurations or symlinks it names (`~/.gemini/config/mcp_config.json`, a global plugin's `mcp_config.json`, or a symlinked plugin entry), or use another backend. MCP-free global plugins, hooks, rules, skills, agents, workflows, `AGENTS.md` and `GEMINI.md` may stay |
+| `whether agy can run here could not be checked` | the reason names the global MCP config, `plugins.json` manifest (malformed, cyclic, relative-path, missing-inherit, or oversize), or directory that could not be inspected; fix or make it readable |
 | `could not start` | a judged `claude` or `agy` ended before it worked; that run's error says why, often a model name your plan does not have |
 | `asks the user questions, and only loom_interactive_subagent can put them to the user` | start that Agent with `loom_interactive_subagent`, as `/loom` does |
 | `asks the user questions but may run no commands` | give the Agent's definition `bash` again, or use a Pi model |
