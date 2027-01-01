@@ -13,6 +13,7 @@ import { registerInteractiveSubagentTool, runInteractiveSubagent, type Interacti
 import { CLI_BACKENDS, type CliBackend } from "../../src/core/cli-backend";
 import { NO_BACKEND_OBSERVATION } from "../../src/core/backend-availability";
 import { parseModelRoutingConfig } from "../../src/core/model-routing";
+import { PHASE_END_MAX_BLOCKS } from "../../src/core/phase-end-refusal";
 import { applyEnvOverlayUntilRestored } from "../fixtures/env-overlay";
 import type { FakeCall } from "../fixtures/fake-cli-child";
 import { piProcess, type FakePi } from "../fixtures/fake-pi";
@@ -166,6 +167,29 @@ describe.each(CLI_BACKENDS)("an interview on %s", (backend) => {
     expect(settings).toBeDefined();
     expect(told).toContain("ask_user");
     if (backend === "claude") expect(args[args.indexOf("--allowedTools") + 1]!.split(",")).toEqual(["Read", "Grep", "Glob", "Edit", "Write", "Bash", "mcp__loom__ask_user"]);
+  });
+});
+
+describe("an interview on claude whose document the next phase would refuse (ADR-0216)", () => {
+  const settled = (result: unknown) => pi.emit("tool_result", { toolName: "loom_interactive_subagent", toolCallId: "call-1", content: [], details: { results: [result] } }, session());
+  const holds = () => existsSync(at("heard")) ? readFileSync(at("heard"), "utf8").match(/^Stop: /gmu)?.length ?? 0 : 0;
+
+  it("is told the parser's reason before it ends, repairs the document it wrote, and ends the phase with its last answer", async () => {
+    const result = await interview("claude", [document("# Spec\n"), { does: "end", says: "FIRST: written" }, document(), { does: "end", says: "SECOND: the whole report" }], never);
+    expect(holds()).toBe(1);
+    expect(readFileSync(at("heard"), "utf8")).toContain("is not a canonical specification");
+    expect(result).toMatchObject({ exitCode: 0, outcome: "success", evidence: "claude-transcript" });
+    expect(JSON.stringify(result.messages?.at(-1))).toContain("SECOND: the whole report");
+    await settled(result);
+    expect(phase().phase_artifacts.specify).toBe(SPEC);
+    expect(phase().current_phase).not.toBe("specify");
+  });
+
+  it("is let go at the cap when it does not repair it, and the parent says how often it was held", async () => {
+    const result = await interview("claude", [document("# Spec\n")], never);
+    expect(holds()).toBe(PHASE_END_MAX_BLOCKS);
+    expect(JSON.stringify(await settled(result))).toContain(`this child was held open ${PHASE_END_MAX_BLOCKS} time(s)`);
+    expect(phase().current_phase).toBe("specify");
   });
 });
 

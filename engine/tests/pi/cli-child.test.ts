@@ -4,14 +4,16 @@
  * real extension judges the stand-in's calls, and the parent settles its run.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agyLineShows } from "../../../pi/agy-worker";
 import { CLI_CHILD_LIMITS, unableScope, runCliChild, type CliChildEnd } from "../../../pi/cli-child";
+import { FINAL_REPORT_REQUEST } from "../../../pi/child-hold";
 import { runCliWorker } from "../../../pi/cli-worker";
+import { AFFECTED_STOP_CHECK_MAX_BLOCKS } from "../../src/core/affected-stop-check-types";
 import { CLI_BACKENDS, type CliBackend, type CliStep } from "../../src/core/cli-backend";
 import { fsSessionRegistry, parseSessionId } from "../../src/machine";
 import { TOO_MUCH_ADVICE } from "../../src/core/shell-match-views";
@@ -24,7 +26,7 @@ import { committedRepository, write } from "../fixtures/git-repository";
 import { installCliPrograms, PACKAGE } from "../fixtures/installed-cli-programs";
 import { frozenDocument } from "../fixtures/manifest-documents";
 import { SPENDING_COMMAND } from "../fixtures/spending-command";
-import { AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
+import { AFFECTED_REPORT, AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 import { graphFixture } from "../fixtures/task-lifecycle";
 
 const { temp, env } = installCliPrograms("loom-cli-child-test-");
@@ -41,24 +43,30 @@ let task: { agent: string; task: string; cwd?: string };
 let restore: () => void;
 const at = (name: string) => join(temp, `${name}-${count}`);
 
-beforeEach(async () => {
-  root = join(temp, `project-${count += 1}`);
+/** A project of its own whose one Task a parent hands out. */
+async function handOut(name: string, files: Readonly<Record<string, string>> = {}, affectedRunner: unknown = AFFECTED_RUNNER): Promise<void> {
+  root = at(name);
   mkdirSync(root);
-  committedRepository(root, { ".gitignore": ".pi/state/\n.loom/completion-reports/\n", "src/one.ts": "one\n", "src/two.ts": "two\n" });
+  committedRepository(root, { ".gitignore": ".pi/state/\n.loom/completion-reports/\n", "src/one.ts": "one\n", "src/two.ts": "two\n", ...files });
   const document = at("plan.md");
   writeFileSync(document, "# Plan\n");
   write(root, ".pi/state/active_task_graph.json", JSON.stringify({
     ...graphFixture([armedTask(["src/one.ts"], NOTHING_TO_TEST, "T1")]),
     plan_file: document, phase_artifacts: { architecture: document }, skipped_phases: ["plan-alignment"],
-    verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] }, affectedRunner: AFFECTED_RUNNER, taskMutationCheck: "off" }),
+    verification_manifest: frozenDocument({ attemptWorktrees: { use: "on", ignoredFiles: [] }, affectedRunner, taskMutationCheck: "off" }),
   }));
+  pi = piProcess();
+  task = { agent: "code-implementer-agent", task: "Task ID: T1\nUse the code-implementer skill. Implement and test." };
+  expect(await pi.emit("tool_call", { toolName: "subagent", toolCallId: "call-1", input: { tasks: [task], agentScope: "user" } }, parent())).toEqual([undefined]);
+}
+
+beforeEach(async () => {
+  count += 1;
   restore = applyEnvOverlayUntilRestored({
     ...env, LOOM_SUBAGENT_DIR: at("subagents"),
     FAKE_CHILD_CALLS: at("calls"), FAKE_CHILD_HEARD: at("heard"), FAKE_CHILD_LOG: at("log"), ANTHROPIC_API_KEY: "billed", GEMINI_API_KEY: "billed",
   });
-  pi = piProcess();
-  task = { agent: "code-implementer-agent", task: "Task ID: T1\nUse the code-implementer skill. Implement and test." };
-  expect(await pi.emit("tool_call", { toolName: "subagent", toolCallId: "call-1", input: { tasks: [task], agentScope: "user" } }, parent())).toEqual([undefined]);
+  await handOut("project");
 });
 afterEach(() => restore());
 
@@ -81,6 +89,8 @@ const writing = (path: string, content = "one, done\n"): FakeCall => ({ does: "w
 const running = (command: string): FakeCall => ({ does: "run", command });
 type Logged = Readonly<{ args: string[]; prompt: string; shell: string; bashEnv: string | null; outerBashEnv: string | null; instructions: string; settings: unknown; keys: string[]; offered?: string[] }>;
 const logged = () => JSON.parse(readFileSync(at("log"), "utf8")) as Logged;
+/** Whether the process whose id is in `file` still runs. */
+const isAlive = (file: string): boolean => { try { process.kill(Number(readFileSync(file, "utf8")), 0); return true; } catch { return false; } };
 const optionOf = (name: string): string | undefined => { const { args } = logged(); return args[args.indexOf(name) + 1]; };
 
 describe.each(CLI_BACKENDS)("%s in the place of a Pi implementer", (program) => {
@@ -251,9 +261,8 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi implementer", (program) => 
     while (!existsSync(pid) || readFileSync(pid, "utf8") === "") await new Promise((next) => setTimeout(next, 25));
     stop.abort();
     expect((await ended).end.stopped).toBe("aborted");
-    const alive = () => { try { process.kill(Number(readFileSync(pid, "utf8")), 0); return true; } catch { return false; } };
-    for (let turn = 0; turn < 100 && alive(); turn += 1) await new Promise((next) => setTimeout(next, 25));
-    expect(alive()).toBe(false);
+    for (let turn = 0; turn < 100 && isAlive(pid); turn += 1) await new Promise((next) => setTimeout(next, 25));
+    expect(isAlive(pid)).toBe(false);
     expect(readdirSync(tmpdir()).filter((name) => /^loom-cli-child-[^-]+$/.test(name))).toEqual([]);
     // The parent's own entries stay until it settles. Of the child only the start of the cut-off command does, for the sweep of old sessions.
     const left = readdirSync(at("subagents"), { recursive: true, encoding: "utf8" }).filter((name) => !name.startsWith(PARENT));
@@ -380,6 +389,123 @@ describe.each(CLI_BACKENDS)("%s in the place of a Pi child that writes its phase
     const { args, instructions, offered } = logged();
     expect([...args, instructions].join(" ")).not.toMatch(/\bBash\b|run_command/);
     if (backend === "agy") expect(offered).toEqual(["search", "list_files"]);
+  });
+});
+
+/** The project's affected runner, by what `src/one.ts` says: its test fails, it ends the process that waits for it, or it never ends. */
+const RUNNER = `
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const text = readFileSync("src/one.ts", "utf8");
+if (text.includes("deadly")) process.kill(process.ppid, "SIGKILL");
+if (text.includes("endless")) { writeFileSync(process.env.FAKE_CHILD_LOG + ".pid", String(process.pid)); await new Promise((next) => setTimeout(next, 60_000)); }
+const failed = text.includes("broken");
+mkdirSync(".loom/completion-reports", { recursive: true });
+writeFileSync(${JSON.stringify(AFFECTED_REPORT)}, '<testsuites><testsuite name="s" tests="1"><testcase classname="t" name="one &gt; is whole">' +
+  (failed ? '<failure type="AssertionError"/>' : "") + "</testcase></testsuite></testsuites>");
+process.exitCode = failed ? 1 : 0;
+`;
+
+describe("an implementer whose own check fails before it ends (ADR-0216)", () => {
+  const TEST_NAME = "one > is whole";
+  let undo: () => void;
+  beforeEach(async () => {
+    backend = "claude";
+    undo = applyEnvOverlayUntilRestored({ LOOM_SUBAGENT_DIR: at("held-subagents") });
+    await handOut("held", { "runner.mjs": RUNNER }, {
+      executable: "node", args: ["runner.mjs", "{files}"], cwd: ".", timeoutMs: 30_000, report: { kind: "required-file", path: AFFECTED_REPORT },
+    });
+  });
+  afterEach(() => undo());
+
+  const says = (text: string): FakeCall => ({ does: "end", says: text });
+  const holds = () => heard().match(/^Stop: /gmu)?.length ?? 0;
+  /** Runs it as the launcher does, and settles what comes back. */
+  const settled = async (calls: readonly FakeCall[]) => {
+    writeFileSync(at("calls"), JSON.stringify(calls));
+    const result = await port();
+    const { evidence: proves, outcome, exitCode, stopReason, messages } = result;
+    const told = await pi.emit("tool_result", { toolName: "subagent", toolCallId: "call-1", content: [], details: { results: [{ ...task, backend, evidence: proves, outcome, exitCode, stopReason, messages }] } }, parent());
+    return { result, told: JSON.stringify(told) };
+  };
+  const childFiles = () => readdirSync(at("held-subagents")).filter((name) => /(?:pi-child-stop|-stop-check)\.json$/u.test(name));
+
+  it("is told of the failing test, repairs it, and is settled in the same attempt with its last answer", async () => {
+    const { result, told } = await settled([writing("src/one.ts", "broken\n"), says("FIRST: done"), writing("src/one.ts", "repaired\n"), says("SECOND: the whole report"), writing("src/one.ts", "never asked for\n")]);
+    expect(holds()).toBe(1);
+    expect(heard()).toContain(TEST_NAME);
+    expect(heard()).toContain(FINAL_REPORT_REQUEST);
+    expect(result).toMatchObject({ outcome: "success", evidence: "claude-transcript", answer: "SECOND: the whole report" });
+    expect([savedTask()["status"], readFileSync(join(root, "src/one.ts"), "utf8")]).toEqual(["implemented", "repaired\n"]);
+    expect(savedTask()["implementation_attempt_history"]).toEqual([expect.objectContaining({ semanticAttempt: 1, transition: "implemented" })]);
+    expect(told).toContain("this child checked itself and was held open 1 time(s) before it ended");
+    expect(told).not.toContain(TEST_NAME);
+    expect(childFiles()).toEqual([]);
+  });
+
+  it("is let go at the cap when it never repairs it, and its parent judges it again", async () => {
+    const { result, told } = await settled([writing("src/one.ts", "broken\n")]);
+    expect(holds()).toBe(AFFECTED_STOP_CHECK_MAX_BLOCKS);
+    expect(result).toMatchObject({ outcome: "success", answer: "All done." });
+    expect(told).toContain(TEST_NAME);
+    expect(told).toContain(`this child was held open ${AFFECTED_STOP_CHECK_MAX_BLOCKS} time(s), and its last check of itself did not decide: `);
+    expect(childFiles()).toEqual([]);
+  });
+
+  it("is not kept working when the process that judges it dies over the check: the run ends there", async () => {
+    const { report } = await work([writing("src/one.ts", "deadly\n"), says("done"), running("echo went on")]);
+    expect(report).toEqual({ kind: "fault", reason: "the process that judges claude ended without a report" });
+    expect(heard()).not.toMatch(/^Stop: (?!.*so it may end)/mu);
+    expect(readdirSync(at("held-subagents")).filter((name) => name.endsWith(".pi-child-stop.json"))).toEqual([]);
+  });
+
+  it("is let go when its check cannot be made at all, and the parent hears that it failed", async () => {
+    const [asked, gone] = [at("asked"), at("gone")];
+    const ended = work([writing("src/one.ts", "broken\n"), running(`echo > ${asked}; until [ -e ${gone} ]; do sleep 0.05; done`)]);
+    while (!existsSync(asked)) await new Promise((next) => setTimeout(next, 25));
+    // Without the TaskGraph the child's own check has nothing to read, so it fails.
+    renameSync(GRAPH(), gone);
+    const { report, end } = await ended;
+    expect(report.kind).toBe("messages");
+    expect(holds()).toBe(0);
+    expect(end.stderr).toContain("could not be checked before it ended, so its parent alone judges it: ");
+  });
+
+  it("ends with its check when the parent aborts meanwhile, and is not held", async () => {
+    const stop = new AbortController();
+    const pid = `${at("log")}.pid`;
+    const ended = work([writing("src/one.ts", "endless\n")], { signal: stop.signal });
+    while (!existsSync(pid) || readFileSync(pid, "utf8") === "") await new Promise((next) => setTimeout(next, 25));
+    stop.abort();
+    expect((await ended).end.stopped).toBe("aborted");
+    expect(isAlive(pid)).toBe(false);
+    expect(heard()).not.toContain(FINAL_REPORT_REQUEST);
+  });
+
+  it("is not checked any more once the parent has asked it to end", async () => {
+    const stop = new AbortController();
+    const [asked, answered] = [at("asked"), at("answered")];
+    const undoLate = applyEnvOverlayUntilRestored({ FAKE_CHILD_ASKS_LATE: answered });
+    try {
+      const ended = work([writing("src/one.ts", "broken\n"), running(`echo > ${asked}; sleep 60`)], { signal: stop.signal });
+      while (!existsSync(asked)) await new Promise((next) => setTimeout(next, 25));
+      stop.abort();
+      const { end } = await ended;
+      expect(end.stopped).toBe("aborted");
+      expect(end.stderr).not.toContain("may end unchecked");
+    } finally { undoLate(); }
+    // It did ask, and Loom answered: a hook that reaches nobody says so.
+    expect(readFileSync(answered, "utf8")).toBe(JSON.stringify({ status: 0, stdout: "", stderr: "" }));
+    expect(holds()).toBe(0);
+    expect(childFiles()).toEqual([]);
+  });
+
+  it("is not held on agy, which asks nobody before it ends: its parent alone finds the failure, and says so", async () => {
+    backend = "agy";
+    const { result, told } = await settled([writing("src/one.ts", "broken\n")]);
+    expect(result).toMatchObject({ outcome: "success", evidence: "agy-transcript" });
+    expect(told).toContain(TEST_NAME);
+    expect(told).toContain("this child left no word that it checked itself: ");
+    expect(told).toContain("it ran on `agy`");
   });
 });
 

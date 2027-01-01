@@ -555,13 +555,13 @@ A stop can proceed although a check did not decide, or although one failed: at i
 
 A Pi child judges its own stop before it ends, from Pi 0.87.0 ([ADR-0216](adr/ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md)). A failure becomes a message in its session and one more turn, with the text and the caps of Claude Code. The message also asks for a complete final report, because a launcher returns only the last message.
 
-- **Who is held.** An implementation agent by the five stop checks, and a phase agent whose document the later phase refuses. Reviewers, panel agents, the decompose agent and a child without a valid write grant are never held. A child on `claude` or `agy` is not held either: only its parent reports.
+- **Who is held.** An implementation agent by the five stop checks, and a phase agent whose document the later phase refuses. Reviewers, panel agents, the decompose agent and a child without a valid write grant are never held. A child on `claude` is held like a Pi child, through the hook `claude` runs before it ends. A child on `agy` is not: only its parent reports.
 - **When it is let go.** At a cap; when a count was lost or cannot be read or written; when another stop holds the runner lock; when the child was told to end; and at any fault of the check. The child's stderr names the cause. A run that was aborted or failed, or that another extension continues, is not judged and leaves no line.
 - **What the parent does.** It judges everything again and only reports, because what a child says of itself is no evidence. That costs one more run of the acceptance and affected runners per child. Its note adds how the child's last check ended, for a phase agent only beside a refusal:
   - how often the child was held, when it was;
   - why its last check did not decide, or how it failed;
   - that it ended after a hold before it was checked again;
-  - that it left no word, with the possible causes: an older Pi, another program, a run that was aborted, failed or ended first, or a record that could not be written.
+  - that it left no word, with the possible causes: an older Pi, a child on `agy`, a run that was aborted, failed or ended first, a hook before the end of a `claude` that got no answer from the process that judges the child, or a record that could not be written.
 
   A child that was judged and never held adds nothing.
 

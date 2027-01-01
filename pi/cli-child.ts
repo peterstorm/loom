@@ -15,9 +15,10 @@ const HOST = fileURLToPath(new URL("./cli-child-host.ts", import.meta.url));
 const limitsWith = (silenceMs: number): CliLimits => Object.freeze({ firstAnswerMs: 180_000, silenceMs, totalMs: 14_400_000, finishMs: 10_000 });
 
 /**
- * A program says nothing while a command runs, nor while the call after it is
- * judged, for up to 5 minutes. `claude` ends a command after 10 minutes; `agy` lets
- * it run as long as it takes, as a child of the launcher does, which has no limit at all.
+ * How long a program may print nothing. It prints nothing while it runs a command, while
+ * Loom judges its next call (up to 5 minutes), and while Loom judges the end of a
+ * `claude` (up to 6). `claude` ends a command after 10 minutes. `agy` sets a command no
+ * limit, as a child of the launcher has none either.
  */
 export const CLI_CHILD_LIMITS: Readonly<Record<CliBackend, CliLimits>> = Object.freeze({ agy: limitsWith(3_600_000), claude: limitsWith(1_200_000) });
 

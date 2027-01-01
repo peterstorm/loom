@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import type { CliBackend } from "../engine/src/core/cli-backend";
-import { outsideWork } from "../engine/src/core/cli-child-dialect";
+import { LET_GO, outsideWork } from "../engine/src/core/cli-child-dialect";
 import { childMessages } from "../engine/src/core/cli-child-record";
 import { cliChildReportLine, parseCliChildJob, type CliChildJob, type CliChildReport } from "../engine/src/core/cli-child-report";
 import { projectOfAgentWorktree } from "../engine/src/core/engine-owned-paths";
@@ -44,9 +44,12 @@ function projectOf(root: string, work: CliChildJob["work"]): string | null {
   return repository.ok ? repository.value : root;
 }
 
-/** `judge`, which hears of no call that is outside the work. */
-const within = (work: CliChildJob["work"], judge: ChildJudge): ChildJudge =>
-  Object.freeze({ ...judge, before: async (call) => outsideWork(call, work) ?? judge.before(call) });
+/** `judge`, which hears of no call that is outside the work, and of no end the parent asked for. */
+const within = (work: CliChildJob["work"], judge: ChildJudge, stopping: AbortSignal): ChildJudge => Object.freeze({
+  ...judge,
+  before: async (call) => outsideWork(call, work) ?? judge.before(call),
+  mayEnd: async (calls) => stopping.aborted ? LET_GO : judge.mayEnd(calls),
+});
 
 /** What cannot even be set up is the program's failure, so that a retry goes elsewhere. */
 function launchable<T>(launch: () => T): DomainResult<T, string> {
@@ -69,10 +72,11 @@ async function runJob(job: CliChildJob, stopping: AbortSignal): Promise<CliChild
   const asked = `Task: ${task}`;
   const session = await openCliChildSession({ cwd: root, prompt: asked, systemPrompt });
   try {
-    const bridge = await openCliChildBridge(within(work, session.judge), dialect, directory);
+    const bridge = await openCliChildBridge(within(work, session.judge, stopping), dialect, directory);
     try {
       const prompt = [asked, ...session.notes].join("\n\n");
-      const launched = launchable(() => launch({ job, root, project, prompt, hookCommand: bridge.hookCommand }));
+      const { hookCommand, endCommand } = bridge;
+      const launched = launchable(() => launch({ job, root, project, prompt, hookCommand, endCommand }));
       if (!launched.ok) return { kind: "unable", scope: "backend", reason: launched.error };
       // A signal is heard only once the event loop turns, and one that came before the program is there does not reach it.
       await setImmediate();

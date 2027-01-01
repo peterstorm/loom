@@ -95,6 +95,24 @@ export function outsideWork(call: PiChildCall, work: JudgedWork): string | null 
   return call.toolName === "bash" && !commands ? "this Agent runs no commands" : null;
 }
 
+// ─── The end of the run ───────────────────────────────────────────────────
+
+/** Whether a program that is about to end may. */
+export type EndVerdict = Readonly<{ kind: "let-go" }> | Readonly<{ kind: "hold"; message: string }>;
+export const LET_GO: EndVerdict = Object.freeze({ kind: "let-go" });
+
+/**
+ * How a program asks before it ends, and is kept working. It is no `HookReport`,
+ * because its doubts go the other way: a call without a clear answer is refused, and an end
+ * without one is let go, with `SILENT_HOOK`. So only `hold` keeps a program from its end.
+ */
+export type ChildEnds = Readonly<{
+  /** Whether `payload` asks for the end of the run. */
+  isEnd: (payload: unknown) => boolean;
+  /** Keeps the program working, with `message` in front of it. */
+  hold: (message: string) => HookAnswer;
+}>;
+
 export type ChildDialect = Readonly<{
   program: CliBackend;
   read: (payload: unknown) => HookReport;
@@ -104,6 +122,8 @@ export type ChildDialect = Readonly<{
   refuse: (reason: string) => HookAnswer;
   /** Tells the model that the report of a finished call was not accepted. */
   reject: (reason: string) => HookAnswer;
+  /** Null for a program that has nothing to ask with before it ends. */
+  ends: ChildEnds | null;
   /** The conversation in all the program printed. */
   turns: (stdout: string) => readonly ChildTurn[];
 }>;

@@ -159,6 +159,25 @@ describe("claudeChildResult", () => {
   });
 });
 
+describe("the end of a claude", () => {
+  const { ends } = claudeDialect(CWD, (whole) => whole);
+
+  it("is asked for by the Stop hook alone, whatever else the payload says", () => {
+    fc.assert(fc.property(fc.oneof(fc.jsonValue(), fc.dictionary(fc.string(), fc.jsonValue())), (payload) => { expect(ends?.isEnd(payload)).toBe(false); }));
+    fc.assert(fc.property(fc.dictionary(fc.string(), fc.jsonValue()), (more) => { expect(ends?.isEnd({ ...more, hook_event_name: "Stop" })).toBe(true); }));
+    for (const hook_event_name of ["PreToolUse", "SubagentStop", "StopFailure"]) expect(ends?.isEnd({ hook_event_name })).toBe(false);
+  });
+
+  it("is put off by the exit it takes for a block, with the message as the reason", () => {
+    expect(ends?.hold("the test fails")).toEqual({ exit: 2, stdout: "", stderr: "the test fails" });
+  });
+
+  it("leaves a turn without a message when it was put off: claude shows the reason as a user's text", () => {
+    const feedback = { type: "user", isSynthetic: true, message: { role: "user", content: [{ type: "text", text: "Stop hook feedback:\n[hook]: the test fails" }] } };
+    expect(parseClaudeTurn(JSON.stringify(feedback))).toEqual({ kind: "returned", results: [] });
+  });
+});
+
 describe("parseClaudeTurn", () => {
   it.each(["", "not json", "[]", "{}", JSON.stringify({ type: "system" }), JSON.stringify({ type: "result", message: { content: [] } })])("is null for %s", (line) => {
     expect(parseClaudeTurn(line)).toBeNull();

@@ -20,7 +20,7 @@ type Ended = Readonly<{ result: PiChildResult; told: string }>;
 
 /** One judged call. `ended` is null until the call has ended, and stays null for one the program itself refused. */
 type JudgedCall =
-  | Readonly<{ kind: "refused"; call: PiChildCall }>
+  | Readonly<{ kind: "refused"; call: PiChildCall; reason: string }>
   | Readonly<{ kind: "allowed"; call: PiChildCall; ended: Ended | null }>;
 
 /** `fault` is the first report that cannot be true; from then on the run counts for nothing. */
@@ -36,7 +36,7 @@ const withCall = (record: ChildRecord, judged: JudgedCall): ChildRecord =>
 export const isUnjudged = ({ calls }: ChildRecord, call: PiChildCall): boolean => !calls.has(call.toolCallId);
 
 export const withJudgement = (record: ChildRecord, call: PiChildCall, refusal: string | null): ChildRecord =>
-  withCall(record, refusal === null ? { kind: "allowed", call, ended: null } : { kind: "refused", call });
+  withCall(record, refusal === null ? { kind: "allowed", call, ended: null } : { kind: "refused", call, reason: refusal });
 
 /** Why a result is not one of a call that was allowed and is still running, or null when it is. */
 export function unexpectedResult(record: ChildRecord, { toolCallId, toolName, input }: PiChildResult): string | null {
@@ -73,11 +73,31 @@ export type PiChildMessage =
 const callPart = ({ toolName, toolCallId, input }: PiChildCall): MessagePart =>
   Object.freeze({ type: "toolCall", id: toolCallId, name: toolName, arguments: input });
 
+const saidBy = (content: readonly MessagePart[]): PiChildMessage => Object.freeze({ role: "assistant", content: Object.freeze(content) });
+
+const resultMessage = ({ toolCallId, toolName }: Pick<PiChildCall, "toolCallId" | "toolName">, content: PiChildResult["content"], isError: boolean): PiChildMessage =>
+  Object.freeze({ role: "toolResult", toolCallId, toolName, content, isError });
+
 /** A call nobody judged. It is kept under its own name, so that a file it names is still seen; Pi's Bash always has a command. */
 const unjudgedPart = ({ id, tool, input }: Extract<Said, { kind: "call" }>): MessagePart =>
   Object.freeze({ type: "toolCall", id, name: tool, arguments: tool === "Bash" && typeof input.command !== "string" ? { ...input, command: "" } : input });
 
 const asText = (text: string): PiChildResult["content"] => Object.freeze([Object.freeze({ type: "text", text })]);
+
+/** How a judged call ended, as far as the hooks tell. */
+const resultKnown = (judged: JudgedCall): readonly PiChildMessage[] => {
+  if (judged.kind === "refused") return [resultMessage(judged.call, asText(judged.reason), true)];
+  return judged.ended === null ? [] : [resultMessage(judged.call, judged.ended.result.content, judged.ended.result.isError)];
+};
+
+/**
+ * What the end of a run is judged over before the program has ended: every judged
+ * call, in the messages `childMessages` gives the parent of it. A refused one is among
+ * them, as in a Pi child's own session, or the two would judge different files.
+ * Only a call that never came to Loom is missing: the stream alone tells of it.
+ */
+export const judgedMessages = ({ calls }: ChildRecord): readonly PiChildMessage[] =>
+  Object.freeze([...calls.values()].flatMap((judged) => [saidBy([callPart(judged.call)]), ...resultKnown(judged)]));
 
 /**
  * The result settlement reads for one call. An implementer's output proves a test
@@ -88,17 +108,14 @@ const asText = (text: string): PiChildResult["content"] => Object.freeze([Object
 function resultOf({ program, work }: JudgedRun, judged: JudgedCall | undefined, tool: string, { id, text, told, ran }: Returned): DomainResult<PiChildMessage, string> {
   if (judged?.kind === "allowed" && judged.ended !== null) {
     if (told !== judged.ended.told) return failure(`what a ${tool} call came to was reported to Loom otherwise than ${program} says`);
-    const { toolName, content, isError } = judged.ended.result;
-    return success(Object.freeze({ role: "toolResult", toolCallId: id, toolName, content: work === "read" ? asText(text) : content, isError }));
+    const { content, isError } = judged.ended.result;
+    return success(resultMessage(judged.call, work === "read" ? asText(text) : content, isError));
   }
   if (ran) {
     if (judged === undefined) return failure(`a ${tool} call ran that Loom did not judge`);
     return failure(judged.kind === "refused" ? `a ${tool} call ran that Loom had refused` : `how a ${tool} call ended was not reported to Loom`);
   }
-  return success(Object.freeze({
-    role: "toolResult", toolCallId: id, toolName: judged?.call.toolName ?? tool,
-    content: asText(text), isError: true,
-  }));
+  return success(resultMessage(judged?.call ?? { toolCallId: id, toolName: tool }, asText(text), true));
 }
 
 /** Which program ran, and for what. */
@@ -119,7 +136,7 @@ export function childMessages(run: JudgedRun, turns: readonly ChildTurn[], { cal
         const judged = calls.get(part.id);
         return judged === undefined ? unjudgedPart(part) : callPart(judged.call);
       });
-      if (content.length > 0) messages.push(Object.freeze({ role: "assistant", content: Object.freeze(content) }));
+      if (content.length > 0) messages.push(saidBy(content));
       continue;
     }
     for (const returned of turn.results) {
