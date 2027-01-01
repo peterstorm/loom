@@ -1,15 +1,20 @@
 /** The bridge through the real hook program and socket; only the judge is a plain object. */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { childHookCommand, openCliChildBridge, type ChildJudge, type CliChildBridge } from "../../../pi/cli-child-bridge";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { childEndCommand, childHookCommand, END_HOOK_SECONDS, openCliChildBridge, type ChildJudge, type CliChildBridge } from "../../../pi/cli-child-bridge";
 import { agyDialect } from "../../src/core/agy-child-tools";
+import { STOP_HOOK_BUDGET_MS } from "../../src/core/affected-stop-check-types";
 import { claudeDialect, parseClaudeTurn } from "../../src/core/claude-child-tools";
-import type { PiChildResult } from "../../src/core/cli-child-dialect";
-import { childMessages } from "../../src/core/cli-child-record";
+import { LET_GO, type EndVerdict, type PiChildResult } from "../../src/core/cli-child-dialect";
+import { childMessages, type PiChildMessage } from "../../src/core/cli-child-record";
 import { restoreSpilledOutput } from "../../src/handlers/post-tool-use/record-evidence";
+import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
+
+const PACKAGE_PI = join(LOOM_PACKAGE_ROOT, "pi");
 
 let dir: string;
 let bridge: CliChildBridge | null;
@@ -20,7 +25,7 @@ afterEach(async () => {
 });
 
 const seen: PiChildResult[] = [];
-const ALLOW: ChildJudge = { before: async () => null, after: async (result) => { seen.push(result); return result; } };
+const ALLOW: ChildJudge = { before: async () => null, after: async (result) => { seen.push(result); return result; }, mayEnd: async () => LET_GO };
 beforeEach(() => { seen.length = 0; });
 
 type Said = Readonly<{ code: number | null; stdout: string; stderr: string }>;
@@ -174,7 +179,185 @@ describe("the bridge", () => {
   });
 });
 
+describe("the end of a claude at the bridge", () => {
+  const STOP = { hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done.", background_tasks: [], session_crons: [], cwd: "/repo" };
+  const HOLD: EndVerdict = { kind: "hold", message: "the test fails" };
+  const HELD: Said = { code: 2, stdout: "", stderr: "the test fails" };
+  const LET_GO_SILENTLY: Said = { code: 0, stdout: "", stderr: "" };
+  const pause = (ms: number) => new Promise((next) => setTimeout(next, ms));
+  let notes: string[];
+  beforeEach(() => {
+    notes = [];
+    vi.spyOn(process.stderr, "write").mockImplementation((line) => { notes.push(String(line)); return true; });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+  /** The end's own command and the calls', at one bridge. */
+  const openBoth = async (judge: ChildJudge) => {
+    bridge = await openCliChildBridge(judge, CLAUDE, dir);
+    const { hookCommand, endCommand } = bridge;
+    return { say: (payload: unknown) => hook(hookCommand, payload), end: (payload: unknown = STOP) => hook(endCommand, payload) };
+  };
+
+  it("is put off with the judge's message, and asked for again each time", async () => {
+    const verdicts = [HOLD, HOLD, LET_GO];
+    const { end } = await openBoth({ ...ALLOW, mayEnd: async () => verdicts.shift()! });
+    expect([await end(), await end(), await end()]).toEqual([HELD, HELD, LET_GO_SILENTLY]);
+    expect(notes).toEqual([]);
+  });
+
+  it("is put off with the whole of a long message", async () => {
+    const message = "a failing test\n".repeat(20_000);
+    const { end } = await openBoth({ ...ALLOW, mayEnd: async () => ({ kind: "hold", message }) });
+    expect(await end()).toEqual({ code: 2, stdout: "", stderr: message });
+    // The bridge of a real run is in bun.
+    expect(await hook(bridge!.endCommand.replace(process.execPath, "bun"), STOP)).toEqual({ code: 2, stdout: "", stderr: message });
+  });
+
+  it("is judged after the end of every call that came before it was recorded", async () => {
+    const order: string[] = [];
+    const { say, end } = await openBoth({
+      ...ALLOW,
+      after: async (result) => { await pause(300); order.push("call"); return result; },
+      mayEnd: async () => { order.push("end"); return LET_GO; },
+    });
+    await say(pre("a"));
+    const reported = say(post("a"));
+    await pause(150);
+    await Promise.all([reported, end()]);
+    expect(order).toEqual(["call", "end"]);
+  });
+
+  it("is judged over every judged call, a refused one too, each as the judge left it", async () => {
+    let over: readonly PiChildMessage[] = [];
+    const { say, end } = await openBoth({
+      before: async ({ toolCallId }) => toolCallId === "b" ? "not your file" : null,
+      after: async (result) => ({ ...result, content: [{ type: "text", text: "as judged" }] }),
+      mayEnd: async (calls) => { over = calls; return LET_GO; },
+    });
+    await say(pre("a"));
+    await say(post("a"));
+    await say(pre("b"));
+    await say(pre("c"));
+    await end();
+    const call = (id: string) => ({ role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command: "npm test" } }] });
+    const result = (toolCallId: string, text: string, isError: boolean) => ({ role: "toolResult", toolCallId, toolName: "bash", content: [{ type: "text", text }], isError });
+    expect(over).toEqual([call("a"), result("a", "as judged", false), call("b"), result("b", "not your file", true), call("c")]);
+  });
+
+  it("is let go when the judge breaks, and the operator is told", async () => {
+    const { end } = await openBoth({ ...ALLOW, mayEnd: () => Promise.reject(new Error("broken")) });
+    expect(await end()).toEqual(LET_GO_SILENTLY);
+    expect(notes.join("")).toContain("broken");
+  });
+
+  it("and every call are still judged after the judge broke once", async () => {
+    const once = <T,>(then: T) => {
+      let broke = false;
+      return async (): Promise<T> => {
+        if (broke) return then;
+        broke = true;
+        throw new Error("broken");
+      };
+    };
+    const { say, end } = await openBoth({ ...ALLOW, before: once("not your file"), mayEnd: once(HOLD) });
+    expect(await say(pre("a"))).toMatchObject({ code: 2, stderr: expect.stringContaining("broken") });
+    expect(await say(pre("b"))).toEqual({ code: 2, stdout: "", stderr: "not your file" });
+    expect(await end()).toEqual(LET_GO_SILENTLY);
+    expect(await end()).toEqual(HELD);
+    expect(await say(pre("c"))).toEqual({ code: 2, stdout: "", stderr: "not your file" });
+  });
+
+  it.each([
+    ["no JSON", "{"],
+    ["a call's", pre("a")],
+    ["nothing", null],
+  ])("is let go when what asks for it is %s, and nobody is asked", async (_what, payload) => {
+    let asked = false;
+    const { end } = await openBoth({ ...ALLOW, mayEnd: async () => { asked = true; return HOLD; } });
+    expect(await end(payload)).toEqual(LET_GO_SILENTLY);
+    expect(asked).toBe(false);
+    expect(notes).toHaveLength(1);
+  });
+
+  it("is let go once the record has a fault: the run counts for nothing any more", async () => {
+    const { say, end } = await openBoth({ ...ALLOW, mayEnd: async () => HOLD });
+    await say(post("made-up"));
+    expect(await end()).toEqual(LET_GO_SILENTLY);
+    expect(notes.join("")).toContain("was allowed");
+  });
+
+  it("is let go when nobody listens, nobody answers in time, the answer is broken, or the hook cannot start: the opposite of a call", async () => {
+    const nobody = childEndCommand(join(dir, "nobody"));
+    expect(await hook(nobody, STOP)).toMatchObject({ code: 0, stdout: "", stderr: expect.stringContaining("so it may end") });
+    expect((await hook(nobody.replace("cli-child-end-hook.mjs", "gone.mjs"), STOP)).code).toBe(0);
+
+    bridge = await openCliChildBridge({ ...ALLOW, mayEnd: async () => { await pause(900); return HOLD; } }, CLAUDE, dir);
+    expect(await hook(childEndCommand(join(dir, "judge"), 200), STOP)).toMatchObject({ code: 0, stderr: expect.stringContaining("no answer in time") });
+
+    for (const [name, status, said] of [["broken", 200, "{"], ["odd", 200, '{"exit":3,"stdout":"","stderr":""}'], ["refusing", 500, '{"exit":2,"stdout":"","stderr":"no"}']] as const) {
+      const server = createServer((_request, response) => { response.writeHead(status).end(said); });
+      await new Promise<void>((listening) => { server.listen(join(dir, name), listening); });
+      expect((await hook(childEndCommand(join(dir, name)), STOP)).code).toBe(0);
+      expect((await hook(childHookCommand(join(dir, name)), pre("a"))).code).toBe(2);
+      server.close();
+    }
+  });
+
+  it("is waited for when the program is gone meanwhile: a check may still run in its worktree", async () => {
+    let judged = false;
+    let asked = false;
+    const { end } = await openBoth({ ...ALLOW, mayEnd: async () => { asked = true; await pause(400); judged = true; return HOLD; } });
+    const ended = end();
+    while (!asked) await pause(10);
+    await bridge?.close();
+    expect(judged).toBe(true);
+    expect((await ended).code).toBe(0);
+  });
+
+  it.each([
+    ["one that asks for no end", "{"],
+    ["another end", STOP],
+  ])("is waited for also when %s came after it", async (_what, later) => {
+    const judged: number[] = [];
+    let asked = 0;
+    const { end } = await openBoth({ ...ALLOW, mayEnd: async () => { const mine = asked += 1; await pause(400); judged.push(mine); return HOLD; } });
+    const first = end();
+    while (asked === 0) await pause(10);
+    const second = end(later);
+    // The one that asks for no end is answered at once; the other waits its turn.
+    if (later === "{") await second;
+    else await pause(150);
+    await bridge?.close();
+    expect(judged).toEqual(later === "{" ? [1] : [1, 2]);
+    await Promise.all([first, second]);
+  });
+
+  it.each([["no end was asked for", 0], ["an end was answered", 1]])("leaves nothing that keeps the process alive once the bridge is closed when %s", (_what, ends) => {
+    const program = `
+      const { openCliChildBridge } = await import(${JSON.stringify(join(PACKAGE_PI, "cli-child-bridge.ts"))});
+      const { claudeDialect } = await import(${JSON.stringify(join(PACKAGE_PI, "../engine/src/core/claude-child-tools.ts"))});
+      const judge = { before: async () => null, after: async (result) => result, mayEnd: async () => ({ kind: "let-go" }) };
+      const bridge = await openCliChildBridge(judge, claudeDialect("/repo", () => null), ${JSON.stringify(dir)});
+      for (let at = 0; at < ${ends}; at += 1) await Bun.spawn(["sh", "-c", bridge.endCommand], { stdin: new Blob([${JSON.stringify(JSON.stringify(STOP))}]) }).exited;
+      await bridge.close();
+      console.log("closed");
+    `;
+    expect(spawnSync("bun", ["-e", program], { encoding: "utf8", timeout: 10_000 })).toMatchObject({ status: 0, signal: null, stdout: "closed\n" });
+  }, 15_000);
+
+  it("has more time than the checks may take, and claude more than the hook", () => {
+    const waits = Number(/'?(\d+)'?; \[/.exec(childEndCommand("/judge"))?.[1]);
+    expect(waits).toBeGreaterThan(STOP_HOOK_BUDGET_MS);
+    expect(END_HOOK_SECONDS * 1000).toBeGreaterThan(waits);
+  });
+});
+
 describe("the bridge of an agy", () => {
+  it("lets every end go: agy has nothing to ask with", async () => {
+    bridge = await openCliChildBridge({ ...ALLOW, mayEnd: async () => ({ kind: "hold", message: "no" }) }, agyDialect(() => null), dir);
+    expect((await hook(bridge.endCommand, { hookEventName: "Stop" })).code).toBe(0);
+  });
+
   const call = (event: string, more: object = {}) => ({ hookEventName: event, conversationId: "c", stepIdx: 2, toolCall: { name: "run_command", args: { CommandLine: "npm test" } }, ...more });
   const openAgy = async (judge: ChildJudge): Promise<(payload: unknown) => Promise<unknown>> => {
     bridge = await openCliChildBridge(judge, agyDialect(() => null), dir);

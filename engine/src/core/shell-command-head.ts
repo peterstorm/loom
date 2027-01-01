@@ -218,10 +218,11 @@ export function mayRebind(text: string, name: string): boolean {
 const REBINDING_HEADS: ReadonlySet<string> = new Set(["hash", "alias", "enable", "source", ".", "trap", "mapfile", "readarray"]);
 
 /** Variables that decide which program a command name runs, or inject code
- *  into every program: the search path, bash's command and alias tables, and
- *  the dynamic loaders' preload and search variables. */
+ *  into every program: the search path, bash's command and alias tables, the
+ *  dynamic loaders' preload and search variables, and bun's own options (its
+ *  `--preload` among them). */
 const RESOLUTION_VARIABLES: readonly string[] = ["PATH", "BASH_CMDS", "BASH_ALIASES"];
-const LOADER_VARIABLE = /(?<![A-Za-z0-9_$])(?:LD|DYLD)_[A-Z_]+/;
+const LOADER_VARIABLE = /(?<![A-Za-z0-9_$])(?:(?:LD|DYLD)_[A-Z_]+|BUN_OPTIONS)/;
 
 /** How deep a literal `eval` is followed into the text it runs; deeper fails closed. */
 export const MAX_EVAL_DEPTH = 4;

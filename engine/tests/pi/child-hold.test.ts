@@ -402,7 +402,7 @@ describe("a phase child", () => {
 describe("the word a child leaves", () => {
   it("is absent, readable or damaged, and each is told as what it is", () => {
     expect(describeChildStop(readChildStop(KEY)))
-      .toMatch(/^this child left no word that it checked itself: its Pi is older than 0\.87\.0, .* aborted, failed or ended first, or its record could not be written$/);
+      .toMatch(/^this child left no word that it checked itself: its Pi is older than 0\.87\.0, .* aborted, failed or ended first, the hook before its end got no answer from the process that judges it, or its record could not be written$/);
     mkdirSync(dirname(childStopPath(KEY)), { recursive: true });
     for (const [text, told] of [
       ['{"kind":"judged","holds":0}', null],

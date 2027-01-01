@@ -125,7 +125,7 @@ Declare invariants in an `## Invariants` section. Each has a tier and names its 
 - **`checkable`** needs a `**Rule file:**`. You write the rule JSON yourself, in the regex rule format of `$LOOM_DIR/lint-rules/README.md`, into the project's one rules directory: `.claude/linter/rules/`, which both harnesses read (`.pi/linter/rules/` only in a Pi-only project that has no `.claude/linter/rules/`; never both). The filename and the JSON `name` field are the same `inv-<n>-<slug>`. The rule is then enforced from the first edit of wave 1. After writing rules, prove they load:
 
   ```bash
-  bun "$LOOM_DIR"/engine/src/cli.ts helper validate-lint-rules
+  bun --cwd=/ "$LOOM_DIR"/engine/src/cli.ts helper validate-lint-rules
   ```
 
   With no argument it validates the project's rules directory. Naming a directory that does not exist is an error.
@@ -191,6 +191,8 @@ A contract fixes behavior before the code exists. One task writes the surface co
 - `**Statement:**` gives the observable behavior and what is refused.
 - Several contracts per feature are normal. A vertical slice with `**Types file:** none` carries the controls that must fail.
 - Contracts need a verification manifest whose test check writes a JUnit report, with the test runner as its own check or the last step of one. Say so in the plan when the project has none, so the operator installs it before Tasks are populated.
+
+**Plan an early test of each contract.** Order the phases so that one covered Requirement is completed by the first or second Wave that builds toward the contract: a thin path through the real entry point, with the rest behind it still simple. A contract that two or more Waves build toward before any gate can require one of its tests is refused at decompose unless it gives a reason. When the plan forces that order (a later phase delivers what every test needs), say why in the plan, so decompose can state it.
 
 Decompose creates one contract task per `CT-N` in an early Wave, and every task completing a covered Requirement depends on it. The frozen bytes change afterwards only through an operator Contract Revision.
 

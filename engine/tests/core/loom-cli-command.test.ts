@@ -30,29 +30,29 @@ const AWKWARD = loomCommandsAt(AWKWARD_ROOT);
 
 describe("every spelling that names the package", () => {
   it("mutationCheck: the Task mutation check for one Task", () => {
-    expect(PLAIN.mutationCheck("T2")).toBe("bun '/opt/loom/engine/src/cli.ts' helper mutation-check --task 'T2'");
+    expect(PLAIN.mutationCheck("T2")).toBe("bun --cwd=/ '/opt/loom/engine/src/cli.ts' helper mutation-check --task 'T2'");
   });
 
   it("ownerCheck: the Task owner check for one Task", () => {
-    expect(PLAIN.ownerCheck("T2")).toBe("bun '/opt/loom/engine/src/cli.ts' helper owner-check --task 'T2'");
+    expect(PLAIN.ownerCheck("T2")).toBe("bun --cwd=/ '/opt/loom/engine/src/cli.ts' helper owner-check --task 'T2'");
   });
 
   it("auditNonce: how the parent obtains a receipt binding for one owner's artifact", () => {
     expect(PLAIN.auditNonce("/runs/run 1", anAgentId("security-hunter-agent--2"))).toBe(
-      "bun '/opt/loom/engine/src/cli.ts' helper security-audit nonce --out '/runs/run 1' " +
+      "bun --cwd=/ '/opt/loom/engine/src/cli.ts' helper security-audit nonce --out '/runs/run 1' " +
         "--artifact agents/security-hunter-agent--2/artifacts/<file>",
     );
   });
 
   it("verificationImport: the import of a finished verification run into its audit", () => {
     expect(PLAIN.verificationImport("/tmp/my audit", "run.verify-w1-g1-0123456789ab")).toBe(
-      "bun '/opt/loom/engine/src/cli.ts' helper security-audit verify --out '/tmp/my audit' --from 'run.verify-w1-g1-0123456789ab'",
+      "bun --cwd=/ '/opt/loom/engine/src/cli.ts' helper security-audit verify --out '/tmp/my audit' --from 'run.verify-w1-g1-0123456789ab'",
     );
   });
 
   it.each(["security-verification", "standalone-disposition"] as const)("orchestrationStart: the start of %s under a runs root", (program) => {
     expect(PLAIN.orchestrationStart(program, "/tmp/my audit's runs")).toBe(
-      `bun '/opt/loom/engine/src/cli.ts' helper orchestration start ${program} --runs-root '/tmp/my audit'\\''s runs'`,
+      `bun --cwd=/ '/opt/loom/engine/src/cli.ts' helper orchestration start ${program} --runs-root '/tmp/my audit'\\''s runs'`,
     );
   });
 
@@ -74,6 +74,11 @@ describe("every spelling that names the package", () => {
     expect(PLAIN.readOnlyScripts).toContain(join("/opt/loom", "scripts", "read-context-section.ts"));
   });
 
+  it("typedScripts: every script that is typed in another repository, the read-only ones among them", () => {
+    expect(PLAIN.typedScripts).toEqual(["/opt/loom/engine/src/cli.ts", "/opt/loom/scripts/lint-project.ts", ...PLAIN.readOnlyScripts]);
+    for (const script of LOOM_COMMANDS.typedScripts) expect(existsSync(script), script).toBe(true);
+  });
+
   it("each member works detached from the value it came from", () => {
     const { mutationCheck, securityLens } = PLAIN;
     expect(mutationCheck("T1")).toBe(PLAIN.mutationCheck("T1"));
@@ -81,9 +86,9 @@ describe("every spelling that names the package", () => {
   });
 });
 
-/** The words `sh` reads `command` as, with `bun` replaced by a printer of its argv: run from `cwd`. */
+/** The words `sh` reads `command` as, with `bun --cwd=/` replaced by a printer of its argv: run from `cwd`. */
 function shellWords(command: string, cwd: string): readonly string[] {
-  const printed = spawnSync("sh", ["-c", command.replace(/^bun /, "printf '%s\\n' ")], { cwd, encoding: "utf8" });
+  const printed = spawnSync("sh", ["-c", command.replace(/^bun --cwd=\/ /, "printf '%s\\n' ")], { cwd, encoding: "utf8" });
   expect(printed.status, printed.stderr).toBe(0);
   return printed.stdout.split("\n").slice(0, -1);
 }
@@ -137,7 +142,7 @@ describe("a root holding a space or a single quote", () => {
 
   it("the CLI is quoted the one way sh reads back", () => {
     expect(AWKWARD.mutationCheck("T2"))
-      .toBe("bun '/home/o'\\''brien/my plugins/loom/engine/src/cli.ts' helper mutation-check --task 'T2'");
+      .toBe("bun --cwd=/ '/home/o'\\''brien/my plugins/loom/engine/src/cli.ts' helper mutation-check --task 'T2'");
   });
 
   it("the sandbox script and lens paths keep the root verbatim", () => {

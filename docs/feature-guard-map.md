@@ -85,10 +85,11 @@ This map states no sizes: every change moves them, and the tree itself answers.
 | `/spec-check` | Read-only implementation-vs-requirements audit | reads | No |
 | `/brainstorming`, `/specify`, `/clarify` | Requirements-only phases | only under `/loom` | No |
 | `/lint-project` | Set up + run the two-tier linter | No | No |
+| `/retro [--wave <N>]` | Retrospective from engine-recorded friction | reads, records `retro_records` | No |
 
 Skip flags are explicit lifecycle bypasses recorded in the State File at `init-state`
 (`--skip-specify` implies brainstorm+specify+clarify). `--complete`/`--abort` are
-deliberately **not** implemented flags: completion goes through `helper orchestration
+deliberately **not** implemented flags: completion goes through `helper
 complete-orchestration` after the final Wave Gate; abandonment through the guarded
 cleanup helper. *(docs — verified against phase-init and the operations doc.)*
 
@@ -124,7 +125,8 @@ Fail-closed on crash.
 `bun engine/src/cli.ts <hook-type> <handler>`. Facts:
 
 - **It enters the session's directory itself (ADR-0229).** The shims start bun in `/` and name the directory in
-  `LOOM_SESSION_DIRECTORY`; the launcher enters it first, or ends with status 1 when it cannot.
+  `LOOM_SESSION_DIRECTORY`; the launcher enters it first, or ends with status 1 when it cannot. A command that is
+  typed starts bun there too (`core/bun-root-start.ts`, ADR-0230), and the launcher enters the shell's `PWD`.
   *Why:* bun runs what a bunfig.toml in its directory preloads, and a session's repository may be a stranger's.
 - **It is a launcher (ADR-0115).** Before any other engine module loads it reads the
   governing Claude Code State File's pin (`engine-launch.ts`, by the engine's own rule in
@@ -613,9 +615,13 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   no policy waives artifact proof or review.
 - **I6 red-then-green**: did one attempt epoch show a behavioral red on the Task's own
   test files (frozen test-file classification per ADR-0025) before the first
-  implementation write, then green? The judge (`red-then-green.ts`) reads only the
-  ledger epoch view. *Honest residual:* it proves the **logged history** shows
-  test-first work; an unlogged write (interpreter, generator) is invisible — see §8.2.
+  implementation write, then green? The judge (`red-then-green.ts`) reads the
+  ledger epoch view and, under an engine-run graph, the Run Scope bytes too (ADR-0154):
+  an admitted run whose scope observed an implementation file that every
+  pre-implementation baseline records, at bytes none of them holds, witnesses the
+  write. *Honest residual:* without engine-run scopes a write made
+  through an interpreter or generator leaves no FileWrite, and even with them a write
+  made and undone between runs is invisible — see §8.2.
   Since ADR-0124 the verdict is the last step of one fold, `readRedThenGreen`, which says
   where an epoch stands (`RedThenGreenProgress`: red-owed, implementation-open,
   order-broken, green-owed, shown, no-test-files). The in-flight feedback reads the same
@@ -1229,9 +1235,11 @@ records receipts; on resume an already-receipted effect is **reconciled, not rer
 Two tiers, **both fail closed**: the immediate tier (regex + immediate programmatic
 rules) runs after every edit (`lint-file.sh`) and returns a **block** carrying the
 violations (or the engine error) — the edit has landed, but the model is told at once
-and the run cannot treat it as clean; the full tier runs at the Wave Gate
-(`lint-wave-gate`), with **lint runtime skew** detection (whether the lint that judged
-a branch ran over the same bytes now current).
+and the run cannot treat it as clean; the full tier runs at every Task's stop and
+settlement (ADR-0164), in the Change Gate (ADR-0162), at the Wave Gate
+(`lint-wave-gate`), and in whole-project scans (`lint-project`). At Task stop, settlement,
+and the Wave Gate a refusal carries **lint runtime skew** detection (whether the
+branch's rule files differ from those of the runtime that judged it).
 
 Scoping model — "everything is linted; exclusions are explicit and reasoned":
 
@@ -1239,8 +1247,9 @@ Scoping model — "everything is linted; exclusions are explicit and reasoned":
   governed Markdown; exclusions are a parsed, validated list (`exclude-pattern.ts`:
   suffix vs directory entries; an entry that would not mean what its author wrote is
   **refused by name** — empty, bare `/`, `.`/`..` segments, byte-for-byte globs);
-- every subtracting list is **decay-checked**: an exclusion, root, shell, boundary,
-  capability grant, external name, or baseline entry that names nothing fails the run
+- every subtracting list is **decay-checked by `lint-project`**: an exclusion, root,
+  shell, boundary, capability grant, external name, or baseline entry that names nothing
+  fails the run
   (ADR-0079: a word that lives outside the source is listed as an external name);
 - every opt-in rule family (`boundaries`, `pureModules`, `requireGovernance`,
   `docReferences`) is configured or declined-with-reason; neither is a coverage gap
@@ -1255,8 +1264,8 @@ be named by a boundary — an ungoverned file is a violation), `no-io-in-pure-mo
 `switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`,
 `no-wire-cast`, `no-unread-failure`, `no-dangling-doc-reference` (every reference in a governed doc/code
 resolves), `fugue-generated-integrity`, `max-function-lines`, `prefer-array-methods`,
-`no-nested-ternary`. Grandfathered violations live in **baselines** that decay-check
-on every full run.
+`no-nested-ternary`. Grandfathered violations live in **baselines** that a full-tier
+`lint-project` run decay-checks.
 
 **ReDoS safety (ADR-0002)**: static regex analysis plus a runtime timeout wrapper —
 a project-supplied regex rule cannot hang the edit loop.
@@ -1381,7 +1390,7 @@ per-mechanism *why it works* and *what remains*.
 | 1 | Agent says "done" | Engine-derived proof obligations (§4.6) | Completion is a pure derivation from evidence the engine minted, not a claim | Semantic correctness of the work is still the model's |
 | 2 | Transcript *looks* green | Ledger TestRun facts + structured reports + trust rules (§4.5) | Ground truth (report bytes + call-scoped freshness + exit ownership) outranks prose | Ledger covers logged facts only (§8.2) |
 | 3 | `npm test \|\| true` grades itself | Exit-ownership rule at real head position | Runner inside `$(…)`, after `\|\| true`, or backgrounded never owns the exit | Unclassified spellings (e.g. `npm --prefix <dir> run verify`) fall to untrusted, the safe side — §8.1 |
-| 4 | Test-first skipped | I6 red-then-green over the attempt epoch, held in flight by `guard-red-then-green` (ADR-0124) | The red run must precede the first logged implementation write; the write that would break the order is refused before it lands | Unlogged writes invisible (§8.2) |
+| 4 | Test-first skipped | I6 red-then-green over the attempt epoch, held in flight by `guard-red-then-green` (ADR-0124) | The red run must precede the first implementation write (a ledger write, or a run whose Run Scope shows an implementation file at new bytes); a ledger write that would break the order is refused before it lands | A write made and undone between runs, or any unlogged write without engine-run scopes, is invisible (§8.2) |
 | 5 | Agent authors its own test report | Self-author veto + artifact freshness window | A report the agent wrote this epoch cannot vouch for itself | Same-call forgery residuals documented; sandbox receipts bind artifact, don't authenticate author (§8.6) |
 | 6 | Review rerun omits the old blocker | Review Generation + packet + mandatory prior-id assessments | Omission is structurally impossible: every reviewer must assess every prior id | — |
 | 7 | Caller swaps/skips panel verdicts | Exact slots + complete-roster parser | A partial or foreign roster has no representation | — |
@@ -1447,7 +1456,7 @@ per-mechanism *why it works* and *what remains*.
 | `guard-state-file` | bash | crash ⇒ block | State File, evidence/bindings, machine defs |
 | `guard-subagent-authority` | bash (subagents) | crash ⇒ block | audit/orchestration authority; an attesting attempt's scope; an implementation attempt's Git writes in the project |
 | `record-evidence` | post | never blocks | ledger facts; the in-flight I6 notice (ADR-0124) |
-| `lint-file` | post | blocks on a violation, an engine error or a dead engine (immediate tier) | edit-time rule enforcement; the full tier runs at the Wave Gate |
+| `lint-file` | post | blocks on a violation, an engine error or a dead engine (immediate tier) | edit-time rule enforcement; the full tier runs at Task stop/settlement (ADR-0164), in the Change Gate (ADR-0162), and at the Wave Gate |
 | `type-diagnostics` | post | advisory | type-check feedback in-loop |
 | `mark-subagent-active` | start | records | machine binding, attempt binding |
 | `record-orchestration-spawn` | post | records | correlator ↔ request authority |
@@ -1527,8 +1536,14 @@ still cannot mint trusted evidence from that spelling.
 A file written through `dd of=`, a `$VAR` destination, an interpreter
 (`python -c 'open(…).write(…)'`), a generator, or a build step leaves **no** FileWrite.
 Every judgment over the ledger inherits this: the self-author veto, pass demotion,
-changed-files derivation, and I6. Red-then-green proves the logged history shows
-test-first work — not that no code was written before the red run. Deliberate
+changed-files derivations and, without an engine-run test run, I6. Under an
+`engine-run` graph (ADR-0127) a TestRun's Run Scope captures each implementation
+file's bytes before and after the runner, recording the bytes it ran over or that
+the file moved, and an admitted run whose scope observed an implementation file
+that every pre-implementation baseline records, at bytes none holds, witnesses the
+write as well (ADR-0154). What remains
+invisible is what neither fact holds: a write made and
+undone between runs, and any unlogged write in a graph without engine-run scopes. Deliberate
 trade-off (text-level observability, no FS watcher), honestly documented; the effect
 is that the honest path is the cheap one, and cheating is a *deliberate unlogged
 write* — visible in shell-write ledger records but not prevented.
@@ -1975,7 +1990,7 @@ wire-contract.ts — the Wire Contract's stamping seam ·
 skeleton/* — generation, resolution, conformance, records, refresh, status; pure TS/Java surfaces ·
 shell-* — the shared bash grammar (see §4.4) ·
 owner-verification/* — obligations, coverage, import graph, per-language readers (Java syntax and reach), a file's syntax problem, mutation plan, outcome, verdict, integrity ·
-acceptance-contract/* — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend ·
+acceptance-contract/* — model, tasks, binding, anchor rule, gate, freeze, wire, stop checks, the acceptance trend, late contracts ·
 orchestration-contract/* — the shared kernel: identity, rosters, artifacts, effects, publication, actions
 
 **Added between a28b6d6a and deb8c369** (read from their own source headers, not the
@@ -2084,7 +2099,8 @@ claude-task, claude-worker; agy-task, agy-worker, agy-worker-boundary, agy-worke
 agy-worker-receipt, agy-workspace — isolated worktree, read-only launch and fail-closed hook receipt;
 ADR-0184, ADR-0186, ADR-0192: cli-task-run, cli-child, cli-child-host — the process in which a `claude` or `agy` stands in for a Pi implementer or reviewer,
 cli-child-program, claude-child-program, agy-child-program — how each is started and how its end reads,
-cli-child-session — this extension in Pi's own runner, cli-child-bridge, cli-child-hook.mjs — each call judged by it); spawn machinery (spawn-{claims,
+cli-child-session — this extension in Pi's own runner, cli-child-bridge, cli-child-ask.mjs, cli-child-hook.mjs — each call judged by it,
+cli-child-end-hook.mjs — and the end of a `claude`, ADR-0216); spawn machinery (spawn-{claims,
 claim-shell, graph, lifecycle, marker-expansion, preparation, reservation},
 reserved-{slot,results},
 subagent-{process,result,result-batch,result-route,settlement,stop}); emission

@@ -15,7 +15,7 @@ table, with every refusal). Run the audit through the registered
 `--out <run-dir>`; the run directory is the whole record.
 
 `LOOM_DIR="${CLAUDE_PLUGIN_ROOT}"`, and an operation is
-`bun "$LOOM_DIR/engine/src/cli.ts" helper security-audit <operation> --out <run-dir> …`.
+`bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper security-audit <operation> --out <run-dir> …`.
 The commands the engine prints for the next step already name that CLI by its
 absolute path: run them as printed.
 
@@ -37,7 +37,7 @@ After `assign`, spawn `loom:security-hunter-agent` with a brief that carries:
   `ATTACK-CLASSES.md` and the lens of each companion block. On `--resume`,
   `lenses.json` holds the same list under `rendered`;
 - for a bounded local run, the unchanged output of
-  `bun "$LOOM_DIR/engine/src/cli.ts" helper security-audit nonce --out <run-dir> --artifact agents/<owner-id>/artifacts/<file>`
+  `bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper security-audit nonce --out <run-dir> --artifact agents/<owner-id>/artifacts/<file>`
   (`assign` prints this line for the owner it minted). It names the sandbox
   script by absolute path, so the hunter runs it from the audited repository.
   Skip this on a host without `unshare`: the hunter then files leads only.

@@ -24,7 +24,11 @@ import type { AgentId } from "../engine/src/machine/evidence";
 import { readJsonRecord, writeTaskRecordFile } from "../engine/src/orchestration/task-record-file";
 import { describeCause } from "../engine/src/utils/describe-cause";
 
-/** The type of the message that holds a child open. A launcher sees it as an entry Pi appended to the session. */
+/**
+ * The type of the message that holds a child open. A launcher of a Pi child sees it as an entry Pi
+ * appended to the session. The stream of a child on `claude` has no such entry: there the hold is
+ * a user's text that begins with `Stop hook feedback`.
+ */
 export const CHILD_HOLD_MESSAGE = "loom-stop-check";
 
 /** How a child's last check ended. `holds` counts every hold up to it. */
@@ -98,7 +102,8 @@ export function forgetChildStop(key: ChildStopKey): readonly string[] {
 }
 
 const MISSING_CAUSES =
-  "its Pi is older than 0.87.0, it ran in another program, its run was aborted, failed or ended first, or its record could not be written";
+  "its Pi is older than 0.87.0, it ran on `agy`, its run was aborted, failed or ended first, "
+  + "the hook before its end got no answer from the process that judges it, or its record could not be written";
 
 /** What the last check came to, after the holds before it. */
 const lastCheck = (holds: HoldCount, came: string): string =>

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { parseClaudeTurn } from "../../src/core/claude-child-tools";
 import { toldEnd, type ChildTurn, type PiChildCall, type PiChildResult } from "../../src/core/cli-child-dialect";
-import { childMessages, EMPTY_CHILD_RECORD, isUnjudged, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type JudgedRun } from "../../src/core/cli-child-record";
+import { childMessages, EMPTY_CHILD_RECORD, isUnjudged, judgedMessages, mayWrite, unexpectedResult, withFault, withJudgement, withResult, type ChildRecord, type JudgedRun } from "../../src/core/cli-child-record";
 import { parsePiMessages, piTranscriptToolCalls, piWriteTargets } from "../../../pi/transcript-adapter";
 import { value } from "../fixtures/parse-result";
 
@@ -46,6 +46,37 @@ describe("mayWrite", () => {
 
   it("holds for no command, even one that was allowed: nothing says what else it would do", () => {
     expect(mayWrite(allowed("a"), act("bash", { command: "npm test" }))).toBe(false);
+  });
+});
+
+describe("judgedMessages", () => {
+  /** A judged call: `refused` by Loom, `denied` by the program itself after Loom allowed it, or run. */
+  const step = fc.record({
+    how: fc.constantFrom("ran", "failed", "refused", "denied"),
+    path: fc.constantFrom("/repo/.claude/specs/a.md", "/repo/.claude/specs/b.md", "/repo/src/one.ts", null),
+    text: fc.string({ maxLength: 8 }),
+  });
+
+  it("is what the parent is told of the same judged calls, so both see every write, a refused one too", () => {
+    fc.assert(fc.property(fc.array(step, { maxLength: 8 }), (steps) => {
+      let record: ChildRecord = EMPTY_CHILD_RECORD;
+      const turns = steps.flatMap(({ how, path, text }, at) => {
+        const id = `c${at}`;
+        const act = path === null ? { toolName: "bash", input: { command: "npm test" } } : { toolName: "write", input: { path, content: "x" } };
+        record = withJudgement(record, { type: "tool_call", toolCallId: id, ...act }, how === "refused" ? text : null);
+        const failed = how !== "ran";
+        if (how === "ran" || how === "failed") {
+          record = withResult(record, { type: "tool_result", toolCallId: id, ...act, content: [{ type: "text", text }], isError: failed, details: undefined }, toldEnd(failed, text));
+        }
+        return [path === null ? made(id) : made(id, "Write", { file_path: path, content: "x" }), returned(id, text, failed)];
+      });
+      const callsIn = (messages: readonly unknown[]) => piTranscriptToolCalls(value(parsePiMessages(messages)), "/repo");
+      const [child, parent] = [judgedMessages(record), value(childMessages(RUN, turns, record))].map(callsIn);
+      expect(piWriteTargets(child!)).toEqual(piWriteTargets(parent!));
+      expect(piWriteTargets(child!)).toEqual(steps.flatMap(({ path }) => path ?? []));
+      // Of a call the program refused by itself no hook hears, so the child alone does not know how it ended.
+      expect(child).toEqual(parent!.map((call, at) => steps[at]!.how === "denied" ? expect.objectContaining({ kind: "unfinished" }) : call));
+    }), { numRuns: 300 });
   });
 });
 
@@ -108,6 +139,12 @@ describe("childMessages", () => {
   it("still names the file of a call that nobody judged and that failed", () => {
     const turns = [made("a", "Edit", { file_path: "/repo/a.ts" }), returned("a", "bad input", true), made("b", "Bash", {}), returned("b", "bad input", true)];
     expect(piWriteTargets(piTranscriptToolCalls(value(parsePiMessages(messages(turns, EMPTY_CHILD_RECORD))), "/repo"))).toEqual(["/repo/a.ts"]);
+  });
+
+  it("goes on over a turn that only told the program to go on", () => {
+    const said = (text: string): ChildTurn => ({ kind: "assistant", said: [{ kind: "text", text }] });
+    expect(messages([said("first"), { kind: "returned", results: [] }, made("a"), returned("a", "ok"), said("second")], ended(allowed("a"), "a")).map(({ role }) => role))
+      .toEqual(["assistant", "assistant", "toolResult", "assistant"]);
   });
 
   it("is what settlement reads: every run that agrees parses, and no run with a forged or unjudged call passes", () => {

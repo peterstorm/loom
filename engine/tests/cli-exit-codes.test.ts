@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { BUN_IN_ROOT } from "../src/core/bun-root-start";
 
 const CLI = join(__dirname, "..", "src", "cli.ts");
 const run = (args: readonly string[], input = "") =>
@@ -30,5 +31,14 @@ describe("CLI exit codes", () => {
     const result = run(["pre-tool-use", "guard-state-file"], JSON.stringify({ tool_name: "Bash", tool_input: { command: 42 } }));
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("non-string Bash command");
+  });
+
+  it.each([
+    [[], "<hook-type> <handler-name>"],
+    [["init-state"], "init-state "],
+  ])("exits 1 with the usage, in the form that is typed, on %j", (args, usage) => {
+    const result = run(args);
+    expect({ status: result.status, stdout: result.stdout }).toEqual({ status: 1, stdout: "" });
+    expect(result.stderr).toContain(`Usage: ${BUN_IN_ROOT} <path>/cli.ts ${usage}`);
   });
 });

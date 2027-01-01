@@ -1,7 +1,7 @@
 # ADR-0216: A Pi child is held open by the same stop checks
 
 ## Status
-Accepted (2026-12-28). Implements loom#571 for Pi children.
+Accepted (2026-12-28). Implements loom#571 for Pi children, and since 2026-12-31 for children on `claude`.
 
 - Amends [ADR-0028](ADR-0028-one-stop-shell-runs-both-checks-sequence-lock-budget-and-counters.md): the stop shell now also
   runs in a Pi child, where it can hold. In the Pi parent it stays report-only.
@@ -75,19 +75,40 @@ A child on `claude` or `agy` is started through a method of Pi that changed its 
 listener, until the listener hears the prompt and the system prompt. The version Pi exports is not used: an environment
 variable can make it name another package than the one that runs. A Pi that takes none of the forms is refused by name.
 
-### The second step: children on `claude`
-These run Loom's extension in a host process (`pi/cli-child-host.ts`), which already holds the child's grant, but no Pi
-agent run ends there. To hold them:
+### The second step: children on `claude` (2026-12-31)
+These run Loom's extension in a host process (`pi/cli-child-host.ts`), which holds the child's grant, but no Pi agent run
+ends there. `claude` asks before it ends, with its `Stop` hook. Seen live with 2.1.354, headless and with
+`--setting-sources ""`: a hook that exits 2 keeps the run going, its reason comes back in the stream as a user's text, the
+hook is asked again at every end, and only the last end prints a result line.
 
-- add a `Stop` hook to the settings `pi/claude-child-program.ts` writes, sent through `pi/cli-child-bridge.ts`;
-- let the host answer it with this module's judgement, as a block with the same message;
-- keep `HOOK_SECONDS`, 360 now, above the budget of the checks;
-- see once, live, that `claude -p` runs a `Stop` hook with `--setting-sources ""` and goes on after a block.
+**A `claude` child that writes is held by the same judge as a Pi child: the host asks Loom's extension the question Pi
+would ask it.**
+
+- **The question is Pi's own event.** The host sends `agent_before_settle` through the `emitBoundary` of Pi's extension
+  runner, the way Pi's own session does, and reads from the answer whether the child goes on and with which message. So
+  `pi/child-hold.ts` stays the only judge, with its counts, its caps and its word for the parent. A Pi before 0.87.0 has
+  neither the event nor that method: the child ends as before, with a line on its stderr.
+- **An end fails open, a call fails closed.** A call that nobody can judge is refused with exit 2. The same exit at an end
+  would keep a child working with nobody there who could let it go. So the end has a hook program of its own
+  (`pi/cli-child-end-hook.mjs`), a type of its own for its command, and an answer that is no part of what a call is told. No
+  judge, no answer in time, an answer that makes no sense and a hook that cannot start all end with 0.
+- **It is judged over every call before it.** The end waits its turn in the one queue of the calls. The host then puts every
+  call it judged, a refused one too, in the session the extension reads, as a Pi child's session does (`judgedMessages`). It
+  makes them as it makes the messages for the parent, so both judge a phase agent over the same writes.
+- **What is not held.** A run whose record of calls has a fault counts for nothing, so nothing of it is repaired. A child
+  whose parent asked it to end is let go. Work that only reads gets no such hook.
+- **The time.** The host may take 360 s for an end, more than the budget of the checks, and `claude` waits 420 s for the
+  hook. When `claude` is gone while a check still runs, the host waits for the check: it runs the project's tests in the
+  child's worktree, and holds the runner lock.
+- **Two limits end a loop.** The caps above, and one of `claude` itself, which ends a turn after too many blocks in a row.
+- **The answer** is the last message, as for a Pi child. The text that told the child to go on is no message of the
+  transcript, and the parent judges everything again.
 
 Children on `agy` stay report-only: `agy` has no event before its end that can ask for another turn.
 
 ## Consequences
-- An implementation or phase agent on Pi repairs what its own stop check finds, without a new attempt.
+- An implementation or phase agent on Pi, or on `claude` under Pi, repairs what its own stop check finds, without a new
+  attempt.
 - Tasks that share one tree meet a held runner lock more often, because the children now take it too. A held lock lets the
   child go, and the parent judges it.
 - The count is a guard against an endless loop, not a security boundary: a child's shell runs as the same user.

@@ -5,6 +5,7 @@ Accepted (2026-12-31).
 
 - Follows [ADR-0115](ADR-0115-a-pinned-taskgraph-runs-its-materialized-engine.md): the launcher enters the session's
   directory before it chooses an engine.
+- Completed by [ADR-0230](ADR-0230-a-typed-loom-command-starts-no-runtime-in-the-repository.md): the commands that are typed.
 - Follows [ADR-0226](ADR-0226-a-guard-that-reaches-no-verdict-refuses-the-call.md): a guard whose engine cannot enter it
   refuses the call.
 
@@ -42,9 +43,8 @@ its models, which holds the provider's key.
 ## Consequences
 - `tests/e2e/hostile-repository.test.ts` runs every script of `hooks.json` in such a repository, with the real engine and a
   type check among them, and refuses a script that starts `bun` by name in any other way.
-- **Not covered: a command that a person or an Agent types.** `bun …/engine/src/cli.ts helper …` in the runbooks and in
-  spawn texts still starts bun where it is typed. The guards recognize those commands by their text, so their form is a
-  decision of its own. Until then, do not run Loom's commands in a repository whose bunfig.toml you have not read.
+- Not covered here: a command that a person or an Agent types. The guards recognize those by their text, so their form is
+  a decision of its own (ADR-0230).
 - Not covered: a TaskGraph pinned to an engine from before this decision. Its hooks start safely, but that engine still
   runs `tsc` and lists a provider's models from the repository until the graph adopts a newer one.
 - Not covered: the checks a project declares, such as stop checks and test collection. They run its code, in its

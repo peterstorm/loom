@@ -33,11 +33,11 @@ printf 'LOOM_DIR=%s\n' "$LOOM_DIR"
 
 **Path notation.** From here on, `{LOOM_DIR}` stands for the printed path. Write that path out literally in every command and file read. Shell variables do not survive from one Bash call to the next, so a later `$LOOM_DIR` would expand to nothing. The same holds for `{date_slug}` and every other `{name}` in this file and its runbooks: replace it with its value before running the line.
 
-- Engine CLI: `bun {LOOM_DIR}/engine/src/cli.ts`
+- Engine CLI: `bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts`
 - Templates: `{LOOM_DIR}/commands/templates/<name>.md`
 - References and runbooks: `{LOOM_DIR}/references/<name>.md`, `{LOOM_DIR}/references/loom/<name>.md`
 
-**3. For `--status`, stop here:** run `bun {LOOM_DIR}/engine/src/cli.ts helper orchestration status` and relay what it prints. Do not assemble a summary from raw state.
+**3. For `--status`, stop here:** run `bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration status` and relay what it prints. Do not assemble a summary from raw state.
 
 **4. Choose the slug.** `{date_slug}` is `YYYY-MM-DD-feature-name`, the same in every phase.
 
@@ -45,7 +45,7 @@ printf 'LOOM_DIR=%s\n' "$LOOM_DIR"
 
 ```bash
 mkdir -p .claude/state .claude/specs/{date_slug}
-bun {LOOM_DIR}/engine/src/cli.ts init-state \
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts init-state \
   [--skip-brainstorm] [--skip-clarify] [--skip-specify] [--skip-plan-alignment] \
   [--skip-plan-design-review] \
   --spec-dir .claude/specs/{date_slug} \
@@ -71,7 +71,7 @@ There is no `--complete` and no `--abort` flag; both are helper invocations in t
 
 - **Model.** Every Loom agent has one LLM Profile. Before each spawn, resolve it and pass the model explicitly; never omit it. A missing or mismatched binding blocks the spawn.
   ```bash
-  bun {LOOM_DIR}/engine/src/cli.ts helper model-profiles agent --agent "<AGENT_NAME>"
+  bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper model-profiles agent --agent "<AGENT_NAME>"
   ```
   Claude Code: pass the emitted `claudeCode.model` in the `Agent`/`Task` call. Pi: the agent definition must contain the emitted `pi.provider/pi.model:pi.thinking` pattern; run `{LOOM_DIR}/scripts/sync-pi-agents.sh` after an install or update.
 - **Pi transport.** Under Pi, spawn `specify-agent`, `clarify-agent`, `architecture-agent` and `arch-interviewer-agent` with the `loom_interactive_subagent` tool, one agent per call; it relays their `AskUserQuestion` dialogs to the parent TUI. The plain `subagent` tool refuses those four roles. Use `subagent` for every other agent by default.
@@ -133,7 +133,7 @@ More than 3 means Phase 2 runs next (unless `--skip-clarify`); otherwise go to P
 - A `FEAS-N` gap means a recorded discovery contradicts a Requirement or a plan decision. When the Requirement itself is what the discovery makes wrong, re-running architecture cannot fix it: say so, and offer amending the spec (back to `/specify`) as a third option.
 - **Re-run:** set the phase back, delete the stale report, and re-spawn `architecture-agent` with the gap report appended to its prompt. Plan alignment then runs again.
   ```bash
-  bun {LOOM_DIR}/engine/src/cli.ts helper set-phase --phase architecture --clear-artifact plan-alignment
+  bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper set-phase --phase architecture --clear-artifact plan-alignment
   rm -f .claude/specs/{date_slug}/plan-alignment.md
   ```
   Never re-panel on a loop-back. Even when the plan came from `--panel`, the re-run uses the standard `phase-architecture.md` flow. Give the agent the exact panel-run manifest path recorded in AD-1 and tell it to read only that manifest's `candidates[].path` entries if it revisits losing designs; never scan a shared or run directory.
@@ -183,7 +183,7 @@ For each Wave, loop on canonical status. Never work out what to spawn from `pend
 The engine renders every implementation prompt; never assemble one by hand. Run:
 
 ```bash
-bun {LOOM_DIR}/engine/src/cli.ts helper orchestration brief
+bun --cwd=/ {LOOM_DIR}/engine/src/cli.ts helper orchestration brief
 ```
 
 It prints one entry for each dispatch status owes, and refuses, naming the cause, any brief the spawn gates would refuse. Each entry carries the exact invocation:

@@ -30,7 +30,7 @@ takes either the bare run id or a full path to that same direct child of
 <!-- wire-example: wave-gate-start -->
 ```bash
 mkdir -p ".claude/reviews/wave-gate-runs"
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration start wave-gate \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration start wave-gate \
   --runs-root ".claude/reviews/wave-gate-runs" \
   --run "<fresh-run-id>" <<'JSON'
 {"wave":null}
@@ -93,7 +93,7 @@ Then write the path it printed in place of `<output-dir>`, in full: a later
 Bash call has none of the variables of an earlier one.
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration resume \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration resume \
   --runs-root ".claude/reviews/wave-gate-runs" \
   --run "<same-run-id>" \
   > "<output-dir>/action.json" 2> "<output-dir>/progress.jsonl"
@@ -175,12 +175,12 @@ Execute only the one typed action returned by `start`, `resume`, or `decide`:
   went out, as described in
   [/review-pr](./review-pr.md#4-execute-returned-actions). Settle each one before
   you spawn or resume: a stale completion suite is often one of these files.
-- `done`: when it carries `unansweredFindings` (reported by a refused attempt, not matched to its accepted retry), report each one the result does not already state in other words as unconfirmed, name the transcript to read where `open.kind` is `unread` or `open.unreadable` is above zero, and for `kind: "not-read"` say that it could not be checked, and why. After an `orchestration restart`, a slot carried over from the earlier run is not in it: if that run's status or retry named findings of a refused attempt for the slot, compare them with the result yourself. When it carries `acceptanceStanding`, relay each line, and point out every acceptance test it names as no longer passing: no gate has refused it yet, and it is cheapest to correct now. Check whether this Wave's changes caused it, or a Contract Revision that changed the test. Report the completion receipt and newly protected Wave state, alongside the canonical Project Verification Coverage described below. The receipt alone does not claim every project verification category passed. Also relay the completed Wave's line of the status `retro` report (its friction digest), and when status lists `suggested: /retro --wave <N>` for it, tell the user and offer to run `/retro --wave <N>` now; a suggestion never blocks the next Wave (ADR-0083). After the final Wave, run `/retro` for the whole run (or record a deliberate skip), then retire the orchestration with `bun ${LOOM_DIR}/engine/src/cli.ts helper complete-orchestration`, which refuses until a whole-run retro is recorded. Until then, Loom's guards stay on.
+- `done`: when it carries `unansweredFindings` (reported by a refused attempt, not matched to its accepted retry), report each one the result does not already state in other words as unconfirmed, name the transcript to read where `open.kind` is `unread` or `open.unreadable` is above zero, and for `kind: "not-read"` say that it could not be checked, and why. After an `orchestration restart`, a slot carried over from the earlier run is not in it: if that run's status or retry named findings of a refused attempt for the slot, compare them with the result yourself. When it carries `acceptanceStanding`, relay each line, and point out every acceptance test it names as no longer passing: no gate has refused it yet, and it is cheapest to correct now. Check whether this Wave's changes caused it, or a Contract Revision that changed the test. Report the completion receipt and newly protected Wave state, alongside the canonical Project Verification Coverage described below. The receipt alone does not claim every project verification category passed. Also relay the completed Wave's line of the status `retro` report (its friction digest), and when status lists `suggested: /retro --wave <N>` for it, tell the user and offer to run `/retro --wave <N>` now; a suggestion never blocks the next Wave (ADR-0083). After the final Wave, run `/retro` for the whole run (or record a deliberate skip), then retire the orchestration with `bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper complete-orchestration`, which refuses until a whole-run retro is recorded. Until then, Loom's guards stay on.
 
 After a harness batch finishes, resume the same run:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration resume \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration resume \
   --runs-root ".claude/reviews/wave-gate-runs" \
   --run "<same-run-id>"
 ```
@@ -189,7 +189,7 @@ For an `await-user` action the operator approves:
 
 <!-- wire-example: wave-gate-decision -->
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration decide \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration decide \
   --runs-root ".claude/reviews/wave-gate-runs" \
   --run "<same-run-id>" \
   --request "<exact-decision-request-id>" <<'JSON'
@@ -217,7 +217,7 @@ or prose such as `"Wave 5"` is refused:
 
 <!-- wire-example: advisory-disposition -->
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
 {"dispositions":[{"finding":"T3:code-reviewer-2","decision":"deferred","reason":"the retry policy is T9's scope","target":"T9"},{"finding":"T3:comment-analyzer-1","decision":"dismissed","reason":"the comment matches the project convention"},{"finding":"T4:silent-failure-hunter-1","decision":"fixed","reason":"fixing it before the next gate"}]}
 JSON
 ```
@@ -254,7 +254,7 @@ when they say so, and quote their words in its `instruction`:
 
 <!-- wire-example: advisory-disposition -->
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration disposition <<'JSON'
 {"dispositions":[{"finding":"T3:code-reviewer-4","decision":"fixed","reason":"a real race","instruction":"yes, fix the race before we go on"}],"remaining":{"decision":"deferred","reason":"round 2: wording and fixture tidying"}}
 JSON
 ```
@@ -310,7 +310,7 @@ settled evidence. `/loom` points here; this is the only place it is spelled out.
 
 ```bash
 # 1. Abandon the run, naming no successor.
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
   --runs-root "<exact-active_wave_gate.runsRoot>" \
   --run "<exact-active_wave_gate.runId>" \
   --reason "<why: the Finding to fix>"
@@ -320,7 +320,7 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
 #    --needs tests when new test rows close the Finding,
 #    --needs comments --runs-root <runs-root> when a comment fix does, or
 #    --needs refactor when a behaviour-preserving change does (below).
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration reopen-task \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration reopen-task \
   --wave <N> --task <task-id> [--task <task-id>]... \
   --finding <task-id>:<finding-id> [--finding <task-id>:<finding-id>]... [--no-finding <task-id>]... \
   --reason "<the Finding to fix>" [--needs implementation|tests|comments|refactor] \
@@ -328,7 +328,7 @@ bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration reopen-task \
 
 # 3. Dispatch each reopened Task from its brief, which carries each named
 #    Finding as its reviewer reported it. --note adds only what it does not say.
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration brief --task <task-id>
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration brief --task <task-id>
 ```
 
 4. Once every reopened Task settles, start a fresh Wave Gate with `start
@@ -412,7 +412,7 @@ A Task already reopened in full for a comment fix, and stuck on
 in place, keeping its attempt history and owed retry:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration rescope-reopening \
   --wave <N> --task <task-id> --needs comments \
   --runs-root "<runs-root>" --reason "<the comment Finding>"
 ```
@@ -473,7 +473,7 @@ substitute command or create a receipt by hand.
 Read coverage through the read-only status command, including after `done`:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration status --json \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration status --json \
   --runs-root ".claude/reviews/wave-gate-runs"
 ```
 
@@ -494,12 +494,12 @@ legacy Requirement scope is wrong, first record the operator decision on the
 protected run and then request the explicit atomic retirement:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
   --runs-root "<exact-active_wave_gate.runsRoot>" \
   --run "<exact-active_wave_gate.runId>" \
   --reason "legacy Requirement scope prevents this Wave Gate from completing"
 
-bun ${LOOM_DIR}/engine/src/cli.ts helper upgrade-spec-trace \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper upgrade-spec-trace \
   --retire-abandoned-run \
   < /path/to/exact-trace-ownership.json
 ```
@@ -520,7 +520,7 @@ Only when the blocked diagnostic says Wave reviewer **attempt 2 exhausted**, nam
 a fresh replacement run id and invoke the engine-owned restart:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart \
   --runs-root ".claude/reviews/wave-gate-runs" \
   --run "<exhausted-run-id>" \
   --new-run "<fresh-replacement-run-id>"
@@ -557,7 +557,7 @@ If a full-tier lint remediation changed declared bytes after accepted review evi
 
 <!-- wire-example: completed-wave-reopening -->
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper reopen-completed-wave \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper reopen-completed-wave \
   --runs-root ".claude/reviews/wave-gate-runs" <<'JSON'
 {"runId":"<completed-run-id>","wave":3,"authorityDigest":"<completed-authority-digest>","taskIds":["T19","T22"]}
 JSON
@@ -573,7 +573,7 @@ engine operation. Read the exact `runId`, `wave`, and `authorityDigest` from
 `active_wave_gate`; name one fresh replacement run id; then run:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration recover-orphan \
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration recover-orphan \
   --runs-root ".claude/reviews/wave-gate-runs" \
   --run-id "<exact-missing-active-run-id>" \
   --wave "<exact-active-wave>" \

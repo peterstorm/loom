@@ -20,16 +20,18 @@ This guide covers status, the Run Directory protocol, protected state, the rules
 
 Run commands from the repository being orchestrated unless a command explicitly changes into Loom’s `engine/` directory.
 
-**The CLI path.** Every command in these guides is written `bun "$LOOM_DIR/engine/src/cli.ts" helper …`. `LOOM_DIR` is the root of the Loom package the harness loaded. The Loom commands set it with `LOOM_DIR="${CLAUDE_PLUGIN_ROOT}"`: Claude Code substitutes `${CLAUDE_PLUGIN_ROOT}` in command source, and under Pi the rendered resources replace that token and export `LOOM_PLUGIN_ROOT` for diagnostics. In your own shell, set `LOOM_DIR` to that package root, or to the checkout when you work in Loom's own repository.
+**The CLI path.** Every command in these guides is written `bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper …`. `LOOM_DIR` is the root of the Loom package the harness loaded. The Loom commands set it with `LOOM_DIR="${CLAUDE_PLUGIN_ROOT}"`: Claude Code substitutes `${CLAUDE_PLUGIN_ROOT}` in command source, and under Pi the rendered resources replace that token and export `LOOM_PLUGIN_ROOT` for diagnostics. In your own shell, set `LOOM_DIR` to that package root, or to the checkout when you work in Loom's own repository, as an absolute path.
+
+**Keep the `--cwd=/`.** bun runs what a bunfig.toml in its directory preloads and loads the `.env` there, before Loom's first line. The option starts it outside the repository, and the command then goes to the directory you typed it in, by the shell's `PWD` ([ADR-0230](adr/ADR-0230-a-typed-loom-command-starts-no-runtime-in-the-repository.md)). A program that starts one without a shell, or that changes directory itself (`env -C`, `find -execdir`), names that directory in `LOOM_SESSION_DIRECTORY`.
 
 ## Canonical status
 
 Prefer the engine-derived status over hand-written `jq` readiness checks:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration status \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration status \
   --runs-root ".claude/reviews/wave-gate-runs"
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration status --json \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration status --json \
   --runs-root ".claude/reviews/wave-gate-runs"
 ```
 
@@ -84,15 +86,15 @@ Create the exact root and a fresh `run.*` child. Never reuse a completed or bloc
 
 ```bash
 # Start with program-specific JSON on stdin
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration start <program> \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration start <program> \
   --runs-root <root> --run <fresh-direct-child>
 
 # After a returned spawn batch finishes
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration resume \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration resume \
   --runs-root <root> --run <same-child>
 
 # Supply a requested user decision
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration decide \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration decide \
   --runs-root <root> --run <same-child> --request <decision-id>
 ```
 
@@ -111,7 +113,7 @@ To see what state one run is in, and whether it is recoverable or stale, use [`h
 Run directories are never deleted — they hold the evidence. When a newer run replaces one, record it so the directory listing stays honest:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration abandon \
   --runs-root <root> --run <retired-run> \
   --superseded-by <replacement-run> \
   --reason "<why this run was retired>"
@@ -255,7 +257,7 @@ Registered programs derive the exact missing slots and issue retry requests. Res
 A malformed semantic output gets one retry. Attempt-2 rejection is terminal for that run. A Wave reviewer payload that leaves an issued prior Finding out is malformed on every attempt: attempt 1's retry names the omitted IDs and says it is final. When attempt 2 omits one again, the slot fails as `prior-unassessed` ([ADR-0128](adr/ADR-0128-an-issued-prior-closes-only-on-an-admitted-answer-and-exhaustion-blocks.md)). Status, the gate check and the blocked `resume` diagnostic (`Wave reviewer attempt 2 exhausted …`) all name the slot, the omitted Findings and the exact command that re-issues it:
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>' --new-run <fresh-run-id>
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>' --new-run <fresh-run-id>
 ```
 
 The engine never records a verdict the reviewer did not give, so the gate stays blocked until that restart's reviewer answers every issued prior. Wave reviewer exhaustion of any kind uses this `orchestration restart` path.
@@ -263,7 +265,7 @@ The engine never records a verdict the reviewer did not give, so the gate stays 
 A standalone review is restarted in its own run, so its command takes no `--new-run` ([ADR-0204](adr/ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md)). The blocked action prints it as `restart`, for an exhausted reviewer (`terminal-blocked`) and for an exhausted verifier (`refutation-verifier-exhausted`):
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>'
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>'
 ```
 
 It returns a batch with a fresh request for each exhausted slot, and any other request that nobody has answered yet. Accepted answers are not asked for again. Spawn the batch and `resume` as usual. Look at why the attempts were refused first: a cause that is still there exhausts the fresh slot too. Never edit the files of the run.
@@ -275,7 +277,7 @@ replacement direct child, copy the exact run ID/wave/digest from protected state
 and use the atomic recovery operation:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration recover-orphan \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration recover-orphan \
   --runs-root ".claude/reviews/wave-gate-runs" \
   --run-id "<active-run-id>" --wave "<active-wave>" \
   --digest "<active-authority-digest>" \
@@ -355,7 +357,7 @@ An older engine may have let a run past such a document. Decompose or population
 Use only when the load boundary explicitly directs recovery:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper repair-task-graph
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper repair-task-graph
 ```
 
 The repair path parses rejected bytes, applies conservative repair, refuses loss of Findings/audit data, validates both full and typed forms, installs atomically, and restores mode `0444`.
@@ -398,9 +400,9 @@ A fresh session checks the lint coverage of the project it opens in: a Claude Co
 It never blocks and never writes to the repository. A config the linter refuses, or an ignore list that does not parse, is said in the same place. Claude Code runs it as the `lint-coverage.sh` SessionStart hook; Pi tells the operator at session start and the model with the first prompt. A Pi subagent stays quiet.
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper lint-coverage status                       # each family: configured, declined or a gap
-bun "$LOOM_DIR/engine/src/cli.ts" helper lint-coverage ignore --reason "not ours"   # silence the reminder for this repository
-bun "$LOOM_DIR/engine/src/cli.ts" helper lint-coverage unignore                     # and turn it back on
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper lint-coverage status                       # each family: configured, declined or a gap
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper lint-coverage ignore --reason "not ours"   # silence the reminder for this repository
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper lint-coverage unignore                     # and turn it back on
 ```
 
 The commands act on the project the working directory sits in.
@@ -416,7 +418,7 @@ The commands act on the project the working directory sits in.
 After the final Wave Gate, run `/retro` for the whole run, then retire the TaskGraph:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper complete-orchestration
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper complete-orchestration
 ```
 
 The helper refuses, listing every reason, unless the graph has Tasks, all of them `completed`, no Wave Gate run is registered as active, and a whole-run retro is recorded in `retro_records` (ADR-0083). Under the TaskGraph lock it publishes the exact graph bytes beside the live graph as `.claude/state/completed_task_graph-<issue|no-issue>-<UTC stamp>.json`. The publish is exclusive and whole: the bytes are prepared under a temporary name and hard-linked into place, so an existing archive is never overwritten and a partial archive is never visible. It then removes the live graph. The archive is published before the removal, so a failure leaves both files, never neither.
@@ -432,9 +434,9 @@ An implementation reservation follows the agent serving it. A reservation its ag
 Every TaskGraph records its own friction: attempt receipts, escalations and remediations, reopenings, plan edits (added and withdrawn Tasks among them), legacy Forward Fixes, retired Wave Gate runs and Finding counts. `helper orchestration status` shows each started Wave's friction digest in its `retro` report, and suggests `/retro --wave <N>` for the active Wave or the Wave that completed last when it crossed a threshold: a terminal escalation, a second Wave Gate run, a plan change (plan edit, a legacy Forward Fix or its withdrawal, Wave reopening), repeated Task reopenings, or the engine revision moved under the run. The suggestion ends once `helper record-retro` has recorded that Wave's retro, or one for the whole run, written or skipped; a whole-run record also ends it for the Waves still to come. A suggestion never blocks (ADR-0083).
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper retro-facts [--wave <N>] [--graph <archived graph>]   # the facts, as JSON
-bun "$LOOM_DIR/engine/src/cli.ts" helper record-retro --file .claude/retros/<name>.md [--wave <N>]
-bun "$LOOM_DIR/engine/src/cli.ts" helper record-retro --skip --reason "<why the run needs no retro>"
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper retro-facts [--wave <N>] [--graph <archived graph>]   # the facts, as JSON
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper record-retro --file .claude/retros/<name>.md [--wave <N>]
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper record-retro --skip --reason "<why the run needs no retro>"
 ```
 
 `/retro` reads the facts first and the session only for the why, and records the retro it writes. A written retro is bound to the sha256 of its bytes; an identical record changes nothing. `complete-orchestration` needs a whole-run record, written or skipped.
@@ -444,7 +446,7 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper record-retro --skip --reason "<why the 
 `/loom --complete` and `--abort` are not implemented lifecycle flags. To abandon an unfinished orchestration, use the guarded teardown, which keeps no copy:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper cleanup-state
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper cleanup-state
 ```
 
 Use it only with explicit operator intent. Preserve specs, plans, review runs, and the GitHub Issue as audit/recovery material.

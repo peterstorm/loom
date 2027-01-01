@@ -1,6 +1,6 @@
 # Verification
 
-What Loom runs to check a Task or a Wave, and how an operator configures it: the verification manifest, critical-repair checks, the three stop checks, implementation attempts and their settlement, owner verification at the Wave Gate, the distill pass, and Acceptance Contracts with their skeletons. The read-only views of this state are in [Helpers](reference/helpers.md#read-only-helpers).
+What Loom runs to check a Task or a Wave, and how an operator configures it: the verification manifest, critical-repair checks, the Change Gate, the five stop checks, implementation attempts and their settlement, Problem Reports, owner verification at the Wave Gate, the distill pass, and Acceptance Contracts with their skeletons. The read-only views of this state are in [Helpers](reference/helpers.md#read-only-helpers).
 
 ## The verification manifest
 
@@ -58,7 +58,7 @@ This is Loom's own manifest, with explicit values for the three optional setting
 | `testSupportRoots` | 2 | Optional. A non-empty list of distinct repository-relative directories, each with forward slashes, no leading or trailing slash and no empty, `.` or `..` segment. Every file beneath one that no suffix calls a test is a [Test Support File](#test-files-test-support-files-and-implementation-files) ([ADR-0152](adr/ADR-0152-a-file-under-a-test-root-is-a-test-support-file-not-an-implementation-file.md)). Frozen as `testFiles.supportRoots`, in the digest only when a root applies. |
 | `distillPass` | 2 | Optional, `"on"` or `"off"`; absent means on. Switches [the distill pass](#the-distill-pass-distill-task). |
 | `taskMutationCheck` | 2 | Optional, `"on"` or `"off"`; absent means on. Switches the [Task mutation check](#task-mutation-check). |
-| `attemptWorktrees` | 2 | Optional; absent means off. Exactly `use` (`"on"` or `"off"`) and `ignoredFiles`: whether each Task attempt works in a Git worktree of its own ([ADR-0167](adr/ADR-0167-each-task-attempt-works-in-its-own-worktree.md)). `ignoredFiles` is a list, possibly empty, of distinct repository-relative files and directories that Git ignores and an attempt needs, such as generated code; each is copied into the worktree and never copied back. Loom's own records, Git metadata, `node_modules` (linked already) and a whole harness directory are refused. With `"on"`, each implementation agent starts in its own worktree, on Claude Code and on Pi (`.claude/worktrees/agent-*`, `.pi/worktrees/agent-*`). Its edits outside it are refused, and its declared files reach the main tree only when the Task settles as implemented. If the main tree's version of one changed meanwhile, nothing is installed and the settlement is `infrastructure-blocked` (`attempt-installation-failed`), naming the files. Where bubblewrap (Linux) or Seatbelt (macOS) works, its Bash commands find the main tree and the shared Git directory read-only. Elsewhere, and in a Claude Code session whose start hook could not set its shells up, each spawn says that containment is off. A Pi that finds no bash runs commands with `sh`, which is not confined and not reported. |
+| `attemptWorktrees` | 2 | Optional; absent means off. Exactly `use` (`"on"` or `"off"`) and `ignoredFiles`: whether each Task attempt works in a Git worktree of its own ([ADR-0167](adr/ADR-0167-each-task-attempt-works-in-its-own-worktree.md)). `ignoredFiles` is a list, possibly empty, of distinct repository-relative files and directories that Git ignores and an attempt needs, such as generated code; each is copied into the worktree and never copied back. Loom's own records, Git metadata, `node_modules` (linked already) and a whole harness directory are refused. With `"on"`, each implementation agent starts in its own worktree, on Claude Code and on Pi (`.claude/worktrees/agent-*`, `.pi/worktrees/agent-*`). Its edits outside it are refused, and its declared files reach the main tree only when the Task settles as implemented. If the main tree's version of one changed meanwhile, nothing is installed and the settlement is `infrastructure-blocked` (`attempt-installation-failed`), naming the files. Where bubblewrap (Linux) or Seatbelt (macOS) works, its Bash commands find the main tree and the shared Git directory read-only. Elsewhere, and in a Claude Code session whose start hook could not set its shells up, each spawn says that containment is off. A Pi whose shell does not read `BASH_ENV` — its settings may name another shell, and without bash it falls back to `sh` — is reported the same way. |
 
 Every key is frozen at population and covered by the manifest digest. The switches are in the digest only when declared, so a manifest that does not declare one freezes to the digest it always had. Any other value for a switch is refused.
 
@@ -281,9 +281,9 @@ Shells and generic dispatchers are not allowlisted. Traversal, duplicate/reserve
 While a TaskGraph exists, direct writes to `.loom/verification-manifest.json` are blocked. Write the JSON to an unguarded temporary file and pass it through the helper, before Task population:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
 # replace an installed manifest, still before population:
-bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest --replace < /tmp/loom-verification-manifest.json
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest --replace < /tmp/loom-verification-manifest.json
 ```
 
 `helper write-verification-manifest` writes to the project of the governing TaskGraph, whose Task roster must be empty. Where no TaskGraph exists, it writes to the root of the Git repository the command runs in ([ADR-0224](adr/ADR-0224-a-manifest-can-be-installed-where-no-taskgraph-is.md)); a TaskGraph it cannot read is an error, not an absence. It compares authority, not bytes: a manifest that parses to the installed authority is an unchanged replay, however it is formatted. It refuses a different (or invalid) existing manifest unless called with `--replace`, which stages and atomically renames the new manifest into place, and it refuses every change after Task population, with or without the flag ([ADR-0065](adr/ADR-0065-manifest-helper-compares-authority-and-replaces-before-population.md)). It also warns, without refusing, about any check or runner whose executable does not resolve here (a path from its cwd that does not exist, or a bare name not on `PATH`), so a missing dependency or a typo surfaces at install and not when the first Task runs it.
@@ -291,8 +291,8 @@ bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest --replace <
 **A project's first manifest.** `helper suggest-verification-manifest [--preset <id>]` prints a whole manifest made from the project's own test runner, found as for [the affected runner](#declaring-the-affected-runner): the whole suite as the check `project:tests`, with a report a critical repair can select, and the `affectedRunner`. Its stdout is the manifest alone, ready for the helper:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper suggest-verification-manifest > /tmp/loom-verification-manifest.json
-bun "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper suggest-verification-manifest > /tmp/loom-verification-manifest.json
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper write-verification-manifest < /tmp/loom-verification-manifest.json
 ```
 
 An undetected runner is an error, never a guess. [`/review-and-fix`](../skills/review-and-fix/SKILL.md) does this when it repairs a critical in a project without a manifest.
@@ -378,7 +378,7 @@ Enrolling a check makes it selectable for critical remediation. It does not esta
 The stop checks below belong to a Task. The Change Gate runs the same kind of checks over any diff, with no TaskGraph ([ADR-0162](adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)):
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper change-check --fix
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper change-check --fix
 ```
 
 Run it from the repository. A change to a module that most of the project imports affects most of its tests, so run it in the background when it may outlast one Bash call. It judges everything that differs from the base, committed or not. The base is the merge base of HEAD and `--base <ref>`; without the flag, of HEAD and the main branch (main or master, the copy on origin first).
@@ -406,7 +406,7 @@ Run it from the repository. A change to a module that most of the project import
 
 ## Stop checks
 
-When an implementation agent stops, the engine runs up to five checks before it settles the Task, in this order: the Acceptance Stop Check, the Affected-Test Stop Check, the Task mutation check, the Task owner check and the lint of the changed files. Each can keep the same agent working. None is completion evidence, and on Pi each only reports. The lint is also judged again at settlement, on both harnesses. To see what the first two would run for a Task, print its [Stop-Check Plan](reference/helpers.md#what-will-the-stop-checks-run-at-a-tasks-stop).
+When an implementation agent stops, the engine runs up to five checks before it settles the Task, in this order: the Acceptance Stop Check, the Affected-Test Stop Check, the Task mutation check, the Task owner check and the lint of the changed files. Each can keep the same agent working — on Claude Code through the SubagentStop hook, and on Pi (from Pi 0.87.0) inside the child's own process ([below](#stop-checks-of-a-pi-child)); the parent's re-check on Pi, and runs on older Pi or `claude`/`agy` children, report only. None is completion evidence. The lint is also judged again at settlement, on both harnesses. To see what the first two would run for a Task, print its [Stop-Check Plan](reference/helpers.md#what-will-the-stop-checks-run-at-a-tasks-stop).
 
 ### Acceptance Stop Check (claimants)
 
@@ -471,7 +471,7 @@ Whenever any implementation agent stops, claimant or not, the engine runs the te
 While an implementer still holds its context, it can ask the engine which of the lines it changed its tests do not answer ([ADR-0071](adr/ADR-0071-the-task-mutation-check-names-surviving-mutants-before-the-stop.md)). The implementation brief tells it to, with the exact command and the package path filled in:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper mutation-check --task T5
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper mutation-check --task T5
 ```
 
 The brief asks for one Bash call with a 600000 ms timeout, after the Task's tests pass and before its final verification run.
@@ -498,7 +498,7 @@ The brief asks for one Bash call with a 600000 ms timeout, after the Task's test
 The Wave Gate's [owner verification](#owner-verification-blocks-a-wave-gate) also runs at the stop of a Task that writes an owned family, so a matrix test that misses a sibling or lets a mutant of the owner survive is answered while the implementer still holds its context, not after the gate ([ADR-0092](adr/ADR-0092-owner-verification-runs-at-the-stop-of-a-task-that-writes-the-family.md)). The implementation brief of a Task that owes it carries the command, filled in:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper owner-check --task T5
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper owner-check --task T5
 ```
 
 The brief asks for one Bash call with a 600000 ms timeout, after the Task's tests pass and before its final verification run. It is a separate command from `helper mutation-check`, with its own 480 s deadline, because an owner's mutants do not fit beside the Task's own.
@@ -539,7 +539,7 @@ A stop can proceed although a check did not decide, or although one failed: at i
 
 ```text
 - openStopChecks (never blocking):
-  - T5 Task mutation check: undecided, it never ran — nothing later decides it; run bun …/engine/src/cli.ts helper mutation-check --task 'T5'
+  - T5 Task mutation check: undecided, it never ran — nothing later decides it; run bun --cwd=/ …/engine/src/cli.ts helper mutation-check --task 'T5'
   - T6 affected tests: undecided, the affected runner timed out — only the Wave's own checks can still run these tests
   - T6: its stops were held 2 time(s), and what is listed above is still open
 ```
@@ -555,13 +555,13 @@ A stop can proceed although a check did not decide, or although one failed: at i
 
 A Pi child judges its own stop before it ends, from Pi 0.87.0 ([ADR-0216](adr/ADR-0216-a-pi-child-is-held-open-by-the-same-stop-checks.md)). A failure becomes a message in its session and one more turn, with the text and the caps of Claude Code. The message also asks for a complete final report, because a launcher returns only the last message.
 
-- **Who is held.** An implementation agent by the five stop checks, and a phase agent whose document the later phase refuses. Reviewers, panel agents, the decompose agent and a child without a valid write grant are never held. A child on `claude` or `agy` is not held either: only its parent reports.
+- **Who is held.** An implementation agent by the five stop checks, and a phase agent whose document the later phase refuses. Reviewers, panel agents, the decompose agent and a child without a valid write grant are never held. A child on `claude` is held like a Pi child, through the hook `claude` runs before it ends. A child on `agy` is not: only its parent reports.
 - **When it is let go.** At a cap; when a count was lost or cannot be read or written; when another stop holds the runner lock; when the child was told to end; and at any fault of the check. The child's stderr names the cause. A run that was aborted or failed, or that another extension continues, is not judged and leaves no line.
 - **What the parent does.** It judges everything again and only reports, because what a child says of itself is no evidence. That costs one more run of the acceptance and affected runners per child. Its note adds how the child's last check ended, for a phase agent only beside a refusal:
   - how often the child was held, when it was;
   - why its last check did not decide, or how it failed;
   - that it ended after a hold before it was checked again;
-  - that it left no word, with the possible causes: an older Pi, another program, a run that was aborted, failed or ended first, or a record that could not be written.
+  - that it left no word, with the possible causes: an older Pi, a child on `agy`, a run that was aborted, failed or ended first, a hook before the end of a `claude` that got no answer from the process that judges the child, or a record that could not be written.
 
   A child that was judged and never held adds nothing.
 
@@ -638,7 +638,7 @@ Who owes I6, the three steps and what each gap means are in [Task fails I6](oper
 An implementation agent often finds something it may not repair. It states it with a command, because the engine does not read its final message ([ADR-0178](adr/ADR-0178-an-agents-problem-report-is-typed-and-answered.md)). The implementation brief prints the command with the Task's id:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper report-problem --task T5 --kind bug \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper report-problem --task T5 --kind bug \
   --file src/orders/total.ts --line 42 --statement 'the discount is applied twice; apply it once'
 ```
 
@@ -855,7 +855,7 @@ diff -u --label a/tests/ledger.test.ts --label b/tests/ledger.test.ts \
 A patch of several files is their diffs one after the other. `git diff` output works too. Read the patch, then apply and record it:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper revise-contract \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper revise-contract \
   --contract CT-1 --reason "AS-003 asserted the wrong error variant" --apply /tmp/fix/ct-1.patch
 ```
 

@@ -7,7 +7,8 @@
  * other harness: an implementation Task by the contract stubs and the shared
  * stop shell (`runStopChecks`), a phase agent by the judgement its settlement
  * applies (`observePiPhaseEnd`) and `holdPhaseEnd`. A failure becomes
- * a message and one more turn, after which Pi asks again.
+ * a message and one more turn, after which Pi asks again. For a child on
+ * `claude` the process that judges its calls asks instead (`cli-child-session.ts`).
  *
  * Nothing here is evidence: the parent judges everything again once the child
  * has ended. So every doubt lets the child go: a fault, a count that cannot be

@@ -74,8 +74,8 @@ export function renderAcceptanceStanding({ wave, tests }: AcceptanceStanding): s
 /** A Task as the window reads it: its claims, and the Requirements it only contributes to. */
 export type AcceptanceWindowTask = ContractTaskView & Readonly<{ spec_contributions?: readonly string[] }>;
 
-/** Waves that build toward a contract without any gate requiring a test of it: from `builtFrom`, up to but not including `judgedFrom`. */
-export type UnjudgedWaves = Readonly<{ builtFrom: number; judgedFrom: number }>;
+/** The Waves that build toward a contract, ascending, before `judgedFrom`: the first Wave whose gate can require a test of it. */
+export type UnjudgedWaves = Readonly<{ waves: NonEmpty<number>; judgedFrom: number }>;
 
 /**
  * The first Wave whose gate can require a test of the contract, or Infinity
@@ -91,17 +91,31 @@ function firstJudgedWave(contract: AcceptanceContract, tasks: readonly ContractT
   return Math.min(...required);
 }
 
-/** The Waves that build toward the contract before any gate judges it, or null when there are none. */
-export function unjudgedWaves(contract: AcceptanceContract, tasks: readonly AcceptanceWindowTask[]): UnjudgedWaves | null {
+/**
+ * The Waves that build toward the contract before any gate judges it, or null
+ * when there are none or no gate ever does. A Task builds toward it by
+ * claiming a Requirement it covers or contributing to one. The contribution of
+ * a contract Task, this contract's or another's, is the tests it writes, so it
+ * builds nothing.
+ */
+export function unjudgedWaves(
+  contract: AcceptanceContract,
+  { acceptance_contracts, tasks }: Readonly<{
+    acceptance_contracts?: readonly Pick<AcceptanceContract, "contractTask">[];
+    tasks: readonly AcceptanceWindowTask[];
+  }>,
+): UnjudgedWaves | null {
   const judgedFrom = firstJudgedWave(contract, tasks);
+  if (!Number.isFinite(judgedFrom)) return null;
   const covered = coveredAnchors(contract);
-  const builtFrom = Math.min(...tasks
-    .filter(({ id, spec_anchors, spec_contributions }) =>
-      claims(contract, { id, spec_anchors: [...spec_anchors ?? [], ...spec_contributions ?? []] }, covered))
-    .map(({ wave }) => wave));
-  return builtFrom < judgedFrom && Number.isFinite(judgedFrom) ? freeze({ builtFrom, judgedFrom }) : null;
+  const writers = new Set([contract, ...acceptance_contracts ?? []].map(({ contractTask }) => contractTask));
+  const builds = (task: AcceptanceWindowTask): boolean => claims(contract, task, covered) ||
+    (!writers.has(task.id) && (task.spec_contributions ?? []).some((anchor) => covered.includes(anchor)));
+  const waves = nonEmpty([...new Set(tasks.filter((task) => task.wave < judgedFrom && builds(task)).map(({ wave }) => wave))]
+    .sort((left, right) => left - right));
+  return waves === null ? null : freeze({ waves, judgedFrom });
 }
 
 /** The operator line of a contract's unjudged Waves. */
-export const renderUnjudgedWaves = ({ builtFrom, judgedFrom }: UnjudgedWaves): string =>
-  `built from Wave ${builtFrom}, but no gate requires an acceptance test to pass before Wave ${judgedFrom}`;
+export const renderUnjudgedWaves = ({ waves, judgedFrom }: UnjudgedWaves): string =>
+  `built in ${waves.length === 1 ? "Wave" : "Waves"} ${waves.join(", ")}, but no gate requires an acceptance test to pass before Wave ${judgedFrom}`;

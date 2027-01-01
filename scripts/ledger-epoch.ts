@@ -3,7 +3,8 @@
  * Print one epoch of a session's evidence ledger, numbered exactly as I6
  * settlement cites positions, or, without an agent, the session's epochs.
  *
- * Usage: bun scripts/ledger-epoch.ts --session <session-id> [--agent <agent-id> --type <agent-type>]
+ * Usage: bun --cwd=/ <loom>/scripts/ledger-epoch.ts --session <session-id>
+ *   [--agent <agent-id> --type <agent-type>]
  *
  * Read-only: it reads the ledger with the engine's `readEvidenceLedger`
  * (whose path follows LOOM_SUBAGENT_DIR), which tells an absent ledger from
@@ -18,9 +19,9 @@
  * stays empty on every refusal.
  */
 import { argumentValue, unconsumedValueArguments } from "../engine/src/handlers/helpers/cli-args";
-import { readEvidenceLedger } from "../engine/src/machine/ledger";
 import type { EvidenceRecord } from "../engine/src/machine/types";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
+import { workInSessionDirectory } from "../engine/src/session-directory";
 import {
   LEDGER_EPOCH_USAGE,
   parseLedgerEpochQuery,
@@ -29,6 +30,10 @@ import {
 } from "../engine/src/core/ledger-epoch-view";
 
 const VALUE_FLAGS: ReadonlySet<string> = new Set(["--session", "--agent", "--type"]);
+
+// The ledger's configuration looks for a TaskGraph from the working directory as it loads.
+workInSessionDirectory(2);
+const { readEvidenceLedger } = await import("../engine/src/machine/ledger");
 
 /** Argv to a query, or the one-line reason followed by the usage. */
 function readQuery(argv: readonly string[]): DomainResult<LedgerEpochQuery, string> {

@@ -42,7 +42,7 @@ export type LedgerEpochArguments = Readonly<{
 
 /** Usage text the shell prints on a usage refusal. */
 export const LEDGER_EPOCH_USAGE =
-  "usage: bun scripts/ledger-epoch.ts --session <session-id> [--agent <agent-id> --type <agent-type>]";
+  "usage: bun --cwd=/ <loom>/scripts/ledger-epoch.ts --session <session-id> [--agent <agent-id> --type <agent-type>]";
 
 const refuse = (error: string): DomainResult<never, string> => Object.freeze({ ok: false, error });
 

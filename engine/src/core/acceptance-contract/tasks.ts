@@ -10,7 +10,7 @@ import type { DomainResult, NonEmpty } from "../orchestration-contract";
 import { samePlanPath } from "../plan-path-match";
 import { ACCEPTANCE_RED_WINDOW, type VerificationPolicy } from "../verification-policy";
 import { allOk, err, freeze, mapNonEmpty, nonEmpty, nonEmptyOf, ok } from "./kernel";
-import type { AcceptanceContract, ContractTaskView, PlanContract, RuntimeSeam } from "./model";
+import type { AcceptanceContract, ContractTaskView, LateContractReason, PlanContract, RuntimeSeam } from "./model";
 
 /** Every path the freeze covers: the types file (if any), then each acceptance file. */
 export function frozenPaths(contract: Pick<AcceptanceContract, "types" | "acceptance">): NonEmpty<string> {
@@ -154,11 +154,13 @@ export function dueWaves(contract: AcceptanceContract, tasks: readonly ContractT
 /**
  * Build each plan contract's persisted form. Plan-binding validation has
  * already refused every case this rejects; it stays total so population can
- * never persist a contract without its one contract Task.
+ * never persist a contract without its one contract Task. Each contract
+ * carries the decomposition's reason for its being late, when it gave one.
  */
 export function acceptanceContractsFromPlan(
   contracts: readonly PlanContract[],
   tasks: readonly ContractTaskView[],
+  lateReasons: readonly LateContractReason[] = [],
 ): DomainResult<readonly AcceptanceContract[], readonly string[]> {
   const errors: string[] = [];
   const built = contracts.flatMap((planContract): AcceptanceContract[] => {
@@ -172,6 +174,7 @@ export function acceptanceContractsFromPlan(
       errors.push(...writer.error.map((problem) => `${planContract.id}: ${renderContractWriterProblem(problem)}`));
       return [];
     }
+    const late = lateReasons.find(({ contract }) => contract === planContract.id);
     return [freeze({
       schemaVersion: 1,
       id: planContract.id,
@@ -182,6 +185,7 @@ export function acceptanceContractsFromPlan(
       acceptance: declaration.acceptance,
       supportedDomain: declaration.supportedDomain,
       ...seamsOf(declaration.runtimeSeams),
+      ...(late === undefined ? {} : { lateReason: late.reason }),
       freeze: freeze({ state: "awaiting-red" }),
       revisions: Object.freeze([]),
     })];

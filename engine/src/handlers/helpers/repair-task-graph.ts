@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { pathExistsFailClosed, taskGraphPath } from "../../config";
+import { BUN_IN_ROOT } from "../../core/bun-root-start";
 import { observeGraphProject } from "../../orchestration/graph-project";
 import { parseTaskGraph, StateManager } from "../../state-manager";
 import type { HookHandler, TaskGraph } from "../../types";
@@ -80,7 +81,7 @@ const handler: HookHandler = async (stdin, args) => {
   if (args.length > 0) {
     return {
       kind: "error",
-      message: "Usage: bun cli.ts helper repair-task-graph (set LOOM_STATE_PATH to target another graph)",
+      message: `Usage: ${BUN_IN_ROOT} <path>/cli.ts helper repair-task-graph (set LOOM_STATE_PATH to target another graph)`,
     };
   }
   if (stdin.trim() !== "") {

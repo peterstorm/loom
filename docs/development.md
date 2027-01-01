@@ -24,9 +24,9 @@ Both locks are required: root dependencies supply Pi/runtime resources; engine d
 
 Moving `.bun-version` to a new release also means recording that release's console fixtures: run `bun engine/scripts/bun-console-probe.ts` with the new Bun installed, review the new `engine/tests/fixtures/bun-<version>-*` files against the previous release's, and commit them. Until then `engine/tests/machine/bun-console-pinned-release.test.ts` fails, because Loom reads Bun's collection errors from its console ([ADR-0064](adr/ADR-0064-bun-reports-file-identity-and-console-collection-errors.md)) and a release whose console was never recorded is unproven.
 
-The same **root `npm run verify`** runs locally, in `.github/workflows/ci.yml` for pull requests, pushes to `main` and manual dispatch (the repository is private and the macOS leg bills at ten times the Linux rate, so a branch push is validated by its pull request run, a superseded run on the same ref is cancelled, and a tag points at a commit `main` already validated), and through this repository's runtime Verification Manifest. CI checks out full history with `fetch-depth: 0`, installs both frozen graphs, preserves failures through `pipefail`, and attempts log artifact upload even after failure. It has a 60-minute job budget; the manifest separately bounds its command to 30 minutes. Neither is proof of a successful hosted CI run.
+The same **root `npm run verify`** runs locally, in `.github/workflows/ci.yml` for pull requests, pushes to `main` and manual dispatch (a branch push is validated by its pull request run, a superseded run on the same ref is cancelled, and a tag points at a commit `main` already validated), and through this repository's runtime Verification Manifest. Pull requests also run the `change gate` workflow (`.github/workflows/change-gate.yml`, [ADR-0165](adr/ADR-0165-every-pull-request-passes-the-change-gate.md)). CI checks out full history with `fetch-depth: 0`, installs both frozen graphs, preserves failures through `pipefail`, and attempts log artifact upload even after failure. It has a 60-minute job budget; the manifest separately bounds its command to 30 minutes. Neither is proof of a successful hosted CI run.
 
-CI runs that command as parallel **Verify Slices** (`engine/src/core/verify-slice.ts`): each OS has one job per slice, selected by `LOOM_VERIFY_SLICE`. The slices are `static` (typecheck and lint), `unit:<i>/<n>` (Vitest file shard *i* of *n*) and `smoke`. The matrix lists every slice, and a contract test (`engine/tests/verification-ci.test.ts`) proves that together they run the whole command, so every tier still runs on both platforms. Locally and in the manifest the variable is unset, which is the whole command. A slice's JUnit report holds only its own shard's facts.
+CI runs that command as parallel **Verify Slices** (`engine/src/core/verify-slice.ts`): each OS (`ubuntu-24.04`, `macos-15`, and an informational `windows-2025` leg with `continue-on-error`) has one job per slice, selected by `LOOM_VERIFY_SLICE`. The slices are `static` (typecheck and lint), `unit:<i>/<n>` (Vitest file shard *i* of *n*) and `smoke`. The matrix lists every slice, and a contract test (`engine/tests/verification-ci.test.ts`) proves that together they run the whole command, so every tier runs on every matrix OS. Locally and in the manifest the variable is unset, which is the whole command. A slice's JUnit report holds only its own shard's facts.
 
 Root `verify` delegates to engine `verify` (`engine/scripts/verify.ts`): prerequisites (`preverify`) → typecheck → lint → the Vitest suite (`test:unit`) → the smoke commands (`test:smoke`), stopping at the first failure. The two test tiers together are what `test` runs: the entire Vitest suite (including property/integration tests) followed by all four smoke commands, once each on success:
 
@@ -132,13 +132,13 @@ directory and top-level file live in that config, not in the rule code. See
 
 ### Rule tiers
 
-Each rule's tier is listed in [Lint Rules](../lint-rules/README.md): `immediate` rules run on every edit (the `lint-file` PostToolUse hook) and at the Wave Gate, `full` rules only at the Wave Gate.
+Each rule's tier is listed in [Lint Rules](../lint-rules/README.md): `immediate` rules run on every edit (the `lint-file` PostToolUse hook) and with the full tier; `full` rules run at every Task's stop and settlement ([ADR-0164](adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)), in the Change Gate ([ADR-0162](adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)), at the Wave Gate, and in `lint-project`.
 
 ### Validate rule files
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper validate-lint-rules                         # the project's rules directory
-bun "$LOOM_DIR/engine/src/cli.ts" helper validate-lint-rules .claude/linter/rules    # or name one explicitly
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper validate-lint-rules                         # the project's rules directory
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper validate-lint-rules .claude/linter/rules    # or name one explicitly
 ```
 
 With no argument the helper validates the rules directory of the project the working directory sits in, found by walking up from it — the first present of `.claude/linter/rules`, then `.pi/linter/rules` (a Pi-only project) — the same directory Claude Code's edit hook, Pi's post-edit lint, the Wave Gate lint and `lint-project` read; the lookup does not depend on the harness, and the edit hooks run the same lookup from the edited file's directory (`editedFileRulesDir`, through the one `lintEditedFile` both harnesses call), not from the session's working directory. With none present it validates the bundled defaults and says 0 project rules were checked. A nonexistent directory is an error for explicit validation. Runtime loading, by contrast, treats an absent project rules directory as “no project overrides.”
@@ -153,10 +153,10 @@ Loom's own config configures all four opt-in rule families, so its full run has 
 
 ```bash
 # Inspect one Agent’s semantic profile and both bindings
-bun "$LOOM_DIR/engine/src/cli.ts" helper model-profiles agent --agent code-reviewer
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper model-profiles agent --agent code-reviewer
 
 # Validate all source definitions
-bun "$LOOM_DIR/engine/src/cli.ts" helper model-profiles validate
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper model-profiles validate
 
 # Regenerate Pi Agent definitions
 bash scripts/sync-pi-agents.sh
@@ -183,11 +183,11 @@ Without `LOOM_RUN_MODEL_CALIBRATION=1`, the script exits without running models.
 `helper family-sites` counts the raw sites each known invariant family still has outside its owner modules. It reads every `.ts` file under `<root>/engine/src`, excludes test files and each family's owners, skips comment lines, and matches line patterns defined once, in `FAMILIES` (`engine/src/core/family-sites.ts`). It is read-only: no State File, no writes.
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper family-sites            # human report
-bun "$LOOM_DIR/engine/src/cli.ts" helper family-sites --json     # JSON, byte-identical for the same bytes
-bun "$LOOM_DIR/engine/src/cli.ts" helper family-sites \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper family-sites            # human report
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper family-sites --json     # JSON, byte-identical for the same bytes
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper family-sites \
   --baseline docs/family-sites.baseline.json                             # per-family delta since the baseline
-bun "$LOOM_DIR/engine/src/cli.ts" helper family-sites --json \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper family-sites --json \
   --root /path/to/other/checkout                                         # measure another checkout
 ```
 

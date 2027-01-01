@@ -207,6 +207,7 @@ export function admitDecomposition(
   const plan = bindings.plan;
   const decision = decideDecomposition(decompose, {
     bindingErrors: bindings.ok ? [] : bindings.errors,
+    contracts: plan.models.contracts,
     issued: { decisions: plan.decisions, pipeline: plan.models.pipeline === null ? null : { nodes: plan.models.pipeline.declaredNodes } },
     testFiles: authority.testFiles,
   });

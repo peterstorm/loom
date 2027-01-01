@@ -30,6 +30,7 @@ import {
   type SeamOwner,
   RUNTIME_SEAM_SYMBOL,
 } from "./model";
+import { isLateReason } from "./late-contract";
 import { frozenPaths } from "./tasks";
 import type {
   AcceptanceExpectation,
@@ -272,26 +273,37 @@ function parseRuntimeSeams(raw: unknown, path: string): Parsed<NonEmpty<RuntimeS
 }
 
 /** The optional contract fields present in `raw`: each is written only when it holds something. */
-const OPTIONAL_CONTRACT_FIELDS = ["runtimeSeams", "runtimeSeamDeferral"] as const;
+const OPTIONAL_CONTRACT_FIELDS = ["runtimeSeams", "runtimeSeamDeferral", "lateReason"] as const;
+
+/** What names the contract and says what it is: its id, title, statement and contract Task. */
+function parseContractIdentity(
+  fields: Readonly<Record<string, unknown>>,
+  path: string,
+): Parsed<Pick<AcceptanceContract, "id" | "title" | "statement" | "contractTask">> {
+  if (typeof fields.id !== "string" || !CONTRACT_ID.test(fields.id)) return err(`${path}.id must be CT-n`);
+  const title = text(fields.title, `${path}.title`);
+  if (!title.ok) return title;
+  const statement = text(fields.statement, `${path}.statement`);
+  if (!statement.ok) return statement;
+  const contractTask = text(fields.contractTask, `${path}.contractTask`);
+  if (!contractTask.ok) return contractTask;
+  return ok({ id: fields.id, title: title.value, statement: statement.value, contractTask: contractTask.value });
+}
 
 function parseContract(raw: unknown, path: string): Parsed<AcceptanceContract> {
-  // `runtimeSeams` is present only when the plan declared some (ADR-0088), and
-  // `runtimeSeamDeferral` only while a deferred seam check is owed (ADR-0140).
+  // `runtimeSeams` is present only when the plan declared some (ADR-0088),
+  // `runtimeSeamDeferral` only while a deferred seam check is owed (ADR-0140),
+  // and `lateReason` only when the decomposition gave one (ADR-0227).
   const present = OPTIONAL_CONTRACT_FIELDS.filter((field) => typeof raw === "object" && raw !== null && Object.hasOwn(raw, field));
   const record = exactRecord(raw, [...CONTRACT_FIELDS, ...present], path);
   if (!record.ok) return record;
   const fields = record.value;
   if (fields.schemaVersion !== 1) return err(`${path}.schemaVersion must be 1`);
-  if (typeof fields.id !== "string" || !CONTRACT_ID.test(fields.id)) return err(`${path}.id must be CT-n`);
-  const title = text(fields.title, `${path}.title`);
-  const statement = text(fields.statement, `${path}.statement`);
-  const contractTask = text(fields.contractTask, `${path}.contractTask`);
+  const identity = parseContractIdentity(fields, path);
+  if (!identity.ok) return identity;
   const types = parseTypes(fields.types, `${path}.types`);
-  const acceptance = nonEmptyList(fields.acceptance, `${path}.acceptance`, parseAcceptanceFile);
-  if (!title.ok) return title;
-  if (!statement.ok) return statement;
-  if (!contractTask.ok) return contractTask;
   if (!types.ok) return types;
+  const acceptance = nonEmptyList(fields.acceptance, `${path}.acceptance`, parseAcceptanceFile);
   if (!acceptance.ok) return acceptance;
   const files = acceptance.value;
   const paths = frozenPaths({ types: types.value, acceptance: files });
@@ -311,17 +323,18 @@ function parseContract(raw: unknown, path: string): Parsed<AcceptanceContract> {
     ? parseRuntimeSeamDeferral(fields.runtimeSeamDeferral, `${path}.runtimeSeamDeferral`, { acceptance: files, ...seamFields, freeze: frozen.value })
     : null;
   if (deferral !== null && !deferral.ok) return deferral;
+  const { lateReason } = fields;
+  const isExplained = isLateReason(lateReason);
+  if (present.includes("lateReason") && !isExplained) return err(`${path}.lateReason must be one trimmed line`);
   return ok(freeze({
     schemaVersion: 1,
-    id: fields.id,
-    title: title.value,
-    statement: statement.value,
-    contractTask: contractTask.value,
+    ...identity.value,
     types: types.value,
     acceptance: files,
     supportedDomain: fields.supportedDomain as string | null,
     ...seamFields,
     ...(deferral === null ? {} : { runtimeSeamDeferral: deferral.value }),
+    ...(isExplained ? { lateReason } : {}),
     freeze: frozen.value,
     revisions: revisions.value,
   }));

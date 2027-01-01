@@ -35,7 +35,7 @@ These helpers print what the engine already knows. Use them before a mutating op
 `status` answers “where is the graph”; `inspect` answers “what state is this run in, and is it recoverable or stale?”. It is a pure read — it advances nothing.
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root <root> --run <run-directory> [--json]
 ```
 
@@ -55,7 +55,7 @@ For a standalone review, `inspect` also takes `--lineage` (with the three `--dis
 ## Which model reviews best?
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper review-backends [--repo <directory>] [--json]
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper review-backends [--repo <directory>] [--json]
 ```
 
 It reads every run in the `reviews` folder of `.claude` and `.pi` in each worktree of the repository (by default the one you are in) and prints a row per model and, under it, one per reviewer:
@@ -77,7 +77,7 @@ It reads every run in the `reviews` folder of `.claude` and `.pi` in each worktr
 Before revising a contract, or to see which acceptance testcases are still allowed to fail, print the Contract Status:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper contract-status
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper contract-status
 ```
 
 It takes no arguments. For each Acceptance Contract, in TaskGraph order, it prints:
@@ -86,7 +86,7 @@ It takes no arguments. For each Acceptance Contract, in TaskGraph order, it prin
 - the freeze state: `awaiting RED`, `frozen at Wave N` followed by every roster testcase as `<file> › <name> — <anchors>`, or `revised (k revisions); roster cleared until the next Wave Gate re-records it` followed by the re-stamped paths;
 - when the contract owes a deferred runtime-seam check ([ADR-0140](../adr/ADR-0140-a-runtime-seam-a-later-wave-writes-is-checked-at-the-first-green-judgement.md)), `runtime seams deferred at Wave N; checked at the first GREEN judgement` followed by each deferred acceptance file as `<file>: <seams> — owed by Tn (Wave N, <support module>), …`;
 - each covered Requirement as `AS-00n due Wave N` (the latest Wave of a Task that claims it) or `AS-00n unclaimed`;
-- when Tasks build toward the contract in Waves no gate judges, `built from Wave N, but no gate requires an acceptance test to pass before Wave M` (population says the same line);
+- when Tasks build toward the contract in Waves no gate judges, `built in Waves N, K, but no gate requires an acceptance test to pass before Wave M` (population says the same line). Two or more such Waves make the contract late, and the line ends in the plan's `(reason: …)`, or in `(no reason recorded)` when the TaskGraph is older than [ADR-0227](../adr/ADR-0227-a-contract-built-untested-for-two-waves-needs-a-reason.md) or a plan edit made it late;
 - one line per completed Wave Gate that ran its acceptance tests, `k of n acceptance tests pass at Wave N`, followed by `; no longer passing: <file> › <name> (passed at Wave M); …` when a test turned red again. Tests are matched by file and name, so one a Contract Revision made stricter is named too. The gate's `done` action says its own Wave's line in `acceptanceStanding`. A red test whose Requirements are not due does not block;
 - `revisions: k` when the contract has any Contract Revision.
 
@@ -97,7 +97,7 @@ A TaskGraph without contracts prints the single line `no Acceptance Contracts`. 
 Before dispatching a Task, or when a stop check keeps an Agent working and you want to see why, print the Stop-Check Plan for that Task. It covers both the Acceptance Stop Check and the Affected-Test Stop Check:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper stop-check-plan --task T2
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper stop-check-plan --task T2
 ```
 
 It takes exactly one argument, `--task <id>`. When the check is on, it prints:
@@ -142,7 +142,7 @@ The plan is `planStopChecks`, the one pure function both live checks decide from
 Use this before dispatching a Task, while its attempt is live, or after it fails with `proof:red-then-green-unproven:<gap>`. It prints the Red-Then-Green Status for that Task: whether the Task owes I6, how settlement splits its files, what the live attempt shows so far, and what the frozen Proof stores.
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper red-then-green-status --task T1
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper red-then-green-status --task T1
 ```
 
 It takes exactly one argument, `--task <id>`. The output has four parts, always in this order.
@@ -208,10 +208,10 @@ Use this when a red-then-green (I6) result, or a `red #3` / `green #5` reference
 
 ```bash
 # List the session's epochs, with each epoch's fact count.
-bun "$LOOM_DIR/scripts/ledger-epoch.ts" --session <session-id>
+bun --cwd=/ "$LOOM_DIR/scripts/ledger-epoch.ts" --session <session-id>
 
 # Print one attempt's facts, numbered as I6 settlement numbers them.
-bun "$LOOM_DIR/scripts/ledger-epoch.ts" --session <session-id> --agent <agent-id> --type <agent-type>
+bun --cwd=/ "$LOOM_DIR/scripts/ledger-epoch.ts" --session <session-id> --agent <agent-id> --type <agent-type>
 ```
 
 `--agent` and `--type` are given together or not at all. The session id is the Claude Code session that dispatched the Task (`CLAUDE_CODE_SESSION_ID` in the orchestrator's Bash commands).

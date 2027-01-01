@@ -14,7 +14,7 @@ Through the shared engine:
 - exact model and Skill request policy;
 - immutable Run Directories and exact-byte capture of Agent results;
 - scoped phase and panel artifact writes, and Task-bound implementation writes;
-- an emission tool for reviewers and refutation verifiers on the qualified route ([Emission activation](#emission-activation-readiness-errors-and-retry-budget)).
+- an emission tool for reviewers, refutation verifiers, and architecture judges on the qualified route ([Emission activation](#emission-activation-readiness-errors-and-retry-budget)).
 
 Two limits: Pi children run without the live phase gate of a [Guarded Skill Machine](../machines/README.md#known-residual-limits), and an interactive phase Agent supports Pi's standard dialogs but not custom TUI components.
 
@@ -99,7 +99,7 @@ Three routing facts matter to an operator:
 - **Both also run reviewers, and Agents that run commands to read.** An Agent whose tools are `read`, `grep`, `find`, `ls` and `bash`, such as `scout`, and an issued request of a reviewer or the spec check run there with each call judged by Loom's extension, in the folder where a Pi child would work. The transcript proves what a reviewer read: only what the program showed its model counts. When the program fails before the Agent has run a command, the task goes to the next backend. It needs `bun` on `PATH`. See [ADR-0192](adr/ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md).
 - **Both also write planning documents.** `brainstorm-agent`, `arch-designer-agent`, `plan-alignment-agent` and the four that interview you run there with the write grant a Pi child would get: they write below the folder of their document and nowhere else, `.claude/specs` included. As for an implementer, a run that fails goes to no other backend. An interview shows its questions in Pi's own dialogs, and you may take as long as you like to answer. See [ADR-0196](adr/ADR-0196-agy-and-claude-write-the-documents-of-planning.md) and [ADR-0198](adr/ADR-0198-agy-and-claude-interview-the-user.md).
 - **You can see which model did a review, and whose reviews hold up.** Each run records the model that answered, also after a fallback. `helper orchestration inspect` shows it per slot, and [`helper review-backends`](reference/helpers.md#which-model-reviews-best) compares the models. See [ADR-0195](adr/ADR-0195-a-run-records-which-model-answered.md).
-- **Routing off the qualified route turns emission off; it is not a mismatch.** The emission tools are qualified on one route. When a routing rule launches a reviewer or a refutation verifier elsewhere (for example `{"when":{"parentClass":"local"},"use":{"kind":"parent"}}`, inheriting a stronger parent model), the render and the spawn admission decide the same thing from the same observation: the task carries no `LOOM_EMISSION_DESCRIPTOR` and the child returns its payload as final-message JSON. Spawn admission records that decision with the child's correlator, and capture reads it back rather than resolving the route again, so a model switch, an edited `model-routing.json` or a served provider going down between spawn and result cannot change what capture expects. Routing that resolves back onto the qualified route keeps the tool. A rule may narrow its `parentClass` by `agent`, `profile` or `workload`; every spawned Agent's workload is `subagent`.
+- **Routing off the qualified route turns emission off; it is not a mismatch.** The emission tools are qualified on one route. When a routing rule launches a reviewer, a refutation verifier, or an architecture judge elsewhere (for example `{"when":{"parentClass":"local"},"use":{"kind":"parent"}}`, inheriting a stronger parent model), the render and the spawn admission decide the same thing from the same observation: the task carries no `LOOM_EMISSION_DESCRIPTOR` and the child returns its payload as final-message JSON. Spawn admission records that decision with the child's correlator, and capture reads it back rather than resolving the route again, so a model switch, an edited `model-routing.json` or a served provider going down between spawn and result cannot change what capture expects. Routing that resolves back onto the qualified route keeps the tool. A rule may narrow its `parentClass` by `agent`, `profile` or `workload`; every spawned Agent's workload is `subagent`.
 - **The parent model is the session's live model, not the one Pi exported at start.** Loom projects the live model into `PI_PROVIDER` and `PI_MODEL` at `session_start`, before each `tool_call` guard and before subagent-result capture. If a spawn's render and admission ever disagree about the child route, look here first: a hand-edited `PI_MODEL`, a nested Pi process or an adapter that sets the pair itself reintroduces the split.
 
 ## Pi write grants
@@ -152,9 +152,11 @@ Pi's subagent tool accepts at most eight items per call. Every engine-issued bat
 
 From Pi 0.87.0 a child with a write grant checks itself before it ends, as an agent on Claude Code does. A failing stop check, or a phase document the later phase refuses, keeps it working, at most as often as there. See [Stop checks of a Pi child](verification.md#stop-checks-of-a-pi-child).
 
-On an older Pi the child ends unchecked. The parent then runs the checks and reports them, and its note says that the child left no word that it checked itself. For a phase agent it says so only beside a refusal.
+This also holds for a child that runs on `claude`. A child on `agy` cannot be kept working, because `agy` asks nobody before it ends.
 
-A launcher that returns a child's last text must not look for it before a hold. Pi's JSON and RPC output shows a hold as an `entry_appended` event whose entry has the `customType` `loom-stop-check`, not as a `message_end`.
+On an older Pi, and on `agy`, the child ends unchecked. The parent then runs the checks and reports them, and its note says that the child left no word that it checked itself. For a phase agent it says so only beside a refusal.
+
+A launcher that returns a child's last text must not look for it before a hold. Pi's JSON and RPC output shows a hold as an `entry_appended` event whose entry has the `customType` `loom-stop-check`, not as a `message_end`. The stream of a child on `claude` has no such event. There a hold is a `user` message whose text begins with `Stop hook feedback`.
 
 ## Interactive phase Agents
 
@@ -247,6 +249,8 @@ A diagnostic beginning `refusing to spawn:` names every route that cannot run, a
 
 The stderr event is one JSON line, `{"event":"loom-route-unverified","route":…,"url":…,"cause":"auth-refused"|"unreadable-listing","status":…}`, and the action carries `unverifiedRoutes: [{"route":…,"url":…,"cause":…,"status":…}]`. For a provider Pi is signed in to, both hold only the `route` and `"cause":"signed-in"`. A batch whose every route listed its model carries no `unverifiedRoutes` field.
 
+In Pi's own screen, what Loom writes to stderr goes to `~/.pi/agent/loom-stderr.log` instead (or to Pi's agent directory, where that is set), and the footer names the log ([ADR-0231](adr/ADR-0231-stderr-stays-off-the-screen-that-pi-draws.md)).
+
 A `retired` refusal reads `route <provider/model> (recorded under profile '<profile>') is retired: the request records <recorded binding>, and profile '<profile>' now issues <current binding>`, or ends `and the catalog no longer carries profile '<profile>'`. It is refused without a probe, because a child launches on its profile's current binding and no route change can make the recorded one runnable.
 
 A diagnostic beginning `cannot check Pi route reachability:` means the gate could not read its inputs: fix the named `model-routing.json`, `models.json` or `LOOM_ROUTE_GATE` value, then resume. A diagnostic beginning `Pi orchestration spawn request N:` means a stored request authority no longer parses, so its route cannot be known. The gate applies to every Pi parent (`PI_CODING_AGENT=true`), whether or not the batch announces a session id.
@@ -260,8 +264,8 @@ A diagnostic beginning `cannot check Pi route reachability:` means the gate coul
 | `is not installed or not signed in` | run `agy` or `claude` once in a terminal and sign in. `AGY_BIN` and `CLAUDE_BIN` name a program that is not on `PATH` |
 | `writes code, which claude does only in an attempt's own worktree`, or the same of `agy` | turn `attemptWorktrees` on in the project's verification manifest, or use a Pi model |
 | `needs bun, and there is none in PATH`, or the same of `node` | install it, or start Pi with it on `PATH` |
-| `agy would also run your own global customizations` | remove the files it names from `~/.gemini` or `~/.agents`, or use another backend |
-| `whether agy can run here could not be checked` | the reason names the file or folder in `~/.gemini` or `~/.agents` that could not be read; make it readable |
+| `agy would also run your own global customizations` | remove or unlink the global MCP configurations or symlinks it names (`~/.gemini/config/mcp_config.json`, a global plugin's `mcp_config.json`, or a symlinked plugin entry), or use another backend. MCP-free global plugins, hooks, rules, skills, agents, workflows, `AGENTS.md` and `GEMINI.md` may stay |
+| `whether agy can run here could not be checked` | the reason names the global MCP config, `plugins.json` manifest (malformed, cyclic, relative-path, missing-inherit, or oversize), or directory that could not be inspected; fix or make it readable |
 | `could not start` | a judged `claude` or `agy` ended before it worked; that run's error says why, often a model name your plan does not have |
 | `asks the user questions, and only loom_interactive_subagent can put them to the user` | start that Agent with `loom_interactive_subagent`, as `/loom` does |
 | `asks the user questions but may run no commands` | give the Agent's definition `bash` again, or use a Pi model |
@@ -347,7 +351,7 @@ A subagent result beginning `Loom refused N of M children of this batch before l
 Use canonical status and resume the registered program:
 
 ```bash
-bun "$LOOM_PLUGIN_ROOT/engine/src/cli.ts" helper orchestration status
+bun --cwd=/ "$LOOM_PLUGIN_ROOT/engine/src/cli.ts" helper orchestration status
 ```
 
 Do not edit `.pi/state/active_task_graph.json` or Run Directory evidence.

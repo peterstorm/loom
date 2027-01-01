@@ -17,6 +17,7 @@ import {
   acceptanceTrend,
   coveredAnchors,
   dueWaves,
+  isLate,
   renderAcceptanceStanding,
   renderUnjudgedWaves,
   unjudgedWaves,
@@ -68,7 +69,8 @@ export const contractStatusView: ContractStatusViewFn = (graph) => {
     covered: coveredStatus(contract, graph.tasks),
     revisions: contract.revisions.length,
     seamDeferral: contract.runtimeSeamDeferral ?? null,
-    unjudged: unjudgedWaves(contract, graph.tasks),
+    unjudged: unjudgedWaves(contract, graph),
+    lateReason: contract.lateReason ?? null,
     trend: acceptanceTrend(contract, gates),
   })));
 };
@@ -104,7 +106,13 @@ const seamDeferralLines = ({ seamDeferral }: ContractStatusView): readonly strin
     `${path}: ${seams.join(", ")} — owed by ${owners.map(({ task, wave, module }) => `${task} (Wave ${wave}, ${module})`).join(", ")}`),
 ];
 
-const unjudgedLines = ({ unjudged }: ContractStatusView): readonly string[] => unjudged === null ? [] : [renderUnjudgedWaves(unjudged)];
+/** The Waves nothing judges, with the plan's reason once they make the contract late (ADR-0227). */
+function unjudgedLines({ unjudged, lateReason }: ContractStatusView): readonly string[] {
+  if (unjudged === null) return [];
+  const waves = renderUnjudgedWaves(unjudged);
+  if (!isLate(unjudged)) return [waves];
+  return [`${waves} (${lateReason === null ? "no reason recorded" : `reason: ${lateReason}`})`];
+}
 
 function contractLines(view: ContractStatusView): readonly string[] {
   return [

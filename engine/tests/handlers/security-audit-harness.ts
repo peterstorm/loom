@@ -36,7 +36,7 @@ import { verifyWith } from "./security-verification-harness";
 export const PACKAGE_CLI = join(LOOM_PACKAGE_ROOT, "engine", "src", "cli.ts");
 
 /** The words every printed helper command starts with; the helper's name and flags follow. */
-export const PRINTED_HELPER = `bun '${PACKAGE_CLI}' helper`;
+export const PRINTED_HELPER = `bun --cwd=/ '${PACKAGE_CLI}' helper`;
 
 const created: string[] = [];
 

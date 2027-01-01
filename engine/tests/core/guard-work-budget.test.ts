@@ -231,7 +231,7 @@ describe("the price of a reading", () => {
     ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_099],
     ["a pattern", "cat /a/.*/b*", 1_564],
     ["a line with another spelling", "cat $'a b' # c", 2_885],
-    ["a script", "bash run.sh", 5_918],
+    ["a script", "bash run.sh", 5_700],
     ["a move", "cd a; cat b", 3_883],
     ["a move and one back", "cd a; cd /repo; cat b", 6_637],
     ["a move nobody can place", "cd a; cd $(x); cat b", 7_819],
@@ -289,7 +289,8 @@ describe("a refused reading says so", () => {
     expect(refused).not.toMatchObject({ message: expect.stringContaining("must be read-only") });
   });
 
-  it("to an implementation attempt, by the Git rule and by the rule of its scope", () => {
+  // Two decisions, each spending a whole budget: about 8 s on an idle machine.
+  it("to an implementation attempt, by the Git rule and by the rule of its scope", { timeout: 45_000 }, () => {
     const { protectedDirectories: _dirs, runs: _runs, ...context } = PROTECTED_DIR_CONTEXT;
     const write = decideSharedTreeGit(SPENDING_COMMAND, context, () => ({ kind: "elsewhere" }));
     if (write === null) throw new Error("the command was allowed");

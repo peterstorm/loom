@@ -44,6 +44,7 @@ const context: SubagentAuthorityContext = {
   helperOperations: AUTHORITY_HELPER_OPERATIONS,
   hookRoutes: HARNESS_HOOK_ROUTES,
   readOnlyScripts: [],
+  typedScripts: [],
   cdSearchPath: [],
   environment: parseInheritedEnvironment({}),
   filesystem,

@@ -313,6 +313,10 @@ describe("minting: only a sole bare engine invocation with a receipt is an engin
     expect(run).toMatchObject({ kind: "TestRun", origin: { kind: "engine-run", repositoryRoot: ROOT, manifestDigest: DIGEST }, exit: 1 });
   });
 
+  it("mints it from the command as Loom prints it, with bun started in /", () => {
+    expect(engineRuns(mint(RUN_TESTS.replace(/^bun /, "bun --cwd=/ "), stdout))).toHaveLength(1);
+  });
+
   it.each([
     ["an environment prefix", `CI=1 ${RUN_TESTS}`],
     ["a chain", `cd /repo && ${RUN_TESTS}`],
@@ -321,6 +325,7 @@ describe("minting: only a sole bare engine invocation with a receipt is an engin
     ["a redirect", `${RUN_TESTS} > /tmp/out.txt`],
     ["a command substitution", `bun $(echo ${ENGINE_CLI}) helper run-tests --files ${TEST_A}`],
     ["a look-alike CLI", `bun /elsewhere/cli.ts helper run-tests --files ${TEST_A}`],
+    ["bun started in another directory", `bun --cwd=/elsewhere ${ENGINE_CLI} helper run-tests --files ${TEST_A}`],
     ["another helper", `bun ${ENGINE_CLI} helper mutation-check --task T1`],
     ["a printed receipt", `printf '%s\\n' receipt`],
   ])("mints none through %s", (_label, command) => {

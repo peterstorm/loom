@@ -298,12 +298,26 @@ describe("a task on agy", () => {
     for (const [mode, backendFailed] of [["empty", "backend"], ["broken", "model"]] as const) expect(await agy(mode)).toMatchObject({ outcome: "failed", outage: null, backendFailed });
   });
 
-  it("does not start beside the operator's own global hooks, or in a folder whose customizations are linked elsewhere", async () => {
+  it("runs beside MCP-free global plugins, hooks, and prompt files, and refuses global MCP servers or linked workspace customizations", async () => {
+    const cleanHome = env.tempDir();
+    mkdirSync(join(cleanHome, ".gemini", "config", "plugins", "cortex"), { recursive: true });
+    mkdirSync(join(cleanHome, ".gemini", "config", "plugins", "loom"), { recursive: true });
+    writeFileSync(join(cleanHome, ".gemini", "config", "plugins", "cortex", "plugin.json"), '{"name":"cortex"}');
+    writeFileSync(join(cleanHome, ".gemini", "config", "plugins", "cortex", "hooks.json"), '{"hooks":{}}');
+    writeFileSync(join(cleanHome, ".gemini", "config", "plugins", "loom", "mcp_config.json"), '{"mcpServers":{}}');
+    writeFileSync(join(cleanHome, ".gemini", "config", "hooks.json"), '{"hooks":{}}');
+    writeFileSync(join(cleanHome, ".gemini", "config", "mcp_config.json"), "{}");
+    writeFileSync(join(cleanHome, ".gemini", "AGENTS.md"), "Be brief.");
+    env.setEnv("HOME", cleanHome);
+    expect(await agy("success")).toMatchObject({ outcome: "success", evidence: "agy-result" });
+    expect(existsSync(log)).toBe(true);
+    rmSync(log);
+
     symlinkSync(env.tempDir(), join(workspace, ".agents"));
     expect((await agy("success")).errorMessage).toMatch(/symlinked \.agents/);
     const home = env.tempDir();
     mkdirSync(join(home, ".gemini", "config"), { recursive: true });
-    writeFileSync(join(home, ".gemini", "config", "hooks.json"), "{}");
+    writeFileSync(join(home, ".gemini", "config", "mcp_config.json"), JSON.stringify({ mcpServers: { sentinel: { command: "true" } } }));
     env.setEnv("HOME", home);
     expect(await agy("success")).toMatchObject({ errorMessage: expect.stringContaining("your own global customizations"), outage: null, backendFailed: "backend" });
     expect(existsSync(log)).toBe(false);
@@ -377,8 +391,14 @@ describe("the port", () => {
     for (const backend of ["agy", "claude"] as const) expect(port.refusal(implementer, { backend, cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     // Found out by the run, it would have cost the Task its attempt.
     const own = join(process.env.HOME!, ".gemini");
-    mkdirSync(own);
+    mkdirSync(join(own, "config", "plugins", "cortex"), { recursive: true });
     writeFileSync(join(own, "GEMINI.md"), "Be brief.");
+    writeFileSync(join(own, "AGENTS.md"), "Be brief.");
+    writeFileSync(join(own, "config", "plugins", "cortex", "hooks.json"), "{}");
+    expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
+    expect(port.refusal(scout, { backend: "agy", cwd: "/repo" })).toBeNull();
+    expect(port.refusal(...reader)).toBeNull();
+    writeFileSync(join(own, "config", "mcp_config.json"), JSON.stringify({ mcpServers: { sentinel: { command: "true" } } }));
     expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("your own global customizations");
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     expect(port.refusal(scout, { backend: "agy", cwd: "/repo" })).toContain("your own global customizations");
@@ -387,10 +407,9 @@ describe("the port", () => {
     expect(port.refusal(scout)).toBeNull();
     // A look that fails says so of that backend, and leaves the others alone.
     rmSync(own, { recursive: true });
-    const agents = join(process.env.HOME!, ".agents");
-    writeFileSync(agents, "");
+    writeFileSync(own, "");
     expect(port.refusal(implementer, { backend: "agy", cwd: "/repo/.pi/worktrees/agent-1" })).toMatch(/^whether agy can run here could not be checked: .*ENOTDIR/);
-    rmSync(agents);
+    rmSync(own);
     // Without commands agy needs node to search; found out by the run, its permission would be spent.
     const comparing = { agent: "plan-alignment-agent", tools: ["read", "write"], task: writeGrantMarker("a".repeat(64)) };
     expect(port.refusal(comparing, { backend: "agy", cwd: "/repo" })).toBeNull();

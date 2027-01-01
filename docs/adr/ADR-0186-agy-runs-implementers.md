@@ -3,7 +3,7 @@
 ## Status
 Accepted (2026-12-26). Amends [ADR-0184](ADR-0184-claude-runs-implementers.md), which kept `agy` read-only until its hooks
 were shown to do what `claude`'s do.
-Amended by [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which judges reviewers the same way, and by [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md), which adds documents.
+Amended by [ADR-0192](ADR-0192-agy-and-claude-run-reviewers-and-agents-that-run-commands.md), which judges reviewers the same way, by [ADR-0196](ADR-0196-agy-and-claude-write-the-documents-of-planning.md), which adds documents, and by [ADR-0232](ADR-0232-global-agy-plugins-without-mcp-do-not-stop-agy-subagents.md), which narrows global customization refusal to global MCP server configurations.
 
 ## Context
 `agy` 1.6.1 was probed headless in throwaway repositories, with an agent and hooks of ours in a plugin outside the
@@ -58,7 +58,7 @@ call judged by Loom's Pi extension, and only when hook and stream agree.**
 - **The agent has a new name for each run,** which no repository can know, so none can bring an agent of that name.
 - **The task goes to `agy`'s input,** since it holds the permission to write, and arguments can be read by every user of the
   machine. A long one is written to a file in the run's own folder, and `agy` is told to read that first.
-- **Customizations of the operator's own make `agy` unavailable,** as for a reader (ADR-0183). For an implementer that is said
+- **Customizations of the operator's own make `agy` unavailable,** other than a `GEMINI.md`, as for a reader (ADR-0183). For an implementer that is said
   before the route is chosen, because a run that found out would have spent the attempt.
 - **The transcript is named `agy-transcript`.** `agy` also keeps its own record of each run below `~/.gemini/antigravity-cli/`,
   and 1.6.1 has no switch against that. `claude` keeps none (`--no-session-persistence`).

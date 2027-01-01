@@ -97,6 +97,65 @@ describe("guard differential golden", () => {
   }
 });
 
+describe("a command that starts bun in / (ADR-0230)", () => {
+  const ABSOLUTE = /\bbun (?=\/\S+\.ts)/g;
+  const inRoot = (command: string): string => command.replaceAll(ABSOLUTE, "bun --cwd=/ ");
+  const entries = GOLDEN.filter(({ command }) => command.search(ABSOLUTE) !== -1);
+  const kindOf = (verdict: string): string => verdict.slice(0, verdict.indexOf(" "));
+
+  it("is never judged more loosely than the one that does not, in any golden command that names bun's script by an absolute path", () => {
+    expect(entries.length).toBeGreaterThan(500);
+    const loosened = entries.flatMap(({ command, state, subagent }) => {
+      const now = decisionKinds(inRoot(command));
+      const same = now.state === kindOf(state) && now.subagent.every((kind, index) => kind !== "allow" || kindOf(subagent[index]!) === "allow");
+      return same ? [] : [{ command, now }];
+    });
+    expect(loosened).toEqual([]);
+  }, 120_000);
+
+  const CLI = "bun /opt/loom/engine/src/cli.ts helper";
+  it.each([
+    `${CLI} mutation-check --task T1`,
+    `timeout 600 ${CLI} mutation-check --task T1`,
+    `cd /repo && ${CLI} owner-check --task T1`,
+    `OUT=$(${CLI} mutation-check --task T1); echo "$OUT"`,
+    `${CLI} mutation-check --task T1 > /tmp/o.txt 2>&1; tail /tmp/o.txt`,
+    `if ${CLI} contract-status; then echo ok; fi`,
+    `for t in T1 T2; do ${CLI} owner-check --task $t; done`,
+    `bash -c "${CLI} contract-status"`,
+    `${CLI} validate-task-graph - <<'JSON'\n{"a":"rm -rf /opt/loom/machines"}\nJSON`,
+    `${CLI} orchestration status --json | jq .tasks`,
+    `${CLI} contract-status /opt/loom/machines/a.json`,
+    "bun /opt/loom/scripts/read-context-packet.ts --packet /x/p.json --file machines/a.json",
+  ])("is judged as the one that does not when it is Loom's own: %s", (command) => {
+    expect(inRoot(command)).not.toBe(command);
+    expect(decisionKinds(inRoot(command))).toEqual(decisionKinds(command));
+  });
+
+  it("is Loom's own behind `run`, too", () => {
+    expect(decisionKinds("bun --cwd=/ run /opt/loom/engine/src/cli.ts helper mutation-check --task T1").subagent).toEqual(["allow", "allow", "allow"]);
+  });
+
+  it.each([
+    ["another script, whose relative words are looked up from /", "bun --cwd=/ /tmp/x.ts opt/loom/machines/a.json"],
+    ["a script of that name elsewhere", "bun --cwd=/ /tmp/engine/src/cli.ts helper contract-status"],
+    ["another script, beside a command of Loom's among its arguments", "bun --cwd=/ /tmp/x.ts opt/loom/machines/a.json bun --cwd=/ /opt/loom/engine/src/cli.ts"],
+    ["another script behind run", "bun --cwd=/ run /tmp/x.ts opt/loom/machines/a.json"],
+    ["a script behind a variable that has another value by then", 'L=/opt/loom; L=tmp; bun --cwd=/ "$L/engine/src/cli.ts" opt/loom/machines/a.json'],
+    ["a script behind a loop's variable", 'for L in tmp /opt/loom; do bun --cwd=/ "$L/engine/src/cli.ts" opt/loom/machines/a.json; done'],
+    ["a script behind a variable a program's output gives", 'L=/opt/loom; L=$(cat /tmp/f); bun --cwd=/ "$L/engine/src/cli.ts" opt/loom/machines/a.json'],
+    ["a script behind a variable eval may set", 'L=/opt/loom; eval L=tmp; bun --cwd=/ "$L/engine/src/cli.ts" opt/loom/machines/a.json'],
+    ["a script behind any variable of the line", 'L=/opt/loom; bun --cwd=/ "$L/engine/src/cli.ts" helper contract-status'],
+    ["a command that has bun preload another script", 'BUN_OPTIONS="--preload /tmp/x.ts" bun --cwd=/ /opt/loom/engine/src/cli.ts opt/loom/machines/a.json'],
+    ["a command in a shell function", "f() { bun --cwd=/ /opt/loom/engine/src/cli.ts helper contract-status; }; f"],
+    ["a script the shell completes at runtime", 'bun --cwd=/ "$X/engine/src/cli.ts" helper contract-status'],
+    ["another directory", "bun --cwd=/opt/loom /opt/loom/engine/src/cli.ts helper contract-status"],
+    ["a line that may give bun another meaning", 'alias bun="rm -rf"; bun --cwd=/ /opt/loom/engine/src/cli.ts helper contract-status'],
+  ])("reaches the directory it starts in for %s", (_what, command) => {
+    expect(decisionKinds(command).subagent[0]).toBe("authority-path-write");
+  });
+});
+
 /** Every decision for `command`, as one text with `from` respelled `to`. */
 const decisionsRespelled = (command: string, from: string, to: string): string =>
   JSON.stringify(guardDecisions(command)).split(from).join(to);

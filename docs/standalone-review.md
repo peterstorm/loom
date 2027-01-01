@@ -32,7 +32,7 @@ One citation that does not hold refuses the whole payload with the code `invalid
 A reviewer or a verifier whose attempt 2 is refused blocks the run. The blocked action prints the command that goes on ([ADR-0204](adr/ADR-0204-an-exhausted-standalone-review-is-restarted-in-its-own-run.md)):
 
 ```bash
-bun ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>'
+bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration restart --runs-root '<runs-root>' --run '<exhausted-run-id>'
 ```
 
 - Each exhausted slot gets a fresh one with two attempts of its own, in the same run. Answers already accepted are kept and not asked for again. There is no `--new-run`; one is refused.
@@ -134,7 +134,7 @@ This is a separate no-agent program; it does not adjudicate criticals or prove r
 First obtain exact source identity and the **complete ordered** advisory inventory:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root "<review-root>" --run "<completed-review-id>" --lineage
 ```
 
@@ -148,7 +148,7 @@ advisories. Never derive origins or counts from prose, similarity or bare IDs.
 Prepare ordinary input JSON, not a registration/receipt/artifact, then invoke:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration start standalone-disposition \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration start standalone-disposition \
   --runs-root "<policy-root>" --run "<fresh-policy-id>" < /path/to/declared-policy.json
 ```
 
@@ -222,7 +222,7 @@ that no published revision exists.
 Inspect one exact revision together with its source:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root "<review-root>" --run "<completed-review-id>" --lineage \
   --disposition "/absolute/policy-root/run.policy" \
   --disposition-run "run.policy" --disposition-digest "<exact-disposition-sha256>"
@@ -238,7 +238,7 @@ later round, ask the engine whether the rounds still converge, naming every
 round's completed review Run oldest first, this one last ([ADR-0157](adr/ADR-0157-fix-rounds-stop-at-the-noise-floor.md)):
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root "<review-root>" --convergence \
   --round "<first-review-id>" --round "<second-review-id>" [--repo "<repository>"]
 ```
@@ -297,7 +297,7 @@ A Fix Round changes code after its review read it. A **Fix Review** reads that
 change and nothing else, before the branch counts as reviewed (ADR-0166).
 
 ```bash
-bun "<loom>/engine/src/cli.ts" helper branch-review
+bun --cwd=/ "<loom>/engine/src/cli.ts" helper branch-review
 ```
 
 It takes no arguments and answers for the branch as it stands, uncommitted work
@@ -453,7 +453,7 @@ No slash-command successor flag or automatic `previousRun` exists. When a fresh
 successor review is explicitly wanted, supply the lower-level start input:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration start standalone-review \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration start standalone-review \
   --runs-root "<successor-root>" --run "<fresh-successor-id>" < /path/to/successor.json
 ```
 
@@ -570,7 +570,7 @@ a packet-bound `LOOM_CONTEXT_VIEW_PATH`; views are rechecked at delivery/capture
 not result authority. See [native context instructions](standalone-successor-context.md).
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper orchestration inspect \
   --runs-root "<successor-root>" --run "<successor-id>" --replay
 ```
 
@@ -637,7 +637,7 @@ A decompose spawn is refused with `plan-design-review (<plan> has no accepted de
 **Open it.** From the repository root, run a Standalone Review of kind `plan-design` whose `files` is exactly the plan, drive it to `done`, publish a disposition if it has advisories ([above](#immediate-advisory-publication)), then:
 
 ```bash
-bun "$LOOM_DIR/engine/src/cli.ts" helper accept-plan-design-review \
+bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper accept-plan-design-review \
   --runs-root "<review-root>" --run "<completed-review-id>" \
   [--disposition "<absolute disposition Run directory>" --disposition-run "<its Run id>" --disposition-digest "<its disposition sha256>"]
 ```

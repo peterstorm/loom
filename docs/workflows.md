@@ -12,6 +12,8 @@ Loom supports one full feature-delivery lifecycle and several standalone quality
 | Wave quality gate | `/wave-gate` | Yes | Yes | Advance, await decision, or block |
 | Standalone review | `/review-pr` | No | Yes | Adjudicated `result.json` |
 | Review and remediation | `/review-and-fix` | No feature graph | Review + remediation runs | Verified Git index, commit, optional push |
+| Diff quality gate | `helper change-check [--fix]` | No | Receipt outside repo | Lint, typecheck, affected tests, changed-line mutation, optional fix-proof ([ADR-0162](adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)) |
+| Branch review check | `helper branch-review` | No | Reads review records | Verifies every changed file's present bytes were read; prints Fix Review or import-split full review inputs ([ADR-0166](adr/ADR-0166-a-branch-is-reviewed-when-its-present-bytes-were-read.md)) |
 | Security audit | `/security-audit` | No | Yes | Verified findings and a coverage-accounted report |
 | Spec alignment | `/spec-check` | Reads active context when present | No standalone program | Per-requirement drift findings |
 | Requirements only | `/specify`, `/clarify`, `/brainstorming` | Only when invoked by `/loom` | No | Requirements/design artifact |
@@ -47,7 +49,7 @@ Skip only with `--skip-brainstorm` when the problem and approach are already und
 
 ### When a phase ends
 
-A phase ends when its document is on disk and the parser of the later phase accepts it. A spec that is no canonical specification, a plan with a broken executable model, an invariant's rule file the linter cannot load, or a second plan is refused with that parser's own message. The same agent is held open, up to three times, to fix it. After that, and at once on a Pi before 0.87.0 or for a child on `claude` or `agy`, the phase stays where it is and the orchestrator is told what to fix. See [ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md).
+A phase ends when its document is on disk and the parser of the later phase accepts it. A spec that is no canonical specification, a plan with a broken executable model, an invariant's rule file the linter cannot load, or a second plan is refused with that parser's own message. The same agent is held open, up to three times, to fix it. After that, and at once on a Pi before 0.87.0 or for a child on `agy`, the phase stays where it is and the orchestrator is told what to fix. See [ADR-0202](adr/ADR-0202-a-phase-ends-only-when-the-later-phases-parser-accepts-its-artifact.md).
 
 ### Phase 1: specify
 
@@ -119,6 +121,7 @@ It is a gate, not a phase: `current_phase` does not change. Skip it with `--skip
 - declared files, and test policy waivers that agree with each path's class (a `documentation-only` waiver covers only documents);
 - spec anchors;
 - executable lifecycle/pipeline/invariant bindings from the plan;
+- for each contract two or more Waves build toward before a gate can require one of its tests, a reason in `late_contracts`, and no reason for any other contract ([ADR-0227](adr/ADR-0227-a-contract-built-untested-for-two-waves-needs-a-reason.md));
 - one ADR Task per plan `AD-N`, the pipeline codegen Task and one Task per pipeline node;
 - for each declared file a test references, one of those tests in the same Task or an earlier Wave, or a typed `pinning_waivers` pair;
 - for each symbol or string-literal member a Task deletes or renames (`removed_symbols`), every other file of its language family that spells it in the Task or a Task it depends on, declared deleted, or a typed waiver ([ADR-0133](adr/ADR-0133-a-task-that-removes-a-symbol-holds-its-callers.md), [ADR-0143](adr/ADR-0143-a-removal-travels-with-the-files-that-reference-it.md)).
@@ -316,7 +319,7 @@ When invoked inside `/loom`, their phase Agents and hooks update protected phase
 
 ## Lint workflow
 
-The immediate tier runs automatically after Edit/Write, followed by advisory type diagnostics for TypeScript sources ([operations](operations.md#advisory-type-diagnostics)). The full tier runs at Wave Gate. For an explicit project scan:
+The immediate tier (regex rules plus immediate-tier programmatic rules) runs automatically after Edit/Write, followed by advisory type diagnostics for TypeScript sources ([operations](operations.md#advisory-type-diagnostics)). The full tier runs at every Task's stop and settlement ([ADR-0164](adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)), in the Change Gate ([ADR-0162](adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)), and at the Wave Gate. For an explicit project scan:
 
 ```bash
 bun scripts/lint-project.ts <path>

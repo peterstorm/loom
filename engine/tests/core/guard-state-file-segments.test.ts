@@ -27,6 +27,7 @@ const refusal = (command: string): string => {
 describe("the commands loom#400 reports", () => {
   it.each([
     ["a helper, then a state read", `${CLI} helper orchestration add-task --task T9 --reason "split" && ${READ}`],
+    ["a helper as Loom prints it, then a state read", `${CLI.replace("bun ", "bun --cwd=/ ")} helper orchestration add-task --task T9 --reason "split" && ${READ}`],
     ["a background helper writing to scratch, beside a state read", `nohup ${START} > /tmp/s/out 2> /tmp/s/err & ${READ}`],
     ["an nvim test run redirected to scratch, beside a state read", `nvim -l tests/run.lua > /tmp/s/out.txt 2>&1; ${READ}`],
     ["sed with | as its delimiter on a test file", "sed -i 's|a|b|' tests/foo_spec.lua"],
@@ -233,6 +234,7 @@ describe("the advice is given only for a command that is not headed for guarded 
     ["a program that reads no variable", `W=3; npm test; ${READ}`],
     ["a quoted value", `T="/tmp/s"; npm test > $T/out; ${READ}`],
     ["two values", `T=/tmp/s N=out; npm test > $T/log.$N; ${READ}`],
+    ["a script", `W=3; bun /srv/x/check.ts --all; ${READ}`],
     ["a program piped on, away from the read", `T=/tmp/s; npm test | tee $T/out; ${READ}`],
     ["a program piped into a read of its output", `T=/tmp/s; npm test | tail -3; ${READ}`],
     ["a move elsewhere", `T=/tmp/s; cd /srv/x && npm test > $T/out; ${READ}`],
@@ -249,6 +251,7 @@ describe("the advice is given only for a command that is not headed for guarded 
     ["reaching a guarded name when the binding does not run", `T=x & tee .claude$T/state; ${READ}`],
     ["with an option fused to a directory above", `W=3; make -C.claude; ${READ}`],
     ["climbing out of a guarded value", `D=.claude/state/.; tee \${D}./x; ${READ}`],
+    ["that starts in /", `W=3; bun --cwd=/ /srv/x/check.ts --all; ${READ}`],
     ["that climbs",`W=3; make -C ../x; ${READ}`],
     ["in the home directory", `W=3; touch ~/x; ${READ}`],
     ["that holds code", `W=3; node -e 'f(".cla"+"ude")'; ${READ}`],

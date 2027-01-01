@@ -15,7 +15,7 @@ to start, so every claim stays `needs_validation`. The audit still accounts for
 coverage and reports leads there; say so in the summary.
 
 **Running an operation.** Each operation below is
-`bun "$LOOM_DIR/engine/src/cli.ts" helper security-audit <operation> --out <run-dir> …`,
+`bun --cwd=/ "$LOOM_DIR/engine/src/cli.ts" helper security-audit <operation> --out <run-dir> …`,
 with `LOOM_DIR="${CLAUDE_PLUGIN_ROOT}"`. The follow-up commands the engine
 prints (`assign`'s nonce line, `nonce`'s sandbox run, `status`'s verification
 start and import, `disposition`'s handoff) name that CLI, the sandbox script

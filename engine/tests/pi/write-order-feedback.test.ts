@@ -125,7 +125,10 @@ describe("the tool_result notice", () => {
     const registry = ledgerWith(["red"]);
     const grants = grantsWith(implementationGrant);
     const feedback = createPiOrderFeedback(grants, fixturePorts(registry));
-    const recorder = createPiEvidenceRecorder(grants, { registry, nowMs: () => 0, isEngineCli: () => false, writeStderr: () => undefined });
+    const recorder = createPiEvidenceRecorder(grants, {
+      registry, nowMs: () => 0, isEngineCli: () => false, writeStderr: () => undefined,
+      readPersistedOutput: () => ({ kind: "unreadable", error: "no spill" }),
+    });
     const event = {
       type: "tool_result", toolName: "write", toolCallId: "w1", input: { path: join(ROOT, TEST_A), content: "x" },
       content: [{ type: "text", text: "written" }], isError: false,

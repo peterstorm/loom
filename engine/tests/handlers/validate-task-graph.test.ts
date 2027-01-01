@@ -62,6 +62,7 @@ type Verdict = Readonly<{ ok: true }> | Readonly<{ ok: false; errors: readonly s
 /** A decompose payload as decompose admission parses it, with every authored answer stated unless the test overrides it. */
 function parseAuthored(json: Record<string, unknown>): Verdict {
   return parsedDecomposition({
+    late_contracts: [],
     ...json,
     spec_trace_version: json.spec_trace_version ?? 2,
     tasks: Array.isArray(json.tasks)

@@ -199,7 +199,7 @@ describe("the State File and population hold same-Wave edges to their audit", ()
       plan_context: "", file_list, ...NO_OBLIGATIONS,
     });
     const validation = parsedDecomposition({
-      spec_trace_version: 2, plan_title: "Bump", plan_file: "plan.md", spec_file: "spec.md",
+      spec_trace_version: 2, plan_title: "Bump", plan_file: "plan.md", spec_file: "spec.md", late_contracts: [],
       tasks: [authored("T1", 1, ["package.json", "src/a.ts"]), authored("T2", 1, ["bun.lock", "src/b.ts"])],
     });
     expect(validation).toEqual({

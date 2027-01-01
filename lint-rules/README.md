@@ -1,6 +1,6 @@
 # Lint Rules Reference
 
-Loom's linter runs declarative JSON regex rules and programmatic TypeScript rules after every edit and at the Wave Gate. This file is the reference for the rule schema, the project configuration and every shipped rule.
+Loom's linter runs declarative JSON regex rules and programmatic TypeScript rules after every edit, at every Task's stop and settlement, in the Change Gate, at the Wave Gate, and in whole-project scans (`lint-project`). This file is the reference for the rule schema, the project configuration and every shipped rule.
 
 - Setting up and running the linter in a project: the `lint-project` skill (`skills/lint-project/SKILL.md`).
 - The runner's scope, options, exit codes and how the rules directory is found: [`runner.md`](../skills/lint-project/references/runner.md).
@@ -22,7 +22,7 @@ scope by being listed, and nothing is out of scope by being forgotten.
 | Which files must belong to a boundary? | Every file under a `requireGovernance` root — an ungoverned file is a violation, not an allow | `requireGovernance`, `boundaries` |
 | Which rule families must a project decide? | Every opt-in family — `boundaries`, `pureModules`, `requireGovernance`, `docReferences` — is configured, or declined with its reason. One that is neither is a coverage gap, and a gap fails the full tier | `declined: [{ key, reason }]` |
 
-Every subtracting list is checked for decay on each full run: an exclusion, root, shell, boundary, capability grant, external name or baseline entry that names nothing fails the run.
+Every subtracting list is checked for decay on a full-tier `lint-project` run (skipped with `--no-baseline-check`; `--tier=immediate` checks none): an exclusion, root, shell, boundary, capability grant, external name or baseline entry that names nothing fails the run.
 
 With no project configuration the boundary rule governs nothing and the purity rule holds nothing pure; the other rules apply as shipped. Such a project is not failed for it, but it is not left to forget either: `lint-project` prints a notice, and each session in it starts with a reminder (to the model and the user) until `lint-project --init` turns every family on or the user silences it for the repository (ADR-0075). Nothing Loom-specific is hard-coded: Loom's own roots, shells, boundaries and exclusions are in its `.claude/linter/rules/config.json`.
 
@@ -96,7 +96,7 @@ A file in the project rules directory with the rule's `name` and `"enabled": fal
 - Express the defect as a regex that matches one line, and scope it with `extensions`.
 - Write a `fixHint` that says what to do: "Replace `var` with `const`, or `let` if it is reassigned", not "Don't do this".
 - A rule that should ship with Loom goes in `lint-rules/`; a project's own rule goes in its rules directory.
-- Prove the file loads: `bun <loom-plugin-dir>/engine/src/cli.ts helper validate-lint-rules <project-rules-dir>`. A directory that does not exist is an error, never "no rules".
+- Prove the file loads: `bun --cwd=/ <loom-plugin-dir>/engine/src/cli.ts helper validate-lint-rules <project-rules-dir>`. A directory that does not exist is an error, never "no rules".
 
 Plan invariants marked checkable (`INV-N`) are written as project rules by the Loom architecture phase, with the same `inv-<n>-<slug>` as filename and `name`; see [`references/executable-models.md`](../references/executable-models.md).
 
@@ -200,15 +200,15 @@ The parse is strict: an unknown key (at the top level, in a boundary, an exempti
 
 ### Baselines
 
-`switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`, `no-wire-cast`, `no-unread-failure` and `max-function-lines` apply without configuration, and `no-dangling-doc-reference` applies as soon as `docReferences` is written, so the sites that predate them in an existing codebase would block the next edit to each file (or, for `max-function-lines`, the next Wave Gate that touches it). Record them once:
+`switch-totality`, `exhaustive-discriminant-branching`, `no-duplicate-block`, `no-wire-cast`, `no-unread-failure` and `max-function-lines` apply without configuration, and `no-dangling-doc-reference` applies as soon as `docReferences` is written, so the sites that predate them in an existing codebase would block the next edit to each file (or, for `max-function-lines`, the next full-tier run that reads the file). Record them once:
 
 ```bash
-bun <loom-plugin-dir>/scripts/lint-project.ts --write-baseline
+bun --cwd=/ <loom-plugin-dir>/scripts/lint-project.ts --write-baseline
 ```
 
 This writes the seven `…Baseline` lists, keyed relative to the project root. A baselined site costs nothing until it is converted; a new site is held to the rule. A copy across two files has two entries, one per file, and an entry names the copied tokens, so editing one side of a baselined copy makes it a new copy that is reported again. A long function's entry names the function, not its line or length: it stays excused when it moves or grows, and is stale once it is renamed or brought under the limit.
 
-The lists are debt and only shrink: the full tier fails on an entry no live site consumes. Re-running `--write-baseline` removes the entries of converted sites.
+The lists are debt and only shrink: `lint-project` fails on an entry no live site consumes. Re-running `--write-baseline` removes the entries of converted sites.
 
 ## Shipped Rules
 
@@ -559,7 +559,7 @@ reads nothing until `docReferences` names what it governs:
   placeholder is refused, as is an empty group, a group without a reason and a
   name listed twice. Nothing else resolves through the list: not a prefix or an
   extension of a name, not a call of it, and never a path, link, spec id or ADR
-  id. The full run reports an external name no governed document references,
+  id. `lint-project` reports an external name no governed document references,
   and one the source already resolves (it is not external), each with its
   group's reason. While a governed file's references cannot be read (an
   unclosed code fence), no name is reported as unreferenced — a name only that
@@ -579,8 +579,9 @@ backticks, or baseline it. The rule does not guess which names are history.
 
 The source corpus is built once per process, on the first governed file
 (`firstCallSetup`), so no per-file deadline is charged for it. On the edit
-hook it costs about 400 ms on a 2,300-file tree. The edit hook and the Wave
-Gate lint only the files they touch; `lint-project` (and so `npm run verify`
+hook it costs about 400 ms on a 2,300-file tree. The edit hook lints the file
+that was edited, Task stop/settlement and the Change Gate lint changed files,
+and the Wave Gate lints the Wave's `files_modified`; `lint-project` (and so `npm run verify`
 and CI) reads the whole tree, which is where a doc made stale by an edit
 elsewhere is caught. `lint-project` walks a governed or plan path inside a directory the
 walk otherwise skips (`.claude/plans/`), lints a Markdown file only where the
@@ -605,10 +606,10 @@ A file with no marker is not Fugue-generated and is ignored. A malformed marker 
 | Tier | When | Rules |
 |------|------|-------|
 | `immediate` | After every edit (Claude Code PostToolUse, Pi tool result) | Regex rules, plus the programmatic rules marked immediate above |
-| `full` | At the Wave Gate and in `lint-project` | Every rule |
+| `full` | At every Task's stop and settlement ([ADR-0164](../docs/adr/ADR-0164-a-task-settles-only-when-its-changed-files-pass-lint.md)), in the Change Gate ([ADR-0162](../docs/adr/ADR-0162-the-change-gate-checks-any-diff-without-a-taskgraph.md)), at the Wave Gate, and in `lint-project` | Every rule |
 
 - Regex rules are tested line by line: `^` and `$` anchor to the line, and the matched line is reported.
-- Both hook tiers are touch-scoped: the edit hook lints the file that was edited and the Wave Gate lints the Wave's `files_modified`, so enabling a rule with a backlog does not block unrelated edits. `lint-project` is not touch-scoped: it lints the whole project, and a backlog fails it until it is fixed or baselined.
+- Hook and gate tiers are touch-scoped: the edit hook lints the file that was edited, Task stop/settlement and the Change Gate lint changed files, and the Wave Gate lints the Wave's `files_modified`, so enabling a rule with a backlog does not block unrelated edits. `lint-project` is not touch-scoped: it lints the whole project, and a backlog fails it until it is fixed or baselined.
 - The linter fails closed: a malformed rule, a refused config, an exceeded deadline or a crash blocks the edit and shows the error.
 - Type errors are not a lint tier. A separate advisory check runs the project's incremental `tsc` after an edit and never blocks; see [Advisory type diagnostics](../docs/operations.md#advisory-type-diagnostics).
 
@@ -618,5 +619,5 @@ For Loom maintainers changing a rule or the engine under `engine/src/linter/`.
 
 - **The edit-time hook reads the installed plugin, not your checkout.** `lintFile` resolves `lint-rules/` and `engine/src/linter/` from the Loom installation the hook was loaded from, so a rule or a `perFileExactAllow` grant written in a worktree is invisible to the hook until it loads your build. Prove a new rule with `bun scripts/lint-project.ts`, which lints the checkout it lives in, and with the rule's own test; a quiet hook proves nothing.
 - **A newer `config.json` can outrun the installed engine.** The strict parser refuses unknown keys only from the version that knows them: an older installed plugin may misread a config that uses a newer key. Prove config changes from the checkout the same way.
-- **A baseline-backed rule registers in `baselineOwners`** (`engine/src/linter/programmatic/index.ts`). That joins it to the stale-entry report and to `--write-baseline`. A baseline's failure mode is silence: a renamed scrutinee or a deleted switch leaves an entry protecting nothing, which is why stale entries fail the full tier. Loom asserts its own lists against its live tree in `tests/linter/programmatic/totality-baseline.test.ts`.
+- **A baseline-backed rule registers in `baselineOwners`** (`engine/src/linter/programmatic/index.ts`). That joins it to the stale-entry report and to `--write-baseline`. A baseline's failure mode is silence: a renamed scrutinee or a deleted switch leaves an entry protecting nothing, which is why stale entries fail `lint-project`. Loom asserts its own lists against its live tree in `tests/linter/programmatic/totality-baseline.test.ts`.
 - **A new JSON example in this file or under `skills/` carries a `wire-example` marker**, and the docs suite parses it with the production loader (`engine/tests/docs/doc-wire-examples.test.ts`).

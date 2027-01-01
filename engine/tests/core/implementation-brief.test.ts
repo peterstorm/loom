@@ -658,6 +658,32 @@ describe("renderImplementationBrief", () => {
       expect(section).not.toContain("Your regression run is waived");
     });
 
+    describe("a late contract (ADR-0227)", () => {
+      const late: AcceptanceContract = { ...FROZEN_CONTRACT, freeze: { state: "awaiting-red" }, lateReason: "Its broker comes in Wave 4." };
+      const building = (id: string, wave: number): Task =>
+        task({ id, wave, depends_on: [], spec_anchors: [], spec_contributions: ["AS-001"], file_list: [`engine/src/${id}.ts`] });
+      const green = task({ id: "T6", wave: 4, depends_on: [], spec_anchors: ["AS-001"], spec_contributions: [], file_list: ["engine/src/t6.ts"] });
+      const after = task({ id: "T10", wave: 5, depends_on: [], spec_anchors: [], spec_contributions: [], file_list: ["engine/src/t10.ts"] });
+      // FR-001 is completed last, so Wave 5 is still inside the red window.
+      const last = task({ id: "T11", wave: 6, depends_on: [], spec_anchors: ["FR-001"], spec_contributions: [], file_list: ["engine/src/t11.ts"] });
+      const roster: readonly Task[] = [contractWriter(), building("T8", 2), building("T9", 3), green, after, last];
+      const NOTE = "**CT-1 is judged late:** built in Waves 2, 3, but no gate requires an acceptance test to pass before Wave 4. " +
+        "The plan's reason: \"Its broker comes in Wave 4.\"";
+
+      it("tells each Task up to the first gate that judges it, and no Task after", () => {
+        for (const value of [building("T8", 2), building("T9", 3), green]) expect(render(value, [late], roster), value.id).toContain(NOTE);
+        const afterwards = render(after, [late], roster);
+        expect(afterwards).toContain("may still fail in a full-suite run");
+        expect(afterwards).not.toContain("is judged late");
+      });
+
+      it("leaves the brief as it was when the plan recorded no reason, or the contract is late no more", () => {
+        const { lateReason: _none, ...unexplained } = late;
+        expect(render(building("T8", 2), [unexplained], roster)).not.toContain("is judged late");
+        expect(render(building("T8", 2), [late], [contractWriter(), building("T8", 2), green])).not.toContain("is judged late");
+      });
+    });
+
     it("says nothing to a Task outside the red window", () => {
       expect(render(bystanderTask("documentation-only"), [FROZEN_CONTRACT], ROSTER)).toBe(NO_ACCEPTANCE_CONTRACT);
     });

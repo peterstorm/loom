@@ -7,7 +7,7 @@
  *   helper orchestration inspect --runs-root <root> --convergence --round <run-directory>... [--repo <repository>]
  *   helper orchestration abandon --run <run-directory> --runs-root <root>
  *                                --reason <text> [--superseded-by <run-directory>]
- *   helper orchestration start <standalone-review|standalone-disposition|wave-gate|remediation|security-verification|architecture-panel> --run <run-directory>
+ *   helper orchestration start <program> --run <run-directory>
  *                              --runs-root <root> [--fresh-review] < program.json
  *   helper orchestration restart --run <exhausted-wave-run> --new-run <fresh-run-directory>
  *                                --runs-root <root>
@@ -103,6 +103,7 @@
  * operation that would advance the run; nothing is removed.
  */
 
+import { BUN_IN_ROOT } from "../../core/bun-root-start";
 import { runsRootBesideStateFile, WAVE_GATE_RUNS } from "../../core/engine-owned-paths";
 import { match, P } from "ts-pattern";
 import { createHash } from "node:crypto";
@@ -256,7 +257,7 @@ import { summaryWithUnanswered, withUnansweredFindings } from "../../orchestrati
 import { observeRepositoryTree, settleBatchTree, type ObserveTree } from "../../orchestration/batch-tree-store";
 import type { PrintedStep, TreeChangeReport } from "../../core/batch-tree";
 import { parseBoundedReviewerJson } from '../../core/reviewer-protocol';
-import { parseOrchestrationOperation, type OrchestrationOperation } from "./orchestration-operations";
+import { ORCHESTRATION_START_PROGRAMS, parseOrchestrationOperation, parseOrchestrationStartProgram, type OrchestrationOperation, type OrchestrationStartProgram } from "./orchestration-operations";
 import { remediateOperation } from "./remediate-implementation-escalation";
 import { attestOperation } from "./attest-implementation";
 import { reopenTaskOperation } from "./reopen-task";
@@ -363,7 +364,7 @@ function usage(): HookResult {
   return {
     kind: "error",
     message: [
-      "Usage: bun cli.ts helper orchestration <operation> [flags]",
+      `Usage: ${BUN_IN_ROOT} <path>/cli.ts helper orchestration <operation> [flags]`,
       "",
       "  <run-directory> is a bare run id or a full path to that direct child of",
       "  --runs-root. start creates it, and restart/recover-orphan create --new-run; the runs-root must exist.",
@@ -385,7 +386,7 @@ function usage(): HookResult {
       "          Git runs in --repo, the repository the rounds reviewed, by default the working directory)",
       "  abandon --runs-root <root> --run <run-directory> --reason <text> [--superseded-by <run-directory>]",
       "          (terminal marker; deletes nothing and refuses every operation that would advance the run)",
-      "  start   <standalone-review|standalone-disposition|wave-gate|remediation|security-verification|architecture-panel> --runs-root <root> --run <run-directory> < program.json",
+      `  start   <${ORCHESTRATION_START_PROGRAMS.join("|")}> --runs-root <root> --run <run-directory> < program.json`,
       "          (wave-gate: carries each unchanged Task's accepted review from the abandoned or reopened run it succeeds;",
       "          --fresh-review carries nothing and reviews every Task in full;",
       "          standalone-disposition: [--repo <repository>] names the repository the chain's Fix Rounds are read, blamed and recorded in, by default the working directory)",
@@ -1669,24 +1670,25 @@ async function startPanelJudging(stdin: string, args: readonly string[], emissio
   return driveCreatedRun(args, emission, (handle) => startPanelJudgingFacade(handle, prepared.value));
 }
 
-/** Every program `start` accepts, one row each, in the order the usage line
- *  names them: a new program is one row here, not an edit across a name list,
- *  an `Exclude` and an if-chain. */
-const START_PROGRAMS: ReadonlyMap<string, ProgramStart> = new Map<string, ProgramStart>([
-  ["standalone-review", startStandaloneReview],
-  ["wave-gate", startWaveGate],
-  ["remediation", startRemediation],
-  ["standalone-disposition", startStandaloneDisposition],
-  ["security-verification", startSecurityVerification],
-  ["architecture-panel", startPanelJudging],
-]);
+/** Every program `start` accepts, one row each, type-checked exhaustively
+ *  against `OrchestrationStartProgram` so a new name in
+ *  `ORCHESTRATION_START_PROGRAMS` must be added here too. The runtime usage
+ *  line and the refusal interpolate `ORCHESTRATION_START_PROGRAMS`. */
+const START_PROGRAMS = Object.freeze({
+  "standalone-review": startStandaloneReview,
+  "wave-gate": startWaveGate,
+  "remediation": startRemediation,
+  "standalone-disposition": startStandaloneDisposition,
+  "security-verification": startSecurityVerification,
+  "architecture-panel": startPanelJudging,
+} satisfies Record<OrchestrationStartProgram, ProgramStart>);
 
 async function startOperation(stdin: string, args: readonly string[], emission: Emission): Promise<HookResult> {
-  const program = args[0];
-  const start = program === undefined ? undefined : START_PROGRAMS.get(program);
-  return start === undefined
-    ? { kind: "error", message: `start requires ${[...START_PROGRAMS.keys()].join(", ")}` }
-    : start(stdin, args.slice(1), emission);
+  const program = parseOrchestrationStartProgram(args[0]);
+  if (program === null) {
+    return { kind: "error", message: `start requires ${ORCHESTRATION_START_PROGRAMS.join(", ")}` };
+  }
+  return START_PROGRAMS[program](stdin, args.slice(1), emission);
 }
 
 async function recoverOrphanOperation(args: readonly string[], emission: Emission): Promise<HookResult> {

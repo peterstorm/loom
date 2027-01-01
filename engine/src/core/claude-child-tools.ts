@@ -11,7 +11,7 @@
 
 import { match } from "ts-pattern";
 import { WORK_ALLOWS, type JudgedWork } from "./cli-backend";
-import { addedTo, bashSaid, CLI_QUESTION_TOOL, onFile, QUESTION_TOOL, SILENT_HOOK, toldEnd, type AskedPermission, type ChildDialect, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
+import { addedTo, bashSaid, CLI_QUESTION_TOOL, onFile, QUESTION_TOOL, SILENT_HOOK, toldEnd, type AskedPermission, type ChildDialect, type ChildEnds, type ChildTurn, type EndedCall, type HookAnswer, type PiChildAct, type PiChildCall, type PiChildResult, type Returned, type Said } from "./cli-child-dialect";
 import { claudeBashOutcome, claudeToolResult, isClaudeToolFailure, type ClaudeToolPayload } from "./harness-tool-call";
 import { failure, success, type DomainResult } from "./orchestration-contract/identity";
 import { isRecord, type UnknownRecord } from "./plain-record";
@@ -88,7 +88,7 @@ export function claudeChildCall(raw: unknown, root: string): DomainResult<PiChil
   return success(Object.freeze({ type: "tool_call", toolName, toolCallId, input }));
 }
 
-/** `claude` takes exit 2 for a refusal of a call that has not run, and for the failure of one that has. */
+/** `claude` takes exit 2 for a refusal of a call that has not run or of its own end, and for the failure of a call that has. */
 const refusingHook = (reason: string): HookAnswer => Object.freeze({ exit: 2, stdout: "", stderr: reason });
 
 /** What the extension made of a result, for the model: Pi rewrites the result itself, `claude` can only be told beside it. */
@@ -206,6 +206,15 @@ function endedIn(event: "PostToolUse" | "PostToolUseFailure", payload: UnknownRe
   return success(Object.freeze({ result: own, answer: (judged) => ({ answer: claudeResultAnswer(event, own, judged), told }) }));
 }
 
+/**
+ * `claude` runs its Stop hook at every end of its turn. Exit 2 puts the end off, and the model reads
+ * the reason as a user's text in the stream (seen with 2.1.354).
+ */
+const CLAUDE_ENDS: ChildEnds = Object.freeze({
+  isEnd: (payload) => isRecord(payload) && payload.hook_event_name === "Stop",
+  hold: refusingHook,
+});
+
 /** How `claude` speaks. Its calls are to run in `root`; `restore` puts back a long output. */
 export const claudeDialect = (root: string, restore: RestoreOutput): ChildDialect => Object.freeze({
   program: "claude",
@@ -219,5 +228,6 @@ export const claudeDialect = (root: string, restore: RestoreOutput): ChildDialec
   allow: SILENT_HOOK,
   refuse: refusingHook,
   reject: refusingHook,
+  ends: CLAUDE_ENDS,
   turns: (stdout) => stdout.split("\n").map(parseClaudeTurn).filter((turn) => turn !== null),
 });

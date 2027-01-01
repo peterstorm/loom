@@ -552,7 +552,7 @@ describe("the Task mutation record store", () => {
     expect(observe(duty, at.root)).toEqual({
       kind: "observed",
       standing: { kind: "current", result: CLEAN },
-      command: "bun '/opt/loom/engine/src/cli.ts' helper mutation-check --task 'T1'",
+      command: "bun --cwd=/ '/opt/loom/engine/src/cli.ts' helper mutation-check --task 'T1'",
     });
     at.write(LEDGER.impl, `${GUARDED_IMPL}// edited\n`);
     expect(observe(duty, at.root)).toMatchObject({ kind: "observed", standing: { kind: "stale" } });

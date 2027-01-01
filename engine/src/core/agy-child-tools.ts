@@ -282,5 +282,6 @@ export const agyDialect = (readSpill: ReadSpill): ChildDialect => Object.freeze(
   allow: printed({ decision: "auto_approve" }),
   refuse: (reason) => printed({ decision: "deny", reason }),
   reject: (reason) => printed({ overwriteResult: reason }),
+  ends: null,
   turns: agyTurns,
 });

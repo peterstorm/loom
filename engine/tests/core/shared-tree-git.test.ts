@@ -42,6 +42,7 @@ const context = (overrides: Partial<ProtectedPathContext> = {}): ProtectedPathCo
   helperOperations: AUTHORITY_HELPER_OPERATIONS,
   hookRoutes: HARNESS_HOOK_ROUTES,
   readOnlyScripts: [],
+  typedScripts: [],
   cdSearchPath: [],
   environment: parseInheritedEnvironment({}),
   filesystem: LEXICAL_FILESYSTEM,

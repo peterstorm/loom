@@ -24,7 +24,7 @@ The model to keep in mind: everything is linted, and every exclusion is explicit
 ### Step 1: Check for existing configuration
 
 ```bash
-bun ${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts helper lint-coverage status
+bun --cwd=/ ${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts helper lint-coverage status
 ```
 
 It prints the project root and, for each opt-in rule family, whether it is configured, declined (with its reason) or a gap.
@@ -50,7 +50,7 @@ Check the answers against the import graph that exists. A boundary the current c
 
 ### Step 3: Generate the configuration
 
-1. Turn on what the layout allows: `bun ${CLAUDE_PLUGIN_ROOT}/scripts/lint-project.ts --init`. It infers boundaries, the functional core, governance and doc references (`references/runner.md`, "`--init`"), fills only the families not yet decided, and baselines. Show the user what it turned on, every note, and every family it could not infer.
+1. Turn on what the layout allows: `bun --cwd=/ ${CLAUDE_PLUGIN_ROOT}/scripts/lint-project.ts --init`. It infers boundaries, the functional core, governance and doc references (`references/runner.md`, "`--init`"), fills only the families not yet decided, and baselines. Show the user what it turned on, every note, and every family it could not infer.
    For each family it could not infer, configure it (below) or decline it with the user's reason: `"declined": [{ "key": "<family>", "reason": "<why>" }]`. The full run fails until every family is decided.
 2. Read the language reference (both, in a mixed project) and the "Project Configuration" section of the README.
 3. Write `config.json` inside the rules directory, beside the rule files:
@@ -64,7 +64,7 @@ Check the answers against the import graph that exists. A boundary the current c
 5. Record what predates the rules, so existing switches, copied blocks, wire casts and dangling doc references do not block the next edit to their files:
 
    ```bash
-   bun ${CLAUDE_PLUGIN_ROOT}/scripts/lint-project.ts --write-baseline
+   bun --cwd=/ ${CLAUDE_PLUGIN_ROOT}/scripts/lint-project.ts --write-baseline
    ```
 
    Show the user the counts it prints. The lists are debt that only shrinks.
@@ -72,7 +72,7 @@ Check the answers against the import graph that exists. A boundary the current c
 ### Step 4: Run the linter
 
 ```bash
-bun ${CLAUDE_PLUGIN_ROOT}/scripts/lint-project.ts
+bun --cwd=/ ${CLAUDE_PLUGIN_ROOT}/scripts/lint-project.ts
 ```
 
 Add `--summary` for counts by rule. Other options and the exit codes are in `references/runner.md`.
@@ -122,7 +122,7 @@ Files scanned: N | Violations: N (boundary: X, purity: Y, quality: Z)
 
 **No violations, but the architecture is wrong.** A family declined in `config.json` checks nothing; read its reason. Declare `boundaries` and `pureModules`, and set `requireGovernance` so a file in a directory no boundary names fails instead of passing.
 
-**A session starts with "Loom lint: … has no lint setup".** The session-start reminder (ADR-0075): offer to run Step 3. For a repository the user does not want Loom in, `bun ${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts helper lint-coverage ignore --reason "<why>"` silences it there; the list lives in the user's config directory, never in the repository, and `unignore` takes it off.
+**A session starts with "Loom lint: … has no lint setup".** The session-start reminder (ADR-0075): offer to run Step 3. For a repository the user does not want Loom in, `bun --cwd=/ ${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts helper lint-coverage ignore --reason "<why>"` silences it there; the list lives in the user's config directory, never in the repository, and `unignore` takes it off.
 
 **A file is excluded, or a module declared impure, that should not be.** Every `exclude` and `impureModules` entry carries its reason. Read it; delete the entry if the reason no longer holds.
 

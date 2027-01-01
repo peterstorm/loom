@@ -25,6 +25,7 @@ const payload = (tasks: readonly Record<string, unknown>[]) => ({
   plan_title: "Judged paths",
   plan_file: ".claude/plans/p.md",
   spec_file: ".claude/specs/s/spec.md",
+  late_contracts: [],
   tasks,
 });
 

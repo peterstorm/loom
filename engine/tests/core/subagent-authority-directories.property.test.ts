@@ -144,6 +144,7 @@ const protecting = (directory: string): SubagentAuthorityContext => ({
   helperOperations: AUTHORITY_HELPER_OPERATIONS,
   hookRoutes: HARNESS_HOOK_ROUTES,
   readOnlyScripts: [],
+  typedScripts: [],
   cdSearchPath: [],
   environment: parseInheritedEnvironment({ E: "/a" }),
   filesystem: LEXICAL_FILESYSTEM,

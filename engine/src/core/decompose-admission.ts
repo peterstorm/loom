@@ -13,6 +13,7 @@
  * Pure module: no I/O, no clock, no randomness.
  */
 
+import { lateContractProblems, renderLateContractProblem, type PlanContract } from "./acceptance-contract";
 import type { DecomposeInput, DecomposeTask } from "./decompose-payload";
 import { unreadImportNotices } from "./file-reference";
 import { nonEmpty, type NonEmpty } from "./orchestration-contract/identity";
@@ -42,6 +43,8 @@ import { renderReshapeProblem, reshapeProblems, type ReshapeTaskView } from "./t
 export type AdmissionEvidence = Readonly<{
   /** The plan's executable-model binding errors against this roster; empty when they hold. */
   bindingErrors: readonly string[];
+  /** The Acceptance Contracts the plan declares. */
+  contracts: readonly PlanContract[];
   /** The decisions and pipeline nodes the plan issues. */
   issued: IssuedPlanObligations;
   /** The frozen manifest's rule for what a test file is. */
@@ -73,13 +76,14 @@ const reshapeView = (task: DecomposeTask): ReshapeTaskView =>
 /**
  * The verdict on a parsed decomposition, as the question it is to the
  * repository: every defect against its evidence, the binding errors, then the
- * unanswered, doubled or unissued plan obligations, then the pinning problems,
- * then the Removal problems, then the Reshape problems. Each check reads its
- * own declarations, so no defect is named twice.
+ * Late Contracts and their reasons, then the unanswered, doubled or unissued
+ * plan obligations, then the pinning problems, then the Removal problems, then
+ * the Reshape problems. Each check reads its own declarations, so no defect is
+ * named twice.
  */
 export function decideDecomposition(
-  { tasks }: DecomposeInput,
-  { bindingErrors, issued, testFiles }: AdmissionEvidence,
+  { tasks, late_contracts }: DecomposeInput,
+  { bindingErrors, contracts, issued, testFiles }: AdmissionEvidence,
 ): RepositoryQuestion<DecompositionVerdict> {
   const pinned = tasks.map(pinningView);
   const removing = tasks.map(removalView);
@@ -95,6 +99,7 @@ export function decideDecomposition(
       const [pins, sources] = asked.answer(view);
       const defects = nonEmpty([
         ...bindingErrors.map((error) => `Executable-model binding: ${error}`),
+        ...lateContractProblems(contracts, tasks, late_contracts).map(renderLateContractProblem),
         ...planObligationProblems(
           issued,
           tasks.map((task) => ({ id: task.id, agent: task.agent, dependsOn: task.depends_on, answers: task.plan_obligations })),

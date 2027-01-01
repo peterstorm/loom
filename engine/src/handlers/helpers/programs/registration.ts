@@ -37,6 +37,7 @@ import {
   type RemediationStartRequest,
 } from './remediation-registration';
 import type { ProgramParse } from './program-result';
+import { parseOrchestrationStartProgram, type OrchestrationStartProgram } from '../orchestration-operations';
 import { parseRegisteredPanelJudgingProgram, type RegisteredPanelJudgingProgram } from '../../../core/panel-judging';
 import { parseRegisteredSecurityVerificationProgram, type RegisteredSecurityVerificationProgram } from '../../../core/security-verification';
 
@@ -91,6 +92,17 @@ export const readObligated = (registration: RegisteredStandaloneProgram): boolea
 
 export type RegisteredFacadeProgram = RegisteredStandaloneProgram | RegisteredRemediationProgram | RegisteredWaveGateProgram |
   RegisteredStandaloneDispositionProgram | RegisteredSecurityVerificationProgram | RegisteredPanelJudgingProgram;
+
+type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type AssertTrue<T extends true> = T;
+
+/**
+ * Compile-time proof that the start-program vocabulary and the registered
+ * façade program kinds are the same set: a kind added to or renamed on either
+ * side fails typecheck here rather than compiling into a start or registration
+ * parser that silently refuses it.
+ */
+export type RegisteredFacadeProgramsAreStartPrograms = AssertTrue<Equal<RegisteredFacadeProgram["kind"], OrchestrationStartProgram>>;
 
 /**
  * The registered review program whose ISSUED protocol descriptor names a
@@ -380,38 +392,39 @@ function parseFacadeRegistration(raw: unknown): FacadeRegistrationParse {
   const kindDescriptor = record === null ? undefined : Object.getOwnPropertyDescriptor(record, "kind");
   if (kindDescriptor !== undefined && !("value" in kindDescriptor)) return invalidRegistration("program kind must be own data");
   const kind: unknown = kindDescriptor?.value;
-  if (kind !== "standalone-review" && kind !== "remediation" && kind !== "wave-gate" && kind !== "standalone-disposition" &&
-      kind !== "security-verification" && kind !== "architecture-panel") {
-    return Object.freeze({ kind: "unclaimed" });
-  }
+  const program = typeof kind === "string" ? parseOrchestrationStartProgram(kind) : null;
+  if (program === null) return Object.freeze({ kind: "unclaimed" });
 
-  if (kind === "security-verification") {
+  if (program === "security-verification") {
     const verification = parseRegisteredSecurityVerificationProgram(raw);
     return verification.ok ? registeredProgram(verification.value) : invalidRegistration(verification.error);
   }
 
-  if (kind === "architecture-panel") {
+  if (program === "architecture-panel") {
     const judging = parseRegisteredPanelJudgingProgram(raw);
     return judging.ok ? registeredProgram(judging.value) : invalidRegistration(judging.error);
   }
 
-  if (kind === "standalone-disposition") {
+  if (program === "standalone-disposition") {
     const disposition = parseRegisteredStandaloneDispositionProgram(raw);
     return disposition.ok ? registeredProgram(disposition.value) : invalidRegistration(disposition.error.message);
   }
 
-  if (kind === "standalone-review") {
+  if (program === "standalone-review") {
     const standalone = parseRegistration(raw);
     return standalone.ok ? registeredProgram(standalone.value) : invalidRegistration(standalone.message);
   }
 
-  if (kind === "remediation") {
+  if (program === "remediation") {
     const remediation = parseRegisteredRemediationProgram(raw);
     return remediation.ok
       ? registeredProgram(remediation.value)
       : invalidRegistration(remediation.error.message);
   }
-  return parseRegisteredWaveGateProgram(raw);
+
+  if (program === "wave-gate") return parseRegisteredWaveGateProgram(raw);
+  const unhandled: never = program;
+  throw new Error(`unhandled facade program kind: ${String(unhandled)}`);
 }
 
 function parseRegisteredWaveGateProgram(raw: unknown): FacadeRegistrationParse {
