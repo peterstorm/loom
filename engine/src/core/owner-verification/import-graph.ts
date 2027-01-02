@@ -172,6 +172,10 @@ export function importedNames(source: ts.SourceFile): ReadonlyMap<string, readon
   return taken;
 }
 
+/** What a module takes of each specifier its edges name, parsed from raw text. */
+export const moduleImportedNames = (path: string, text: string): ReadonlyMap<string, readonly string[]> =>
+  importedNames(parseModule(path, text));
+
 /** The character a specifier literal opens with: a quote, or a backtick for a template in `import()` or `require()`. */
 export type SpecifierDelimiter = "\"" | "'" | "`";
 

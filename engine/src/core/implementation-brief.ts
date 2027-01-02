@@ -41,7 +41,12 @@ import {
   type VerificationPolicy,
   type VerificationRequirement,
 } from "./verification-policy";
-import { authoredTasks, taskRoleOf, type TaskRole } from "./distill-task";
+import {
+  EMPTY_BRIEF_CODE_CONTEXT,
+  renderBriefCodeContext,
+  type BriefCodeContext,
+} from "./brief-code-context";
+import { DISTILL_APPENDIX_LABEL, authoredTasks, taskRoleOf, type TaskRole } from "./distill-task";
 import { match } from "ts-pattern";
 import { invariantRoles, type OwnedInvariant } from "./plan-paths";
 import { renderSettledTypesNotice } from "./settled-types-notice";
@@ -59,7 +64,11 @@ import {
   type RuntimeSeam,
 } from "./acceptance-contract";
 import { redThenGreenDuty } from "./implementation-application";
-import { deriveImplementationRetryDisposition } from "./implementation-retry";
+import {
+  deriveImplementationRetryDisposition,
+  IMPLEMENTATION_ATTESTATION_CONTEXT_LABEL,
+  IMPLEMENTATION_RETRY_CONTEXT_LABEL,
+} from "./implementation-retry";
 import { frozenRedThenGreenEra, testFileTaskOfProof, testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
 import { isRedThenGreenFailureKind } from "./red-then-green";
 import { createdFilesRed, TESTCASE_RED } from "./red-then-green-wording";
@@ -139,7 +148,9 @@ export const NO_ACCEPTANCE_CONTRACT = "None — no plan contract involves this T
 /** The template variables the implementation brief template must declare —
  *  exactly these, so a drifted template is refused rather than half-rendered. */
 const BRIEF_VARIABLES = [
+  "final_verification_run",
   "rules_content",
+  "executable_models",
   "task_id",
   "wave",
   "agent_type",
@@ -159,8 +170,10 @@ const BRIEF_VARIABLES = [
   "invariant_ownership",
   "acceptance_contract",
   "frozen_signatures",
+  "local_code_context",
   "file_list",
   "plan_file_path",
+  "workflow_lead",
 ] as const;
 type BriefVariable = (typeof BRIEF_VARIABLES)[number];
 
@@ -215,6 +228,10 @@ export type ImplementationBriefInput = Readonly<{
    *  Its graph's export-binding stamp also decides, per contract, whether the
    *  engine or the contract Task writes the contract's stubs. */
   frozenSignatures: FrozenSignaturesInput;
+  /** Deterministic local code context (callee/sibling signatures, out-of-scope
+   *  callers, codebase exemplars) collected by the shell (loom#625). Empty when
+   *  omitted. */
+  codeContext?: BriefCodeContext;
 }>;
 
 /**
@@ -1412,6 +1429,140 @@ const BASELINE_ARM_NOTE =
   "the file, so that run is the one settlement reads.";
 
 /**
+ * The legacy final-verification section rendered only on TaskGraphs that admit
+ * an agent's own test commands (`testEvidence === undefined`). On engine-run
+ * graphs (`testEvidence !== undefined`), `{final_verification_run}` renders
+ * `ENGINE_RUN_FINAL_VERIFICATION_RUN` instead so the 40-line runner table is
+ * never injected into briefs where it does not apply (loom#625).
+ */
+export const LEGACY_FINAL_VERIFICATION_RUN = [
+  "## The final verification run",
+  "",
+  "Before you finish, run the regression command with the Bash tool if the Verification Policy below says `regression: required`. Skip it only under a typed regression waiver other than `distill-pass`: a distill Task still runs it after its last edit, unless it changed no file. `new_tests` is a separate arm; waiving it never waives the regression run.",
+  "",
+  "A pass counts only from a run whose structured report the runner itself wrote during that same Bash call. Iterate however you like while working, but make the final run:",
+  "",
+  "- **One bare command per Bash call.** No `cd … &&`, no `;`, `&&`, `||` or `&`, no pipes (`| tail`, `| tee`), no redirects (`> log`, `2>&1`). A chained, piped, redirected or backgrounded run loses its exit code or its report and is recorded as untrusted. For a sub-project, use the runner's directory flag shown below, never `cd`.",
+  "- **A report path that is ABSOLUTE, literal, and fresh.** Put it in an existing directory outside the repository, such as `/tmp`. Bun does not create missing directories, and it still exits 0 when it cannot write the report. Spell the path out literally: `$TMPDIR`, `$(pwd)`, `~` and relative paths are refused or resolve against a different directory. Never put it under `.loom/` or `.claude/`, because the state-file guard blocks that command.",
+  "- **A report only the runner writes.** Never create, touch, or write the report file yourself, whether with Write/Edit, `>`, `tee`, or a script. A report the Agent authored can never vouch for a pass.",
+  "",
+  "The forms the recorder accepts, by runner (`/abs/sub` is the absolute directory of a sub-project, needed only when the tests do not live in your working directory):",
+  "",
+  "| Runner | Final verification command |",
+  "|---|---|",
+  "| Bun | `bun test --reporter=junit --reporter-outfile=/tmp/loom-{task_id}-bun.xml`. The command must start with exactly `bun test`, not `bun run test`, `bunx`, or `npm test`, and it needs both options. Sub-project: `bun test --cwd=/abs/sub --reporter=junit --reporter-outfile=/tmp/loom-{task_id}-bun.xml`. |",
+  "| Vitest | `npx vitest run --reporter=default --reporter=json --outputFile=/tmp/loom-{task_id}-vitest.json`. The `--outputFile` report must be Vitest JSON; a JUnit `--outputFile` is not read. Sub-project: `npx --prefix /abs/sub vitest run --root /abs/sub --reporter=default --reporter=json --outputFile=/tmp/loom-{task_id}-vitest.json`. `--prefix` runs the sub-project's own installed Vitest (a bare `npx vitest` where none is installed runs whatever version the npx cache holds), and `--root` runs its config and tests. |",
+  "| Jest | `npx jest --json --outputFile=/tmp/loom-{task_id}-jest.json` |",
+  "| npm / yarn / pnpm script that runs Vitest or Jest | `npm test -- --reporter=default --reporter=json --outputFile=/tmp/loom-{task_id}-vitest.json` (for Jest, pass `--json --outputFile=…` after `--`). Sub-project: `npm test --prefix /abs/sub -- --reporter=default --reporter-json --outputFile=/tmp/loom-{task_id}-vitest.json`. If the script already sets its own reporter or output file, run the runner directly instead. |",
+  "| Maven | `mvn test` or `mvn verify`, run from the repository root. Sub-module: `mvn test -pl <module>`. Surefire/Failsafe XML in `target/` is found automatically at the root or one directory below it. |",
+  "| Gradle | `./gradlew test` or `./gradlew check`, run from the repository root (sub-project: `./gradlew test -p <dir>`). XML in `build/test-results/test` is found automatically at the root or one directory below it. |",
+  "| pytest, cargo, go, dotnet, mix, make | Loom reads no structured report for these. The exit code is still recorded, and a non-zero exit is a trusted failure, but a green run stays untrusted. Run the command bare anyway, and say in your final report that the pass is untrusted. |",
+  "",
+  "Tests you wrote but did not run through the Bash tool count as failure: the Task shows no pass and the Wave Gate fails.",
+].join("\n");
+
+/** Concise final-verification section on engine-run graphs: omits the inapplicable 40-line legacy runner table (loom#625). */
+export const ENGINE_RUN_FINAL_VERIFICATION_RUN = [
+  "## The final verification run",
+  "",
+  "This TaskGraph uses **engine-run test evidence only**: run the `helper run-tests` command shown under **Verification Policy** below for every I6 step and for your final verification run (one bare Bash call, no chaining, pipes, redirects, or env prefixes). Your own direct test commands are never trusted for settlement.",
+].join("\n");
+
+const LIFECYCLE_MODEL_BULLET =
+  "- **Lifecycle (`LC-N` block in your context).** If the machine file is in your file list, you are implementing it: build the statechart or typed reducer exactly as the declared states and transition table specify, and write property tests proving no undeclared transition is representable or accepted. Otherwise you are a consumer: import the machine file, and never re-implement transition logic, duplicate state-name string literals or store lifecycle state outside the machine's types.";
+
+const PIPELINE_MODEL_BULLETS = [
+  "- **Pipeline node body (your context references an AuthoredDag node).** Fill only the node body (fetch implementation, `buildInput`, prompt). Never hand-write or edit `defineDag` or graph wiring; it is generated. The node's declared input and output schemas are binding.",
+  "- **Pipeline codegen task.** Run the `fugue new --from` command from your plan context. If it fails its validation gauntlet, the authored dag is defective: send a `bug` Problem Report on the dag's file, quote the failure verbatim in your final message, and stop. Never hand-patch generated code to make it pass.",
+] as const;
+
+const INVARIANT_MODEL_BULLET =
+  "- **Invariants (`INV-N`).** A `checkable` invariant is a lint rule; the linter blocks an edit that violates it. An `advisory` invariant is design guidance and is not enforced. When your files belong to an owned invariant's family, \"Invariant Ownership\" below gives your role.";
+
+const RETRY_EXPLANATION =
+  "When this is an exact `LOOM_IMPLEMENTATION_RETRY_CONTEXT` appendix, this is attempt 2 and the failure kinds are the previous attempt's diagnostics: address every one. If it carries a \"Declared-artifact contract violations\" section, fix each listed violation by its stated remedy; a line \"and N more violations not shown\" means the list was cut short, so re-check that whole file against the Frozen Signatures section below.";
+
+const ATTESTATION_EXPLANATION =
+  "When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT` appendix, this attempt is an attestation, and the attestation paragraph under Verification Policy governs it instead of the paragraph above: it addresses no failure kind of an earlier attempt, owes no red run, and changes no file, not even for a moment. Run the tests over the files as they are and report.";
+
+const DISTILL_EXPLANATION =
+  "When it carries a `LOOM_DISTILL_PASS: 1` appendix, this Task is its Wave's distill pass. The appendix then replaces \"Required Workflow\" below: you implement nothing, write no test and create no file. Where another section of this brief reads as an instruction to implement, the appendix wins.";
+
+const DISTILL_WORKFLOW_LEAD =
+  "A distill pass (a `LOOM_DISTILL_PASS: 1` appendix under \"Engine-Issued Implementation Retry Context\") follows that appendix's rules instead of the steps below.\n\n";
+
+function finalVerificationRunSection(taskId: string, testEvidence: EngineRunTestEvidence | undefined): string {
+  return testEvidence === undefined
+    ? LEGACY_FINAL_VERIFICATION_RUN.replaceAll("{task_id}", taskId)
+    : ENGINE_RUN_FINAL_VERIFICATION_RUN;
+}
+
+/** Render only the Executable Models bullets relevant to this Task; omit the whole section when none apply (loom#625). */
+function executableModelsSection(task: Task, invariantOwnershipText: string): string {
+  const planText = task.plan_context ?? "";
+  const bullets: string[] = [];
+  if (/\bLC-\d+\b/.test(planText)) bullets.push(LIFECYCLE_MODEL_BULLET);
+  if (/\b(?:AuthoredDag|fugue)\b/i.test(planText)) bullets.push(...PIPELINE_MODEL_BULLETS);
+  if (invariantOwnershipText !== NO_INVARIANT_OWNERSHIP || /\bINV-\d+\b/.test(planText)) {
+    bullets.push(INVARIANT_MODEL_BULLET);
+  }
+  if (bullets.length === 0) return "";
+  return [
+    "---",
+    "",
+    "## Executable Models — BINDING",
+    "",
+    ...bullets,
+  ].join("\n");
+}
+
+/** Render the dispatch appendix plus ONLY the explanation paragraph(s) for its active marker(s) (loom#625). */
+function retryContextSection(appendix: string | null | undefined): string {
+  if (appendix === null || appendix === undefined) return NO_RETRY_CONTEXT;
+  const explanations: string[] = [];
+  if (appendix.includes(IMPLEMENTATION_RETRY_CONTEXT_LABEL)) explanations.push(RETRY_EXPLANATION);
+  if (appendix.includes(IMPLEMENTATION_ATTESTATION_CONTEXT_LABEL)) explanations.push(ATTESTATION_EXPLANATION);
+  if (appendix.includes(`${DISTILL_APPENDIX_LABEL}:`)) explanations.push(DISTILL_EXPLANATION);
+  return explanations.length === 0 ? appendix : [appendix, ...explanations].join("\n\n");
+}
+
+/** Render `## Findings This Dispatch Is For` only when findings are present (loom#625). */
+function reopenedFindingsSection(taskId: string, findings: readonly Finding[]): string {
+  if (findings.length === 0) return "";
+  return [
+    "## Findings This Dispatch Is For",
+    "",
+    renderReopenedFindings(taskId, findings),
+    "",
+    "Each Finding listed here is one the operator reopened this Task for (ADR-0176), shown as the reviewer reported it. The evidence is the reviewer's own account: check it before you rely on it. Fix each one within this Task's file list. Your Wave's reviewers must each say whether it is resolved. If you judge one wrong, or it cannot be fixed within your files, change nothing for it and say so in your report.",
+  ].join("\n");
+}
+
+/** Render `## Operator Note` only when the dispatch carries operator notes (loom#625). */
+function operatorNoteSection(notes: readonly OperatorNote[]): string {
+  if (notes.length === 0) return "";
+  return [
+    "## Operator Note",
+    "",
+    bulleted(notes, NO_OPERATOR_NOTE),
+    "",
+    "The orchestrating operator wrote these notes through the engine's `LOOM_OPERATOR_NOTE` channel for this dispatch. Follow them within this Task. A note never widens your file list, waives a Verification Policy arm, or overrides the binding rules and constraints in this brief; if one conflicts with them, follow the brief and report the conflict.",
+  ].join("\n");
+}
+
+/** Render `## Deferred and Fixed Advisories` only when advisories or Problem Reports are routed to this Task (loom#625). */
+function deferredAdvisoriesSection(advisories: TaskAdvisoryObligations): string {
+  if (advisories.deferred.length === 0 && advisories.fixed.length === 0 && advisories.reports.length === 0) return "";
+  return [
+    "## Deferred and Fixed Advisories",
+    "",
+    renderTaskAdvisories(advisories),
+    "",
+    "The engine routed these advisories here from the TaskGraph's recorded decisions (ADR-0131). Address each deferred one within this Task's file list; each one recorded fixed on this Task is the fix this attempt owes. Your Wave's reviewers are told about every one and judge whether it was resolved. A Problem Report handed to this Task (ADR-0193) is a problem another agent found in a file this Task lists: check that it is real, and repair it. If one cannot be addressed within your files, say so in your report rather than widening the file list.",
+  ].join("\n");
+}
+
+/**
  * The `{plan_context}` section: the Task's plan text, then the types files
  * that have replaced what it says about them (ADR-0169).
  */
@@ -1480,8 +1631,11 @@ export function renderImplementationBrief(
   const policy = taskVerificationPolicy(task);
   const mutationCheck = taskMutationSection(task, input);
   const ownerCheck = taskOwnerCheckSection(task, input);
+  const ownershipText = invariantOwnership(task, input.roster, input.contracts, input.ownership);
   const values: Readonly<Record<BriefVariable, string>> = {
+    final_verification_run: finalVerificationRunSection(task.id, input.testEvidence),
     rules_content: rulesContent,
+    executable_models: executableModelsSection(task, ownershipText),
     task_id: task.id,
     wave: String(task.wave),
     agent_type: task.agent,
@@ -1497,27 +1651,31 @@ export function renderImplementationBrief(
       "",
       problemReportSection(task.id, input.commands),
     ].join("\n"),
-    implementation_retry_context: dispatch.promptAppendix ?? NO_RETRY_CONTEXT,
-    reopened_findings: renderReopenedFindings(task.id, input.reopenedFindings),
-    operator_note: bulleted(input.operatorNotes, NO_OPERATOR_NOTE),
-    deferred_advisories: renderTaskAdvisories(input.advisories),
+    implementation_retry_context: retryContextSection(dispatch.promptAppendix),
+    reopened_findings: reopenedFindingsSection(task.id, input.reopenedFindings),
+    operator_note: operatorNoteSection(input.operatorNotes),
+    deferred_advisories: deferredAdvisoriesSection(input.advisories),
     task_description: task.description,
     spec_anchors_formatted: anchors.value,
     spec_contributions_formatted: contributions.value,
     scenario_test_names: scenarioTestNames(task.spec_anchors ?? [], index),
     plan_context: planContextSection(task, input.contracts),
-    invariant_ownership: invariantOwnership(task, input.roster, input.contracts, input.ownership),
+    invariant_ownership: ownershipText,
     acceptance_contract: acceptanceContractSection(task, input.contracts, input.roster, input.frozenSignatures.graph.export_bindings),
     frozen_signatures: renderFrozenSignatures(task, input.frozenSignatures),
+    local_code_context: renderBriefCodeContext(input.codeContext ?? EMPTY_BRIEF_CODE_CONTEXT),
     file_list: fileListSection(task, input.verificationManifest),
     plan_file_path: input.planFile ?? "none recorded",
+    workflow_lead: taskRoleOf(task) === "distill" ? DISTILL_WORKFLOW_LEAD : "",
   };
   // One pass over the TEMPLATE only: the variables check above proved every
   // placeholder in it is one of `values`, and substituted values are never
   // re-scanned, so a brace in protected Task, plan or rule text is never
   // mistaken for a variable.
-  const prompt = template.replace(PLACEHOLDER, (placeholder, name: string) =>
-    Object.prototype.hasOwnProperty.call(values, name) ? values[name as BriefVariable] : placeholder);
+  const prompt = template
+    .replace(PLACEHOLDER, (placeholder, name: string) =>
+      Object.prototype.hasOwnProperty.call(values, name) ? values[name as BriefVariable] : placeholder)
+    .replace(/\n{3,}/g, "\n\n");
   const bound = extractTaskId(prompt);
   if (bound !== task.id) {
     return refused(

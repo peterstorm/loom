@@ -24,13 +24,16 @@ import { bunJunitOutputFileFromCommand, findReport, outputFileFromCommand } from
 const NO_RUN = { output: "", exit: null } as const;
 import { judgeTestRun } from "../src/machine/test-report";
 import { guardStateFileDecision } from "../src/core/guard-state-file";
+import { LEGACY_FINAL_VERIFICATION_RUN } from "../src/core/implementation-brief";
 import { guardedLocations } from "../src/config";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (...parts: string[]) => readFileSync(join(ROOT, ...parts), "utf-8");
 
+const TEMPLATE = read("commands", "templates", "impl-agent-context.md");
+
 const SOURCES = {
-  template: read("commands", "templates", "impl-agent-context.md"),
+  template: LEGACY_FINAL_VERIFICATION_RUN,
   agent: read("agents", "code-implementer-agent.md"),
 } as const;
 
@@ -76,9 +79,10 @@ describe("documented final-verification forms stay accepted by the evidence reco
   }
 
   it("the prompts ask for one bare final run with an absolute report path, and name a scope violation", () => {
-    for (const rule of ["One bare command per Bash call", "ABSOLUTE", "scope violation"]) {
+    for (const rule of ["One bare command per Bash call", "ABSOLUTE"]) {
       expect(SOURCES.template).toContain(rule);
     }
+    expect(TEMPLATE).toContain("scope violation");
     for (const rule of ["ONE bare command", "ABSOLUTE", "scope violation"]) {
       expect(SOURCES.agent).toContain(rule);
     }
@@ -86,7 +90,7 @@ describe("documented final-verification forms stay accepted by the evidence reco
 });
 
 describe("agents that share one worktree are told to leave its branch, HEAD and index alone (loom#358)", () => {
-  const SHARED_TREE = { ...SOURCES, distill: read("agents", "distill-agent.md") } as const;
+  const SHARED_TREE = { template: TEMPLATE, agent: SOURCES.agent, distill: read("agents", "distill-agent.md") } as const;
 
   it.each(Object.entries(SHARED_TREE))("%s forbids the listed commands, in its shared-worktree rule", (_name, source) => {
     const rule = source.split("\n").find((line) => /^- .*share (?:this|your) worktree/.test(line)) ?? "";

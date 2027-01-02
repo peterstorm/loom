@@ -496,3 +496,74 @@ export const typesImportStyle: TypesImportStyleFn = (acceptancePath, acceptanceT
   }
   return null;
 };
+
+// ---------------------------------------------------------------------------
+// Export signature summaries for implementation briefs (loom#625)
+// ---------------------------------------------------------------------------
+
+const MAX_SIGNATURE_CHARS = 140;
+
+const compactText = (raw: string): string => {
+  const single = raw.replace(/\s+/g, " ").trim();
+  return single.length <= MAX_SIGNATURE_CHARS ? single : `${single.slice(0, MAX_SIGNATURE_CHARS - 1).trimEnd()}…`;
+};
+
+const functionHeaderOf = (node: ts.FunctionDeclaration, source: ts.SourceFile): string => {
+  const start = node.getStart(source);
+  const end = node.body === undefined ? node.getEnd() : node.body.getStart(source);
+  return compactText(source.text.slice(start, end).replace(/^export\s+(?:default\s+)?/, ""));
+};
+
+const variableSignatureOf = (decl: ts.VariableDeclaration, kindText: string, source: ts.SourceFile): string | null => {
+  if (!ts.isIdentifier(decl.name)) return null;
+  const name = decl.name.text;
+  if (decl.type !== undefined) return compactText(`${kindText} ${name}: ${decl.type.getText(source)}`);
+  const init = decl.initializer;
+  if (init !== undefined && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) {
+    const bodyStart = ts.isArrowFunction(init) ? init.equalsGreaterThanToken.getEnd() : init.body.getStart(source);
+    const header = source.text.slice(init.getStart(source), bodyStart).trim();
+    return compactText(`${kindText} ${name} = ${ts.isArrowFunction(init) ? `${header} …` : header}`);
+  }
+  return `${kindText} ${name}`;
+};
+
+const statementExportSignatures = (statement: ts.Statement, source: ts.SourceFile): readonly string[] => {
+  if (ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined && ts.isStringLiteral(statement.moduleSpecifier)) {
+    const spec = statement.moduleSpecifier.text;
+    if (statement.exportClause === undefined) return [compactText(`export * from "${spec}"`)];
+    if (ts.isNamespaceExport(statement.exportClause)) return [compactText(`export * as ${statement.exportClause.name.text} from "${spec}"`)];
+    const names = statement.exportClause.elements.map((el) => el.name.text).join(", ");
+    return [compactText(`export { ${names} } from "${spec}"`)];
+  }
+  if (!hasModifier(statement, ts.SyntaxKind.ExportKeyword)) return [];
+  if (ts.isFunctionDeclaration(statement) && statement.name !== undefined) return [functionHeaderOf(statement, source)];
+  if (ts.isVariableStatement(statement)) {
+    const kindText = variableKindOf(statement.declarationList);
+    const label = kindText === "other" ? "const" : kindText;
+    return statement.declarationList.declarations.flatMap((decl) => {
+      const sig = variableSignatureOf(decl, label, source);
+      return sig === null ? [] : [sig];
+    });
+  }
+  if (ts.isTypeAliasDeclaration(statement)) return [compactText(statement.getText(source).replace(/^export\s+/, ""))];
+  if (ts.isInterfaceDeclaration(statement)) {
+    const params = statement.typeParameters === undefined ? "" : `<${statement.typeParameters.map((p) => p.getText(source)).join(", ")}>`;
+    return [compactText(`interface ${statement.name.text}${params}`)];
+  }
+  if (ts.isClassDeclaration(statement) && statement.name !== undefined) return [`class ${statement.name.text}`];
+  if (ts.isEnumDeclaration(statement)) return [`enum ${statement.name.text}`];
+  return [];
+};
+
+/**
+ * Concise single-line exported signatures of a TypeScript or JavaScript module
+ * (functions, typed/arrow consts, types, interfaces, classes, enums, re-exports)
+ * for injection into implementation briefs (loom#625). Parse-only; returns `[]`
+ * on syntax errors so context enrichment never blocks a brief.
+ */
+export function readTsExportSignatures(path: string, text: string): readonly string[] {
+  const parsed = parse(path, text);
+  // unread-failure: brief code context is best-effort and skips unparseable files without blocking the brief
+  if (!parsed.ok) return [];
+  return Object.freeze(parsed.source.statements.flatMap((statement) => statementExportSignatures(statement, parsed.source)));
+}

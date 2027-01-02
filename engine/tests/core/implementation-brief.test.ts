@@ -14,7 +14,6 @@ import {
   NO_CODE_RULES,
   NO_INVARIANT_OWNERSHIP,
   NO_RETRY_CONTEXT,
-  NO_OPERATOR_NOTE,
   NO_SCENARIO_TEST_NAMES,
   MAX_OPERATOR_NOTE_LENGTH,
   MAX_OPERATOR_NOTES,
@@ -56,7 +55,6 @@ import { renderSettledTypesNotice } from "../../src/core/settled-types-notice";
 import { ANCHOR_MENTION_SOURCE, ANCHOR_RULE_BRIEF, type AcceptanceContract } from "../../src/core/acceptance-contract";
 import { invariantId, planOwnership } from "../fixtures/owner-obligation";
 import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
-import { NO_REOPENED_FINDINGS } from "../../src/core/reopening-findings-section";
 import { findingFixture } from "../fixtures/finding";
 import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 import { frozenDocument } from "../fixtures/manifest-documents";
@@ -237,7 +235,13 @@ describe("renderImplementationBrief", () => {
     expect(prompt).toContain("- **FR-002** — System MUST refuse briefs");
     expect(prompt).toContain("- regression: required\n- new_tests: required");
     expect(prompt).toContain(`## Engine-Issued Implementation Retry Context\n\n${NO_RETRY_CONTEXT}\n\n`);
-    expect(prompt).toContain(`## Operator Note\n\n${NO_OPERATOR_NOTE}\n\n`);
+    expect(prompt).not.toContain("## Operator Note");
+    expect(prompt).not.toContain("## Findings This Dispatch Is For");
+    expect(prompt).not.toContain("## Deferred and Fixed Advisories");
+    expect(prompt).not.toContain("## Executable Models — BINDING");
+    expect(prompt).not.toContain("When this is an exact `LOOM_IMPLEMENTATION_RETRY_CONTEXT`");
+    expect(prompt).not.toContain("When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT`");
+    expect(prompt).not.toContain("When it carries a `LOOM_DISTILL_PASS: 1`");
     expect(prompt).toContain("- engine/src/core/implementation-brief.ts\n- engine/tests/core/implementation-brief.test.ts");
     expect(prompt).toContain("Available at: /repo/.claude/plans/plan.md");
     // The template is filled, and the harness gates bind the Task.
@@ -906,11 +910,16 @@ describe("the brief's section on the Findings its dispatch is for (ADR-0176)", (
     return rendered.value.prompt;
   };
 
-  it("carries each Finding ahead of the operator's note, and says when there is none", () => {
-    const prompt = brief([findingFixture("code-reviewer-1", "critical")]);
+  it("carries each Finding ahead of the operator's note, and omits the section when there is none", () => {
+    const rendered = renderImplementationBrief(input(task(), {
+      reopenedFindings: [findingFixture("code-reviewer-1", "critical")],
+      operatorNotes: [admittedNote("check the boundary")],
+    }));
+    if (!rendered.ok) throw new Error(rendered.error.message);
+    const prompt = rendered.value.prompt;
     expect(section(prompt, HEADING)).toContain("- T5:code-reviewer-1 (critical), src/t1.ts:1: code-reviewer-1 claim");
     expect(prompt.indexOf(`## ${HEADING}`)).toBeLessThan(prompt.indexOf("## Operator Note"));
-    expect(section(brief([]), HEADING)).toContain(NO_REOPENED_FINDINGS);
+    expect(brief([])).not.toContain(`## ${HEADING}`);
   });
 
   it("keeps a claim that imitates the brief as text: the brief stays bound to its own Task", () => {

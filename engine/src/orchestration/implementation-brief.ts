@@ -45,6 +45,7 @@ import { parsePlanExportBindings, parsePlanModels } from "../core/parse-plan-mod
 import { StateManager } from "../state-manager";
 import type { PlanInvariant, Task, TaskGraph } from "../types";
 import { captureNextAttemptBaseline } from "./attempt-worktree-readiness";
+import { observeBriefCodeContext } from "./brief-code-context";
 import { observeSkeletons } from "./skeleton-observation";
 import { locateInProject, observeGraphProject } from "./graph-project";
 import { observeSpecIndex } from "./spec-index-observation";
@@ -209,6 +210,7 @@ export function renderTaskImplementationBrief(
       advisories: taskAdvisoryObligations(graph, task),
       reopenedFindings: reopenedFindings(graph, task),
       frozenSignatures: frozenSignatures.value,
+      codeContext: observeBriefCodeContext(projectRoot, task, graph.verification_manifest),
     });
     return rendered.ok ? rendered : { ok: false, error: rendered.error.message };
   } catch (error) {
