@@ -10,6 +10,7 @@
 import type { ReasonedPath, Violation } from "../types";
 import { makeViolation } from "../types";
 import { match } from "ts-pattern";
+import { parseJavaImports } from "../../core/owner-verification/java-syntax";
 import { sourceSegments, type SourceSegment } from "../source-segments";
 import { isTestFile } from "./config";
 
@@ -43,9 +44,8 @@ export type PurityClassification =
   | Readonly<{ kind: "test" }>
   | Readonly<{ kind: "unscoped" }>;
 
-/** Import specifiers that indicate I/O capability or ambient non-determinism */
-export const IO_IMPORTS: readonly string[] = [
-  // Node.js / TypeScript
+/** Node.js / TypeScript import specifiers that indicate I/O capability or ambient non-determinism. */
+export const SCRIPT_IO_IMPORTS: readonly string[] = Object.freeze([
   "node:fs",
   "node:net",
   "node:http",
@@ -68,16 +68,47 @@ export const IO_IMPORTS: readonly string[] = [
   "http",
   "https",
   "child_process",
-  // Java
+]);
+
+/** Java package/class import prefixes that indicate I/O capability. */
+export const JAVA_IO_IMPORTS: readonly string[] = Object.freeze([
   "java.io",
   "java.nio.file",
+  "java.nio.channels",
   "java.net",
   "java.sql",
   "javax.sql",
   "jakarta.servlet",
   "javax.servlet",
   "java.lang.ProcessBuilder",
-];
+]);
+
+/** Combined import specifiers that indicate I/O capability or ambient non-determinism. */
+export const IO_IMPORTS: readonly string[] = Object.freeze([
+  ...SCRIPT_IO_IMPORTS,
+  ...JAVA_IO_IMPORTS,
+]);
+
+/** Whether a Java import specifier names a banned Java I/O package/class (or `java.nio.*` wildcard). */
+function isJavaIoImport(specifier: string): boolean {
+  if (specifier === "java.nio.*") return true;
+  return JAVA_IO_IMPORTS.some((io) => specifier === io || specifier.startsWith(`${io}.`));
+}
+
+const JAVA_IMPORT_FALLBACK_RE = /^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;/;
+
+function javaImportsForPurity(
+  content: string,
+  codeLines: readonly string[],
+): readonly Readonly<{ line: number; specifier: string }>[] {
+  const parsed = parseJavaImports(content);
+  if (parsed.ok) return parsed.value;
+  // unread-failure: an incomplete Java edit with syntax errors falls back to scanning comment/string-stripped lines so I/O imports are still caught
+  return codeLines.flatMap((line, index) => {
+    const matched = JAVA_IMPORT_FALLBACK_RE.exec(line)?.[1];
+    return matched === undefined ? [] : [{ line: index + 1, specifier: matched }];
+  });
+}
 
 /** Global expressions that indicate side effects or non-determinism.
  *  NOTE: these are banned in PURE modules only (the rule fires solely for
@@ -183,23 +214,13 @@ export function codeOfLine(line: string): string {
 
 // --- Rule handler ---
 
-/**
- * Programmatic rule handler for no-io-in-pure-modules.
- * Fires only for files the scope classifies pure.
- */
-export function handler(
+function scriptIoImportViolations(
   content: string,
   filePath: string,
-  scope: PurityScope = DEFAULT_PURITY_SCOPE
-): Violation[] {
-  if (!isPureModule(filePath, scope)) {
-    return []; // A shell, a test, or outside every pure root — no restrictions
-  }
-
+  lines: readonly string[],
+  segments: readonly SourceSegment[],
+): readonly Violation[] {
   const violations: Violation[] = [];
-  const lines = content.split("\n");
-  const segments = sourceSegments(content);
-  const code = codeLinesOf(content, segments);
   const inCode = (offset: number): boolean =>
     segments.some(({ kind, start, end }) => kind === "code" && offset >= start && offset < end);
   // An import counts only where its keyword is code — not one quoted in a string or named in a comment.
@@ -214,10 +235,9 @@ export function handler(
     const lineStart = nextLineStart;
     nextLineStart += line.length + 1;
 
-    // Check for I/O imports
     for (const importMatch of imports.filter((match) => match.index >= lineStart && match.index < nextLineStart)) {
       const specifier = importMatch[1];
-      const isIOImport = IO_IMPORTS.some((io) => specifier === io || specifier.startsWith(io + "/"));
+      const isIOImport = SCRIPT_IO_IMPORTS.some((io) => specifier === io || specifier.startsWith(io + "/"));
       const offset = importMatch.index;
       const isAllowed = PURE_ALLOW_LIST.some((a) => specifier === a || specifier.startsWith(a + "/")) ||
         capabilityImports.some(({ start, end }) => offset >= start && offset + importMatch[0].length <= end);
@@ -234,7 +254,40 @@ export function handler(
         );
       }
     }
+  }
+  return violations;
+}
 
+/**
+ * Programmatic rule handler for no-io-in-pure-modules.
+ * Fires only for files the scope classifies pure.
+ */
+export function handler(
+  content: string,
+  filePath: string,
+  scope: PurityScope = DEFAULT_PURITY_SCOPE
+): Violation[] {
+  if (!isPureModule(filePath, scope)) {
+    return []; // A shell, a test, or outside every pure root — no restrictions
+  }
+
+  const lines = content.split("\n");
+  const segments = sourceSegments(content);
+  const code = codeLinesOf(content, segments);
+  const violations: Violation[] = filePath.endsWith(".java")
+    ? javaImportsForPurity(content, code)
+        .filter(({ specifier }) => isJavaIoImport(specifier))
+        .map(({ line, specifier }) =>
+          makeViolation(
+            "no-io-in-pure-modules",
+            filePath,
+            line,
+            lines[line - 1] ?? "",
+            `Pure module must not import I/O module "${specifier}". Move this logic to the imperative shell or inject via a port.`
+          ))
+    : [...scriptIoImportViolations(content, filePath, lines, segments)];
+
+  for (let i = 0; i < lines.length; i++) {
     // Check for banned globals — in code, not in the strings and comments that name them
     for (const { pattern, description } of BANNED_GLOBALS) {
       if (pattern.test(code[i])) {
@@ -243,7 +296,7 @@ export function handler(
             "no-io-in-pure-modules",
             filePath,
             i + 1,
-            line,
+            lines[i],
             `Pure module must not use ${description}. Extract to imperative shell or inject as a dependency.`
           )
         );

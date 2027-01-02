@@ -62,6 +62,18 @@
             "node:module"
           ],
           "reason": "ADR-0095 compiler-API seam: measures function bodies from text with ts.createSourceFile, never ts.sys; createRequire loads the compiler on first use, so an edit's lint hook never pays for a Wave Gate rule"
+        },
+        "engine/src/linter/programmatic/max-function-lines.ts": {
+          "allow": [
+            "engine/src/core/owner-verification/java-syntax"
+          ],
+          "reason": "loom#622 / ADR-0102: routes Java method/constructor/lambda span measurement through the one lazy java-parser seam rather than a second Java parser"
+        },
+        "engine/src/linter/programmatic/no-io-in-pure-modules.ts": {
+          "allow": [
+            "engine/src/core/owner-verification/java-syntax"
+          ],
+          "reason": "loom#622 / ADR-0102: routes Java I/O import inspection through the one lazy java-parser seam, loaded only when linting a .java file"
         }
       }
     },
@@ -1831,7 +1843,6 @@
     "engine/src/handlers/subagent-stop/store-spec-check-findings.ts::runStoreSpecCheckFindings",
     "engine/src/handlers/subagent-stop/update-task-status.ts::runUpdateTaskStatus",
     "engine/src/handlers/task-execution.ts::registerTaskExecutionBatch",
-    "engine/src/linter/programmatic/no-io-in-pure-modules.ts::handler",
     "engine/src/machine/extract-evidence.ts::bashEvidence",
     "engine/src/machine/report-discovery.ts::findReport",
     "engine/src/machine/task-graph-pointer.ts::parseSessionTaskGraphPointerLeaseRegistry",
@@ -2020,7 +2031,6 @@
     "engine/src/handlers/subagent-stop/dispatch.ts::catch",
     "engine/src/handlers/type-diagnostics-run-slot.ts::catch",
     "engine/src/handlers/type-diagnostics-run-slot.ts::catch",
-    "engine/src/handlers/type-diagnostics-runner.ts::catch",
     "engine/src/handlers/type-diagnostics-runner.ts::located.ok",
     "engine/src/linter/clones/index-cache.ts::catch",
     "engine/src/linter/clones/project-corpus.ts::catch",

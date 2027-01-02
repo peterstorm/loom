@@ -5,12 +5,12 @@
  * 200+ line functions that should be decomposed.
  *
  * TypeScript and JavaScript are measured from the compiler's parse
- * (`script-function-spans.ts`): every function declaration and expression,
- * block-bodied arrow, method, constructor and accessor, wherever it stands —
- * nested in another function, in an object literal, as an argument, behind a
- * signature that spans several lines. A nested function is reported in its
- * own right and also counts toward its parent. Java keeps the bracket-depth
- * line scan.
+ * (`script-function-spans.ts`); Java is measured from the lazy `java-parser`
+ * seam (`java-syntax.ts`, ADR-0102), covering typed methods, generic methods,
+ * interface default/static methods, constructors, record compact constructors,
+ * and block-bodied lambdas (falling back to the bracket-depth line scan only
+ * when a half-edited Java file does not parse). A nested function is reported
+ * in its own right and also counts toward its parent.
  *
  * A body's length is the lines strictly between its opening and closing
  * brace lines. Pre-existing functions are grandfathered per project in
@@ -25,6 +25,7 @@ import type { Violation } from "../types";
 import { makeViolation } from "../types";
 import { matchesAnyExcludePattern, parseExcludePatternListOrThrow, type ExcludePattern } from "../exclude-pattern";
 import { baselineCounter, baselineKey, projectRelative, type Baseline, type BaselineKey } from "./baseline";
+import { parseJavaFunctions } from "../../core/owner-verification/java-syntax";
 import { scriptFunctionSpans, type FunctionName, type FunctionSpan } from "./script-function-spans";
 
 export const RULE_NAME = "max-function-lines";
@@ -70,9 +71,13 @@ export const DEFAULT_MAX_FUNCTION_LINES_OPTIONS: MaxFunctionLinesOptions = Objec
 // --- Function detection ---
 
 /** Every function in a file with its body length: from the compiler's parse
- *  for TypeScript and JavaScript, by bracket depth for Java. */
+ *  for TypeScript and JavaScript, and from the lazy `java-parser` seam for Java
+ *  (falling back to bracket-depth scan on syntax-error Java edits). */
 export function detectFunctions(content: string, filePath: string): readonly FunctionSpan[] {
-  return filePath.endsWith(".java") ? bracketDepthSpans(content) : scriptFunctionSpans(filePath, content);
+  if (!filePath.endsWith(".java")) return scriptFunctionSpans(filePath, content);
+  const parsed = parseJavaFunctions(content);
+  // unread-failure: an incomplete Java edit with syntax errors falls back to the line scanner, matching TypeScript's error-tolerant parse
+  return parsed.ok ? parsed.value : bracketDepthSpans(content);
 }
 
 /** Control-flow keywords that look like method calls but aren't functions */
@@ -139,8 +144,9 @@ function countBraces(line: string): { open: number; close: number } {
 }
 
 /**
- * The Java measurement: a line that starts a function opens a span, tracked by
- * brace depth until it closes. A function nested in a tracked one is not seen.
+ * Fallback Java measurement for unparseable edits: a line that starts a
+ * function opens a span, tracked by brace depth until it closes. A function
+ * nested in a tracked one is not seen.
  */
 function bracketDepthSpans(content: string): readonly FunctionSpan[] {
   const spans: FunctionSpan[] = [];

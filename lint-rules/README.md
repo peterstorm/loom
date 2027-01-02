@@ -246,7 +246,7 @@ Each is a TypeScript handler, `(content, filePath) => Violation[]`, registered i
 | Rule | Tier | Languages | What it enforces |
 |------|------|-----------|-----------------|
 | `no-cross-boundary-imports` | immediate + full | TS, JS, Java | Import direction between modules; under `requireGovernance`, every file belongs to one |
-| `no-io-in-pure-modules` | immediate + full | TS, JS (Java: globals only) | No filesystem, network, console or non-determinism in the functional core |
+| `no-io-in-pure-modules` | immediate + full | TS, JS, Java | No filesystem, network, console or non-determinism in the functional core |
 | `switch-totality` | immediate + full | TS | A switch with 2+ arms proves totality in its `default` arm |
 | `no-duplicate-block` | immediate + full | TS, JS | No block of 100+ identical tokens over 8+ lines that another project file, or the same file, already holds |
 | `no-wire-cast` | immediate + full | TS | `JSON.parse` / `.json()` output is bound as `unknown` and parsed — never typed by `as T` or a `: T` annotation |
@@ -352,10 +352,12 @@ gets disabled — which is worse than not having it.
   its own right and counts toward its parent. A function is named by its
   declaration, else by the binding or property it is assigned to; a callback is
   reported as an anonymous function at its line. A file with syntax errors is
-  measured as far as the parser recovers it. Java is still scanned by bracket
-  depth from lines that look like a declaration, which recognises constructors
-  and modifier-only methods but not a method with a return type
-  (`public void run() {`).
+  measured as far as the parser recovers it. Java is measured through the
+  engine's lazy `java-parser` seam (`engine/src/core/owner-verification/java-syntax.ts`,
+  ADR-0102), covering typed methods, generic methods, interface default and
+  static methods, constructors, record compact constructors, and block-bodied
+  lambdas, falling back to a bracket-depth scan only when an incomplete Java
+  edit does not parse.
 
 #### `no-io-in-pure-modules`
 
@@ -371,7 +373,7 @@ What a pure TypeScript or JavaScript module may not use (`IO_IMPORTS` and `BANNE
 
 Allowed in a pure module: `path`, `url` (with or without `node:`), `ts-pattern`, `zod/v4`, and two named capability imports, `import { createHash } from "node:crypto"` and `import { isDeepStrictEqual } from "node:util"`. A namespace, default or dynamic import of those two modules is refused.
 
-Java: the import scan reads quoted specifiers only, so a Java `import java.io.File;` is not reported by this rule; only the globals above that also exist in Java (`Math.random()`, `new Date()`) are. Keep I/O packages out of a Java core with `deny` entries on its boundary (`java.md` has the list).
+Java: imports are parsed through the lazy `java-parser` seam (`engine/src/core/owner-verification/java-syntax.ts`, ADR-0102), so `java.io`, `java.nio.file`, `java.nio.channels`, `java.nio.*`, `java.net`, `java.sql`, `javax.sql`, `jakarta.servlet`, `javax.servlet` and `java.lang.ProcessBuilder` imports (regular, wildcard, and static) are reported directly alongside the ambient globals (`Math.random()`, `new Date()`). Keep framework and cross-layer packages out of a Java core with `deny` entries on its boundary (`java.md` has the list).
 
 #### `no-wire-cast`
 
