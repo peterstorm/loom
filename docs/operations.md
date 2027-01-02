@@ -370,16 +370,16 @@ The commands that change protected state to recover a run (remediation, reopenin
 
 ### Advisory type diagnostics
 
-After an Edit/Write/MultiEdit on a TypeScript source (`.ts`, `.tsx`, `.mts`, `.cts`; not `.d.ts`), Loom runs the project's own `tsc --noEmit --incremental` and gives the model:
+After an Edit/Write/MultiEdit on a supported source — TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`; not `.d.ts`), Rust (`.rs`), or Java (`.java`) — Loom runs the matching compiler diagnostic adapter (`tsc --noEmit --incremental`, `cargo check --message-format=json`, or Maven/Gradle compile where the project manifest and build tool exist) and gives the model:
 
 - the touched file's diagnostics, each with a remedy for common error codes;
 - errors this edit introduced in other files, judged against the previous run, so errors that were already there are not repeated. A second identical error on another line counts as new.
 
 When the same diagnostics survive 3, 5 and 8 consecutive edits of a file, an escalating repeat reminder tells the model to stop patching and change approach.
 
-It is **advisory and fail-open**: it never blocks an edit. Claude Code receives it as PostToolUse `additionalContext` (`hooks/scripts/type-diagnostics.sh`, 45s hook timeout). Pi appends it to the edit's tool result. Both harnesses go through `adviceForEdit` (`engine/src/handlers/type-diagnostics-edit.ts`) to `engine/src/handlers/type-diagnostics-runner.ts`.
+It is **advisory and fail-open**: it never blocks an edit. Claude Code receives it as PostToolUse `additionalContext` (`hooks/scripts/type-diagnostics.sh`, 45s hook timeout). Pi appends it to the edit's tool result. Both harnesses go through `adviceForEdit` (`engine/src/handlers/type-diagnostics-edit.ts`) to `engine/src/handlers/type-diagnostics-runner.ts` (`DEFAULT_DIAGNOSTIC_ADAPTERS`).
 
-- **Project and compiler:** the project is the nearest `tsconfig.json` above the file; the compiler is the nearest `node_modules/typescript` above that. Without either, the check is silent. A `tsc` that exits nonzero without printing diagnostics (a crash) is reported to the operator, never treated as a clean program.
+- **Project and compiler:** for TypeScript, the nearest `tsconfig.json` and `node_modules/typescript`; for Rust, the nearest `Cargo.toml` and `cargo`; for Java, the nearest `pom.xml` or `build.gradle` / `build.gradle.kts` with `mvnw` / `mvn` or `gradlew` / `gradle`. Without a project manifest and compiler, the check is silent. A compiler that exits nonzero without printing diagnostics (a crash) is reported to the operator, never treated as a clean program.
 - **Deadline:** a run waits up to 30s. A cold build that misses the deadline keeps running in the background to warm the cache, and the operator sees one note. Later edits take the warm path (seconds on this repository).
 - **One run per project at a time:** a run slot (`<key>.slot` in the cache; `engine/src/handlers/type-diagnostics-run-slot.ts`) allows one check per tsconfig. A run that misses the deadline hands the slot to its detached build. A second edit while a check, or a detached cold build, is still running gets no advisory. A slot whose owner has died, is older than 10 minutes, or is unreadable is reclaimed. Every run writes its own output file.
 - **Memory window:** the baseline and repeat counts live in the user cache and outlive a session. They count only within a 30-minute window, so an earlier session's edits never escalate the reminder or get blamed on this edit. If memory cannot be saved, the model still gets the diagnostics and the operator gets a note.

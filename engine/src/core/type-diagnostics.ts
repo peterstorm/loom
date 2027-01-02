@@ -31,17 +31,20 @@ import { match } from "ts-pattern";
 import { isAbsolute, relative, resolve } from "node:path";
 import { isRecord } from "./plain-record";
 
+/** A compiler diagnostic code: numeric for TypeScript (`2322` → `TS2322`), string for other toolchains (`"E0308"`, `"javac"`). */
+export type DiagnosticCode = number | string;
+
 export type TypeDiagnostic = Readonly<{
   /** Absolute path. */
   file: string;
   line: number;
   column: number;
-  code: number;
+  code: DiagnosticCode;
   message: string;
 }>;
 
-/** A diagnostic tsc could not attach to a file: configuration and option errors. */
-export type GlobalTypeDiagnostic = Readonly<{ code: number; message: string }>;
+/** A diagnostic the compiler could not attach to a file: configuration and option errors. */
+export type GlobalTypeDiagnostic = Readonly<{ code: DiagnosticCode; message: string }>;
 
 export type TypeCheckOutcome =
   /** tsc ran to completion; `diagnostics` is the whole program's located set. */
@@ -87,11 +90,27 @@ const MAX_OTHER_LISTED = 5;
 
 const TS_SOURCE = /\.(?:ts|tsx|mts|cts)$/;
 const DECLARATION = /\.d\.(?:ts|mts|cts)$/;
+const RUST_SOURCE = /\.rs$/;
+const JAVA_SOURCE = /\.java$/;
 
-/** Files whose edits the type check covers: TypeScript sources, not declarations. */
+/** Files whose edits the TypeScript check covers: TypeScript sources, not declarations. */
 export function isTypeScriptSource(path: string): boolean {
   return TS_SOURCE.test(path) && !DECLARATION.test(path);
 }
+
+/** Rust source files covered by the `cargo check` diagnostic adapter. */
+export function isRustSource(path: string): boolean {
+  return RUST_SOURCE.test(path);
+}
+
+/** Java source files covered by the JVM compiler diagnostic adapter. */
+export function isJavaSource(path: string): boolean {
+  return JAVA_SOURCE.test(path);
+}
+
+/** Format a diagnostic code for display (`2322` → `TS2322`, `"E0308"` → `E0308`). */
+export const formatDiagnosticCode = (code: DiagnosticCode): string =>
+  typeof code === "number" ? `TS${code}` : code;
 
 // ── Parsing ────────────────────────────────────────────────────────────
 
@@ -157,23 +176,114 @@ const withDetail = (reason: string, output: string): string => {
 };
 
 /**
+ * Classify one finished compiler run. Exit 0 is a clean program; any exit code
+ * in `diagnosticExitCodes` is a completed run only when it produced diagnostics
+ * — a crashing tool exits nonzero too, and treating that as "clean" would
+ * silently reset memory and say nothing.
+ */
+export function outcomeOfCompilerExit(
+  compilerLabel: string,
+  exit: TscExit,
+  output: string,
+  parse: (output: string) => Parsed,
+  diagnosticExitCodes: readonly number[] = [1, 2],
+): FinishedTypeCheck {
+  if (exit.code === 0) {
+    const parsed = parse(output);
+    return { kind: "completed", diagnostics: parsed.located, global: parsed.global };
+  }
+  if (exit.code !== null && diagnosticExitCodes.includes(exit.code)) {
+    const parsed = parse(output);
+    return parsed.located.length === 0 && parsed.global.length === 0
+      ? { kind: "failed", reason: withDetail(`${compilerLabel} exited with ${exit.code} without diagnostics`, output) }
+      : { kind: "completed", diagnostics: parsed.located, global: parsed.global };
+  }
+  return { kind: "failed", reason: withDetail(`${compilerLabel} exited with ${exit.code ?? exit.signal}`, output) };
+}
+
+/**
  * Classify one finished tsc run. Exit 0 is a clean program; exit 1 or 2 is a
  * completed run only when it produced diagnostics — tsc reports type errors
  * with those codes, but a crashing Node process exits 1 too, and treating
  * that as "clean" would silently reset memory and say nothing.
  */
 export function outcomeOfTscExit(exit: TscExit, output: string, compilerDir: string): FinishedTypeCheck {
-  if (exit.code === 0) {
-    const parsed = parseTscOutput(output, compilerDir);
-    return { kind: "completed", diagnostics: parsed.located, global: parsed.global };
+  return outcomeOfCompilerExit("tsc", exit, output, (text) => parseTscOutput(text, compilerDir), [1, 2]);
+}
+
+function parseCargoErrorLine(line: string, projectDir: string): Readonly<{ located?: TypeDiagnostic; global?: GlobalTypeDiagnostic }> | null {
+  if (!line.startsWith("{")) return null;
+  let raw: unknown;
+  // unread-failure: non-JSON cargo status lines are ignored; only compiler-message JSON objects carry diagnostics
+  try { raw = JSON.parse(line); } catch { return null; }
+  if (!isRecord(raw) || raw.reason !== "compiler-message" || !isRecord(raw.message)) return null;
+  const msg = raw.message;
+  if (msg.level !== "error" || typeof msg.message !== "string") return null;
+  const code = isRecord(msg.code) && typeof msg.code.code === "string" && msg.code.code.length > 0 ? msg.code.code : "rustc";
+  const spans = Array.isArray(msg.spans) ? msg.spans : [];
+  const primary = spans.find((span): span is Record<string, unknown> => isRecord(span) && span.is_primary === true);
+  if (primary === undefined || typeof primary.file_name !== "string") {
+    return { global: { code, message: msg.message } };
   }
-  if (exit.code === 1 || exit.code === 2) {
-    const parsed = parseTscOutput(output, compilerDir);
-    return parsed.located.length === 0 && parsed.global.length === 0
-      ? { kind: "failed", reason: withDetail(`tsc exited with ${exit.code} without diagnostics`, output) }
-      : { kind: "completed", diagnostics: parsed.located, global: parsed.global };
+  const lineNumber = typeof primary.line_start === "number" ? primary.line_start : 0;
+  const columnNumber = typeof primary.column_start === "number" ? primary.column_start : 1;
+  if (lineNumber < 1 || columnNumber < 1) return { global: { code, message: msg.message } };
+  const file = isAbsolute(primary.file_name) ? resolve(primary.file_name) : resolve(projectDir, primary.file_name);
+  return { located: { file, line: lineNumber, column: columnNumber, code, message: msg.message } };
+}
+
+/** Parse `cargo check --message-format=json` NDJSON output. Total. */
+export function parseCargoCheckOutput(output: string, projectDir: string): Parsed {
+  const located: TypeDiagnostic[] = [];
+  const global: GlobalTypeDiagnostic[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const parsed = parseCargoErrorLine(line.trim(), projectDir);
+    if (parsed?.located !== undefined) located.push(parsed.located);
+    if (parsed?.global !== undefined) global.push(parsed.global);
   }
-  return { kind: "failed", reason: withDetail(`tsc exited with ${exit.code ?? exit.signal}`, output) };
+  return { located, global };
+}
+
+/** Classify one finished `cargo check` run (exit 101 or 1 with diagnostics is completed). */
+export function outcomeOfCargoExit(exit: TscExit, output: string, projectDir: string): FinishedTypeCheck {
+  return outcomeOfCompilerExit("cargo check", exit, output, (text) => parseCargoCheckOutput(text, projectDir), [101, 1]);
+}
+
+const MAVEN_JAVAC_ERROR = /^\[ERROR\]\s+(.+?\.java):\[(\d+)(?:,(\d+))?\]\s*(.+)$/;
+const PLAIN_JAVAC_ERROR = /^(.+?\.java):(\d+)(?::(\d+))?:\s*error:\s*(.+)$/;
+const JAVAC_DETAIL = /^\s+(?:required|found|symbol|location|reason):/;
+
+/** Parse `javac`, Maven (`[ERROR] path:[line,col] msg`), or Gradle compiler error output. Total. */
+export function parseJavacOutput(output: string, projectDir: string): Parsed {
+  const located: TypeDiagnostic[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const matched = MAVEN_JAVAC_ERROR.exec(line) ?? PLAIN_JAVAC_ERROR.exec(line);
+    if (matched !== null) {
+      const [, rawFile, row, col, message] = matched;
+      const lineNumber = Number(row);
+      const columnNumber = col === undefined ? 1 : Number(col);
+      if (lineNumber < 1 || columnNumber < 1) continue;
+      located.push({
+        file: isAbsolute(rawFile) ? resolve(rawFile) : resolve(projectDir, rawFile),
+        line: lineNumber,
+        column: columnNumber,
+        code: "javac",
+        message: message.trim(),
+      });
+      continue;
+    }
+    const stripped = line.replace(/^\[ERROR\]\s*/, "");
+    if (located.length > 0 && JAVAC_DETAIL.test(stripped)) {
+      const last = located[located.length - 1];
+      located[located.length - 1] = { ...last, message: `${last.message}\n  ${stripped.trim()}` };
+    }
+  }
+  return { located, global: [] };
+}
+
+/** Classify one finished JVM compile (`mvn`/`gradle`/`javac`) run. */
+export function outcomeOfJavacExit(exit: TscExit, output: string, projectDir: string, compilerLabel = "javac"): FinishedTypeCheck {
+  return outcomeOfCompilerExit(compilerLabel, exit, output, (text) => parseJavacOutput(text, projectDir), [1]);
 }
 
 // ── Remedies ───────────────────────────────────────────────────────────
@@ -183,7 +293,7 @@ const ABSENT_REMEDY = "Handle the absent case explicitly (early return or match)
 const NULL_REMEDY = "Handle the null case explicitly (early return or match) instead of asserting it away with `!`.";
 const EXHAUSTIVE_REMEDY = "Make the branching exhaustive: `.exhaustive()` on a ts-pattern match, or a `never` binding in the default case.";
 
-const REMEDIES: ReadonlyMap<number, string> = new Map([
+const REMEDIES: ReadonlyMap<DiagnosticCode, string> = new Map<DiagnosticCode, string>([
   [2307, "Check the import path. If the module belongs to another Task and does not exist yet, import from the plan's frozen contract instead of creating it."],
   [2304, "Import the name from the module that declares it, or check its spelling. Do not declare a local stand-in."],
   [2305, EXPORT_REMEDY],
@@ -201,9 +311,15 @@ const REMEDIES: ReadonlyMap<number, string> = new Map([
   [2741, "Supply the required field. Read the type's declaration for what it must hold."],
   [6133, "Delete the unused declaration. Prefix an intentionally unused parameter with `_`."],
   [2554, "Read the function's current signature. Fix this call site to match it; change the signature only if the plan says so."],
+  ["E0308", "Read both types' declarations and fix the value or return expression at the boundary rather than forcing a conversion."],
+  ["E0425", "Import the item from the module that defines it, or check its spelling."],
+  ["E0433", "Check the module path and crate exports; do not create a duplicate stub module."],
+  ["E0382", "Borrow the value or restructure ownership instead of cloning blindly."],
+  ["E0599", "Read the type and trait definitions in scope before calling this method."],
+  ["E0061", "Read the function's current signature and update the call site to match it."],
 ]);
 
-export function remedyFor(code: number): string | undefined {
+export function remedyFor(code: DiagnosticCode): string | undefined {
   return REMEDIES.get(code);
 }
 
@@ -258,7 +374,7 @@ function renderDiagnostic(d: TypeDiagnostic, prefix: string): readonly string[] 
   const remedy = remedyFor(d.code);
   const [head, ...rest] = d.message.split("\n");
   return [
-    `${prefix}${d.line}:${d.column} TS${d.code} ${head}`,
+    `${prefix}${d.line}:${d.column} ${formatDiagnosticCode(d.code)} ${head}`,
     ...rest.map((line) => `${prefix}  ${line.trim()}`),
     ...(remedy ? [`${prefix}  → ${remedy}`] : []),
   ];
@@ -305,19 +421,21 @@ export function judgeTypeCheck(input: Readonly<{
   touchedFile: string;
   outcome: TypeCheckOutcome;
   memory: TypeCheckMemory | null;
-  /** The tsconfig's directory: paths are shown relative to it. */
+  /** The project root directory: paths are shown relative to it. */
   projectDir: string;
   /** Epoch ms of this judgement. */
   now: number;
+  /** Human-readable compiler label for operator notes; defaults to `"tsc"`. */
+  compilerLabel?: string;
 }>): TypeCheckJudgement {
-  const { touchedFile, outcome, memory, projectDir, now } = input;
+  const { touchedFile, outcome, memory, projectDir, now, compilerLabel = "tsc" } = input;
   const keep = (forOperator: string | null): TypeCheckJudgement =>
     ({ advisory: { forModel: null, forOperator }, memoryUpdate: { kind: "keep" } });
 
   return match(outcome)
     .with({ kind: "unavailable" }, { kind: "busy" }, () => keep(null))
     .with({ kind: "timed-out" }, ({ afterMs }) => keep(
-      `Loom type diagnostics skipped: tsc did not finish within ${Math.round(afterMs / 1000)}s. ` +
+      `Loom type diagnostics skipped: ${compilerLabel} did not finish within ${Math.round(afterMs / 1000)}s. ` +
       "A cold run builds the incremental cache in the background; later edits are faster.",
     ))
     .with({ kind: "failed" }, ({ reason }) => keep(`Loom type diagnostics could not run: ${reason}`))
@@ -342,7 +460,7 @@ export function judgeTypeCheck(input: Readonly<{
         : renderForModel(touchedFile, touched, introducedElsewhere, repeat && repeatReminder(repeat.consecutive), projectDir);
       const forOperator = global.length === 0
         ? null
-        : `Loom type diagnostics: tsc reported project-level errors: ${global.map((g) => `TS${g.code} ${g.message}`).join("; ")}`;
+        : `Loom type diagnostics: ${compilerLabel} reported project-level errors: ${global.map((g) => `${formatDiagnosticCode(g.code)} ${g.message}`).join("; ")}`;
       return { advisory: { forModel, forOperator }, memoryUpdate: { kind: "replace", memory: nextMemory } };
     })
     .exhaustive();

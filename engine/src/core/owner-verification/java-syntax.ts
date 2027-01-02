@@ -117,6 +117,28 @@ export type JavaFile = Readonly<{
   sites: readonly JavaMutationSite[];
 }>;
 
+/** What a Java function span is called in a linter report. */
+export type JavaFunctionName = Readonly<{ kind: "named"; name: string }> | Readonly<{ kind: "anonymous" }>;
+
+/**
+ * One Java method, constructor, compact constructor, or block-bodied lambda.
+ * `startLine` is the 1-based line past any leading annotations; `bodyLines`
+ * counts the lines strictly between the opening and closing brace lines.
+ */
+export type JavaFunctionSpan = Readonly<{
+  name: JavaFunctionName;
+  startLine: number;
+  bodyLines: number;
+}>;
+
+/** One Java `import` declaration with its 1-based line and full dotted specifier (including `.*` for wildcards). */
+export type JavaImportLocation = Readonly<{
+  line: number;
+  specifier: string;
+  isStatic: boolean;
+  isWildcard: boolean;
+}>;
+
 // ---------------------------------------------------------------------------
 // The parser, required on first use
 // ---------------------------------------------------------------------------
@@ -640,6 +662,17 @@ const diagnosticOf = (message: string): string => {
 
 const messageOf = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
+const parseJavaCst = (text: string): DomainResult<CstNode, JavaSyntaxError> => {
+  const parser = parserModule();
+  try {
+    return success(parser.parse(text));
+  } catch (cause) {
+    const message = messageOf(cause);
+    if (!isGrammarRefusal(message)) throw cause;
+    return failure(Object.freeze({ kind: "java-syntax-error", diagnostics: nonEmptyOf(diagnosticOf(message)) }));
+  }
+};
+
 /**
  * The one Java read: the file's package, imports, used identifiers and
  * mutation sites, or the grammar's own refusal. A refused input is data; a
@@ -647,15 +680,9 @@ const messageOf = (cause: unknown): string => (cause instanceof Error ? cause.me
  * shell names it `unexpected-error` (ADR-0102).
  */
 export const parseJava = (text: string): DomainResult<JavaFile, JavaSyntaxError> => {
-  const parser = parserModule();
-  let root: CstNode;
-  try {
-    root = parser.parse(text);
-  } catch (cause) {
-    const message = messageOf(cause);
-    if (!isGrammarRefusal(message)) throw cause;
-    return failure(Object.freeze({ kind: "java-syntax-error", diagnostics: nonEmptyOf(diagnosticOf(message)) }));
-  }
+  const parsed = parseJavaCst(text);
+  if (!parsed.ok) return parsed;
+  const root = parsed.value;
   const unit = ordinaryUnitOf(root) ?? root;
   const packageDeclaration = rulesUnder(unit, "packageDeclaration")[0];
   const uses = usesOf(unit);
@@ -666,4 +693,106 @@ export const parseJava = (text: string): DomainResult<JavaFile, JavaSyntaxError>
     qualifiedNames: uses.qualifiedNames,
     sites: Object.freeze(sitesOf(root, text)),
   }));
+};
+
+// ---------------------------------------------------------------------------
+// Linter projections: function spans and located imports (loom#622)
+// ---------------------------------------------------------------------------
+
+/** First 1-based line of a declaration past any leading `@Annotation` modifiers. */
+function declarationStartLine(node: CstNode, modifierKey: string, fallback: CstNode): number {
+  const nonAnnotation = rulesUnder(node, modifierKey).find((mod) => rulesUnder(mod, "annotation").length === 0);
+  const anchor = nonAnnotation ?? fallback;
+  return anchor.location.startLine ?? node.location.startLine ?? 1;
+}
+
+const blockBodyLines = (body: CstNode): number =>
+  Math.max(0, (body.location.endLine ?? 1) - (body.location.startLine ?? 1) - 1);
+
+const firstIdentifierImage = (node: CstNode | undefined): string | undefined =>
+  node === undefined ? undefined : tokensOf(node).find(isIdentifier)?.image;
+
+function functionSpanOfNode(node: CstNode): Readonly<{ offset: number; span: JavaFunctionSpan }> | null {
+  if (node.name === "methodDeclaration" || node.name === "interfaceMethodDeclaration") {
+    const body = rulesUnder(node, "methodBody")[0];
+    const block = body === undefined ? undefined : rulesUnder(body, "block")[0];
+    const header = rulesUnder(node, "methodHeader")[0];
+    if (block === undefined || header === undefined) return null;
+    const declarator = rulesUnder(header, "methodDeclarator")[0];
+    const name = firstIdentifierImage(declarator);
+    if (name === undefined) return null;
+    const modifierKey = node.name === "methodDeclaration" ? "methodModifier" : "interfaceMethodModifier";
+    return {
+      offset: node.location.startOffset,
+      span: Object.freeze({ name: Object.freeze({ kind: "named", name }), startLine: declarationStartLine(node, modifierKey, header), bodyLines: blockBodyLines(block) }),
+    };
+  }
+  if (node.name === "constructorDeclaration" || node.name === "compactConstructorDeclaration") {
+    const body = rulesUnder(node, "constructorBody")[0];
+    if (body === undefined) return null;
+    const anchor = node.name === "constructorDeclaration"
+      ? rulesUnder(node, "constructorDeclarator")[0]
+      : rulesUnder(node, "simpleTypeName")[0];
+    const name = firstIdentifierImage(anchor);
+    if (anchor === undefined || name === undefined) return null;
+    return {
+      offset: node.location.startOffset,
+      span: Object.freeze({ name: Object.freeze({ kind: "named", name }), startLine: declarationStartLine(node, "constructorModifier", anchor), bodyLines: blockBodyLines(body) }),
+    };
+  }
+  if (node.name === "lambdaExpression") {
+    const body = rulesUnder(node, "lambdaBody")[0];
+    const block = body === undefined ? undefined : rulesUnder(body, "block")[0];
+    if (block === undefined) return null;
+    return {
+      offset: node.location.startOffset,
+      span: Object.freeze({ name: Object.freeze({ kind: "anonymous" }), startLine: node.location.startLine ?? 1, bodyLines: blockBodyLines(block) }),
+    };
+  }
+  return null;
+}
+
+/**
+ * Every Java method (with body), constructor, record compact constructor, and
+ * block-bodied lambda in source order, through the one lazy `java-parser` seam.
+ */
+export const parseJavaFunctions = (text: string): DomainResult<readonly JavaFunctionSpan[], JavaSyntaxError> => {
+  const parsed = parseJavaCst(text);
+  if (!parsed.ok) return parsed;
+  const found: { offset: number; span: JavaFunctionSpan }[] = [];
+  const visit = (node: CstNode): void => {
+    const entry = functionSpanOfNode(node);
+    if (entry !== null) found.push(entry);
+    for (const child of ruleChildren(node)) visit(child);
+  };
+  visit(parsed.value);
+  found.sort((left, right) => left.offset - right.offset);
+  return success(Object.freeze(found.map(({ span }) => span)));
+};
+
+/**
+ * Every Java `import` declaration with its 1-based line and full dotted
+ * specifier (`.*` appended on wildcard imports), in source order.
+ */
+export const parseJavaImports = (text: string): DomainResult<readonly JavaImportLocation[], JavaSyntaxError> => {
+  const parsed = parseJavaCst(text);
+  if (!parsed.ok) return parsed;
+  const unit = ordinaryUnitOf(parsed.value) ?? parsed.value;
+  const found = rulesUnder(unit, "importDeclaration")
+    .flatMap((declaration) => {
+      const qualified = rulesUnder(declaration, "packageOrTypeName")[0];
+      if (qualified === undefined) return [];
+      const name = qualifiedNameOf(qualified);
+      const isStatic = tokensUnder(declaration, "Static").length > 0;
+      const isWildcard = tokensUnder(declaration, "Star").length > 0;
+      const importToken = tokensUnder(declaration, "Import")[0];
+      const line = importToken?.startLine ?? declaration.location.startLine ?? 1;
+      return [{
+        offset: declaration.location.startOffset,
+        entry: Object.freeze({ line, specifier: isWildcard ? `${name}.*` : name, isStatic, isWildcard }),
+      }];
+    })
+    .sort((left, right) => left.offset - right.offset)
+    .map(({ entry }) => entry);
+  return success(Object.freeze(found));
 };

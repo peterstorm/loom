@@ -94,7 +94,7 @@ The functional core is pure by default inside its roots: every non-test file und
 }
 ```
 
-For Java the purity rule reports only ambient calls it can see in the text, such as `Math.random()` and `new Date()`. It does not read Java imports. Keep I/O packages out of the core with the `deny` entries on the `domain/` boundary above: `java.io`, `java.nio.file`, `java.net`, `java.sql`, `javax.sql`, `jakarta.servlet`. `java.util`, `java.time` and `java.math` are pure computation; inject a `Clock` instead of calling `Instant.now()`.
+For Java the purity rule reads imports through the lazy `java-parser` seam (`java.io`, `java.nio.file`, `java.nio.channels`, `java.nio.*`, `java.net`, `java.sql`, `javax.sql`, `jakarta.servlet`, `javax.servlet`, `java.lang.ProcessBuilder`) as well as ambient calls (`Math.random()`, `new Date()`). Keep framework and cross-layer packages out of the core with the `deny` entries on the `domain/` boundary above. `java.util`, `java.time` and `java.math` are pure computation; inject a `Clock` instead of calling `Instant.now()`.
 
 ## Regex Rules
 
