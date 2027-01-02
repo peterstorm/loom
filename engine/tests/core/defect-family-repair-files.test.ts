@@ -5,9 +5,9 @@
  * enrolling permanent `scope: "wave"` entries in `.loom/verification-manifest.json`.
  */
 
-import { createHash } from "node:crypto";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { sha256Hex } from "../../src/core/digest";
 import {
   authorizeRemediationChecks,
   createCandidateRepositoryWitness,
@@ -17,7 +17,7 @@ import {
   prepareDefectFamilyAccounting,
   prepareDefectFamilyVerification,
 } from "../../src/core/defect-family-accounting";
-import { VERIFICATION_MANIFEST_KIND, freezeVerificationManifest } from "../../src/core/verification-manifest";
+import { VERIFICATION_MANIFEST_KIND, freezeVerificationManifest, parseFrozenVerificationManifest } from "../../src/core/verification-manifest";
 import { value } from "../fixtures/parse-result";
 import { standaloneFixture } from "../fixtures/standalone-remediation-authority";
 import { mixedManifest, runnerWriting } from "../fixtures/second-toolchain";
@@ -25,7 +25,6 @@ import { mutationManifest } from "../fixtures/task-mutation";
 import { ACCEPTANCE_RUNNER, AFFECTED_RUNNER } from "../fixtures/stop-check-runners";
 
 const digest = (ch: string): string => ch.repeat(64);
-const createHashHex = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 const HISTORICAL_RED = Object.freeze({
   kind: "historical-red" as const,
@@ -78,6 +77,17 @@ function filesDeclarationRaw(
   };
 }
 
+function selectedCommands(
+  inv: ReturnType<typeof source>,
+  checks: readonly unknown[],
+  manifest: Parameters<typeof prepareDefectFamilyVerification>[1],
+) {
+  const accounting = value(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, checks)));
+  const plan = value(prepareDefectFamilyVerification(accounting, manifest));
+  if (plan.kind !== "selected-operator-checks") throw new Error("expected selected-operator-checks");
+  return plan.commands;
+}
+
 describe("runner-over-files critical-repair checks (loom#621)", () => {
   it("authorizes acceptanceRunner over explicit test files when acceptanceRunner shares affectedRunner.cwd", () => {
     const inv = source();
@@ -128,16 +138,10 @@ describe("runner-over-files critical-repair checks (loom#621)", () => {
   it("routes secondary-toolchain test files to their own frozen toolchain runner (ADR-0207)", () => {
     const inv = source();
     const manifest = mixedManifest();
-    const accounting = value(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [
-      { files: ["src/test/java/AlertTest.java", "scripts/tool.test.ts"], historicalRed: HISTORICAL_RED },
-    ])));
-    const plan = value(prepareDefectFamilyVerification(accounting, manifest));
-    if (plan.kind !== "selected-operator-checks") throw new Error("expected selected-operator-checks");
-    expect(plan.commands).toHaveLength(2);
-    const primary = plan.commands.find(({ checkId }) => checkId === "project:repair-runner");
-    const secondary = plan.commands.find(({ checkId }) => checkId.startsWith("project:repair-runner-"));
-    expect(primary).toMatchObject({ executable: "mvn", args: ["test", "src/test/java/AlertTest.java"] });
-    expect(secondary).toMatchObject({ executable: "bun", args: ["test", "scripts/tool.test.ts"] });
+    const plan = selectedCommands(inv, [{ files: ["src/test/java/AlertTest.java", "scripts/tool.test.ts"], historicalRed: HISTORICAL_RED }], manifest);
+    expect(plan).toHaveLength(2);
+    expect(plan.find(({ checkId }) => checkId === "project:repair-runner")).toMatchObject({ executable: "mvn", args: ["test", "src/test/java/AlertTest.java"] });
+    expect(plan.find(({ checkId }) => checkId.startsWith("project:repair-runner-"))).toMatchObject({ executable: "bun", args: ["test", "scripts/tool.test.ts"] });
   });
 
   it("unions files checks across multiple repair groups into one runner command without report-path collision", () => {
@@ -187,7 +191,84 @@ describe("runner-over-files critical-repair checks (loom#621)", () => {
     expect(plan.commands[0]?.args.slice(-3)).toEqual(["tests/one.test.ts", "tests/shared.test.ts", "tests/two.test.ts"]);
   });
 
-  it("refuses malformed files checks, non-test files, missing affectedRunner, and checkId collisions", () => {
+  it("keeps secondary-toolchain files on their toolchain runner when acceptanceRunner shares primary cwd", () => {
+    const inv = source();
+    const manifest = mixedManifest({ acceptanceRunner: runnerWriting("mvn", "acceptance.xml", ".") });
+    const plan = selectedCommands(inv, [{ files: ["src/test/java/AlertTest.java", "scripts/tool.test.ts"], historicalRed: HISTORICAL_RED }], manifest);
+    expect(plan).toHaveLength(2);
+    expect(plan.find(({ checkId }) => checkId === "project:repair-runner")).toMatchObject({
+      executable: "mvn",
+      args: ["test", "src/test/java/AlertTest.java"],
+      reportPolicy: { kind: "required-file", path: ".loom/completion-reports/acceptance.xml" },
+    });
+    expect(plan.find(({ checkId }) => checkId.startsWith("project:repair-runner-"))).toMatchObject({
+      executable: "bun",
+      args: ["test", "scripts/tool.test.ts"],
+      reportPolicy: { kind: "required-file", path: ".loom/completion-reports/bun.xml" },
+    });
+  });
+
+  it("rewrites repair test paths relative to a subdirectory runner cwd and refuses files outside that cwd", () => {
+    const inv = source();
+    const manifest = mutationManifest({
+      affectedRunner: { ...AFFECTED_RUNNER, cwd: "engine" },
+      acceptanceRunner: { ...ACCEPTANCE_RUNNER, cwd: "engine" },
+      testFileSuffixes: [".test.ts"],
+    });
+    const insideAcc = value(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [
+      { files: ["engine/tests/a.test.ts"], historicalRed: HISTORICAL_RED },
+    ])));
+    expect(insideAcc.selectedCheckFiles).toEqual(["engine/tests/a.test.ts"]);
+    const insidePlan = value(prepareDefectFamilyVerification(insideAcc, manifest));
+    if (insidePlan.kind !== "selected-operator-checks") throw new Error("expected selected-operator-checks");
+    expect(insidePlan.commands[0]?.cwd).toBe("engine");
+    expect(insidePlan.commands[0]?.args.slice(-1)).toEqual(["tests/a.test.ts"]);
+
+    const outsideAcc = value(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [
+      { files: ["tests/outside.test.ts"], historicalRed: HISTORICAL_RED },
+    ])));
+    const outsideRes = prepareDefectFamilyVerification(outsideAcc, manifest);
+    expect(outsideRes.ok).toBe(false);
+    if (!outsideRes.ok) {
+      expect(outsideRes.error.failures[0]?.code).toBe("invalid-verification-authority");
+      expect(outsideRes.error.failures[0]?.message).toContain("acceptanceRunner.cwd engine does not contain tests/outside.test.ts");
+    }
+  });
+
+  it("authorizes both an enrolled manifest checkId and a files check in one declaration", () => {
+    const inv = source();
+    const manifest = value(freezeVerificationManifest(new TextEncoder().encode(JSON.stringify({
+      schemaVersion: 2,
+      kind: VERIFICATION_MANIFEST_KIND,
+      checks: [{
+        id: "project:verify",
+        scope: "wave",
+        executable: "bun",
+        args: ["test"],
+        cwd: ".",
+        timeoutMs: 60_000,
+        report: { kind: "required-file", path: ".loom/completion-reports/verify.xml" },
+      }],
+      acceptanceRunner: ACCEPTANCE_RUNNER,
+      affectedRunner: AFFECTED_RUNNER,
+      testFileSuffixes: [".test.ts"],
+    }))));
+    const accounting = value(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [
+      { files: ["tests/a.test.ts"], historicalRed: HISTORICAL_RED },
+      { checkId: "project:verify", historicalRed: HISTORICAL_RED },
+    ])));
+    expect(accounting.selectedCheckIds).toEqual(["project:verify"]);
+    expect(accounting.selectedCheckFiles).toEqual(["tests/a.test.ts"]);
+    if (accounting.declaration.kind !== "declared-defect-family-accounting") throw new Error("expected accounting");
+    // Canonical order places manifest checkId entries before files entries.
+    expect(accounting.declaration.groups[0].checks[0].checkId).toBe("project:verify");
+    expect(accounting.declaration.groups[0].checks[1].files).toEqual(["tests/a.test.ts"]);
+    const plan = value(prepareDefectFamilyVerification(accounting, manifest));
+    if (plan.kind !== "selected-operator-checks") throw new Error("expected selected-operator-checks");
+    expect(plan.commands.map(({ checkId }) => checkId)).toEqual(["project:repair-runner", "project:verify"]);
+  });
+
+  it("refuses malformed files checks, protected paths, non-test files (even without manifest.testFiles), missing affectedRunner, and checkId collisions", () => {
     const inv = source();
     expect(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [{ files: [], historicalRed: HISTORICAL_RED }])).ok).toBe(false);
     expect(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [{ files: ["tests/a.test.ts", "tests/a.test.ts"], historicalRed: HISTORICAL_RED }])).ok).toBe(false);
@@ -196,12 +277,33 @@ describe("runner-over-files critical-repair checks (loom#621)", () => {
       { files: ["tests/a.test.ts"], historicalRed: HISTORICAL_RED },
       { files: ["tests/b.test.ts"], historicalRed: HISTORICAL_RED },
     ])).ok).toBe(false);
+    // Protected verification and engine-evidence paths are refused at declaration boundary (even alongside valid test files)
+    const protectedReport = prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [
+      { files: ["tests/a.test.ts", ".loom/completion-reports/fake.test.ts"], historicalRed: HISTORICAL_RED },
+    ]));
+    expect(protectedReport.ok).toBe(false);
+    if (!protectedReport.ok) expect(protectedReport.error.failures[0]?.message).toContain("protected authority or evidence");
+    const protectedManifest = prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [
+      { files: ["tests/a.test.ts", ".loom/verification-manifest.json"], historicalRed: HISTORICAL_RED },
+    ]));
+    expect(protectedManifest.ok).toBe(false);
+    if (!protectedManifest.ok) expect(protectedManifest.error.failures[0]?.message).toContain("protected authority or evidence");
 
     const manifest = mutationManifest({ affectedRunner: AFFECTED_RUNNER, testFileSuffixes: [".test.ts"] });
     const nonTestAcc = value(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [{ files: ["src/main.ts"], historicalRed: HISTORICAL_RED }])));
     const nonTestRes = prepareDefectFamilyVerification(nonTestAcc, manifest);
     expect(nonTestRes.ok).toBe(false);
     if (!nonTestRes.ok) expect(nonTestRes.error.failures[0]?.message).toContain("must be test files");
+
+    // A persisted operator-file manifest without testFiles falls back to ENGINE_DEFAULT_TEST_FILES and still rejects non-test files.
+    const rawWithoutTestFiles = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
+    delete rawWithoutTestFiles.testFiles;
+    const withoutTestFiles = parseFrozenVerificationManifest(rawWithoutTestFiles);
+    if (withoutTestFiles.ok) {
+      const res = prepareDefectFamilyVerification(nonTestAcc, withoutTestFiles.value);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error.failures[0]?.message).toContain("must be test files");
+    }
 
     const noRunnerManifest = value(freezeVerificationManifest(new TextEncoder().encode(JSON.stringify({
       schemaVersion: 2,
@@ -249,7 +351,7 @@ describe("runner-over-files critical-repair checks (loom#621)", () => {
     const plan = value(prepareDefectFamilyVerification(accounting, manifest));
     if (plan.kind !== "selected-operator-checks") throw new Error("expected selected-operator-checks");
     const gitFields = { baseTreeDigest: digest("2"), indexDigest: digest("3"), worktreeDigest: digest("4") };
-    const gitDigest = createHashHex(JSON.stringify(gitFields));
+    const gitDigest = sha256Hex(JSON.stringify(gitFields));
     const witness = value(createCandidateRepositoryWitness({
       kind: "candidate-repository-witness",
       repositoryRoot: "/tmp/repo",

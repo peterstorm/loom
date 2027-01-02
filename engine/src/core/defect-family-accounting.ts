@@ -40,11 +40,13 @@ import { STANDALONE_LINEAGE_LIMITS } from "./standalone-lineage-contract";
 import { parseReviewPath, type ReviewPath } from "./review-packet";
 import { sha256Hex } from "./digest";
 import {
+  acceptanceRunnerCheck,
   affectedRunnerCheck,
   parseFrozenVerificationManifest,
   type FrozenVerificationManifest,
 } from "./verification-manifest";
-import { frozenNonTestFiles } from "./task-scope-rules";
+import { frozenRedThenGreenEra } from "./proof-obligations";
+import { ENGINE_DEFAULT_TEST_FILES, testFileClassOf } from "./test-file-classification";
 import { runnableRunners, toolchainRuns } from "./toolchains";
 import { MAX_STORED_REPORT_BYTES, parseReportCounts, type ReportCounts } from "./structured-test-report";
 
@@ -53,6 +55,17 @@ const REPAIR_GROUP_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$/;
 const success = <T, E = never>(value: T): DomainResult<T, E> => canonicalRecord({ ok: true, value });
 const failure = <T = never, E = never>(error: E): DomainResult<T, E> => canonicalRecord({ ok: false, error });
 const immutableArray = <T>(values: readonly T[]): readonly T[] => Object.freeze([...values]);
+
+/** Distinct sorted values appearing more than once in `values`. */
+function repeatedValues(values: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const value of values) {
+    if (seen.has(value)) duplicates.add(value);
+    else seen.add(value);
+  }
+  return immutableArray([...duplicates].sort(compareStrings));
+}
 
 type DefectFamilyFailureCode =
   | "invalid-source-authority"
@@ -426,10 +439,12 @@ type DeclaredHistoricalRed = Readonly<{
 
 type DeclaredManifestRepairCheck = Readonly<{
   checkId: CompletionCheckId;
+  files?: never;
   historicalRed: DeclaredHistoricalRed;
 }>;
 
 type DeclaredRunnerFilesRepairCheck = Readonly<{
+  checkId?: never;
   files: NonEmpty<ReviewPath>;
   historicalRed: DeclaredHistoricalRed;
 }>;
@@ -509,14 +524,23 @@ function parseRepairCheckFiles(raw: unknown, path: string): InternalParse<NonEmp
   const files: ReviewPath[] = [];
   entries.value.forEach((entry, index) => {
     const candidate = reviewPath(entry, `${path}[${index}]`, "invalid-declaration");
-    if (candidate.ok) files.push(candidate.value);
-    else failures.push(...candidate.error);
+    if (!candidate.ok) {
+      failures.push(...candidate.error);
+    } else if (isProtectedSiblingPath(candidate.value)) {
+      failures.push(problem(
+        "invalid-declaration",
+        `${path}[${index}]`,
+        `repair check file '${candidate.value}' is protected authority or evidence`,
+      ));
+    } else {
+      files.push(candidate.value);
+    }
   });
-  const duplicates = files.filter((file, index) => files.indexOf(file) !== index);
+  const duplicates = repeatedValues(files);
   if (duplicates.length > 0) failures.push(problem(
     "invalid-declaration",
     path,
-    `${path} repeats file path(s): ${[...new Set(duplicates)].sort(compareStrings).join(", ")}`,
+    `${path} repeats file path(s): ${duplicates.join(", ")}`,
   ));
   const [first, ...rest] = [...files].sort(compareStrings);
   return failures.length === 0 && first !== undefined
@@ -697,13 +721,13 @@ function parseRepairGroupChecks(raw: unknown, path: string): InternalParse<NonEm
     if (check.ok) checks.push(check.value);
     else failures.push(...check.error);
   });
-  const manifestChecks = checks.filter((check): check is DeclaredManifestRepairCheck => "checkId" in check);
-  const filesChecks = checks.filter((check): check is DeclaredRunnerFilesRepairCheck => "files" in check);
-  const duplicateChecks = manifestChecks.filter((check, index) => manifestChecks.findIndex(({ checkId }) => checkId === check.checkId) !== index);
+  const manifestChecks = checks.filter((check): check is DeclaredManifestRepairCheck => check.checkId !== undefined);
+  const filesChecks = checks.filter((check): check is DeclaredRunnerFilesRepairCheck => check.files !== undefined);
+  const duplicateChecks = repeatedValues(manifestChecks.map(({ checkId }) => checkId));
   if (duplicateChecks.length > 0) failures.push(problem(
     "duplicate-repair-check",
     path,
-    `${path} repeats check id(s): ${[...new Set(duplicateChecks.map(({ checkId }) => checkId))].sort(compareStrings).join(", ")}`,
+    `${path} repeats check id(s): ${duplicateChecks.join(", ")}`,
   ));
   if (filesChecks.length > 1) failures.push(problem(
     "duplicate-repair-check",
@@ -937,7 +961,7 @@ function selectedRepairCheckIds(declaration: DefectFamilyDeclaration): readonly 
   return declaration.kind === "not-required"
     ? Object.freeze([])
     : Object.freeze([...new Set(declaration.groups.flatMap(({ checks }) =>
-      checks.flatMap((check) => "checkId" in check ? [check.checkId] : [])))]
+      checks.flatMap((check) => check.checkId !== undefined ? [check.checkId] : [])))]
       .sort(compareStrings));
 }
 
@@ -946,7 +970,7 @@ function selectedRepairFiles(declaration: DefectFamilyDeclaration): readonly Rev
   return declaration.kind === "not-required"
     ? Object.freeze([])
     : Object.freeze([...new Set(declaration.groups.flatMap(({ checks }) =>
-      checks.flatMap((check) => "files" in check ? check.files : [])))]
+      checks.flatMap((check) => check.files !== undefined ? check.files : [])))]
       .sort(compareStrings));
 }
 
@@ -1054,9 +1078,13 @@ function repairRunnerCheckId(owner: string | null): CompletionCheckId {
 /**
  * Authorize operator-frozen runner commands over explicit repair test files
  * without requiring permanent `scope: "wave"` entries in the manifest (loom#621).
- * Uses `acceptanceRunner` when it shares `affectedRunner.cwd` for primary-owned
- * files, falling back to `affectedRunner`, and routes secondary-toolchain files
- * to their toolchain's `affectedRunner`.
+ *
+ * Requires `affectedRunner` in the frozen manifest (`runnableRunners`) so every
+ * toolchain owner is defined. For primary-owned files, `acceptanceRunner` is
+ * preferred when its `cwd` matches `affectedRunner.cwd` because it runs only
+ * the named test files instead of widening via dependency-graph discovery,
+ * while matching `cwd` guarantees the same path-prefix resolution. Secondary
+ * toolchain files run on their own toolchain's `affectedRunner` (ADR-0207).
  */
 function runnerFileCommands(
   manifest: FrozenVerificationManifest,
@@ -1071,7 +1099,9 @@ function runnerFileCommands(
       failures: [problem("missing-repair-check", "verification.checks", "repair check with files requires an affectedRunner in the frozen manifest")],
     };
   }
-  const nonTests = frozenNonTestFiles(manifest, nonEmptyFiles);
+  const era = frozenRedThenGreenEra(manifest);
+  const testFiles = era.kind === "not-owed" ? ENGINE_DEFAULT_TEST_FILES : era.testFiles;
+  const nonTests = nonEmptyFiles.filter((file) => testFileClassOf(file, testFiles) !== "test");
   if (nonTests.length > 0) {
     return {
       commands: [],
@@ -1085,14 +1115,11 @@ function runnerFileCommands(
   const commands: ProjectCommandAuthority[] = [];
   const failures: DefectFamilyFailure[] = [];
   for (const part of toolchainRuns(runners, nonEmptyFiles)) {
-    const runner = part.owner === null && manifest.acceptanceRunner !== undefined && manifest.acceptanceRunner.cwd === part.runner.cwd
-      ? manifest.acceptanceRunner
-      : part.runner;
-    const formed = affectedRunnerCheck(runner, part.files);
+    const useAcceptance = part.owner === null && manifest.acceptanceRunner !== undefined && manifest.acceptanceRunner.cwd === part.runner.cwd;
+    const runner = useAcceptance ? manifest.acceptanceRunner : part.runner;
+    const formed = useAcceptance ? acceptanceRunnerCheck(runner, part.files) : affectedRunnerCheck(runner, part.files);
     if (!formed.ok) {
       failures.push(problem("invalid-verification-authority", "verification.checks", formed.error.errors.join("; ")));
-    } else if (formed.value.reportPolicy.kind !== "required-file") {
-      failures.push(problem("report-required", "verification.checks", "repair runner must require a structured report file"));
     } else {
       commands.push(canonicalRecord({
         kind: "project-command" as const,
@@ -1101,14 +1128,18 @@ function runnerFileCommands(
         args: immutableArray(formed.value.args),
         cwd: formed.value.cwd,
         timeoutMs: formed.value.timeoutMs,
-        reportPolicy: canonicalRecord({ kind: "required-file" as const, path: formed.value.reportPolicy.path }),
+        reportPolicy: canonicalRecord({ kind: "required-file" as const, path: runner.report.path }),
       }));
     }
   }
   return { commands, failures };
 }
 
-/** Select fixed operator-owned required-report commands, or preserve an already-blocked declaration without fake checks. */
+/**
+ * Select fixed operator-owned manifest checks and expand operator-frozen runner
+ * commands over declared repair test files, or preserve an already-blocked
+ * declaration without fake checks.
+ */
 export function prepareDefectFamilyVerification(
   accounting: PreparedDefectFamilyAccounting,
   rawManifest: FrozenVerificationManifest | null,
@@ -1116,7 +1147,7 @@ export function prepareDefectFamilyVerification(
   if (!preparedAccountingCache.has(accounting)) {
     return accountingFailure([problem("forged-authority", "verification", "verification requires prepared accounting")]);
   }
-  const { source: inventory, declaration } = accounting;
+  const { source: inventory, declaration, selectedCheckIds, selectedCheckFiles } = accounting;
   if (declaration.kind === "not-required") {
     const plan = canonicalRecord({ kind: "not-required" as const, source: inventory, declaration });
     verificationPlanCache.add(plan);
@@ -1147,11 +1178,9 @@ export function prepareDefectFamilyVerification(
         : manifest.error.errors.join("; "),
     )]);
   }
-  const selectedIds = selectedRepairCheckIds(declaration);
-  const selectedFiles = selectedRepairFiles(declaration);
   const failures: DefectFamilyFailure[] = [];
   const commands: ProjectCommandAuthority[] = [];
-  for (const checkId of selectedIds) {
+  for (const checkId of selectedCheckIds) {
     const check = manifest.value.projectChecks.find((candidate) => candidate.checkId === checkId);
     if (check === undefined) {
       failures.push(problem("missing-repair-check", "verification.checks", `selected check '${checkId}' is absent from the frozen manifest`));
@@ -1169,22 +1198,20 @@ export function prepareDefectFamilyVerification(
       }));
     }
   }
-  const fromRunner = runnerFileCommands(manifest.value, selectedFiles);
+  const fromRunner = runnerFileCommands(manifest.value, selectedCheckFiles);
   commands.push(...fromRunner.commands);
   failures.push(...fromRunner.failures);
-  const commandIds = commands.map(({ checkId }) => checkId);
-  const duplicateCommandIds = commandIds.filter((id, index) => commandIds.indexOf(id) !== index);
+  const duplicateCommandIds = repeatedValues(commands.map(({ checkId }) => checkId));
   if (duplicateCommandIds.length > 0) failures.push(problem(
     "duplicate-repair-check",
     "verification.checks",
-    `selected checks collide on check id(s): ${[...new Set(duplicateCommandIds)].sort(compareStrings).join(", ")}`,
+    `selected checks collide on check id(s): ${duplicateCommandIds.join(", ")}`,
   ));
-  const reportPaths = commands.map(({ reportPolicy }) => reportPolicy.path);
-  const duplicateReports = reportPaths.filter((path, index) => reportPaths.indexOf(path) !== index);
+  const duplicateReports = repeatedValues(commands.map(({ reportPolicy }) => reportPolicy.path));
   if (duplicateReports.length > 0) failures.push(problem(
     "duplicate-report-path",
     "verification.checks",
-    `selected checks share report path(s): ${[...new Set(duplicateReports)].sort(compareStrings).join(", ")}`,
+    `selected checks share report path(s): ${duplicateReports.join(", ")}`,
   ));
   const [firstCommand, ...otherCommands] = commands.sort((a, b) => compareStrings(a.checkId, b.checkId));
   if (failures.length > 0 || firstCommand === undefined) return accountingFailure(failures.length > 0 ? failures : [

@@ -205,9 +205,9 @@ bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper suggest-verification-manifest >
   bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper write-verification-manifest < /tmp/loom-verification-manifest.json
 ```
 
-- It enrols the whole suite as `project:tests`, the check to select, and the
-  `affectedRunner` the Change Gate needs: without one, the gate runs no test,
-  no mutant and no fix proof.
+- It enrols the whole suite as `project:tests` and the `affectedRunner` used
+  both for targeted `files` repair checks and by the Change Gate: without
+  `affectedRunner`, the gate runs no test, no mutant and no fix proof.
 - Name `.loom/verification-manifest.json`, and `.gitignore` when you changed
   it, in `supportPaths` and in the plan. Tell the user in the report that their
   project has one from now on, and which command it runs.
@@ -470,15 +470,17 @@ bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
 run's program, state, per-slot capture, and rejection diagnostics in one
 command — use it instead of hand-reading `checkpoint.json` and `events/`.
 
-Resume until `done`. For a critical repair, each selected check must be
-enrolled with `report.kind = "required-file"` and must itself write its report
-anew on every run; the engine deletes the old report before launch, so touching
-an existing file cannot pass. This reset works on Linux and macOS. A report
-path it cannot reset safely fails before launch with
+Resume until `done`. For a critical repair, every authorized check — whether an
+enrolled manifest `checkId` (which must declare `report.kind = "required-file"`)
+or an operator-frozen runner invoked over declared `files` — must itself write
+its report anew on every run; the engine deletes the old report before launch,
+so touching an existing file cannot pass. This reset works on Linux and macOS.
+A report path it cannot reset safely fails before launch with
 `required report reset failed before launch`. The engine then requires a normal
 exit, more than zero executed tests, zero failures, and an unchanged candidate.
-Several groups may select one check ID; it runs once. Enrollment and the report
-limits are in
+Several groups may select the same check ID, or declare `files` owned by the
+same runner; each runs once (with declared `files` unioned per owning runner).
+Enrollment, runner-over-files checks, and the report limits are in
 [verification: enrolling a critical-repair check](../../docs/verification.md#enrolling-a-critical-repair-check).
 
 The engine audits the dirty paths, stages them in a temporary index and

@@ -195,9 +195,8 @@ describe.sequential("remediation with runner-over-files checks (loom#621)", () =
 
     const resumed = await resumeRemediationFacade(handle.value, prepared.value.registration);
     expect(resumed.ok).toBe(true);
-    if (resumed.ok && resumed.action.kind === "done") {
-      expect(resumed.action.outcome.defectFamilyAssessment?.status).toBe("repair-checked");
-    }
+    if (!resumed.ok || resumed.action.kind !== "done") throw new Error("expected resumed done");
+    expect(resumed.action.outcome.defectFamilyAssessment?.status).toBe("repair-checked");
   });
 
   it("refuses a nonexistent repair test file at preflight via inputSourcePaths and blocks when the repair test fails", async () => {
@@ -239,6 +238,7 @@ describe.sequential("remediation with runner-over-files checks (loom#621)", () =
     if (!handle.ok) throw new Error(handle.error.message);
     const blocked = await startRemediationFacade(handle.value, prepared.value.registration);
     expect(blocked.ok).toBe(true);
-    if (blocked.ok) expect(blocked.action.kind).toBe("blocked");
+    if (!blocked.ok || blocked.action.kind !== "blocked") throw new Error("expected blocked");
+    expect(blocked.action.diagnostic.message).toContain("did not exit normally with status zero");
   });
 });
