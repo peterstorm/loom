@@ -132,6 +132,22 @@ describe("observeDirectAffectedTests (loom#620)", () => {
     expect(found.length).toBe(DIRECT_STOP_CHECK_TEST_CAP);
   });
 
+  it("returns empty without scanning the tree when the manifest lacks test-file classification or runnable runners", () => {
+    const root = tempRoot();
+    const withRunner = mutationManifest({ affectedRunner: AFFECTED_RUNNER, acceptanceRunner: ACCEPTANCE_RUNNER, testFileSuffixes: [".test.ts"] });
+    const graph = makeGraph(withRunner, ["src/hub.ts", "src/hub.test.ts"]);
+    const planned = planStopChecks(graph, "T1", changed(root, "src/hub.ts"), { ...NO_ATTEMPT_TREE, exists: () => true });
+    if (planned.kind !== "known" || planned.affected.kind !== "on") throw new Error("expected on plan");
+    const listTree = vi.fn(() => ["src/hub.ts", "src/hub.test.ts"]);
+
+    const withoutTestFiles: FrozenVerificationManifest = { ...withRunner, testFiles: undefined };
+    expect(observeDirectAffectedTests(root, withoutTestFiles, planned.affected, listTree)).toEqual([]);
+
+    const withoutRunner = mutationManifest({ affectedRunner: undefined, testFileSuffixes: [".test.ts"] });
+    expect(observeDirectAffectedTests(root, withoutRunner, planned.affected, listTree)).toEqual([]);
+    expect(listTree).not.toHaveBeenCalled();
+  });
+
   it("returns empty without scanning the tree when only non-TypeScript implementation files changed", () => {
     const root = tempRoot();
     const manifest = mutationManifest({ affectedRunner: AFFECTED_RUNNER, acceptanceRunner: ACCEPTANCE_RUNNER, testFileSuffixes: ["Test.java"] });
