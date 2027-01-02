@@ -24,7 +24,7 @@ LOOM_DIR="${CLAUDE_PLUGIN_ROOT}"
 test -f "$LOOM_DIR/engine/src/cli.ts" || exit 1
 ```
 
-Claude Code expands the token; Pi receives an absolute rendered path. Never
+Claude Code expands the token; Pi receives an absolute rendered path; Loom's Antigravity CLI (`agy`) plugin generator expands it into the installed `SKILL.md` from the checkout path. Never
 infer the package from the working directory or another harness installation.
 
 ## 2. Parse the arguments
@@ -103,11 +103,12 @@ Execute only the one typed action `start` or `resume` returns:
 
 - `spawn-batch` — spawn every request as given: its Agent
   (`loom:<authority.role>` under Claude Code, the bare `<authority.role>` under
-  Pi), its model and its cwd, with its printed `task` as the whole prompt,
+  Pi and Antigravity CLI), its model (under Antigravity CLI, `request.agy.Model`
+  or `helper model-profiles agent --agent "<authority.role>"`) and its cwd, with its printed `task` as the whole prompt,
   exactly as printed. This is the one statement of how an
   issued request is spawned; every other protocol document links here.
 
-  Under a Claude Code or Pi parent a request's `task` is one line naming it:
+  Under a Claude Code, Pi, or Antigravity CLI (`agy`) parent a request's `task` is one line naming it:
 
   <!-- wire-example: review-request-marker -->
   ```text
@@ -122,7 +123,7 @@ Execute only the one typed action `start` or `resume` returns:
   the child reads it.
 
   `task` is the full issued text instead under any other parent, and under
-  Claude Code or Pi for a retry whose diagnostic the spawn boundary cannot
+  Claude Code, Pi, or Antigravity CLI for a retry whose diagnostic the spawn boundary cannot
   re-read: a Wave spec-check retry or a security-verifier retry. Pass that text
   whole, the same way.
 
@@ -134,10 +135,10 @@ Execute only the one typed action `start` or `resume` returns:
   names why.
 
   Send the batch as its printed `spawnChunks`: each chunk in one message (one
-  native subagent call under Pi), in order, the next only after every spawn of
+  native subagent call under Pi, or parallel `invoke_subagent` calls under Antigravity CLI), in order, the next only after every spawn of
   the previous one returned, and resume only after the last. The engine sizes
   each chunk to the parent harness's `spawnWidth`, 20 under Claude Code and 8
-  under Pi
+  under Pi and Antigravity CLI
   ([ADR-0156](../docs/adr/ADR-0156-an-engine-issued-batch-is-sized-to-its-parent-harness.md)),
   so a chunk never exceeds what the harness runs at once. Never change, drop,
   duplicate or reorder a request.

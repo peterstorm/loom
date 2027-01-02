@@ -15,15 +15,16 @@ describe("briefInvocation", () => {
   it.each([
     { withPrompt: false, prompt: undefined },
     { withPrompt: true, prompt: "rendered brief" },
-  ])("projects both harness invocations with the marker, never the brief (withPrompt: $withPrompt)", ({ withPrompt, prompt }) => {
+  ])("projects all harness invocations with the marker, never the brief (withPrompt: $withPrompt)", ({ withPrompt, prompt }) => {
     const invocation = briefInvocation(brief, [], "opus", withPrompt);
     expect(invocation).toEqual({
       taskId: "T2",
       agent: "code-implementer-agent",
       dispatch: brief.dispatch,
       pi: { agent: "code-implementer-agent", task: "LOOM_IMPLEMENTATION_BRIEF: T2" },
-      // Claude Code registers plugin agents under the plugin namespace; Pi the bare name (#117).
+      // Claude Code registers plugin agents under the plugin namespace; Pi and agy the bare name (#117, ADR-0233).
       claude: { subagent_type: "loom:code-implementer-agent", model: "opus", description: "Implement T2", prompt: "LOOM_IMPLEMENTATION_BRIEF: T2" },
+      agy: { TypeName: "code-implementer-agent", Role: "Implement T2", Model: "Gemini Neon (High)", Prompt: "LOOM_IMPLEMENTATION_BRIEF: T2" },
       ...(prompt === undefined ? {} : { prompt }),
     });
     expect("prompt" in invocation).toBe(withPrompt);
@@ -41,6 +42,7 @@ describe("briefInvocation with operator notes (#119)", () => {
     const marker = "LOOM_IMPLEMENTATION_BRIEF: T2\nLOOM_OPERATOR_NOTE: touch handler-routes.ts";
     expect(invocation.pi.task).toBe(marker);
     expect(invocation.claude.prompt).toBe(marker);
+    expect(invocation.agy.Prompt).toBe(marker);
   });
 });
 

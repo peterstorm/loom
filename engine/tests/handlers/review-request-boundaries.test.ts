@@ -21,6 +21,7 @@ import {
   type ReviewRequestExpandingHarness,
 } from "../../src/core/review-request-marker";
 import { renderExtractionOnlyTask } from "../../src/handlers/helpers/programs";
+import { expandAgyReviewRequest } from "../../src/agy/spawn-gates";
 import { expandSpawnMarkers } from "../../src/handlers/pre-tool-use/spawn-markers";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
@@ -46,6 +47,10 @@ const BOUNDARIES: Readonly<Record<ReviewRequestExpandingHarness, Boundary>> = Ob
   pi: async (marker: string, agent: string) => {
     const expansion = await expandPiReviewRequest(SESSION, marker, agent);
     return expansion.kind === "expanded" ? expansion.task : null;
+  },
+  agy: async (marker: string, agent: string) => {
+    const expansion = await expandAgyReviewRequest(SESSION, agent, marker);
+    return expansion.kind === "expanded" ? expansion.prompt : null;
   },
 });
 

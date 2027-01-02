@@ -582,6 +582,51 @@
       "deny": []
     },
     {
+      "module": "engine/src/agy/",
+      "description": "Antigravity CLI (`agy`) native hook runtime (ADR-0233): mirrors engine/src/handlers/ as an outer shell for agy-hook.ts without entering the CLI KNOWN_HANDLERS directory table.",
+      "allow": [
+        "./",
+        "engine/src/agy/",
+        "engine/src/handlers/",
+        "engine/src/core/",
+        "engine/src/orchestration/",
+        "engine/src/utils/",
+        "engine/src/machine",
+        "engine/src/parsers/",
+        "engine/src/linter/index",
+        "engine/src/linter/loader",
+        "engine/src/linter/rule-sources",
+        "engine/src/types",
+        "engine/src/config",
+        "engine/src/state-manager",
+        "engine/src/handler-routes",
+        "engine/src/attempt-workspace",
+        "engine/src/implementation-attempt-sidecar",
+        "engine/src/graph-agent-observation",
+        "engine/src/stop-check-note-sidecar",
+        "engine/src/engine-materialization",
+        "node:",
+        "zod",
+        "ts-pattern"
+      ],
+      "deny": [
+        "engine/src/cli"
+      ]
+    },
+    {
+      "module": "engine/src/agy-hook.ts",
+      "description": "Antigravity CLI (`agy`) native hook entrypoint (ADR-0233): reads stdin, enters the session directory, delegates to agy/dispatch, and writes strict camelCase protojson on stdout.",
+      "allow": [
+        "engine/src/agy/",
+        "engine/src/orchestration/call-end",
+        "engine/src/session-directory",
+        "engine/src/utils/exit-after-flush",
+        "engine/src/utils/no-follow-fs",
+        "node:"
+      ],
+      "deny": []
+    },
+    {
       "module": "engine/src/session-directory.ts",
       "description": "Enters the directory a Loom command was started in, before the engine is chosen (ADR-0229, ADR-0230). Runs first on every invocation, so it imports only the option that says how bun was started.",
       "allow": [

@@ -121,7 +121,7 @@ export function reviewRequestMarkerLicense(authority: AgentRequestAuthority): Re
  * `Record<ReviewRequestExpandingHarness, …>` of production boundaries, each
  * driven on a real marker, so no harness is listed without one.
  */
-const EXPANDING_HARNESSES = Object.freeze(["pi", "claude-code"] as const satisfies readonly Harness[]);
+const EXPANDING_HARNESSES = Object.freeze(["pi", "claude-code", "agy"] as const satisfies readonly Harness[]);
 
 /** A parent harness whose spawn boundary expands the marker. */
 export type ReviewRequestExpandingHarness = (typeof EXPANDING_HARNESSES)[number];

@@ -178,12 +178,17 @@ describe("gateEmission: the routes it observes and the verdict over them", () =>
 });
 
 describe("announcedParentHarness", () => {
-  it("reads a Pi parent only from PI_CODING_AGENT=true, Pi taking precedence over Claude Code", () => {
-    expect(announcedParentHarness({ PI_CODING_AGENT: "true", PI_SESSION_ID: "p", CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "c" }))
+  it("reads Pi > Claude Code > Antigravity CLI precedence from their parent environment variables", () => {
+    expect(announcedParentHarness({ PI_CODING_AGENT: "true", PI_SESSION_ID: "p", CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "c", ANTIGRAVITY_CLI_ALIAS: "agy", ANTIGRAVITY_ROOT_CONVERSATION_ID: "a" }))
       .toEqual({ harness: "pi", sessionId: "p" });
     expect(announcedParentHarness({ PI_CODING_AGENT: "true" })).toEqual({ harness: "pi", sessionId: null });
-    expect(announcedParentHarness({ PI_CODING_AGENT: "1", CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "c" }))
+    expect(announcedParentHarness({ PI_CODING_AGENT: "1", CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "c", ANTIGRAVITY_CLI_ALIAS: "agy", ANTIGRAVITY_ROOT_CONVERSATION_ID: "a" }))
       .toEqual({ harness: "claude-code", sessionId: "c" });
+    expect(announcedParentHarness({ ANTIGRAVITY_ROOT_CONVERSATION_ID: "a-root" }))
+      .toEqual({ harness: "agy", sessionId: "a-root" });
+    expect(announcedParentHarness({ ANTIGRAVITY_CONVERSATION_ID: "a-conv" }))
+      .toEqual({ harness: "agy", sessionId: "a-conv" });
+    expect(announcedParentHarness({ ANTIGRAVITY_CLI_ALIAS: "agy" })).toBeNull();
     expect(announcedParentHarness({ PI_CODING_AGENT_DIR: "/agent" })).toBeNull();
     expect(announcedParentHarness({})).toBeNull();
   });

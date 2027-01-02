@@ -9,6 +9,7 @@ Documentation for Loom 1.1. Runbooks live in `commands/` and `skills/`; these do
 | [Project README](../README.md) | What Loom is, key capabilities, installation, the commands |
 | [Workflows](workflows.md) | What each command does: the `/loom` lifecycle, panels, the Wave Gate, standalone review, Change Gate, remediation |
 | [Using Loom with Pi](pi-usage.md) | Installing and operating on Pi: write grants, `/backends` and CLI workers (`claude`/`agy`), the route gate, child stop checks, emission readiness, troubleshooting |
+| [Using Loom with Antigravity CLI](agy-usage.md) | Installing and operating natively on `agy`: global plugin sync, model routing overrides, hooks, troubleshooting |
 | [Running a security audit](security-audit.md) | The `security-audit` program: operations, run directory, blockers, sandbox receipts, limits |
 
 ## Operating Loom

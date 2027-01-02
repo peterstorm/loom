@@ -84,8 +84,14 @@ const run = (line: string): string => /^\s*(?:echo|debug_log)\b/.test(line) ? li
 const START = `${SESSION_DIRECTORY_VARIABLE}="$(pwd -P)"`;
 const bunLines = (script: string): readonly string[] =>
   script.split("\n").filter((line) => !SAYS.test(line) && /\bbun\b/.test(run(line).replaceAll("command -v bun", "")));
+const PERMITTED_BUN_ENTRYPOINTS = [
+  'bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts"',
+  'bun --cwd=/ "$LOOM_ROOT/engine/src/agy-hook.ts"',
+] as const;
 const otherStarts = (script: string): readonly string[] =>
-  bunLines(script).filter((line) => !line.includes(`${START} `) || !line.includes('bun --cwd=/ "${CLAUDE_PLUGIN_ROOT}/engine/src/cli.ts"'));
+  bunLines(script).filter(
+    (line) => !line.includes(`${START} `) || !PERMITTED_BUN_ENTRYPOINTS.some((entrypoint) => line.includes(entrypoint)),
+  );
 
 beforeEach(() => { for (const path of [ran, started]) rmSync(path, { force: true }); });
 
@@ -118,6 +124,22 @@ describe("every script hooks.json runs", () => {
     const { stderr } = runInRepository("bash", [join(SCRIPTS, script)], { env: realEngine(script) });
     expect(readFileSync(started, "utf8")).toContain("--cwd=/ ");
     expect(stderr).not.toMatch(/cannot be entered|reached no verdict|Cannot find module/);
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it("agy-hook.sh runs nothing of the repository when invoked from it", () => {
+    const { status, stdout, stderr } = runInRepository("bash", [join(SCRIPTS, "agy-hook.sh"), "pre-tool-use"], {
+      input: JSON.stringify({
+        conversationId: "c1",
+        cwd: repository,
+        transcriptPath: join(temp, "missing.jsonl"),
+        toolCall: { name: "read_file", args: { Path: join(repository, "a.ts") } },
+      }),
+      env: { ...realEngine("agy-hook"), XDG_STATE_HOME: join(temp, "agy-state") },
+    });
+    expect(status, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({});
+    expect(readFileSync(started, "utf8")).toContain("--cwd=/ ");
     expect(existsSync(ran)).toBe(false);
   });
 

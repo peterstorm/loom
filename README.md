@@ -1,6 +1,6 @@
 # Loom
 
-**Loom is an orchestration engine for AI coding agents.** You give it a feature request; it runs a phase pipeline to an architecture, decomposes the work into dependency-ordered Waves of parallel agents, and refuses to advance a Wave until evidence — not claims — says the work is done. It ships as a Claude Code plugin and a native Pi package over one harness-neutral TypeScript engine, and on Pi can route work across local models, `claude`, and `agy` by kind of work.
+**Loom is an orchestration engine for AI coding agents.** You give it a feature request; it runs a phase pipeline to an architecture, decomposes the work into dependency-ordered Waves of parallel agents, and refuses to advance a Wave until evidence — not claims — says the work is done. It ships as a Claude Code plugin, a native Pi package (which can also route work across local models, `claude`, and `agy` by kind of work), and a native Antigravity CLI (`agy`) plugin over one harness-neutral TypeScript engine.
 
 Agents do semantic work. The engine owns deterministic mechanics: state, scope, request identity, model and Skill routing, retries, transcripts, aggregation, state transitions, Git staging, publication — all code-owned and auditable. Users make the real choices.
 
@@ -37,7 +37,7 @@ Under all of it sits a **fail-closed** rule: when the engine cannot tell whether
 - Linux or macOS 13+ (older Darwin kernels are refused at startup)
 - [Bun](https://bun.sh/)
 - Git. `/loom` pushes nothing and opens no pull request; `/review-and-fix` commits its fixes and pushes them, unless you pass `--no-push`
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Pi](https://github.com/earendil-works/pi-coding-agent)
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Pi](https://github.com/earendil-works/pi-coding-agent), or Antigravity CLI (`agy`)
 - GitHub CLI (`gh`) for the tracking issue `/loom` creates and the issues `/retro` searches, opens and extends
 
 ### Claude Code
@@ -60,6 +60,15 @@ bash scripts/sync-pi-agents.sh
 ```
 
 Then run `/reload` in Pi. Git and npm install forms, `/backends` routing, and CLI backends are documented in [Using Loom with Pi](docs/pi-usage.md).
+
+### Antigravity CLI (`agy`)
+
+```bash
+cd /absolute/path/to/loom
+bash scripts/sync-agy-plugin.sh
+```
+
+This installs Loom globally under `~/.gemini/config/plugins/loom/` with zero MCP servers (preserving Pi's `agy` worker isolation, [ADR-0232](docs/adr/ADR-0232-global-agy-plugins-without-mcp-do-not-stop-agy-subagents.md)). Workspace installs and model-routing overrides are documented in [Using Loom with Antigravity CLI](docs/agy-usage.md).
 
 ### First run
 
@@ -202,6 +211,7 @@ The [Feature & Guard Map](docs/feature-guard-map.md) §8 keeps the honest residu
 - [Standalone review](docs/standalone-review.md): Reviewer Protocol v6, read coverage, Fix Round convergence, Branch Review, lineage and remediation
 - [Read-only helpers](docs/reference/helpers.md) and [Recovery operations](docs/reference/recovery.md)
 - [Using Loom with Pi](docs/pi-usage.md) and [Pi adapter](docs/pi-adapter.md)
+- [Using Loom with Antigravity CLI](docs/agy-usage.md)
 - [Running a security audit](docs/security-audit.md)
 - [Loom Agents](docs/agents.md)
 - [Model profiles and calibration](docs/model-profiles-and-calibration.md)

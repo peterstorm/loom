@@ -23,7 +23,7 @@ import { readSettledJsonl } from "../../utils/read-settled-jsonl";
 import { parseFilesModified } from "../../parsers/parse-files-modified";
 import { parseBashTestOutput } from "../../parsers/parse-bash-test-output";
 import { readPersistedOutput } from "../../utils/persisted-output";
-import { parseSubagentLifecycleStdin } from "../../parsers/parse-subagent-lifecycle-input";
+import { parseSubagentLifecycleStdin, type SubagentLifecycleInput } from "../../parsers/parse-subagent-lifecycle-input";
 import {
   epochOf,
   eventsForEpoch,
@@ -235,11 +235,58 @@ async function settleFault(
  * which documents why that was removed.) Standalone invocation (no snapshot)
  * reads the ledger directly.
  */
+export type ImplementationTranscriptObservation =
+  | Readonly<{ kind: "observed"; filesModified: readonly string[]; bashTestOutput: string }>
+  | Readonly<{ kind: "fault"; fault: AttemptFault }>;
+
+export type ImplementationTranscriptReader = (input: SubagentLifecycleInput) => Promise<ImplementationTranscriptObservation>;
+
+async function readClaudeImplementationTranscript(
+  input: SubagentLifecycleInput,
+): Promise<ImplementationTranscriptObservation> {
+  const transcriptPath = resolveAgentTranscriptPath(input);
+  if (transcriptPath === null) {
+    return {
+      kind: "fault",
+      fault: environmentFault("transcript-unavailable", "Claude transcript unavailable: no resolvable transcript path"),
+    };
+  }
+  let rawTranscript: string;
+  try {
+    rawTranscript = await readSettledJsonl(() => readFileSync(transcriptPath, "utf-8"));
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    return {
+      kind: "fault",
+      fault: environmentFault("transcript-unavailable", `Claude transcript unreadable: ${cause}`),
+    };
+  }
+  const integrity = parseCompleteClaudeJsonl(rawTranscript);
+  if (integrity.kind === "malformed") {
+    return { kind: "fault", fault: environmentFault("transcript-malformed", integrity.reason) };
+  }
+  const transcriptContent = integrity.transcript;
+  const writeEvidence = parseFilesModified(transcriptContent);
+  if (!writeEvidence.ok) {
+    return {
+      kind: "fault",
+      fault: environmentFault("transcript-malformed", `Claude transcript unusable: ${writeEvidence.error}`),
+    };
+  }
+  return {
+    kind: "observed",
+    filesModified: writeEvidence.value,
+    bashTestOutput: parseBashTestOutput(transcriptContent, readPersistedOutput),
+  };
+}
+
 export const runUpdateTaskStatus = async (
   stdin: string,
   _args: string[],
   evidenceSnapshot?: EvidenceSnapshot,
   authorityObservation?: ImplementationAuthorityObservation,
+  transcriptReader: ImplementationTranscriptReader = readClaudeImplementationTranscript,
+  transportLabel: "Claude" | "Antigravity CLI" = "Claude",
 ): Promise<HookResult> => {
   // Guard the standalone CLI route: dispatch parses stdin before calling
   // handlers, but this handler is also registered directly (KNOWN_HANDLERS),
@@ -369,53 +416,12 @@ export const runUpdateTaskStatus = async (
   const snapshotFailed = stopLedger.kind === "failed";
   const settleOnFault = (fault: AttemptFault): Promise<HookResult> => settleFault(mgr, authority, fault, epochLedger);
 
-  // Parse transcript (read file content, then parse). The path is RESOLVED,
-  // not read off the payload: an available supplied `agent_transcript_path`
-  // wins; an unavailable or absent supplied path falls back to the derived
-  // on-disk location. Exact settlement requires this transcript, so an
-  // unlocatable or unreadable one becomes an infrastructure receipt.
-  const transcriptPath = resolveAgentTranscriptPath(input);
-  if (transcriptPath === null) {
-    return settleOnFault(environmentFault(
-      "transcript-unavailable",
-      "Claude transcript unavailable: no resolvable transcript path",
-    ));
+  const transcriptObservation = await transcriptReader(input);
+  if (transcriptObservation.kind === "fault") {
+    return settleOnFault(transcriptObservation.fault);
   }
-  let rawTranscript: string;
-  try {
-    rawTranscript = await readSettledJsonl(() => readFileSync(transcriptPath, "utf-8"));
-  } catch (error) {
-    const cause = error instanceof Error ? error.message : String(error);
-    return settleOnFault(environmentFault("transcript-unavailable", `Claude transcript unreadable: ${cause}`));
-  }
-  // Exact settlement cannot consume partial JSONL. Parse the complete
-  // transcript before any file or test evidence extractor runs; a
-  // malformed/truncated tail invalidates otherwise-valid earlier records.
-  // The harness writes the JSONL, so a malformed one is the environment's.
-  //
-  // Unlike Pi (`transcriptDefectFault`), no Claude transcript defect is the
-  // agent's own fault (ADR-0130). Claude Code writes every record, and the
-  // tool_use id, name and input object this parser requires are the API's,
-  // not the model's: a tool call whose arguments fail its schema is refused
-  // by Claude Code before it runs and never reaches the transcript as a write,
-  // and `parseFilesModified` skips a write input whose path is not a string.
-  // So a defect here can only be the harness's, and costs no semantic attempt.
-  const integrity = parseCompleteClaudeJsonl(rawTranscript);
-  if (integrity.kind === "malformed") {
-    return settleOnFault(environmentFault("transcript-malformed", integrity.reason));
-  }
-  const transcriptContent = integrity.transcript;
-  // A Pi session handed to this Claude reader is refused, not read as an
-  // empty write set: a shrunken files_modified shrinks the Wave Gate lint set.
-  const writeEvidence = parseFilesModified(transcriptContent);
-  if (!writeEvidence.ok) {
-    return settleOnFault(environmentFault(
-      "transcript-malformed",
-      `Claude transcript unusable: ${writeEvidence.error}`,
-    ));
-  }
-  const rawFilesModified = writeEvidence.value;
-  const bashTestOutput = parseBashTestOutput(transcriptContent, readPersistedOutput);
+  const rawFilesModified = transcriptObservation.filesModified;
+  const bashTestOutput = transcriptObservation.bashTestOutput;
 
   // Identity comes only from the snapshotted sidecar.
   const taskId = authority.taskId;
@@ -439,7 +445,7 @@ export const runUpdateTaskStatus = async (
   if (!codeRoot.ok) {
     return settleOnFault(environmentFault(
       "project-boundary-unavailable",
-      `Claude TaskGraph project boundary unavailable: ${codeRoot.reason}`,
+      `${transportLabel} TaskGraph project boundary unavailable: ${codeRoot.reason}`,
     ));
   }
   const repositoryRoot = codeRoot.root;
@@ -505,14 +511,14 @@ export const runUpdateTaskStatus = async (
 
   // Section 3: one exact settlement under the State File lock; the byte
   // observation and new-test evidence are read against the locked Task.
-  const observedAt = parseIsoInstant(new Date().toISOString(), "Claude implementation observation instant");
+  const observedAt = parseIsoInstant(new Date().toISOString(), `${transportLabel} implementation observation instant`);
   if (!observedAt.ok) return { kind: "error", message: observedAt.error.errors.join("; ") };
   const { application: settlement } = await settleAndPersistExactImplementation(mgr, {
-    transport: "Claude",
+    transport: transportLabel,
     authority,
     observedAt: observedAt.value,
     parserModifiedPaths: filesModified,
-    parserPathLabel: "Claude transcript files_modified",
+    parserPathLabel: `${transportLabel} transcript files_modified`,
     taskCompleted: true,
     test: testEvidence,
     proofEvaluationPolicy: TRUSTED_LEDGER_ONLY_POLICY,

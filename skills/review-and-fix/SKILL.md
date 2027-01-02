@@ -76,7 +76,7 @@ says: each request's printed `task` is its whole prompt, passed exactly as
 printed and never retyped. Send one entry of its `spawnChunks` per message
 (one subagent call on Pi), in order, each after the previous one returned.
 
-Claude Code and Pi capture each reviewer's final
+Claude Code, Pi, and Antigravity CLI (`agy`) capture each reviewer's final
 bytes themselves. On another harness, hand them to the engine with
 `helper orchestration submit`
 ([standalone review: read coverage](../../docs/standalone-review.md#read-coverage)).

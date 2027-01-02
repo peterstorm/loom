@@ -195,6 +195,10 @@ export type SessionFileSuffix = (typeof SESSION_SUFFIXES)[number];
  *  followed by this suffix. */
 export const STOP_CHECK_NOTE_SUFFIX = ".stop-check-note.json" as const;
 
+/** Per-child Antigravity CLI (`agy`) spawn metadata sidecars:
+ *  `<sidecarKey(rootConversationId)>.<sidecarKey(childConversationId)>.agy-spawn.json`. */
+export const AGY_SPAWN_SUFFIX = ".agy-spawn.json" as const;
+
 /** A key as one file-name segment. "." is excluded, so it separates a session
  *  key from an agent key unambiguously. */
 export const sidecarKey = (key: string): string => key.replace(/[^A-Za-z0-9_-]/g, "_");
@@ -236,8 +240,9 @@ function sessionPrefixOfTrackingFile(entry: string): string | null {
     }
     return null;
   }
-  if (entry.endsWith(STOP_CHECK_NOTE_SUFFIX)) {
-    const keyed = entry.slice(0, -STOP_CHECK_NOTE_SUFFIX.length);
+  for (const suffix of [STOP_CHECK_NOTE_SUFFIX, AGY_SPAWN_SUFFIX]) {
+    if (!entry.endsWith(suffix)) continue;
+    const keyed = entry.slice(0, -suffix.length);
     const separator = keyed.indexOf(".");
     return separator > 0 && separator < keyed.length - 1 ? keyed.slice(0, separator) : null;
   }

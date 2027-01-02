@@ -33,7 +33,7 @@ export const KNOWN_HANDLERS: Readonly<Record<string, ReadonlySet<string>>> = {
     "reconcile-implementation-proof", "set-phase", "cleanup-state", "complete-orchestration", "lint-wave-gate", "validate-lint-rules",
     "panel-contract", "model-profiles", "review-packet", "reopen-completed-wave",
     "model-calibration", "panel-program", "orchestration", "family-sites",
-    "security-audit", "accept-plan-design-review", "mutation-check", "owner-check", "change-check", "branch-review", "lint-coverage", "run-tests", "report-problem", "suggest-affected-runner", "suggest-verification-manifest", "retro-facts", "record-retro", "review-backends",
+    "security-audit", "accept-plan-design-review", "mutation-check", "owner-check", "change-check", "branch-review", "lint-coverage", "run-tests", "report-problem", "suggest-affected-runner", "suggest-verification-manifest", "retro-facts", "record-retro", "review-backends", "agy-install",
   ]),
 };
 
@@ -159,7 +159,7 @@ const FLAGS_ONLY_HELPERS: ReadonlySet<string> = new Set([
   "suggest-spec-anchors", "reconcile-implementation-proof", "set-phase", "cleanup-state", "complete-orchestration",
   "lint-wave-gate", "validate-lint-rules", "model-profiles", "review-packet", "family-sites", "accept-plan-design-review",
   "mutation-check", "owner-check", "change-check", "branch-review", "lint-coverage", "run-tests", "report-problem",
-  "suggest-affected-runner", "suggest-verification-manifest", "retro-facts", "record-retro", "review-backends",
+  "suggest-affected-runner", "suggest-verification-manifest", "retro-facts", "record-retro", "review-backends", "agy-install",
 ]);
 
 /**

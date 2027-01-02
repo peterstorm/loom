@@ -320,11 +320,22 @@ describe("renderGateBlock", () => {
     expect(out).not.toContain("Skill tool");
   });
 
+  it("agy: names read_file, StartLine/EndLine (800 lines), and run_command", () => {
+    const out = renderGateBlock(blocked(), "edit /repo/src/a.ts", "agy");
+    expect(out).toContain(ARCH);
+    expect(out).toContain(`skill:deepen — read ${DEEPEN_SKILL} in full with read_file`);
+    expect(out).toContain("rules with the read_file tool");
+    expect(out).toContain("StartLine`/`EndLine`");
+    expect(out).toContain("800 lines");
+    expect(out).not.toContain("Skill tool");
+  });
+
   it("omits the SKILL.md alternative when the file is absent", () => {
     const d = decideRulesGate({ target: TARGET, events: [], pendingCallId: undefined, dirs: { ...DIRS, skillsDir: "/elsewhere" }, scratchpad: NO_SCRATCHPAD }, ports);
     if (d.kind === "allow") throw new Error("expected a block");
     expect(renderGateBlock(d, "edit x", "pi")).toContain("skill:deepen — ask the user to run /skill:deepen   (");
     expect(renderGateBlock(d, "edit x", "claude-code")).toContain(`skill:deepen — invoke the Skill tool with "deepen"   (`);
+    expect(renderGateBlock(d, "edit x", "agy")).toContain(`skill:deepen — read the "deepen" SKILL.md in full   (`);
   });
 
   const blockAfter = (lines: readonly string[], gatePorts = ports): string => {
@@ -359,7 +370,7 @@ describe("renderGateBlock", () => {
   });
 
   it("shows the marker example for a missing marker", () => {
-    for (const harness of ["claude-code", "pi"] as const) {
+    for (const harness of ["claude-code", "pi", "agy"] as const) {
       expect(renderGateBlock({ kind: "missing-marker" }, "edit x", harness)).toContain("LOOM: applying");
     }
   });
@@ -371,5 +382,7 @@ describe("renderGateBlock", () => {
     const pi = renderGateBlock({ kind: "missing-marker" }, "edit x", "pi");
     expect(pi).toContain("the bash tool");
     expect(pi).not.toContain("the Bash tool");
+    const agy = renderGateBlock({ kind: "missing-marker" }, "edit x", "agy");
+    expect(agy).toContain("the run_command tool");
   });
 });

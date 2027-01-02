@@ -202,7 +202,7 @@ describe("Pi session run bindings", () => {
 describe("harness-stamped session run binding registries", () => {
   const registryPath = (directory: string) => join(directory, `${sessionId}${ORCHESTRATION_RUNS_SUFFIX}`);
 
-  it.each(["pi", "claude-code"] as const)("round-trips a %s registry stamped with its own harness", async (harness) => {
+  it.each(["pi", "claude-code", "agy"] as const)("round-trips a %s registry stamped with its own harness", async (harness) => {
     const base = root();
     const directory = join(base, "bindings");
     const published = binding(base, harness, ["request:round-trip:1"]);
@@ -242,6 +242,9 @@ describe("harness-stamped session run binding registries", () => {
   it.each([
     ["pi", "claude-code", "belongs to Pi, not Claude Code"],
     ["claude-code", "pi", "belongs to Claude Code, not Pi"],
+    ["agy", "claude-code", "belongs to Antigravity CLI, not Claude Code"],
+    ["claude-code", "agy", "belongs to Claude Code, not Antigravity CLI"],
+    ["pi", "agy", "belongs to Pi, not Antigravity CLI"],
   ] as const)("refuses a %s registry read or extended as %s", async (owner, reader, message) => {
     const base = root();
     const directory = join(base, "bindings");

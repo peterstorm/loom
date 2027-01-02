@@ -74,6 +74,11 @@ export const claudeAttemptBackend = (models: readonly unknown[]): AttemptBackend
   lastRead(models, (model) => isModelName(model) && !model.startsWith("<") ? known("anthropic", model) : null) ??
     unknownBackend("the transcript names no model");
 
+/** The backend of an Antigravity CLI subagent: the canonical model id of its last answer in `transcript_full.jsonl`. */
+export const agyAttemptBackend = (models: readonly unknown[]): AttemptBackend =>
+  lastRead(models, (model) => isModelName(model) ? known("agy", model) : null) ??
+    unknownBackend("the transcript names no model");
+
 export const backendLabel = (backend: AttemptBackend): string => match(backend)
   .with({ kind: "known" }, ({ model: { provider, model } }) => `${provider}/${model}`)
   .with({ kind: "unknown" }, ({ reason }) => `unknown (${reason})`)

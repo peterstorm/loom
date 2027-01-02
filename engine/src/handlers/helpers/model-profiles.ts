@@ -20,8 +20,11 @@ import {
   validateAgentPolicyCatalog,
   validateAgentPolicyFrontmatter,
 } from "../../core/model-profiles";
+import { resolveEffectiveAgyBinding } from "../../core/agy-model-routing";
+import { announcedParentHarness } from "../../core/spawn-emission-gate";
 import { parseModelRef, resolveAgentDefinitionBinding } from "../../core/model-routing";
 import type { ModelRef } from "../../core/model-reference";
+import { loadAgyModelRouting } from "../../utils/agy-model-routing";
 import { renderPiAgentDefinitionWithBinding } from "../../utils/render-pi-agent";
 import { activeAgentDir, buildPiRoutingContext } from "../../utils/model-routing-context";
 
@@ -68,11 +71,25 @@ const handler: HookHandler = async (_stdin, args) => {
     const profile = resolveAgentProfile(agent);
     if (!policy.ok) return { kind: "error", message: policy.error.message };
     if (!profile.ok) return { kind: "error", message: profile.error.message };
+    const agyRouting = loadAgyModelRouting();
+    const isAgyContext = announcedParentHarness(process.env)?.harness === "agy"
+      || Boolean(process.env.LOOM_AGY_MODEL_ROUTING?.trim());
+    if (!agyRouting.ok && isAgyContext) {
+      return { kind: "error", message: `cannot load agy model routing config: ${agyRouting.error}` };
+    }
+    if (!agyRouting.ok) {
+      process.stderr.write(`loom: warning: ignoring invalid agy model routing config: ${agyRouting.error}\n`);
+    }
+    const agyResolved = agyRouting.ok
+      ? resolveEffectiveAgyBinding(policy.value.agent, agyRouting.value)
+      : { ok: true as const, value: lowerModelProfile(profile.value, "agy") };
+    if (!agyResolved.ok) return { kind: "error", message: agyResolved.error };
     process.stdout.write(JSON.stringify({
       agent: policy.value.agent,
       profile: policy.value.profile,
       claudeCode: lowerModelProfile(profile.value, "claude-code"),
       pi: lowerModelProfile(profile.value, "pi"),
+      agy: agyResolved.value,
     }, null, 2) + "\n");
     return { kind: "passthrough" };
   }

@@ -33,10 +33,11 @@ export function spawnWidth(width: number): SpawnWidth {
   return width as SpawnWidth;
 }
 
-/** Each announced harness's cap: Claude Code runs twenty subagents at once, Pi's transport takes eight per call. */
+/** Each announced harness's cap: Claude Code runs twenty subagents at once, Pi and Antigravity CLI take eight per batch. */
 const ANNOUNCED_SPAWN_WIDTH: Readonly<Record<Exclude<EmissionParent["harness"], "unannounced">, SpawnWidth>> = Object.freeze({
   "claude-code": spawnWidth(20),
   "pi": spawnWidth(8),
+  "agy": spawnWidth(8),
 });
 
 /**

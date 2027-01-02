@@ -40,17 +40,20 @@ import { classifyPiSpawnItems, parsePiSpawnItems } from "../../src/core/pi-spawn
 import { RECORDED_PI_VOCABULARY, retiredCloudPiBinding } from "../fixtures/local-pi-binding";
 
 const LOCAL = { provider: "desktop-vllm", model: "deepseek-v4.1-flash-1214-duo-tp2", thinking: "high" } as const;
+const AGY_OPUS = { model: "Gemini Neon (High)", modelId: "gemini-4-neon-high" } as const;
+const AGY_SONNET = { model: "Gemini Carbon (High)", modelId: "gemini-4-carbon-high" } as const;
+const AGY_HAIKU = { model: "Gemini Hydrogen (Low)", modelId: "gemini-4-hydrogen-low" } as const;
 
 const EXPECTED_PROFILES = {
-  implementation: { claudeCode: { model: "opus" }, pi: LOCAL },
-  "architecture-finalize": { claudeCode: { model: "opus" }, pi: LOCAL },
-  "general-review": { claudeCode: { model: "sonnet" }, pi: LOCAL },
-  "focused-review": { claudeCode: { model: "sonnet" }, pi: LOCAL },
-  "panel-design": { claudeCode: { model: "opus" }, pi: LOCAL },
-  "panel-judge": { claudeCode: { model: "opus" }, pi: LOCAL },
-  refutation: { claudeCode: { model: "opus" }, pi: LOCAL },
-  mechanical: { claudeCode: { model: "haiku" }, pi: LOCAL },
-  "spec-check-review": { claudeCode: { model: "sonnet" }, pi: LOCAL },
+  implementation: { claudeCode: { model: "opus" }, pi: LOCAL, agy: AGY_OPUS },
+  "architecture-finalize": { claudeCode: { model: "opus" }, pi: LOCAL, agy: AGY_OPUS },
+  "general-review": { claudeCode: { model: "sonnet" }, pi: LOCAL, agy: AGY_SONNET },
+  "focused-review": { claudeCode: { model: "sonnet" }, pi: LOCAL, agy: AGY_SONNET },
+  "panel-design": { claudeCode: { model: "opus" }, pi: LOCAL, agy: AGY_OPUS },
+  "panel-judge": { claudeCode: { model: "opus" }, pi: LOCAL, agy: AGY_OPUS },
+  refutation: { claudeCode: { model: "opus" }, pi: LOCAL, agy: AGY_OPUS },
+  mechanical: { claudeCode: { model: "haiku" }, pi: LOCAL, agy: AGY_HAIKU },
+  "spec-check-review": { claudeCode: { model: "sonnet" }, pi: LOCAL, agy: AGY_SONNET },
 } as const satisfies Record<LlmProfileId, unknown>;
 
 function errorsOf(result: { readonly ok: true } | { readonly ok: false; readonly errors: readonly string[] }): readonly string[] {
@@ -484,6 +487,7 @@ describe("typed harness lowering", () => {
   it.each([
     ["claude-code", "sonnet", "opus"],
     ["pi", "desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:high", "openai-codex/gpt-5.6-sol:high"],
+    ["agy", "Gemini Carbon (High)", "Gemini Neon (High)"],
   ] as const)("requires the exact explicit %s model", (harness, expected, wrong) => {
     expect(validateExplicitSpawnModel("code-reviewer", harness, expected)).toEqual({ ok: true });
     const mismatch = validateExplicitSpawnModel("code-reviewer", harness, wrong);
@@ -509,6 +513,16 @@ describe("typed harness lowering", () => {
       if (!selected.ok) return;
       expect(lowerModelProfile(selected.value, "pi")).toEqual({ harness: "pi", ...LOCAL });
     }
+  });
+
+  it("lowers Antigravity CLI (agy) to exact model and canonical modelId fields", () => {
+    const impl = resolveModelProfile("implementation");
+    const review = resolveModelProfile("general-review");
+    const mech = resolveModelProfile("mechanical");
+    if (!impl.ok || !review.ok || !mech.ok) throw new Error("expected catalog profiles");
+    expect(lowerModelProfile(impl.value, "agy")).toEqual({ harness: "agy", ...AGY_OPUS });
+    expect(lowerModelProfile(review.value, "agy")).toEqual({ harness: "agy", ...AGY_SONNET });
+    expect(lowerModelProfile(mech.value, "agy")).toEqual({ harness: "agy", ...AGY_HAIKU });
   });
 });
 

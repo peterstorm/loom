@@ -62,7 +62,7 @@ import {
   type EffectReceipt,
   type OrchestrationRunId,
 } from "../core/orchestration-contract";
-import { captureKey, type CaptureKey } from "../core/harness-capture";
+import { captureKey, isCaptureHarness, type CaptureHarness, type CaptureKey } from "../core/harness-capture";
 import { match } from "ts-pattern";
 import {
   decideClaimWithdrawal,
@@ -257,7 +257,7 @@ export type AdmittedEmission =
 
 export type HarnessCorrelatorBinding = Readonly<{
   schemaVersion: typeof RUN_DIRECTORY_SCHEMA_VERSION;
-  harness: "pi" | "claude";
+  harness: CaptureHarness;
   nativeId: string;
   requestId: AgentRequestAuthority["requestId"];
   role: AgentRequestAuthority["role"];
@@ -754,8 +754,9 @@ function parseHarnessCorrelatorBinding(raw: unknown): DomainResult<HarnessCorrel
     return failure("correlator", "harness correlator binding must be an object");
   }
   const record = raw as Record<string, unknown>;
+  const harness = record["harness"];
   if (record["schemaVersion"] !== RUN_DIRECTORY_SCHEMA_VERSION ||
-      (record["harness"] !== "pi" && record["harness"] !== "claude") ||
+      !isCaptureHarness(harness) ||
       typeof record["nativeId"] !== "string" || record["nativeId"].length === 0 ||
       typeof record["role"] !== "string" || record["role"].length === 0 ||
       (record["attempt"] !== 1 && record["attempt"] !== 2)) {
@@ -767,7 +768,7 @@ function parseHarnessCorrelatorBinding(raw: unknown): DomainResult<HarnessCorrel
   if (!admittedEmission.ok) return admittedEmission;
   return success(canonicalRecord({
     schemaVersion: RUN_DIRECTORY_SCHEMA_VERSION,
-    harness: record["harness"],
+    harness,
     nativeId: record["nativeId"],
     requestId: requestId.value,
     role: record["role"] as AgentRequestAuthority["role"],
@@ -1995,7 +1996,7 @@ export function judgeSpawn(
 
 function readHarnessCorrelatorOperation(directory: string): RunDirHandle["readHarnessCorrelator"] {
   return (harness, nativeId) => {
-    if ((harness !== "pi" && harness !== "claude") || nativeId.length === 0) return success(null);
+    if (!isCaptureHarness(harness) || nativeId.length === 0) return success(null);
     const path = correlatorPath(directory, harness, nativeId);
     let raw: unknown;
     try {
