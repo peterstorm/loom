@@ -41,6 +41,13 @@ import { CHILD_FAILED_REASON } from "../engine/src/core/request-attempt";
 import { observeTaskGraphProjectBoundary } from "../engine/src/config";
 import { observeSharedCodeRoot } from "../engine/src/attempt-workspace";
 import { observeAttemptCodeRoot } from "../engine/src/orchestration/attempt-code-root";
+import {
+  observeWorkspaceDigest,
+  workspaceFailureMessage,
+  type WorkspaceDigestObservation,
+  type WorkspaceDigestOptions,
+  type WorkspaceDigestResult,
+} from "../engine/src/utils/workspace-digest";
 import { StateManager } from "../engine/src/state-manager";
 import type { Task, TaskGraph } from "../engine/src/types";
 import { fsSessionRegistry, parseSessionId } from "../engine/src/machine";
@@ -106,8 +113,18 @@ import {
   reservedSlotsAnswered,
   unrecordableMissingEvidenceDiagnostic,
 } from "./reserved-results";
-import { childStopKey, describeChildStop, forgetChildStop, readChildStop, type ChildStopKey } from "./child-stop-record";
-import { piGrantedAgentId } from "./write-grant";
+import {
+  childStopKey,
+  describeChildStop,
+  forgetChildStop,
+  ledgerDigestOf,
+  readChildStop,
+  stopCheckReportPaths,
+  verifyChildStopReceipt,
+  type ChildStop,
+  type ChildStopKey,
+} from "./child-stop-record";
+import { deriveStopReceiptKey, piGrantedAgentId } from "./write-grant";
 import { piSpawnRosterId } from "./tool-input";
 import type { PiEmissionLaunchBridge } from "./emission-launch-bridge";
 import {
@@ -250,6 +267,84 @@ export async function reportImplementationStopChecks(
   if (line === null) return null;
   notifyOperator(line);
   return Object.freeze({ taskId, message: line });
+}
+
+/** Inputs to parent-side stop-check settlement, including the child's optional signed receipt (loom#624). */
+export type ImplementationStopCheckSettlement = Readonly<{
+  manager: Readonly<{ load: () => TaskGraph; getPath: () => string }>;
+  ended: EndedImplementation | null;
+  ledger: LedgerObservation;
+  codeRoot: string;
+  childStop: ChildStop | null;
+  grantToken: string | undefined;
+  ports?: StopCheckShellPorts;
+  notifyOperator?: (line: string) => void;
+  observeDigest?: (startPath: string, options?: WorkspaceDigestOptions) => WorkspaceDigestResult<WorkspaceDigestObservation>;
+}>;
+
+type ReceiptReuseCheck =
+  | Readonly<{ kind: "reused"; note: StopCheckNote | null }>
+  | Readonly<{ kind: "rerun"; reason: string | null }>;
+
+/**
+ * Verify a child's signed stop-check receipt against the parent's grant-derived
+ * key and live workspace, manifest, and ledger observations. Only a verified
+ * receipt skips re-running `reportImplementationStopChecks`; every missing,
+ * tampered, or drifted case fails closed to a full parent re-run.
+ */
+function checkChildStopReceipt(input: ImplementationStopCheckSettlement): ReceiptReuseCheck {
+  const { manager, ended, ledger, codeRoot, childStop, grantToken } = input;
+  if (ended === null || ended.attempt === null || childStop?.kind !== "judged" || childStop.receipt === undefined) {
+    return { kind: "rerun", reason: null };
+  }
+  const key = grantToken === undefined ? null : deriveStopReceiptKey(grantToken);
+  if (key === null) return { kind: "rerun", reason: "grant token unavailable for receipt verification" };
+  const ledgerDigest = ledgerDigestOf(ledger);
+  if (ledgerDigest === null) return { kind: "rerun", reason: "child ledger epoch unreadable" };
+  let loaded: TaskGraph;
+  try {
+    loaded = manager.load();
+  } catch (error) {
+    return { kind: "rerun", reason: `task graph unreadable: ${describeCause(error)}` };
+  }
+  const observe = input.observeDigest ?? observeWorkspaceDigest;
+  const workspace = observe(codeRoot, { completionReportPaths: stopCheckReportPaths(loaded) });
+  if (!workspace.ok) return { kind: "rerun", reason: `workspace digest unavailable: ${workspaceFailureMessage(workspace.error)}` };
+  const verified = verifyChildStopReceipt(key, childStop.receipt, {
+    taskId: ended.taskId,
+    attempt: ended.attempt,
+    manifestDigest: loaded.verification_manifest?.manifestDigest ?? null,
+    workspaceDigest: workspace.value.digest,
+    ledgerDigest,
+  });
+  if (verified.kind === "rejected") return { kind: "rerun", reason: verified.reason };
+  const notify = input.notifyOperator ?? piStderrNote;
+  if (verified.reportLine === null) return { kind: "reused", note: null };
+  notify(verified.reportLine);
+  return { kind: "reused", note: Object.freeze({ taskId: ended.taskId, message: verified.reportLine }) };
+}
+
+/**
+ * Settle an implementation child's stop checks in the parent (loom#624): reuse
+ * the child's HMAC-bound receipt when its exact workspace, manifest, and ledger
+ * digests still match live observations, and otherwise re-run
+ * `reportImplementationStopChecks` from scratch.
+ */
+export async function settleImplementationStopChecks(
+  input: ImplementationStopCheckSettlement,
+): Promise<StopCheckNote | null> {
+  const checked = checkChildStopReceipt(input);
+  if (checked.kind === "reused") return checked.note;
+  if (checked.reason !== null && input.ended !== null) {
+    process.stderr.write(`loom(pi): child stop receipt for ${input.ended.taskId} not reused (${checked.reason}); re-running stop checks\n`);
+  }
+  return reportImplementationStopChecks(
+    input.manager,
+    input.ended,
+    input.ledger,
+    input.ports ?? REPORT_ONLY_STOP_CHECK_PORTS,
+    input.notifyOperator ?? piStderrNote,
+  );
 }
 
 /**
@@ -1090,13 +1185,22 @@ async function processPiResult(
       const ledger = batchChildLedger(batch, resultIndex, agentType);
       const stubNote = await reportContractStubs(mgr, taskId, batch.notifyOperator);
       if (stubNote !== null) stopCheckNotes.push(stubNote);
-      const note = await reportImplementationStopChecks(
-        mgr, endedImplementationOf(reservedItem), ledger, REPORT_ONLY_STOP_CHECK_PORTS, batch.notifyOperator,
-      );
+      const childStopKeyForSlot = batchChildStopKeys(batch).get(resultIndex);
+      const childStop = childStopKeyForSlot === undefined ? null : readChildStop(childStopKeyForSlot);
+      const note = await settleImplementationStopChecks({
+        manager: mgr,
+        ended: endedImplementationOf(reservedItem),
+        ledger,
+        codeRoot: codeRoot.root,
+        childStop,
+        grantToken: batch.grantTokens.get(resultIndex),
+        ports: REPORT_ONLY_STOP_CHECK_PORTS,
+        notifyOperator: batch.notifyOperator,
+      });
       if (note !== null) {
-        const childStop = batchChildStopText(batch, resultIndex);
-        if (childStop !== null) batch.notifyOperator(`${note.taskId}: ${childStop}`);
-        stopCheckNotes.push(childStop === null ? note : Object.freeze({ taskId: note.taskId, message: `${note.message}\n(${childStop})` }));
+        const childStopText = childStop === null ? null : describeChildStop(childStop);
+        if (childStopText !== null) batch.notifyOperator(`${note.taskId}: ${childStopText}`);
+        stopCheckNotes.push(childStopText === null ? note : Object.freeze({ taskId: note.taskId, message: `${note.message}\n(${childStopText})` }));
       }
       return emit(await applyImplementationPiResult({
         store,

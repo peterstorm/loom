@@ -23,27 +23,48 @@
 
 import type { AgentBeforeSettleEvent, AgentBeforeSettleEventResult } from "@earendil-works/pi-coding-agent";
 import { match } from "ts-pattern";
+import type { AttemptRepositoryRoot } from "../engine/src/attempt-workspace";
 import { observeTaskGraphProjectBoundary } from "../engine/src/config";
 import type { ImplementationAuthorityDigest } from "../engine/src/core/implementation-completion";
 import { NO_HOLDS, oneMoreHold, type HoldCount } from "../engine/src/core/open-stop-checks";
+import type { ArtifactDigest } from "../engine/src/core/orchestration-contract";
+import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import { observeChangedFileLint } from "../engine/src/handlers/helpers/changed-file-lint-observation";
 import { decidePhaseResult, notReadyDiagnostic } from "../engine/src/handlers/helpers/phase-end-judgement";
 import { PRODUCTION_STOP_CHECK_PORTS, type StopCheckShellPorts } from "../engine/src/handlers/subagent-stop/acceptance-stop-check";
 import { holdPhaseEnd } from "../engine/src/handlers/subagent-stop/phase-end-hold";
 import { selfHeldBlockCounters, type PhaseEndBlockCounter } from "../engine/src/handlers/subagent-stop/stop-block-counters";
-import { epochChangedFiles, runStopChecks, type StopChecksInput } from "../engine/src/handlers/subagent-stop/stop-checks";
+import { epochChangedFiles, runStopChecks, stopChecksReportLine, type StopChecksInput } from "../engine/src/handlers/subagent-stop/stop-checks";
 import { runCompletionCheck } from "../engine/src/orchestration/completion-check-runner";
 import { contractStubStopNote } from "../engine/src/orchestration/contract-stub-materialization";
 import { observeTaskMutation } from "../engine/src/orchestration/task-mutation-record";
 import { observeTaskOwnerCheck } from "../engine/src/orchestration/task-owner-check-record";
 import { StateManager } from "../engine/src/state-manager";
+import type { TaskGraph } from "../engine/src/types";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { LOOM_COMMANDS } from "../engine/src/utils/loom-package-root";
-import { CHILD_HOLD_MESSAGE, childStopKey, keepChildStop, type ChildStopKey, type KeptChildStop } from "./child-stop-record";
+import {
+  observeWorkspaceDigest,
+  type WorkspaceDigestObservation,
+  type WorkspaceDigestOptions,
+  type WorkspaceDigestResult,
+} from "../engine/src/utils/workspace-digest";
+import {
+  CHILD_HOLD_MESSAGE,
+  childStopKey,
+  keepChildStop,
+  ledgerDigestOf,
+  signChildStopReceipt,
+  stopCheckReportPaths,
+  type ChildStopCheckReceipt,
+  type ChildStopKey,
+  type KeptChildStop,
+} from "./child-stop-record";
 import { childSessionKey, type ActiveChildWriteGrant, type GrantedWork, type PiChildWriteGrants } from "./child-write-grant";
 import { piEpochEvidence } from "./evidence-recorder";
 import { observePiPhaseEnd } from "./subagent-result";
 import { parsePiMessages, piTranscriptToolCalls, piWriteTargets } from "./transcript-adapter";
+import type { StopReceiptKey } from "./write-grant";
 
 /** What a held child is told after the check's own text: a launcher hands on its last message alone. */
 export const FINAL_REPORT_REQUEST =
@@ -57,6 +78,8 @@ export type PiChildHoldPorts = Readonly<{
   taskMutation: StopChecksInput["taskMutation"];
   taskOwnerCheck: StopChecksInput["taskOwnerCheck"];
   lint: StopChecksInput["lint"];
+  /** Observe the workspace digest before and after an implementation stop check to mint a verifiable receipt (loom#624). */
+  observeWorkspaceDigest?: (startPath: string, options?: WorkspaceDigestOptions) => WorkspaceDigestResult<WorkspaceDigestObservation>;
   /** Call `end` when this process is told to end; the answer stops listening. */
   onTermination: (end: () => void) => () => void;
   note: (line: string) => void;
@@ -72,6 +95,7 @@ export const PRODUCTION_CHILD_HOLD_PORTS: PiChildHoldPorts = Object.freeze({
   taskMutation: observeTaskMutation(LOOM_COMMANDS),
   taskOwnerCheck: observeTaskOwnerCheck(LOOM_COMMANDS),
   lint: observeChangedFileLint,
+  observeWorkspaceDigest,
   // Pi waits for a running handler before it tells an extension that the session ends, so the signal itself is heard.
   onTermination: (end: () => void) => {
     for (const signal of TERMINATION_SIGNALS) process.on(signal, end);
@@ -88,24 +112,26 @@ type JudgedChild = Readonly<{
   agentId: ActiveGrant["agentId"];
   ledger: NonNullable<ActiveGrant["evidenceLedger"]>;
   work: Exclude<GrantedWork, { kind: "none" }>;
+  stopReceiptKey?: StopReceiptKey;
 }>;
 
 /** The child a grant binds this session to, or null when it is never held. */
 function judgedChildOf(grant: ActiveChildWriteGrant | undefined): JudgedChild | null {
   if (grant?.kind !== "active" || grant.evidenceLedger === undefined || grant.work.kind === "none") return null;
-  const { agentId, work, evidenceLedger: ledger } = grant;
-  return { key: childStopKey(ledger.sessionId, agentId), agentId, ledger, work };
+  const { agentId, work, evidenceLedger: ledger, stopReceiptKey } = grant;
+  return { key: childStopKey(ledger.sessionId, agentId), agentId, ledger, work, stopReceiptKey };
 }
 
 /** How one judgement ended. Only `hold` keeps the child; each other says why it lets go, and `note` is for the operator. */
 type Verdict =
   | Readonly<{ kind: "hold"; message: string }>
-  | Readonly<{ kind: "judged"; note: string | null }>
+  | Readonly<{ kind: "judged"; note: string | null; receipt?: ChildStopCheckReceipt }>
   | Readonly<{ kind: "undecided"; reason: string; note: string | null }>
   | Readonly<{ kind: "faulted"; reason: string }>;
 
 const hold = (message: string): Verdict => ({ kind: "hold", message });
-const judged = (note: string | null): Verdict => ({ kind: "judged", note });
+const judged = (note: string | null, receipt?: ChildStopCheckReceipt): Verdict =>
+  receipt === undefined ? { kind: "judged", note } : { kind: "judged", note, receipt };
 /** Undecided for a reason the operator is told as `note` puts it. */
 const undecided = (reason: string, note: string | null = reason): Verdict => ({ kind: "undecided", reason, note });
 
@@ -117,36 +143,131 @@ function taskGraphAt(path: string): StateManager {
   return graph;
 }
 
+/** Pre-check workspace, manifest, and ledger snapshot used to verify zero drift across `runStopChecks`. */
+type ReceiptSnapshot = Readonly<{
+  root: AttemptRepositoryRoot;
+  reportPaths: readonly string[];
+  manifestDigest: ArtifactDigest | null;
+  workspaceDigest: ArtifactDigest;
+  ledgerDigest: ArtifactDigest;
+}>;
+
+/**
+ * Capture the pre-check workspace, manifest, and ledger digests when the child
+ * is eligible to mint a signed stop-check receipt. Any fault simply omits the
+ * snapshot so `runStopChecks` proceeds normally and the parent falls back to
+ * running the stop checks itself.
+ */
+function observeReceiptSnapshot(
+  graph: StateManager,
+  taskId: string,
+  ledger: LedgerObservation,
+  shell: Pick<StopCheckShellPorts, "attemptRoot">,
+  observeDigest: NonNullable<PiChildHoldPorts["observeWorkspaceDigest"]>,
+): ReceiptSnapshot | null {
+  const ledgerDigest = ledgerDigestOf(ledger);
+  if (ledgerDigest === null) return null;
+  let loaded: TaskGraph;
+  try {
+    loaded = graph.load();
+  } catch {
+    // unread-failure: runStopChecks loads the graph itself and turns a load fault into its own undecided outcome
+    return null;
+  }
+  const resolvedRoot = shell.attemptRoot(graph.getPath(), taskId);
+  // unread-failure: missing root simply omits the receipt; runStopChecks reports the root fault and parent re-runs
+  if (!resolvedRoot.ok) return null;
+  const reportPaths = stopCheckReportPaths(loaded);
+  const observed = observeDigest(resolvedRoot.root, { completionReportPaths: reportPaths });
+  // unread-failure: unavailable workspace digest omits the receipt so the parent re-runs stop checks fail-closed
+  if (!observed.ok) return null;
+  return Object.freeze({
+    root: resolvedRoot.root,
+    reportPaths,
+    manifestDigest: loaded.verification_manifest?.manifestDigest ?? null,
+    workspaceDigest: observed.value.digest,
+    ledgerDigest,
+  });
+}
+
+/**
+ * Mint a signed stop-check receipt only when the workspace, frozen manifest,
+ * and child ledger epoch stayed bit-for-bit identical across `runStopChecks`.
+ */
+function mintVerifiedReceipt(
+  child: JudgedChild,
+  graph: StateManager,
+  taskId: string,
+  attempt: ImplementationAuthorityDigest,
+  before: ReceiptSnapshot,
+  reportLine: string | null,
+  observeDigest: NonNullable<PiChildHoldPorts["observeWorkspaceDigest"]>,
+): ChildStopCheckReceipt | undefined {
+  if (child.stopReceiptKey === undefined) return undefined;
+  let afterGraph: TaskGraph;
+  try {
+    afterGraph = graph.load();
+  } catch {
+    // unread-failure: an unreadable graph after checks omits the receipt so the parent re-runs fail-closed
+    return undefined;
+  }
+  if ((afterGraph.verification_manifest?.manifestDigest ?? null) !== before.manifestDigest) return undefined;
+  const afterLedger = ledgerDigestOf(piEpochEvidence(child.ledger.sessionId, child.agentId, child.ledger.agentType));
+  if (afterLedger !== before.ledgerDigest) return undefined;
+  const afterWorkspace = observeDigest(before.root, { completionReportPaths: before.reportPaths });
+  // unread-failure: any post-check digest error or drift omits the receipt so the parent re-runs fail-closed
+  if (!afterWorkspace.ok || afterWorkspace.value.digest !== before.workspaceDigest) return undefined;
+  return signChildStopReceipt(child.stopReceiptKey, {
+    taskId,
+    attempt,
+    manifestDigest: before.manifestDigest,
+    workspaceDigest: before.workspaceDigest,
+    ledgerDigest: before.ledgerDigest,
+    reportLine,
+  });
+}
+
 /** The stop of an implementation child, in the order of Claude Code's: contract stubs first, so the checks see them. */
 async function judgeTask(
-  { key, agentId, ledger }: JudgedChild,
+  child: JudgedChild,
   { taskId, taskGraphPath }: Extract<GrantedWork, { kind: "task" }>,
   attempt: ImplementationAuthorityDigest | null,
   shell: StopCheckShellPorts,
   ports: PiChildHoldPorts,
   signal: AbortSignal,
 ): Promise<Verdict> {
+  const { key, agentId, ledger, stopReceiptKey } = child;
   const hookStartedAtMs = shell.now();
   const graph = taskGraphAt(taskGraphPath);
   const stubNote = await contractStubStopNote(graph, taskId);
   if (stubNote !== null) ports.note(stubNote);
+  const epoch = piEpochEvidence(ledger.sessionId, agentId, ledger.agentType);
+  const observeDigest = ports.observeWorkspaceDigest;
+  const before = stopReceiptKey !== undefined && attempt !== null && observeDigest !== undefined
+    ? observeReceiptSnapshot(graph, taskId, epoch, shell, observeDigest)
+    : null;
   const outcome = await runStopChecks({
     loadGraph: () => graph.load(),
     stateFilePath: graph.getPath(),
     taskId,
     attempt,
     agentKey: key,
-    changedFiles: epochChangedFiles(piEpochEvidence(ledger.sessionId, agentId, ledger.agentType), shell),
+    changedFiles: epochChangedFiles(epoch, shell),
     taskMutation: ports.taskMutation,
     taskOwnerCheck: ports.taskOwnerCheck,
     lint: ports.lint,
     hookStartedAtMs,
     undelivered: async () => signal.aborted ? TOLD_TO_END : null,
   }, shell);
+  const receiptFor = (): ChildStopCheckReceipt | undefined =>
+    before !== null && attempt !== null && observeDigest !== undefined && !signal.aborted
+      ? mintVerifiedReceipt(child, graph, taskId, attempt, before, stopChecksReportLine(taskId, outcome), observeDigest)
+      : undefined;
   return match(outcome)
     .with({ kind: "block" }, ({ message }) => hold(message))
-    .with({ kind: "note" }, ({ message, unanswered }) => unanswered.length === 0 ? judged(message) : undecided(unanswered.join("; "), message))
-    .with({ kind: "skip" }, { kind: "passed" }, () => judged(null))
+    .with({ kind: "note" }, ({ message, unanswered }) =>
+      unanswered.length === 0 ? judged(message, receiptFor()) : undecided(unanswered.join("; "), message))
+    .with({ kind: "skip" }, { kind: "passed" }, () => judged(null, receiptFor()))
     .exhaustive();
 }
 
@@ -197,7 +318,7 @@ const wordOf = (verdict: Verdict, holds: HoldCount): KeptChildStop =>
   match(verdict)
     .returnType<KeptChildStop>()
     .with({ kind: "hold" }, () => ({ kind: "held", holds }))
-    .with({ kind: "judged" }, () => ({ kind: "judged", holds }))
+    .with({ kind: "judged" }, ({ receipt }) => receipt === undefined ? { kind: "judged", holds } : { kind: "judged", holds, receipt })
     .with({ kind: "undecided" }, { kind: "faulted" }, ({ kind, reason }) => ({ kind, holds, reason }))
     .exhaustive();
 

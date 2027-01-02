@@ -1,28 +1,41 @@
 /**
- * What a Pi child leaves for its parent about its own stops (ADR-0216): how
- * its last check ended, and how often it was held open. One file per child
- * beside its block counters, keyed as they are, and removed with them once the
- * parent has settled the child.
+ * What a Pi child leaves for its parent about its own stops (ADR-0216, loom#624):
+ * how its last check ended, how often it was held open, and — when an
+ * implementation child's checks all decided cleanly on a stable workspace and
+ * ledger — an HMAC-bound receipt over the exact tree and ledger digests so the
+ * parent can verify and reuse the result instead of re-running the test
+ * runners. One file per child beside its block counters, keyed as they are,
+ * and removed with them once the parent has settled the child.
  *
- * It is news for a reader and never evidence: the parent judges everything
- * again. No record is news too: `MISSING_CAUSES` lists what leaves none.
+ * The receipt is verified strictly against the parent's grant-derived key and
+ * live workspace/ledger observations; anything missing, tampered, or drifted
+ * causes the parent to re-run every stop check from scratch. Nothing here is
+ * completion evidence: the Wave Gate still judges every Task.
  *
  * Total: every function returns its fault as data and none throws.
  */
 
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { match } from "ts-pattern";
 import { subagentDir } from "../engine/src/config";
+import { sha256Hex } from "../engine/src/core/digest";
+import { parseImplementationAuthorityDigest, type ImplementationAuthorityDigest } from "../engine/src/core/implementation-completion";
 import { parseHoldCount, type HoldCount } from "../engine/src/core/open-stop-checks";
+import { parseArtifactDigest, type ArtifactDigest } from "../engine/src/core/orchestration-contract";
 import { failure, success, type DomainResult } from "../engine/src/core/orchestration-contract/identity";
+import { compareStrings } from "../engine/src/core/ordering";
 import { isRecord } from "../engine/src/core/plain-record";
+import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import { exactKeys } from "../engine/src/core/task-record";
 import { clearAgentBlocks } from "../engine/src/handlers/subagent-stop/stop-block-counters";
 import type { SessionId } from "../engine/src/machine";
 import type { AgentId } from "../engine/src/machine/evidence";
 import { readJsonRecord, writeTaskRecordFile } from "../engine/src/orchestration/task-record-file";
+import type { TaskGraph } from "../engine/src/types";
 import { describeCause } from "../engine/src/utils/describe-cause";
+import type { StopReceiptKey } from "./write-grant";
 
 /**
  * The type of the message that holds a child open. A launcher of a Pi child sees it as an entry Pi
@@ -31,12 +44,48 @@ import { describeCause } from "../engine/src/utils/describe-cause";
  */
 export const CHILD_HOLD_MESSAGE = "loom-stop-check";
 
+export const CHILD_STOP_RECEIPT_VERSION = 1 as const;
+const HEX_64 = /^[0-9a-f]{64}$/;
+const LEDGER_DIGEST_DOMAIN = "loom-pi-child-ledger-v1\0";
+
+/**
+ * Unsigned payload of an implementation child's completed stop check (loom#624).
+ * Binds the exact Task, attempt authority, frozen manifest digest, workspace
+ * tree digest, child ledger epoch digest, and report line.
+ */
+export type ChildStopCheckReceiptPayload = Readonly<{
+  version: typeof CHILD_STOP_RECEIPT_VERSION;
+  taskId: string;
+  attempt: ImplementationAuthorityDigest;
+  manifestDigest: ArtifactDigest | null;
+  workspaceDigest: ArtifactDigest;
+  ledgerDigest: ArtifactDigest;
+  reportLine: string | null;
+}>;
+
+/** HMAC-signed receipt proving the child ran stop checks over these exact digests. */
+export type ChildStopCheckReceipt = ChildStopCheckReceiptPayload & Readonly<{ mac: string }>;
+
+/** Live parent observations the receipt must match before the parent skips re-running stop checks. */
+export type ChildStopReceiptExpectation = Readonly<{
+  taskId: string;
+  attempt: ImplementationAuthorityDigest;
+  manifestDigest: ArtifactDigest | null;
+  workspaceDigest: ArtifactDigest;
+  ledgerDigest: ArtifactDigest;
+}>;
+
+/** Outcome of verifying a child stop-check receipt against the grant key and live parent observations. */
+export type ChildStopReceiptVerification =
+  | Readonly<{ kind: "verified"; reportLine: string | null }>
+  | Readonly<{ kind: "rejected"; reason: string }>;
+
 /** How a child's last check ended. `holds` counts every hold up to it. */
 export type KeptChildStop = Readonly<{ holds: HoldCount }> & (
   /** It held the child. The next check replaces this, so a child that leaves it ended before it was checked again. */
   | Readonly<{ kind: "held" }>
-  /** It decided, and let the child end. */
-  | Readonly<{ kind: "judged" }>
+  /** It decided, and let the child end. Carries a signed receipt when an implementation child's workspace and ledger stayed stable. */
+  | Readonly<{ kind: "judged"; receipt?: ChildStopCheckReceipt }>
   /** It let the child end without deciding. */
   | Readonly<{ kind: "undecided"; reason: string }>
   /** It failed itself. */
@@ -59,15 +108,137 @@ export const childStopKey = (parentSession: SessionId, agentId: AgentId): ChildS
 
 export const childStopPath = (key: ChildStopKey): string => join(subagentDir(), `${key}.pi-child-stop.json`);
 
+/**
+ * The protected completion report paths the stop-check runners write under the
+ * completion report root for this TaskGraph, so workspace digests before,
+ * after, and in the parent exclude the exact runner reports. Pure.
+ */
+export function stopCheckReportPaths(graph: TaskGraph): readonly string[] {
+  const manifest = graph.verification_manifest;
+  if (manifest === undefined) return Object.freeze([]);
+  const paths = new Set<string>();
+  if (manifest.acceptanceRunner !== undefined) paths.add(manifest.acceptanceRunner.report.path);
+  if (manifest.affectedRunner !== undefined) paths.add(manifest.affectedRunner.report.path);
+  for (const toolchain of manifest.toolchainRunners ?? []) {
+    paths.add(toolchain.runner.report.path);
+  }
+  return Object.freeze([...paths].sort(compareStrings));
+}
+
+/**
+ * Canonical SHA-256 digest of a readable child ledger epoch, or null when the
+ * epoch could not be read. Pure.
+ */
+export function ledgerDigestOf(ledger: LedgerObservation): ArtifactDigest | null {
+  if (ledger.kind !== "read") return null;
+  const parsed = parseArtifactDigest(sha256Hex(`${LEDGER_DIGEST_DOMAIN}${JSON.stringify(ledger.events)}`));
+  // unread-failure: sha256Hex always produces 64 lowercase hex characters
+  return parsed.ok ? parsed.value : null;
+}
+
+function receiptMac(key: StopReceiptKey, payload: ChildStopCheckReceiptPayload): string {
+  return createHmac("sha256", Buffer.from(key, "hex"))
+    .update(JSON.stringify({
+      version: payload.version,
+      taskId: payload.taskId,
+      attempt: payload.attempt,
+      manifestDigest: payload.manifestDigest,
+      workspaceDigest: payload.workspaceDigest,
+      ledgerDigest: payload.ledgerDigest,
+      reportLine: payload.reportLine,
+    }))
+    .digest("hex");
+}
+
+/** Sign a child stop-check receipt with the grant's derived stop-receipt key. Pure. */
+export function signChildStopReceipt(
+  key: StopReceiptKey,
+  payload: Omit<ChildStopCheckReceiptPayload, "version">,
+): ChildStopCheckReceipt {
+  const full: ChildStopCheckReceiptPayload = Object.freeze({ version: CHILD_STOP_RECEIPT_VERSION, ...payload });
+  return Object.freeze({ ...full, mac: receiptMac(key, full) });
+}
+
+/**
+ * Verify a child stop-check receipt against the parent's grant-derived key and
+ * live observations (constant-time MAC comparison first). Pure.
+ */
+export function verifyChildStopReceipt(
+  key: StopReceiptKey,
+  receipt: ChildStopCheckReceipt,
+  expected: ChildStopReceiptExpectation,
+): ChildStopReceiptVerification {
+  const expectedMac = receiptMac(key, receipt);
+  if (!timingSafeEqual(Buffer.from(expectedMac, "hex"), Buffer.from(receipt.mac, "hex"))) {
+    return Object.freeze({ kind: "rejected", reason: "receipt MAC mismatch" });
+  }
+  if (receipt.taskId !== expected.taskId) {
+    return Object.freeze({ kind: "rejected", reason: `receipt Task ${receipt.taskId} does not match ${expected.taskId}` });
+  }
+  if (receipt.attempt !== expected.attempt) {
+    return Object.freeze({ kind: "rejected", reason: "receipt attempt authority does not match" });
+  }
+  if (receipt.manifestDigest !== expected.manifestDigest) {
+    return Object.freeze({ kind: "rejected", reason: "verification manifest changed since child stop check" });
+  }
+  if (receipt.workspaceDigest !== expected.workspaceDigest) {
+    return Object.freeze({ kind: "rejected", reason: "workspace digest drifted since child stop check" });
+  }
+  if (receipt.ledgerDigest !== expected.ledgerDigest) {
+    return Object.freeze({ kind: "rejected", reason: "child ledger changed since child stop check" });
+  }
+  return Object.freeze({ kind: "verified", reportLine: receipt.reportLine });
+}
+
+const RECEIPT_KEYS = ["version", "taskId", "attempt", "manifestDigest", "workspaceDigest", "ledgerDigest", "reportLine", "mac"] as const;
+
+function parseChildStopReceipt(raw: unknown): DomainResult<ChildStopCheckReceipt, string> {
+  if (!isRecord(raw)) return failure("the record's receipt must be an object");
+  const shape = exactKeys(raw, RECEIPT_KEYS, "the record's receipt");
+  if (shape !== null) return failure(shape);
+  if (raw.version !== CHILD_STOP_RECEIPT_VERSION) return failure(`the record's receipt version must be ${CHILD_STOP_RECEIPT_VERSION}`);
+  if (typeof raw.taskId !== "string" || raw.taskId.trim() === "") return failure("the record's receipt taskId must be a non-empty string");
+  const attempt = parseImplementationAuthorityDigest(raw.attempt, "the record's receipt attempt");
+  if (!attempt.ok) return failure(attempt.error.errors.join("; "));
+  let manifestDigest: ArtifactDigest | null = null;
+  if (raw.manifestDigest !== null) {
+    const parsedManifest = parseArtifactDigest(raw.manifestDigest);
+    if (!parsedManifest.ok) return failure(`the record's receipt manifestDigest is invalid: ${parsedManifest.error.message}`);
+    manifestDigest = parsedManifest.value;
+  }
+  const workspaceDigest = parseArtifactDigest(raw.workspaceDigest);
+  if (!workspaceDigest.ok) return failure(`the record's receipt workspaceDigest is invalid: ${workspaceDigest.error.message}`);
+  const ledgerDigest = parseArtifactDigest(raw.ledgerDigest);
+  if (!ledgerDigest.ok) return failure(`the record's receipt ledgerDigest is invalid: ${ledgerDigest.error.message}`);
+  if (raw.reportLine !== null && typeof raw.reportLine !== "string") return failure("the record's receipt reportLine must be a string or null");
+  if (typeof raw.mac !== "string" || !HEX_64.test(raw.mac)) return failure("the record's receipt mac must be 64 lowercase hex characters");
+  return success(Object.freeze({
+    version: CHILD_STOP_RECEIPT_VERSION,
+    taskId: raw.taskId,
+    attempt: attempt.value,
+    manifestDigest,
+    workspaceDigest: workspaceDigest.value,
+    ledgerDigest: ledgerDigest.value,
+    reportLine: raw.reportLine,
+    mac: raw.mac,
+  }));
+}
+
 function parseChildStop(raw: unknown): DomainResult<ChildStop, string> {
   if (!isRecord(raw)) return failure("the record must be an object");
   const { kind, reason } = raw;
   const reasoned = kind === "undecided" || kind === "faulted";
   if (!reasoned && kind !== "held" && kind !== "judged") return failure("the record's kind must be held, judged, undecided or faulted");
-  const shape = exactKeys(raw, reasoned ? ["kind", "holds", "reason"] : ["kind", "holds"], "the record");
+  const hasReceipt = kind === "judged" && Object.hasOwn(raw, "receipt");
+  const expectedKeys = reasoned ? ["kind", "holds", "reason"] : hasReceipt ? ["kind", "holds", "receipt"] : ["kind", "holds"];
+  const shape = exactKeys(raw, expectedKeys, "the record");
   if (shape !== null) return failure(shape);
   const holds = parseHoldCount(raw.holds);
   if (holds === null) return failure("the record's holds must be a non-negative integer");
+  if (hasReceipt) {
+    const receipt = parseChildStopReceipt(raw.receipt);
+    return receipt.ok ? success(Object.freeze({ kind: "judged", holds, receipt: receipt.value })) : receipt;
+  }
   if (!reasoned) return success(Object.freeze({ kind, holds }));
   return typeof reason === "string" ? success(Object.freeze({ kind, holds, reason })) : failure("the record's reason must be a string");
 }
