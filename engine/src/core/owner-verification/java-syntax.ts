@@ -25,8 +25,9 @@
  * - `sites`, every mutation site the operators offer, as UTF-16 spans of the
  *   original text (Chevrotain offsets are string indices, so non-ASCII text
  *   needs no byte mapping). The operator set is a parameter of the plan, not
- *   of this seam: `guard-removal` is reported here too, and the Task mutation
- *   check's set alone selects it.
+ *   of this seam: `guard-removal` and `boundary-shift` are reported here too,
+ *   and the Task/Change Gate operator set (`TASK_MUTATION_OPERATORS`) alone
+ *   selects them.
  *
  * A name is every token the grammar files under its `Identifier` category, not
  * only the plain `Identifier` token: a contextual keyword (`record`, `module`,

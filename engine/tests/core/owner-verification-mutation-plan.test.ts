@@ -438,8 +438,17 @@ describe("taskMutants", () => {
         expect(cursor).toBeGreaterThanOrEqual(0);
         cursor += 1;
       }
-      // Tier dominance: if any tier-k candidate was dropped, no tier-(k+1) candidate may be selected.
+      // Tier dominance + exact floor(i * inTier.length / remaining) spacing inside the saturating tier.
       const selectedIds = new Set(capped.mutants.map((mutant) => mutant.id));
+      let remaining = Math.min(n, cap);
+      for (const tier of [1, 2, 3] as const) {
+        const inTier = all.mutants.filter((mutant) => OPERATOR_RISK_TIER[mutant.operator] === tier);
+        const expectedTier = inTier.length <= remaining
+          ? inTier
+          : Array.from({ length: remaining }, (_, i) => inTier[Math.floor((i * inTier.length) / remaining)]!);
+        expect(capped.mutants.filter((mutant) => OPERATOR_RISK_TIER[mutant.operator] === tier)).toEqual(expectedTier);
+        remaining -= expectedTier.length;
+      }
       for (const tier of [1, 2] as const) {
         const droppedHigher = all.mutants.some((mutant) => OPERATOR_RISK_TIER[mutant.operator] <= tier && !selectedIds.has(mutant.id));
         if (droppedHigher) {
@@ -449,9 +458,25 @@ describe("taskMutants", () => {
     }), { seed: 6_102, numRuns: 80 });
   });
 
+  it("loom#619: OPERATOR_RISK_TIER assigns every operator to its documented risk tier", () => {
+    expect(OPERATOR_RISK_TIER).toEqual({
+      "guard-removal": 1,
+      "boundary-shift": 1,
+      "error-path-suppression": 1,
+      "condition-negation": 1,
+      "comparison-flip": 1,
+      "nullish-fallback": 2,
+      "await-drop": 2,
+      "logical-swap": 2,
+      "return-value-replacement": 2,
+      "boolean-literal-flip": 2,
+      "statement-removal": 3,
+    });
+  });
+
   it("loom#619: boundary-shift mutates < <-> <=, > <-> >=, + 1 <-> - 1 (non-string), and .slice(0, n) -> .slice(0, n - 1)", () => {
     const text = [
-      "export function bounds(x: number, xs: number[], n: number, obj: { len: number }, getLen: () => number, lens: number[], slice: (a: number, b: number) => number[]) {",
+      "export function bounds(x: number, xs: number[], n: number, obj: { len: number }, getLen: () => number, lens: number[], slice: (a: number, b: number) => number[], rest: [number]) {",
       "  const a = x < 10;",
       "  const b = x <= 10;",
       "  const c = x > 0;",
@@ -461,6 +486,8 @@ describe("taskMutants", () => {
       "  const e2 = x + 2;",
       "  const f2 = x - 2;",
       '  const g = "prefix" + 1;',
+      '  const gChain = "prefix" + x + 1;',
+      '  const gRight = x + "suffix" + 1;',
       "  const h = `${x}` + 1;",
       "  const i = xs.slice(0, n);",
       "  const iNum = xs.slice(0, 3);",
@@ -474,28 +501,31 @@ describe("taskMutants", () => {
       "  const m = xs.slice(0);",
       "  const o = xs.other(0, n);",
       "  const p = slice(0, n);",
-      "  return [a, b, c, d, e, f, e2, f2, g, h, i, iNum, iProp, iCall, iElem, iParen, j, k, l, m, o, p];",
+      "  const q = xs.slice(0, ...rest);",
+      "  return [a, b, c, d, e, f, e2, f2, g, gChain, gRight, h, i, iNum, iProp, iCall, iElem, iParen, j, k, l, m, o, p, q];",
       "}",
       "",
     ].join("\n");
-    const shifts = taskMutantsOf([[OWNER, text]]).mutants
-      .filter(({ operator }) => operator === "boundary-shift")
-      .map(({ line, original, replacement }) => [line, original, replacement]);
-    expect(shifts).toEqual([
+    const shiftMutants = taskMutantsOf([[OWNER, text]]).mutants.filter(({ operator }) => operator === "boundary-shift");
+    expect(shiftMutants.map(({ line, original, replacement }) => [line, original, replacement])).toEqual([
       [2, "<", "<="],
       [3, "<=", "<"],
       [4, ">", ">="],
       [5, ">=", ">"],
       [6, "+", "-"],
       [7, "-", "+"],
-      [12, "n", "n - 1"],
-      [13, "3", "3 - 1"],
-      [14, "obj.len", "obj.len - 1"],
-      [15, "getLen()", "getLen() - 1"],
-      [16, "lens[0]", "lens[0] - 1"],
-      [17, "(n)", "(n) - 1"],
-      [18, "n + 2", "(n + 2) - 1"],
+      [14, "n", "n - 1"],
+      [15, "3", "3 - 1"],
+      [16, "obj.len", "obj.len - 1"],
+      [17, "getLen()", "getLen() - 1"],
+      [18, "lens[0]", "lens[0] - 1"],
+      [19, "(n)", "(n) - 1"],
+      [20, "n + 2", "(n + 2) - 1"],
     ]);
+    for (const mutant of shiftMutants) {
+      const mutated = applyMutant(text, mutant);
+      expect(taskMutants([{ path: OWNER, text: mutated, changedLines: lines(1, 29) }], capOf(10)).ok).toBe(true);
+    }
   });
 
   it("loom#619: nullish-fallback drops ?? fallback unless right side is already undefined", () => {
@@ -534,61 +564,77 @@ describe("taskMutants", () => {
     ]);
   });
 
-  it("loom#619: await-drop removes await and parenthesizes signed operands so unary operators never fuse", () => {
+  it("loom#619: await-drop removes await and parenthesizes signed, object, function, and class operands so mutated code always parses", () => {
     const text = [
       "export async function load(p: Promise<number>) {",
       "  const v = await p;",
       "  const neg = -await -p;",
       "  const pos = +await +p;",
-      "  return v + neg + pos;",
+      "  const objFn = async () => await { a: 1, b: 2 };",
+      "  await function () {}();",
+      "  await async function () {}();",
+      "  await class {};",
+      "  return [v, neg, pos, objFn];",
       "}",
       "",
     ].join("\n");
-    const drops = taskMutantsOf([[OWNER, text]]).mutants
-      .filter(({ operator }) => operator === "await-drop")
-      .map(({ line, original, replacement }) => [line, original, replacement]);
-    expect(drops).toEqual([
+    const dropMutants = taskMutantsOf([[OWNER, text]]).mutants.filter(({ operator }) => operator === "await-drop");
+    expect(dropMutants.map(({ line, original, replacement }) => [line, original, replacement])).toEqual([
       [2, "await p", "p"],
       [3, "await -p", "(-p)"],
       [4, "await +p", "(+p)"],
+      [5, "await { a: 1, b: 2 }", "({ a: 1, b: 2 })"],
+      [6, "await function () {}()", "(function () {}())"],
+      [7, "await async function () {}()", "(async function () {}())"],
+      [8, "await class {}", "(class {})"],
     ]);
-    for (const mutant of taskMutantsOf([[OWNER, text]]).mutants.filter(({ operator }) => operator === "await-drop")) {
+    for (const mutant of dropMutants) {
       const mutated = applyMutant(text, mutant);
-      expect(taskMutants([{ path: OWNER, text: mutated, changedLines: lines(1, 6) }], capOf(10)).ok).toBe(true);
+      expect(taskMutants([{ path: OWNER, text: mutated, changedLines: lines(1, 10) }], capOf(10)).ok).toBe(true);
     }
   });
 
-  it("loom#619: risk-weighted selection prioritizes guards, boundaries, and error paths over boilerplate statements", () => {
+  it("loom#619: risk-weighted selection prioritizes Tier-1 over Tier-2 (including await-drop) over Tier-3 boilerplate", () => {
     const text = [
-      "export function process(x: number) {",
+      "export async function process(x: number, p: Promise<number>, a?: string) {",
       "  step1();",
       "  step2();",
-      "  step3();",
-      "  step4();",
-      "  step5();",
+      "  const v = await p;",
+      '  const s = a ?? "x";',
       "  if (x <= 0) throw new Error();",
       "  try { work(); } catch { fail(); }",
+      "  return v + s.length;",
       "}",
       "",
     ].join("\n");
-    const capped = taskMutantsOf([[OWNER, text]], 5);
-    expect(capped.mutants).toHaveLength(5);
-    // All 5 Tier-1 sites (guard-removal, condition-negation, boundary-shift, comparison-flip, error-path-suppression) win over all 7 statement-removals.
-    expect(capped.mutants.map(({ operator }) => operator)).toEqual([
+    // Cap 5 picks all 5 Tier-1 sites ahead of Tier-2 (await-drop, nullish-fallback, return-value-replacement) and Tier-3 (statement-removal).
+    expect(taskMutantsOf([[OWNER, text]], 5).mutants.map(({ operator }) => operator)).toEqual([
       "guard-removal",
       "condition-negation",
       "boundary-shift",
       "comparison-flip",
       "error-path-suppression",
     ]);
+    // Cap 8 fills all 5 Tier-1 + all 3 Tier-2 sites (await-drop, nullish-fallback, return-value-replacement) before any Tier-3 statement-removal.
+    expect(taskMutantsOf([[OWNER, text]], 8).mutants.map(({ operator }) => operator)).toEqual([
+      "await-drop",
+      "nullish-fallback",
+      "guard-removal",
+      "condition-negation",
+      "boundary-shift",
+      "comparison-flip",
+      "error-path-suppression",
+      "return-value-replacement",
+    ]);
   });
 
-  it("loom#619: risk-weighted selection takes Tier-2 before Tier-3 when Tier-1 does not fill the cap, and spaces evenly within the saturating tier", () => {
+  it("loom#619: risk-weighted selection takes Tier-2 before Tier-3 and spaces evenly (not prefix) within the saturating tier", () => {
     const text = [
       "export function fallback(a?: string) {",
       "  step1();",
       "  step2();",
       "  step3();",
+      "  step4();",
       '  const v = a ?? "x";',
       "  return v;",
       "}",
@@ -598,13 +644,13 @@ describe("taskMutants", () => {
       "nullish-fallback",
       "return-value-replacement",
     ]);
-    // With cap 4: both Tier-2 sites plus 2 evenly spaced Tier-3 statement-removals (lines 2 and 3 -> indices 0 and 1 of 3 -> floor(0*3/2)=0, floor(1*3/2)=1 -> lines 2 and 3).
+    // Cap 4: both Tier-2 sites plus 2 evenly spaced of 4 Tier-3 statement-removals -> indices floor(0*4/2)=0 (line 2) and floor(1*4/2)=2 (line 4), NOT prefix lines 2 & 3.
     const cap4 = taskMutantsOf([[OWNER, text]], 4);
     expect(cap4.mutants.map(({ operator, line }) => [operator, line])).toEqual([
       ["statement-removal", 2],
-      ["statement-removal", 3],
-      ["nullish-fallback", 5],
-      ["return-value-replacement", 6],
+      ["statement-removal", 4],
+      ["nullish-fallback", 6],
+      ["return-value-replacement", 7],
     ]);
   });
 

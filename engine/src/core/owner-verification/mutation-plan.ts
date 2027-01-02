@@ -42,14 +42,17 @@
  *   `return`, `continue` or `break`, alone or as a block's only statements)
  *   becomes `;`.
  * - `boundary-shift`: off-by-one boundary shifts: `<`↔`<=`, `>`↔`>=`
- *   (TypeScript and Java), arithmetic `+ 1`↔`- 1` (TypeScript, non-string
- *   left operand), and `.slice(0, n)` → `.slice(0, n - 1)` (TypeScript, when
- *   `n` is not literal `0`).
+ *   (TypeScript and Java), arithmetic `+ 1`↔`- 1` (TypeScript, when the left
+ *   operand is not a string literal, template expression, or `+`-chained
+ *   string concatenation), and `.slice(0, n)` → `.slice(0, n - 1)` (TypeScript,
+ *   when `n` is neither literal `0` nor a spread element).
  * - `nullish-fallback`: TypeScript `a ?? b` becomes `a` (dropping the fallback
  *   when `b` is not already `undefined`), proving tests exercise nullish inputs.
  * - `error-path-suppression`: a non-empty TypeScript `catch` block becomes `{}`.
  * - `await-drop`: TypeScript `await e` becomes `e` (parenthesised when
- *   the operand starts with `+` or `-` so unary operators never fuse into `++`/`--`).
+ *   the operand starts with `+`, `-`, `{`, `function`, `async`, or `class` so
+ *   dropped `await` never fuses unary operators or turns an expression into a
+ *   block/declaration).
  * The operator set is a parameter of the candidates, so `mutationPlan` never
  * yields a Task-only mutant and the Wave Gate's plans and mutant ids are
  * unchanged.
@@ -163,20 +166,30 @@ export const WAVE_GATE_OPERATORS: readonly MutationOperator[] = Object.freeze([
   "statement-removal",
 ]);
 
+/** Compile-time exhaustive tuple check: refuses omitting any `TaskMutationOperator`. */
+const exhaustiveTaskOperators = <const T extends readonly TaskMutationOperator[]>(
+  operators: T & ([Exclude<TaskMutationOperator, T[number]>] extends [never] ? unknown : never),
+): readonly TaskMutationOperator[] => Object.freeze(operators);
+
 /** The Task mutation check and Change Gate operator set, in its application order. */
-export const TASK_MUTATION_OPERATORS: readonly TaskMutationOperator[] = Object.freeze([
+export const TASK_MUTATION_OPERATORS: readonly TaskMutationOperator[] = exhaustiveTaskOperators([
   "guard-removal",
   "boundary-shift",
   "nullish-fallback",
   "error-path-suppression",
   "await-drop",
-  ...WAVE_GATE_OPERATORS,
+  "condition-negation",
+  "comparison-flip",
+  "logical-swap",
+  "boolean-literal-flip",
+  "return-value-replacement",
+  "statement-removal",
 ]);
 
-/** Risk priority tiers for capped `taskMutants` selection: 1 (highest) before 2 before 3. */
-export type MutationRiskTier = 1 | 2 | 3;
+const RISK_TIERS = Object.freeze([1, 2, 3] as const);
 
-const RISK_TIERS: readonly MutationRiskTier[] = Object.freeze([1, 2, 3]);
+/** Risk priority tiers for capped `taskMutants` selection: 1 (highest) before 2 before 3. */
+export type MutationRiskTier = (typeof RISK_TIERS)[number];
 
 /**
  * Risk tier of each Task/Change Gate operator:
@@ -267,15 +280,18 @@ const isNumericValue = (node: ts.Expression, expected: number): boolean =>
   ts.isNumericLiteral(node) && Number(node.text) === expected;
 
 const isStringLike = (node: ts.Expression): boolean =>
-  ts.isStringLiteralLike(node) || ts.isTemplateExpression(node);
+  ts.isStringLiteralLike(node) ||
+  ts.isTemplateExpression(node) ||
+  (ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+    (isStringLike(node.left) || isStringLike(node.right)));
 
-/** The upper-bound argument of `.slice(0, n)` when `n` is not literal `0`, else undefined. */
+/** The upper-bound argument of `.slice(0, n)` when `n` is neither literal `0` nor a spread element, else undefined. */
 function sliceUpperBoundOf(node: ts.CallExpression): ts.Expression | undefined {
   if (!ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== "slice") return undefined;
-  if (node.arguments.length !== 2) return undefined;
-  const [startArg, endArg] = node.arguments;
-  if (startArg === undefined || endArg === undefined) return undefined;
-  return isNumericValue(startArg, 0) && !isNumericValue(endArg, 0) ? endArg : undefined;
+  const [startArg, endArg, extra] = node.arguments;
+  if (startArg === undefined || endArg === undefined || extra !== undefined) return undefined;
+  return isNumericValue(startArg, 0) && !isNumericValue(endArg, 0) && !ts.isSpreadElement(endArg) ? endArg : undefined;
 }
 
 const isSimpleSliceBound = (node: ts.Expression): boolean =>
@@ -285,8 +301,10 @@ const isSimpleSliceBound = (node: ts.Expression): boolean =>
 const sliceBoundReplacement = (node: ts.Expression, original: string): string =>
   isSimpleSliceBound(node) ? `${original} - 1` : `(${original}) - 1`;
 
+const NEEDS_AWAIT_DROP_PARENS = /^(?:[+-]|\{|(?:function|async|class)\b)/;
+
 /** Binary-expression sites (boundary-shift, nullish-fallback, comparison-flip, logical-swap). */
-function binarySitesOf(node: ts.BinaryExpression, source: ts.SourceFile, text: string): readonly Site[] {
+function binarySitesOf(node: ts.BinaryExpression, source: ts.SourceFile): readonly Site[] {
   const sites: Site[] = [];
   const kind = node.operatorToken.kind;
   const shifted = BOUNDARY_SHIFTS.get(kind);
@@ -296,7 +314,7 @@ function binarySitesOf(node: ts.BinaryExpression, source: ts.SourceFile, text: s
     sites.push({ operator: "boundary-shift", node: node.operatorToken, replace: () => unitShift });
   }
   if (kind === ts.SyntaxKind.QuestionQuestionToken && !(ts.isIdentifier(node.right) && node.right.text === "undefined")) {
-    const leftText = text.slice(node.left.getStart(source), node.left.getEnd());
+    const leftText = node.left.getText(source);
     sites.push({ operator: "nullish-fallback", node, replace: () => leftText });
   }
   const flipped = COMPARISON_FLIPS.get(kind);
@@ -307,7 +325,7 @@ function binarySitesOf(node: ts.BinaryExpression, source: ts.SourceFile, text: s
 }
 
 /** Every site one node offers, in operator order. */
-function sitesOf(node: ts.Node, source: ts.SourceFile, text: string): readonly Site[] {
+function sitesOf(node: ts.Node, source: ts.SourceFile): readonly Site[] {
   const sites: Site[] = [];
   if (ts.isIfStatement(node) && isExitGuard(node)) sites.push({ operator: "guard-removal", node, replace: () => ";" });
   if (ts.isCallExpression(node)) {
@@ -320,13 +338,13 @@ function sitesOf(node: ts.Node, source: ts.SourceFile, text: string): readonly S
     sites.push({ operator: "error-path-suppression", node: node.block, replace: () => "{}" });
   }
   if (ts.isAwaitExpression(node)) {
-    const inner = text.slice(node.expression.getStart(source), node.expression.getEnd());
-    const replacement = inner.startsWith("-") || inner.startsWith("+") ? `(${inner})` : inner;
+    const inner = node.expression.getText(source);
+    const replacement = NEEDS_AWAIT_DROP_PARENS.test(inner) ? `(${inner})` : inner;
     sites.push({ operator: "await-drop", node, replace: () => replacement });
   }
   const condition = conditionOf(node);
   if (condition !== undefined) sites.push({ operator: "condition-negation", node: condition, replace: (original) => `!(${original})` });
-  if (ts.isBinaryExpression(node)) sites.push(...binarySitesOf(node, source, text));
+  if (ts.isBinaryExpression(node)) sites.push(...binarySitesOf(node, source));
   if ((node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) && !ts.isLiteralTypeNode(node.parent)) {
     const flipped = node.kind === ts.SyntaxKind.TrueKeyword ? "false" : "true";
     sites.push({ operator: "boolean-literal-flip", node, replace: () => flipped });
@@ -341,10 +359,10 @@ function sitesOf(node: ts.Node, source: ts.SourceFile, text: string): readonly S
 }
 
 /** Every site of the owner, pre-order. */
-function allSites(source: ts.SourceFile, text: string): readonly Site[] {
+function allSites(source: ts.SourceFile): readonly Site[] {
   const sites: Site[] = [];
   const visit = (node: ts.Node): void => {
-    sites.push(...sitesOf(node, source, text));
+    sites.push(...sitesOf(node, source));
     ts.forEachChild(node, visit);
   };
   ts.forEachChild(source, visit);
@@ -355,20 +373,12 @@ function allSites(source: ts.SourceFile, text: string): readonly Site[] {
 type Candidate<Operator extends TaskMutationOperator> = Omit<Mutant, "id" | "operator"> & Readonly<{ operator: Operator }>;
 
 /**
- * Every item when they fit `count`, otherwise the evenly spaced indices
- * `floor(i * n / count)` for `i < count`: `min(n, count)` items, in their order.
- */
-function evenlySpacedCount<T>(items: readonly T[], count: number): readonly T[] {
-  const n = items.length;
-  return n <= count ? items : Array.from({ length: count }, (_, i) => items[Math.floor((i * n) / count)]);
-}
-
-/**
- * Every item when they fit the cap, otherwise the evenly spaced indices
+ * Every item when they fit `cap`, otherwise the evenly spaced indices
  * `floor(i * n / cap)` for `i < cap`: `min(n, cap)` items, in their order.
  */
 function evenlySpaced<T>(items: readonly T[], cap: MutantCap): readonly T[] {
-  return evenlySpacedCount(items, cap);
+  const n = items.length;
+  return n <= cap ? items : Array.from({ length: cap }, (_, i) => items[Math.floor((i * n) / cap)]);
 }
 
 /**
@@ -377,18 +387,15 @@ function evenlySpaced<T>(items: readonly T[], cap: MutantCap): readonly T[] {
  * remaining budget, and restores the original file + position order.
  */
 function riskWeighted<T extends Readonly<{ operator: TaskMutationOperator }>>(items: readonly T[], cap: MutantCap): readonly T[] {
-  if (items.length <= cap) return items;
   const indexed = items.map((item, index) => ({ item, index }));
-  const chosen: { item: T; index: number }[] = [];
-  let remaining: number = cap;
-  for (const tier of RISK_TIERS) {
-    if (remaining === 0) break;
-    const inTier = indexed.filter(({ item }) => OPERATOR_RISK_TIER[item.operator] === tier);
-    const picked = evenlySpacedCount(inTier, remaining);
-    chosen.push(...picked);
-    remaining -= picked.length;
-  }
-  return chosen.sort((left, right) => left.index - right.index).map(({ item }) => item);
+  const chosen = RISK_TIERS.reduce<readonly { item: T; index: number }[]>((acc, tier) => {
+    const remaining = parseMutantCap(cap - acc.length);
+    // unread-failure: zero remaining budget simply stops taking lower-risk tiers
+    return remaining.ok
+      ? [...acc, ...evenlySpaced(indexed.filter(({ item }) => OPERATOR_RISK_TIER[item.operator] === tier), remaining.value)]
+      : acc;
+  }, []);
+  return [...chosen].sort((left, right) => left.index - right.index).map(({ item }) => item);
 }
 
 const mutantId = (path: string, candidate: Candidate<TaskMutationOperator>): string =>
@@ -439,7 +446,7 @@ function typescriptSites(path: string, text: string): DomainResult<readonly Repo
   const source = parseModule(path, text);
   const errors = syntaxErrorsOf(source);
   if (isNonEmpty(errors)) return failure({ kind: "owner-unparseable", diagnostics: errors });
-  return success(allSites(source, text).map((site): ReportedSite => {
+  return success(allSites(source).map((site): ReportedSite => {
     const start = site.node.getStart(source);
     const end = site.node.getEnd();
     const { line, character } = source.getLineAndCharacterOfPosition(start);
@@ -489,7 +496,7 @@ export const mutationPlan: MutationPlanFn = ({ ownerPath, ownerText, changedLine
   return candidates.ok ? success(selectedPlan(ownerPath, candidates.value, cap)) : candidates;
 };
 
-/** One mutant of one of a Task's files: the file it rewrites, and a `Mutant` whose operator may be `guard-removal`. */
+/** One mutant of a Task or Change Gate file: the file it rewrites, and a candidate under `TaskMutationOperator`. */
 export type TaskMutant = Candidate<TaskMutationOperator> & Readonly<{ id: string; path: string }>;
 
 /** The mutants one Task mutation check runs: at most `cap`, in file then position order, of `candidates` sites. */
