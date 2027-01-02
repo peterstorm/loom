@@ -98,9 +98,10 @@ describe("no-duplicate-block", () => {
 
   it("declares its first-call setup, which is what makes the executor run it last (executor.test.ts pins the ordering)", () => {
     const declaring = createProgrammaticRules(authoritativeLintContext(EMPTY_CONFIG, null)).filter((rule) => rule.firstCallSetup === true);
-    // The others: max-function-lines loads the TypeScript compiler on its first
-    // call (ADR-0095), and the doc-reference resolver builds a project-wide index.
-    expect(declaring.map((rule) => rule.name)).toEqual(["max-function-lines", RULE_NAME, "no-dangling-doc-reference"]);
+    // The others: no-io-in-pure-modules lazily loads java-parser on pure .java
+    // files (loom#622), max-function-lines loads the TypeScript/Java parsers on
+    // first call (ADR-0095/ADR-0102), and no-dangling-doc-reference builds a project-wide index.
+    expect(declaring.map((rule) => rule.name)).toEqual(["no-io-in-pure-modules", "max-function-lines", RULE_NAME, "no-dangling-doc-reference"]);
   });
 });
 

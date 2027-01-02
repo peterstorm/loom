@@ -1,19 +1,22 @@
 /**
- * Imperative shell for advisory type diagnostics: find the touched file's
- * TypeScript project, run the project's own `tsc` incrementally under a
- * deadline, and judge the result with the pure core (core/type-diagnostics.ts).
+ * Imperative shell for advisory type diagnostics: dispatch the touched file to
+ * the matching language compiler adapter in DEFAULT_DIAGNOSTIC_ADAPTERS
+ * (TypeScript `tsc`, Rust `cargo check`, JVM Maven/Gradle, or custom adapters),
+ * run the compiler incrementally under a deadline, and judge the result with
+ * the pure core (core/type-diagnostics.ts).
  *
  * Both harness adapters reach `typeDiagnosticsAdvisory` through
  * handlers/type-diagnostics-edit.ts — the Claude Code PostToolUse hook and
  * Pi's post-edit flow — so they cannot drift.
  *
- * Cost model: `tsc --incremental --noEmit` keeps a build-info cache per
- * tsconfig under the cache directory. A cold run builds the whole program
- * (tens of seconds on a large repository); a warm run re-checks only what
- * changed. When a run misses the deadline it is NOT killed: it keeps running
- * detached, writes the cache, and later edits get the fast path.
+ * Cost model: each compiler keeps its own incremental cache (TypeScript
+ * `.tsbuildinfo` under the cache directory, Cargo build directory, Maven/Gradle
+ * build directories). A cold run builds the whole project; a warm run re-checks
+ * only what changed. When a run misses the deadline it is NOT killed: it keeps
+ * running detached, warms the cache, and later edits get the fast path.
  *
- * One run per tsconfig at a time, through the run slot
+ * One run per project manifest key (`tsconfig.json`, `Cargo.toml`, `pom.xml`,
+ * `build.gradle(.kts)`) at a time, through the run slot
  * (handlers/type-diagnostics-run-slot.ts). A check holds the slot from
  * acquisition until it finishes. If it misses the deadline, the slot passes
  * to its detached compiler. Stored memory is read and written only while the
@@ -24,7 +27,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { DomainResult } from "../core/orchestration-contract/identity";
@@ -50,13 +53,19 @@ import { acquireRunSlot, handSlotTo, releaseRunSlot, type RunSlotPaths } from ".
 
 export type TypeCheckProject = Readonly<{ tsconfig: string; projectDir: string; tscPath: string }>;
 
-/** Project located by any per-language compiler diagnostic adapter. */
+/** Runner-visible metadata for any project located by a compiler diagnostic adapter. */
 export type DiagnosticProject = Readonly<{
-  adapterId: string;
   /** Unique canonical project marker path (tsconfig.json, Cargo.toml, pom.xml, build.gradle(.kts)). */
   projectKey: string;
+  /** Directory used to resolve relative compiler paths and display relative paths to the model. */
   projectDir: string;
+  /** Human-readable compiler label for operator timeout/failure notes. */
   compilerLabel: string;
+}>;
+
+/** Process-backed project located by the built-in Cargo or JVM adapters. */
+export type CommandDiagnosticProject = DiagnosticProject & Readonly<{
+  adapterId: string;
   executable: string;
   args: readonly string[];
   cwd: string;
@@ -72,11 +81,12 @@ export type TypeCheckRun = Readonly<{
 }>;
 
 /** One check of one project, as the shell hands it to any language diagnostic adapter. */
-export type DiagnosticRun = Readonly<{
-  project: DiagnosticProject;
-  buildInfo: string;
+export type DiagnosticRun<P extends DiagnosticProject = DiagnosticProject> = Readonly<{
+  project: P;
+  cacheDir: string;
   output: string;
   deadlineMs: number;
+  env: Readonly<Record<string, string | undefined>>;
 }>;
 
 /**
@@ -93,24 +103,33 @@ export type CompilerRun =
 export type RunTypeCheck = (run: TypeCheckRun) => Promise<CompilerRun>;
 
 /** Per-language compiler diagnostic adapter (loom#622). */
-export type CompilerDiagnosticAdapter = Readonly<{
+export type CompilerDiagnosticAdapter<P extends DiagnosticProject = DiagnosticProject> = Readonly<{
   id: string;
   matchesFile: (file: string) => boolean;
-  locateProject: (file: string, env: Readonly<Record<string, string | undefined>>) => DomainResult<DiagnosticProject, string>;
-  run: (run: DiagnosticRun) => Promise<CompilerRun>;
+  locateProject: (file: string, env: Readonly<Record<string, string | undefined>>) => DomainResult<P, string>;
+  run: (run: DiagnosticRun<P>) => Promise<CompilerRun>;
 }>;
 
-export type TypeDiagnosticsOptions = Readonly<{
+type CommonTypeDiagnosticsOptions = Readonly<{
   cacheDir?: string;
   deadlineMs?: number;
   env?: Readonly<Record<string, string | undefined>>;
-  /** Override for the TypeScript compiler port; the project's real tsc by default. */
-  runCheck?: RunTypeCheck;
-  /** Custom language adapters (replaces DEFAULT_DIAGNOSTIC_ADAPTERS when set). */
-  adapters?: readonly CompilerDiagnosticAdapter[];
   /** Epoch-ms clock; `Date.now` by default. */
   now?: () => number;
 }>;
+
+export type TypeDiagnosticsOptions = CommonTypeDiagnosticsOptions & (
+  | Readonly<{
+      /** Override for the TypeScript compiler port; the project's real tsc by default. Mutually exclusive with `adapters`. */
+      runCheck?: RunTypeCheck;
+      adapters?: never;
+    }>
+  | Readonly<{
+      /** Custom language adapters (replaces DEFAULT_DIAGNOSTIC_ADAPTERS). Mutually exclusive with `runCheck`. */
+      adapters: readonly CompilerDiagnosticAdapter[];
+      runCheck?: never;
+    }>
+);
 
 function* ancestors(start: string): Generator<string> {
   for (let dir = start; ; dir = dirname(dir)) {
@@ -148,17 +167,23 @@ export type TypeCheckCachePaths = RunSlotPaths & Readonly<{
   outputFor: (runId: string) => string;
 }>;
 
-/** Where one tsconfig's build info, run slot, memory and run outputs live: absolute, because tsc runs in another directory than the engine. */
-export function typeCheckCachePaths(cacheDir: string, tsconfig: string): TypeCheckCachePaths {
-  const key = createHash("sha256").update(tsconfig).digest("hex").slice(0, 16);
+/** Where one project's build info, run slot, memory and run outputs live: absolute, keyed by project manifest path (`tsconfig.json`, `Cargo.toml`, `pom.xml`, `build.gradle(.kts)`). */
+export function typeCheckCachePaths(cacheDir: string, projectKey: string): TypeCheckCachePaths {
+  const key = createHash("sha256").update(projectKey).digest("hex").slice(0, 16);
   const directory = resolve(cacheDir);
   const at = (suffix: string) => join(directory, `${key}.${suffix}`);
   return { cacheDir: directory, buildInfo: at("tsbuildinfo"), slot: at("slot"), memory: at("memory.json"), outputFor: (runId) => at(`${runId}.out`) };
 }
 
 const isExecutable = (path: string): boolean => {
-  // unread-failure: accessSync throws when a candidate path is absent or non-executable
-  try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    // unread-failure: statSync/accessSync throw when a candidate path is absent, not a regular file, or non-executable
+    return false;
+  }
 };
 
 /** Resolve an executable on `env.PATH`, or null if absent. */
@@ -199,13 +224,19 @@ async function runCompilerProcess(spec: Readonly<{
   output: string;
   deadlineMs: number;
   compilerLabel: string;
+  env?: Readonly<Record<string, string | undefined>>;
   parseExit: (exit: TscExit, text: string) => FinishedTypeCheck;
 }>): Promise<CompilerRun> {
   try {
     const outputFd = openSync(spec.output, "w");
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(spec.executable, [...spec.args], { cwd: spec.cwd, stdio: ["ignore", outputFd, outputFd], detached: true });
+      child = spawn(spec.executable, [...spec.args], {
+        cwd: spec.cwd,
+        stdio: ["ignore", outputFd, outputFd],
+        detached: true,
+        ...(spec.env === undefined ? {} : { env: { ...spec.env } }),
+      });
     } finally {
       closeSync(outputFd);
     }
@@ -244,98 +275,138 @@ export const runTsc: RunTypeCheck = (run) =>
     parseExit: (exit, text) => outcomeOfTscExit(exit, text, COMPILER_DIR),
   });
 
-/** Locate a Rust Cargo project and its `cargo` executable. */
+const CARGO_WORKSPACE_HEADER = /^\s*\[workspace\]/m;
+
+/** Find an enclosing Cargo workspace root above `crateDir`, or `crateDir` itself for a standalone crate. */
+function cargoWorkspaceRoot(crateDir: string): string {
+  for (const dir of ancestors(crateDir)) {
+    const manifest = join(dir, "Cargo.toml");
+    if (!existsSync(manifest)) continue;
+    try {
+      if (CARGO_WORKSPACE_HEADER.test(readFileSync(manifest, "utf-8"))) return dir;
+    } catch {
+      // unread-failure: an unreadable ancestor Cargo.toml cannot prove workspace membership
+      continue;
+    }
+  }
+  return crateDir;
+}
+
+/** Locate a Rust Cargo project (resolving any enclosing Cargo workspace root) and its `cargo` executable. */
 export function locateCargoProject(
   file: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
-): DomainResult<DiagnosticProject, string> {
+): DomainResult<CommandDiagnosticProject, string> {
   const found = nearestMarker(file, ["Cargo.toml"]);
   if (found === null) return { ok: false, error: `no Cargo.toml above ${file}` };
   const cargo = (env.CARGO && isExecutable(env.CARGO) ? env.CARGO : null) ?? findExecutableOnPath("cargo", env);
   if (cargo === null) return { ok: false, error: `no cargo executable available for ${found.dir}` };
   const manifestPath = join(found.dir, found.marker);
+  const workspaceDir = cargoWorkspaceRoot(found.dir);
   return {
     ok: true,
     value: {
       adapterId: "cargo-check",
-      projectKey: manifestPath,
-      projectDir: found.dir,
+      projectKey: join(workspaceDir, "Cargo.toml"),
+      projectDir: workspaceDir,
       compilerLabel: "cargo check",
       executable: cargo,
       args: ["check", "--message-format=json", "--quiet", "--manifest-path", manifestPath],
-      cwd: found.dir,
+      cwd: workspaceDir,
     },
   };
 }
+
+type JvmToolConfig = Readonly<{
+  wrapper: string;
+  tool: string;
+  adapterId: string;
+  compilerLabel: string;
+  args: readonly string[];
+}>;
+
+const JVM_TOOLS: Readonly<Record<"maven" | "gradle", JvmToolConfig>> = Object.freeze({
+  maven: {
+    wrapper: "mvnw",
+    tool: "mvn",
+    adapterId: "jvm-maven",
+    compilerLabel: "mvn test-compile",
+    args: ["-B", "-q", "test-compile"],
+  },
+  gradle: {
+    wrapper: "gradlew",
+    tool: "gradle",
+    adapterId: "jvm-gradle",
+    compilerLabel: "gradle compileJava",
+    args: ["-q", "compileJava", "compileTestJava", "--console=plain"],
+  },
+});
 
 /** Locate a JVM Maven or Gradle project and its wrapper or system build tool. */
 export function locateJvmProject(
   file: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
-): DomainResult<DiagnosticProject, string> {
+): DomainResult<CommandDiagnosticProject, string> {
   const found = nearestMarker(file, ["pom.xml", "build.gradle.kts", "build.gradle"]);
   if (found === null) return { ok: false, error: `no pom.xml or build.gradle above ${file}` };
-  const markerPath = join(found.dir, found.marker);
-  if (found.marker === "pom.xml") {
-    const wrapper = nearestMarker(file, ["mvnw"]);
-    const wrapperPath = wrapper === null ? null : join(wrapper.dir, "mvnw");
-    const executable = (wrapperPath !== null && isExecutable(wrapperPath) ? wrapperPath : null) ?? findExecutableOnPath("mvn", env);
-    if (executable === null) return { ok: false, error: `no mvnw or mvn executable available for ${found.dir}` };
-    return {
-      ok: true,
-      value: {
-        adapterId: "jvm-maven",
-        projectKey: markerPath,
-        projectDir: found.dir,
-        compilerLabel: "mvn test-compile",
-        executable,
-        args: ["-B", "-q", "test-compile"],
-        cwd: found.dir,
-      },
-    };
-  }
-  const wrapper = nearestMarker(file, ["gradlew"]);
-  const wrapperPath = wrapper === null ? null : join(wrapper.dir, "gradlew");
-  const executable = (wrapperPath !== null && isExecutable(wrapperPath) ? wrapperPath : null) ?? findExecutableOnPath("gradle", env);
-  if (executable === null) return { ok: false, error: `no gradlew or gradle executable available for ${found.dir}` };
+  const cfg = found.marker === "pom.xml" ? JVM_TOOLS.maven : JVM_TOOLS.gradle;
+  const wrapper = nearestMarker(file, [cfg.wrapper]);
+  const wrapperPath = wrapper === null ? null : join(wrapper.dir, cfg.wrapper);
+  const executable = (wrapperPath !== null && isExecutable(wrapperPath) ? wrapperPath : null) ?? findExecutableOnPath(cfg.tool, env);
+  if (executable === null) return { ok: false, error: `no ${cfg.wrapper} or ${cfg.tool} executable available for ${found.dir}` };
   return {
     ok: true,
     value: {
-      adapterId: "jvm-gradle",
-      projectKey: markerPath,
+      adapterId: cfg.adapterId,
+      projectKey: join(found.dir, found.marker),
       projectDir: found.dir,
-      compilerLabel: "gradle compileJava",
+      compilerLabel: cfg.compilerLabel,
       executable,
-      args: ["-q", "compileJava", "compileTestJava", "--console=plain"],
+      args: cfg.args,
       cwd: found.dir,
     },
   };
 }
 
-function typescriptAdapter(runCheck: RunTypeCheck): CompilerDiagnosticAdapter {
+function runCommandDiagnosticProject(
+  run: DiagnosticRun<CommandDiagnosticProject>,
+  parseExit: (exit: TscExit, text: string) => FinishedTypeCheck,
+): Promise<CompilerRun> {
+  return runCompilerProcess({
+    executable: run.project.executable,
+    args: run.project.args,
+    cwd: run.project.cwd,
+    output: run.output,
+    deadlineMs: run.deadlineMs,
+    compilerLabel: run.project.compilerLabel,
+    env: run.env,
+    parseExit,
+  });
+}
+
+type TypeScriptDiagnosticProject = DiagnosticProject & Readonly<{ tsProject: TypeCheckProject }>;
+
+function typescriptAdapter(runCheck: RunTypeCheck): CompilerDiagnosticAdapter<TypeScriptDiagnosticProject> {
   return {
     id: "typescript",
     matchesFile: isTypeScriptSource,
     locateProject: (file) => {
       const located = locateTypeCheckProject(file);
       if (!located.ok) return located;
-      const { tsconfig, projectDir, tscPath } = located.value;
+      const tsProject = located.value;
       return {
         ok: true,
         value: {
-          adapterId: "typescript",
-          projectKey: tsconfig,
-          projectDir,
+          projectKey: tsProject.tsconfig,
+          projectDir: tsProject.projectDir,
           compilerLabel: "tsc",
-          executable: tscPath,
-          args: [],
-          cwd: COMPILER_DIR,
+          tsProject,
         },
       };
     },
     run: (run) => runCheck({
-      project: { tsconfig: run.project.projectKey, projectDir: run.project.projectDir, tscPath: run.project.executable },
-      buildInfo: run.buildInfo,
+      project: run.project.tsProject,
+      buildInfo: typeCheckCachePaths(run.cacheDir, run.project.projectKey).buildInfo,
       output: run.output,
       deadlineMs: run.deadlineMs,
     }),
@@ -343,42 +414,55 @@ function typescriptAdapter(runCheck: RunTypeCheck): CompilerDiagnosticAdapter {
 }
 
 /** Rust `cargo check --message-format=json` adapter (loom#622). */
-export const cargoCheckAdapter: CompilerDiagnosticAdapter = Object.freeze({
+export const cargoCheckAdapter: CompilerDiagnosticAdapter<CommandDiagnosticProject> = Object.freeze({
   id: "cargo-check",
   matchesFile: isRustSource,
   locateProject: locateCargoProject,
-  run: (run) => runCompilerProcess({
-    executable: run.project.executable,
-    args: run.project.args,
-    cwd: run.project.cwd,
-    output: run.output,
-    deadlineMs: run.deadlineMs,
-    compilerLabel: run.project.compilerLabel,
-    parseExit: (exit, text) => outcomeOfCargoExit(exit, text, run.project.projectDir),
-  }),
+  run: (run) => runCommandDiagnosticProject(run, (exit, text) => outcomeOfCargoExit(exit, text, run.project.projectDir)),
 });
 
 /** JVM Maven / Gradle compiler diagnostic adapter (loom#622). */
-export const jvmCompileAdapter: CompilerDiagnosticAdapter = Object.freeze({
+export const jvmCompileAdapter: CompilerDiagnosticAdapter<CommandDiagnosticProject> = Object.freeze({
   id: "jvm-compile",
   matchesFile: isJavaSource,
   locateProject: locateJvmProject,
-  run: (run) => runCompilerProcess({
-    executable: run.project.executable,
-    args: run.project.args,
-    cwd: run.project.cwd,
-    output: run.output,
-    deadlineMs: run.deadlineMs,
-    compilerLabel: run.project.compilerLabel,
-    parseExit: (exit, text) => outcomeOfJavacExit(exit, text, run.project.projectDir, run.project.compilerLabel),
-  }),
+  run: (run) => runCommandDiagnosticProject(run, (exit, text) => outcomeOfJavacExit(exit, text, run.project.projectDir, run.project.compilerLabel)),
 });
+
+/** Run a typed adapter without leaking its private project payload type to the shell. */
+function eraseAdapter<P extends DiagnosticProject>(adapter: CompilerDiagnosticAdapter<P>): CompilerDiagnosticAdapter {
+  const locatedByKey = new Map<string, P>();
+  return {
+    id: adapter.id,
+    matchesFile: adapter.matchesFile,
+    locateProject: (file, env) => {
+      const located = adapter.locateProject(file, env);
+      if (!located.ok) return located;
+      locatedByKey.set(located.value.projectKey, located.value);
+      return {
+        ok: true,
+        value: {
+          projectKey: located.value.projectKey,
+          projectDir: located.value.projectDir,
+          compilerLabel: located.value.compilerLabel,
+        },
+      };
+    },
+    run: (run) => {
+      const typedProject = locatedByKey.get(run.project.projectKey);
+      if (typedProject === undefined) {
+        return Promise.resolve({ kind: "failed", reason: `${adapter.id} received an unlocated project ${run.project.projectKey}` });
+      }
+      return adapter.run({ ...run, project: typedProject });
+    },
+  };
+}
 
 /** Default per-language compiler diagnostic adapters: TypeScript, Rust, and JVM. */
 export const DEFAULT_DIAGNOSTIC_ADAPTERS: readonly CompilerDiagnosticAdapter[] = Object.freeze([
-  typescriptAdapter(runTsc),
-  cargoCheckAdapter,
-  jvmCompileAdapter,
+  eraseAdapter(typescriptAdapter(runTsc)),
+  eraseAdapter(cargoCheckAdapter),
+  eraseAdapter(jvmCompileAdapter),
 ]);
 
 const QUESTION_DEADLINE_MS = 5 * 60_000;
@@ -460,6 +544,7 @@ function loadMemory(path: string): TypeCheckMemory | null {
   try {
     return parseTypeCheckMemory(JSON.parse(readFileSync(path, "utf-8")));
   } catch {
+    // unread-failure: missing or corrupt type-diagnostics memory is treated as a cold baseline
     return null;
   }
 }
@@ -495,7 +580,7 @@ export async function typeDiagnosticsAdvisory(file: string, options: TypeDiagnos
   if (env.LOOM_TYPE_DIAGNOSTICS === "off") return NO_ADVISORY;
   const adapters = options.adapters ?? (options.runCheck === undefined
     ? DEFAULT_DIAGNOSTIC_ADAPTERS
-    : [typescriptAdapter(options.runCheck), cargoCheckAdapter, jvmCompileAdapter]);
+    : [eraseAdapter(typescriptAdapter(options.runCheck)), eraseAdapter(cargoCheckAdapter), eraseAdapter(jvmCompileAdapter)]);
   const adapter = adapters.find((candidate) => candidate.matchesFile(file));
   if (adapter === undefined) return NO_ADVISORY;
   const clock = options.now ?? Date.now;
@@ -507,12 +592,13 @@ export async function typeDiagnosticsAdvisory(file: string, options: TypeDiagnos
     if (!located.ok) return NO_ADVISORY;
     const project = located.value;
 
-    const paths = typeCheckCachePaths(options.cacheDir ?? typeDiagnosticsCacheDir(env), project.projectKey);
+    const cacheDir = options.cacheDir ?? typeDiagnosticsCacheDir(env);
+    const paths = typeCheckCachePaths(cacheDir, project.projectKey);
     const deadlineMs = options.deadlineMs ?? TYPE_DIAGNOSTICS_DEADLINE_MS;
     const checked = await runInSlot(
       paths,
       clock,
-      (output) => adapter.run({ project, buildInfo: paths.buildInfo, output, deadlineMs }),
+      (output) => adapter.run({ project, cacheDir: paths.cacheDir, output, deadlineMs, env }),
       (outcome) => {
         const judged = judgeTypeCheck({
           touchedFile,

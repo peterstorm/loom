@@ -8,6 +8,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   formatDiagnosticCode,
+  isDiagnosticSource,
   isJavaSource,
   isRustSource,
   judgeTypeCheck,
@@ -27,6 +28,9 @@ describe("per-language source predicates and code formatting (loom#622)", () => 
     expect(isRustSource("/repo/src/lib.ts")).toBe(false);
     expect(isJavaSource("/repo/src/Order.java")).toBe(true);
     expect(isJavaSource("/repo/src/Order.kt")).toBe(false);
+    expect(isDiagnosticSource("/repo/src/lib.rs")).toBe(true);
+    expect(isDiagnosticSource("/repo/src/Order.java")).toBe(true);
+    expect(isDiagnosticSource("/repo/src/a.d.ts")).toBe(false);
     expect(formatDiagnosticCode(2322)).toBe("TS2322");
     expect(formatDiagnosticCode("E0308")).toBe("E0308");
     expect(formatDiagnosticCode("javac")).toBe("javac");
@@ -95,6 +99,7 @@ describe("parseCargoCheckOutput and outcomeOfCargoExit", () => {
       diagnostics: [{ file: "/repo/service/src/main.rs", line: 2, column: 5, code: "E0425", message: "cannot find value `x` in this scope" }],
       global: [],
     });
+    expect(outcomeOfCargoExit({ code: 1, signal: null }, errLine, PROJECT).kind).toBe("completed");
     expect(outcomeOfCargoExit({ code: 101, signal: null }, "error: failed to parse manifest", PROJECT)).toEqual({
       kind: "failed",
       reason: "cargo check exited with 101 without diagnostics: error: failed to parse manifest",
@@ -105,9 +110,66 @@ describe("parseCargoCheckOutput and outcomeOfCargoExit", () => {
     });
   });
 
-  it("property: never throws and yields well-formed diagnostics on arbitrary strings", () => {
-    fc.assert(fc.property(fc.string({ maxLength: 300 }), (text) => {
-      const parsed = parseCargoCheckOutput(text, PROJECT);
+  it("handles Cargo edge shapes: non-compiler-message JSON, malformed braces, absolute paths, empty code, non-primary-only spans, and invalid line numbers", () => {
+    const output = [
+      "{ not valid json",
+      JSON.stringify({ reason: "compiler-artifact", target: { name: "demo" } }),
+      JSON.stringify({
+        reason: "compiler-message",
+        message: {
+          level: "error",
+          code: { code: "" },
+          message: "absolute path error",
+          spans: [{ file_name: "/abs/crate/src/lib.rs", line_start: 3, column_start: 2, is_primary: true }],
+        },
+      }),
+      JSON.stringify({
+        reason: "compiler-message",
+        message: {
+          level: "error",
+          code: { code: "E0001" },
+          message: "only secondary span",
+          spans: [{ file_name: "src/lib.rs", line_start: 1, column_start: 1, is_primary: false }],
+        },
+      }),
+      JSON.stringify({
+        reason: "compiler-message",
+        message: {
+          level: "error",
+          code: { code: "E0002" },
+          message: "zero line span",
+          spans: [{ file_name: "src/lib.rs", line_start: 0, column_start: 1, is_primary: true }],
+        },
+      }),
+    ].join("\n");
+    const parsed = parseCargoCheckOutput(output, PROJECT);
+    expect(parsed.located).toEqual([
+      { file: "/abs/crate/src/lib.rs", line: 3, column: 2, code: "rustc", message: "absolute path error" },
+    ]);
+    expect(parsed.global).toEqual([
+      { code: "E0001", message: "only secondary span" },
+      { code: "E0002", message: "zero line span" },
+    ]);
+  });
+
+  it("property: structured compiler-message JSON always produces well-formed located or global diagnostics", () => {
+    const cargoLine = fc.record({
+      reason: fc.constant("compiler-message"),
+      message: fc.record({
+        level: fc.constantFrom("error", "warning"),
+        code: fc.option(fc.record({ code: fc.stringMatching(/^E[0-9]{4}$/) }), { nil: null }),
+        message: fc.string({ minLength: 1, maxLength: 60 }),
+        spans: fc.array(fc.record({
+          file_name: fc.constantFrom("src/lib.rs", "/abs/src/main.rs"),
+          line_start: fc.integer({ min: 0, max: 500 }),
+          column_start: fc.integer({ min: 0, max: 120 }),
+          is_primary: fc.boolean(),
+        }), { maxLength: 3 }),
+      }),
+    }).map((obj) => JSON.stringify(obj));
+
+    fc.assert(fc.property(fc.array(cargoLine, { maxLength: 6 }), (lines) => {
+      const parsed = parseCargoCheckOutput(lines.join("\n"), PROJECT);
       for (const d of parsed.located) {
         expect(d.file.startsWith("/")).toBe(true);
         expect(d.line).toBeGreaterThanOrEqual(1);
@@ -118,9 +180,11 @@ describe("parseCargoCheckOutput and outcomeOfCargoExit", () => {
 });
 
 describe("parseJavacOutput and outcomeOfJavacExit", () => {
-  it("parses Maven [ERROR] and plain javac/Gradle diagnostics with detail continuation lines", () => {
+  it("parses Maven [ERROR] with [ERROR]-prefixed detail lines and plain javac/Gradle diagnostics", () => {
     const output = [
       "[ERROR] /repo/service/src/main/java/Order.java:[14,22] incompatible types: java.lang.String cannot be converted to int",
+      "[ERROR]   required: int",
+      "[ERROR]   found:    java.lang.String",
       "src/main/java/Line.java:8: error: cannot find symbol",
       "  symbol:   variable missing",
       "  location: class Line",
@@ -133,7 +197,7 @@ describe("parseJavacOutput and outcomeOfJavacExit", () => {
         line: 14,
         column: 22,
         code: "javac",
-        message: "incompatible types: java.lang.String cannot be converted to int",
+        message: "incompatible types: java.lang.String cannot be converted to int\n  required: int\n  found:    java.lang.String",
       },
       {
         file: "/repo/service/src/main/java/Line.java",

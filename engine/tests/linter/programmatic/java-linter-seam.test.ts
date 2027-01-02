@@ -9,9 +9,13 @@
  *   `javax.servlet.*`, and `java.lang.ProcessBuilder`.
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { parseJavaFunctions, parseJavaImports } from "../../../src/core/owner-verification/java-syntax";
+import { lintFile } from "../../../src/linter/index";
 import {
   DEFAULT_MAX_FUNCTION_LINES_OPTIONS as DEFAULTS,
   detectFunctions,
@@ -20,6 +24,10 @@ import {
   type MaxFunctionLinesOptions,
 } from "../../../src/linter/programmatic/max-function-lines";
 import { handler as purityHandler, type PurityScope } from "../../../src/linter/programmatic/no-io-in-pure-modules";
+
+const DEFAULT_RULES_DIR = resolve(__dirname, "../../../../lint-rules");
+const cleanup: string[] = [];
+afterEach(() => cleanup.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
 const limit = (maxLines: number): MaxFunctionLinesOptions => ({ ...DEFAULTS, maxLines });
 
@@ -70,6 +78,40 @@ describe("Java max-function-lines via java-syntax.ts (loom#622)", () => {
       { name: { kind: "anonymous" }, startLine: 11, bodyLines: 1 },
       { name: { kind: "named", name: "assist" }, startLine: 18, bodyLines: 1 },
       { name: { kind: "named", name: "Money" }, startLine: 24, bodyLines: 1 },
+    ]);
+  });
+
+  it("names a generic Java constructor after its simpleTypeName, measures interface static/package-private/single-line bodies, and ignores abstract methods and expression lambdas", () => {
+    const source = [
+      "abstract class Box<T> {",
+      "  @Deprecated",
+      "  public <U> Box(U value) {",
+      "    int x = 1;",
+      "  }",
+      "  @Override",
+      "  void packagePrivate() {}",
+      "  abstract void unimplemented();",
+      "  void usesExprLambda() {",
+      "    java.util.function.Function<Integer, Integer> f = n -> n + 1;",
+      "  }",
+      "}",
+      "interface Util {",
+      "  static int identity(int n) {",
+      "    return n;",
+      "  }",
+      "}",
+    ].join("\n");
+
+    expect(detectFunctions(source, "src/Box.java")).toEqual([
+      { name: { kind: "named", name: "Box" }, startLine: 3, bodyLines: 1 },
+      { name: { kind: "named", name: "packagePrivate" }, startLine: 7, bodyLines: 0 },
+      { name: { kind: "named", name: "usesExprLambda" }, startLine: 9, bodyLines: 1 },
+      { name: { kind: "named", name: "identity" }, startLine: 14, bodyLines: 1 },
+    ]);
+    expect(detectedLongFunctionKeys(source, "src/Box.java", limit(0))).toEqual([
+      "src/Box.java::Box",
+      "src/Box.java::usesExprLambda",
+      "src/Box.java::identity",
     ]);
   });
 
@@ -140,7 +182,7 @@ describe("Java no-io-in-pure-modules via java-syntax.ts (loom#622)", () => {
     expect(violations[0]?.fixHint).toContain(expected);
   });
 
-  it("allows pure Java imports and ignores imports named inside comments or strings", () => {
+  it("allows pure Java imports (including net.*/util.* reverse-DNS packages and prefix lookalikes) and ignores imports in comments or strings", () => {
     const content = [
       "package com.example.domain;",
       "import java.util.List;",
@@ -148,6 +190,12 @@ describe("Java no-io-in-pure-modules via java-syntax.ts (loom#622)", () => {
       "import java.math.BigDecimal;",
       "import java.nio.charset.StandardCharsets;",
       "import java.nio.ByteBuffer;",
+      "import net.jcip.annotations.Immutable;",
+      "import net.time4j.PlainDate;",
+      "import util.MoneyValidator;",
+      "import crypto.HashSpec;",
+      "import java.ioextra.SafeValue;",
+      "import java.lang.ProcessBuilderHelper;",
       "// import java.io.File;",
       "/* import java.net.URL; */",
       "public class Order {",
@@ -157,18 +205,54 @@ describe("Java no-io-in-pure-modules via java-syntax.ts (loom#622)", () => {
     expect(purityHandler(content, domainFile, scope)).toEqual([]);
   });
 
+  it("still flags ambient non-deterministic globals (Math.random(), new Date()) in pure Java files", () => {
+    const content = [
+      "package com.example.domain;",
+      "import java.util.Date;",
+      "public class Token {",
+      "  double r = Math.random();",
+      "  Date d = new Date();",
+      "}",
+    ].join("\n");
+    const violations = purityHandler(content, domainFile, scope);
+    expect(violations.map(({ line }) => line)).toEqual([4, 5]);
+  });
+
   it("skips declared impureModules shells and files outside pureModules", () => {
     const content = "package com.example.domain;\nimport java.io.File;\npublic class FileGateway {}\n";
     expect(purityHandler(content, "src/main/java/com/example/domain/FileGateway.java", scope)).toEqual([]);
     expect(purityHandler(content, "src/main/java/com/example/infra/FileGateway.java", scope)).toEqual([]);
   });
 
-  it("still flags banned Java I/O imports via fallback when a half-edited file has a syntax error", () => {
-    const broken = "package com.example.domain;\nimport java.io.File;\npublic class Broken { void f( }\n";
+  it("still flags banned Java I/O imports via fallback on syntax-error edits while skipping commented/quoted imports", () => {
+    const broken = [
+      "package com.example.domain;",
+      "// import java.net.URL;",
+      "import static java.nio.file.Files.readString;",
+      "import java.io.*;",
+      "import net.jcip.annotations.Immutable;",
+      'public class Broken { String s = "import java.sql.Connection;"; void f( }',
+    ].join("\n");
     expect(parseJavaImports(broken).ok).toBe(false);
     const violations = purityHandler(broken, domainFile, scope);
-    expect(violations).toHaveLength(1);
-    expect(violations[0]?.line).toBe(2);
-    expect(violations[0]?.fixHint).toContain("java.io.File");
+    expect(violations.map(({ line, fixHint }) => ({ line, fixHint }))).toEqual([
+      { line: 3, fixHint: expect.stringContaining("java.nio.file.Files.readString") },
+      { line: 4, fixHint: expect.stringContaining("java.io.*") },
+    ]);
+  });
+
+  it("passes immediate-tier lintFile on a clean pure .java file without tripping the 100ms per-file edit deadline", () => {
+    const root = mkdtempSync(join(tmpdir(), "loom-622-imm-"));
+    cleanup.push(root);
+    const rulesDir = join(root, ".claude", "linter", "rules");
+    const javaDir = join(root, "src", "main", "java", "com", "example", "domain");
+    mkdirSync(rulesDir, { recursive: true });
+    mkdirSync(javaDir, { recursive: true });
+    writeFileSync(join(rulesDir, "config.json"), JSON.stringify({
+      pureModules: ["src/main/java/com/example/domain/"],
+    }));
+    const cleanJava = join(javaDir, "Order.java");
+    writeFileSync(cleanJava, "package com.example.domain;\nimport net.jcip.annotations.Immutable;\npublic class Order {}\n");
+    expect(lintFile(cleanJava, "immediate", DEFAULT_RULES_DIR, rulesDir)).toEqual({ kind: "pass" });
   });
 });

@@ -14,17 +14,18 @@
  * - Diagnostics are identified by file, code and message, never by line, so
  *   moving code is not a new error and does not reset the repeat count. The
  *   identity is a multiset: a second identical error on another line counts.
- * - Memory is only trusted within REPEAT_WINDOW_MS. Memory lives per tsconfig
- *   in the user cache and outlives any one session, so an older baseline or
- *   repeat record belongs to someone else's edits and is not held against
- *   this one.
+ * - Memory is only trusted within REPEAT_WINDOW_MS. Memory lives per project
+ *   manifest in the user cache and outlives any one session, so an older
+ *   baseline or repeat record belongs to someone else's edits and is not held
+ *   against this one.
  *
- * Remedies are written per diagnostic code, in Loom's vocabulary: the
- * compiler supplies the numbers, this module supplies the words.
+ * Remedies are written per diagnostic code, in Loom's vocabulary: compilers
+ * supply numeric or string diagnostic codes, this module supplies the words.
  *
  * Pure module: no I/O, no clock, no randomness — `now` is an input. The shell
- * (handlers/type-diagnostics-runner.ts) runs `tsc`, loads and stores memory;
- * handlers/type-diagnostics-edit.ts maps one edit onto it for both harnesses.
+ * (handlers/type-diagnostics-runner.ts) dispatches to the matched language's
+ * compiler adapter, loads and stores memory; handlers/type-diagnostics-edit.ts
+ * maps one edit onto it for both harnesses.
  */
 
 import { match } from "ts-pattern";
@@ -47,9 +48,9 @@ export type TypeDiagnostic = Readonly<{
 export type GlobalTypeDiagnostic = Readonly<{ code: DiagnosticCode; message: string }>;
 
 export type TypeCheckOutcome =
-  /** tsc ran to completion; `diagnostics` is the whole program's located set. */
+  /** The compiler ran to completion; `diagnostics` is the whole project's located set. */
   | Readonly<{ kind: "completed"; diagnostics: readonly TypeDiagnostic[]; global: readonly GlobalTypeDiagnostic[] }>
-  /** Not a checkable situation (no tsconfig, no project TypeScript). Silent by design. */
+  /** Not a checkable situation (no project manifest or compiler). Silent by design. */
   | Readonly<{ kind: "unavailable"; reason: string }>
   /** Another check of the same project is still running (a cold build warming the cache). */
   | Readonly<{ kind: "busy" }>
@@ -59,7 +60,7 @@ export type TypeCheckOutcome =
 /** How many consecutive edits of one file left the same diagnostics, as of `at` (epoch ms). */
 export type RepeatRecord = Readonly<{ fingerprint: string; consecutive: number; at: number }>;
 
-/** What survives between runs for one tsconfig. */
+/** What survives between runs for one project. */
 export type TypeCheckMemory = Readonly<{
   /** When the completed run that produced this memory was judged (epoch ms). */
   recordedAt: number;
@@ -108,6 +109,11 @@ export function isJavaSource(path: string): boolean {
   return JAVA_SOURCE.test(path);
 }
 
+/** Whether any built-in compiler diagnostic adapter covers `path` (TypeScript, Rust, or Java). */
+export function isDiagnosticSource(path: string): boolean {
+  return isTypeScriptSource(path) || isRustSource(path) || isJavaSource(path);
+}
+
 /** Format a diagnostic code for display (`2322` → `TS2322`, `"E0308"` → `E0308`). */
 export const formatDiagnosticCode = (code: DiagnosticCode): string =>
   typeof code === "number" ? `TS${code}` : code;
@@ -134,7 +140,7 @@ export function parseTscOutput(output: string, compilerDir: string): Parsed {
       const columnNumber = Number(column);
       if (lineNumber < 1 || columnNumber < 1) { last = null; continue; }
       located.push({
-        file: isAbsolute(file) ? resolve(file) : resolve(compilerDir, file),
+        file: resolve(compilerDir, file),
         line: lineNumber,
         column: columnNumber,
         code: Number(code),
@@ -160,10 +166,10 @@ export function parseTscOutput(output: string, compilerDir: string): Parsed {
   return { located, global };
 }
 
-/** A tsc run that ended within its deadline: it either completed or failed. */
+/** A compiler run that ended within its deadline: it either completed or failed. */
 export type FinishedTypeCheck = Extract<TypeCheckOutcome, { kind: "completed" | "failed" }>;
 
-/** How a tsc process ended: an exit code, or the signal that stopped it. */
+/** How a compiler process ended: an exit code, or the signal that stopped it. */
 export type TscExit = Readonly<{ code: number | null; signal: string | null }>;
 
 function firstLine(text: string): string {
@@ -211,7 +217,11 @@ export function outcomeOfTscExit(exit: TscExit, output: string, compilerDir: str
   return outcomeOfCompilerExit("tsc", exit, output, (text) => parseTscOutput(text, compilerDir), [1, 2]);
 }
 
-function parseCargoErrorLine(line: string, projectDir: string): Readonly<{ located?: TypeDiagnostic; global?: GlobalTypeDiagnostic }> | null {
+type ParsedCargoLine =
+  | Readonly<{ kind: "located"; diagnostic: TypeDiagnostic }>
+  | Readonly<{ kind: "global"; diagnostic: GlobalTypeDiagnostic }>;
+
+function parseCargoErrorLine(line: string, projectDir: string): ParsedCargoLine | null {
   if (!line.startsWith("{")) return null;
   let raw: unknown;
   // unread-failure: non-JSON cargo status lines are ignored; only compiler-message JSON objects carry diagnostics
@@ -223,13 +233,12 @@ function parseCargoErrorLine(line: string, projectDir: string): Readonly<{ locat
   const spans = Array.isArray(msg.spans) ? msg.spans : [];
   const primary = spans.find((span): span is Record<string, unknown> => isRecord(span) && span.is_primary === true);
   if (primary === undefined || typeof primary.file_name !== "string") {
-    return { global: { code, message: msg.message } };
+    return { kind: "global", diagnostic: { code, message: msg.message } };
   }
   const lineNumber = typeof primary.line_start === "number" ? primary.line_start : 0;
   const columnNumber = typeof primary.column_start === "number" ? primary.column_start : 1;
-  if (lineNumber < 1 || columnNumber < 1) return { global: { code, message: msg.message } };
-  const file = isAbsolute(primary.file_name) ? resolve(primary.file_name) : resolve(projectDir, primary.file_name);
-  return { located: { file, line: lineNumber, column: columnNumber, code, message: msg.message } };
+  if (lineNumber < 1 || columnNumber < 1) return { kind: "global", diagnostic: { code, message: msg.message } };
+  return { kind: "located", diagnostic: { file: resolve(projectDir, primary.file_name), line: lineNumber, column: columnNumber, code, message: msg.message } };
 }
 
 /** Parse `cargo check --message-format=json` NDJSON output. Total. */
@@ -238,8 +247,9 @@ export function parseCargoCheckOutput(output: string, projectDir: string): Parse
   const global: GlobalTypeDiagnostic[] = [];
   for (const line of output.split(/\r?\n/)) {
     const parsed = parseCargoErrorLine(line.trim(), projectDir);
-    if (parsed?.located !== undefined) located.push(parsed.located);
-    if (parsed?.global !== undefined) global.push(parsed.global);
+    if (parsed === null) continue;
+    if (parsed.kind === "located") located.push(parsed.diagnostic);
+    else global.push(parsed.diagnostic);
   }
   return { located, global };
 }
@@ -264,7 +274,7 @@ export function parseJavacOutput(output: string, projectDir: string): Parsed {
       const columnNumber = col === undefined ? 1 : Number(col);
       if (lineNumber < 1 || columnNumber < 1) continue;
       located.push({
-        file: isAbsolute(rawFile) ? resolve(rawFile) : resolve(projectDir, rawFile),
+        file: resolve(projectDir, rawFile),
         line: lineNumber,
         column: columnNumber,
         code: "javac",
@@ -272,7 +282,8 @@ export function parseJavacOutput(output: string, projectDir: string): Parsed {
       });
       continue;
     }
-    const stripped = line.replace(/^\[ERROR\]\s*/, "");
+    // Strip only Maven's single separator space after `[ERROR]` so leading indentation on detail lines survives.
+    const stripped = line.replace(/^\[ERROR\] ?/, "");
     if (located.length > 0 && JAVAC_DETAIL.test(stripped)) {
       const last = located[located.length - 1];
       located[located.length - 1] = { ...last, message: `${last.message}\n  ${stripped.trim()}` };

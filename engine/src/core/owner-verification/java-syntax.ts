@@ -135,8 +135,6 @@ export type JavaFunctionSpan = Readonly<{
 export type JavaImportLocation = Readonly<{
   line: number;
   specifier: string;
-  isStatic: boolean;
-  isWildcard: boolean;
 }>;
 
 // ---------------------------------------------------------------------------
@@ -267,19 +265,38 @@ const qualifiedNameOf = (node: CstNode): string =>
     .map((token) => token.image)
     .join(".");
 
-/** One `import` declaration as the reach rule reads it; the grammar guarantees the qualified name. */
-function importOf(declaration: CstNode): JavaImport | undefined {
+type RawJavaImport = Readonly<{
+  name: string;
+  isStatic: boolean;
+  isWildcard: boolean;
+  line: number;
+  offset: number;
+}>;
+
+/** The single CST reading of one `importDeclaration`, shared by owner verification and linter rules. */
+function rawImportOf(declaration: CstNode): RawJavaImport | undefined {
   const qualified = rulesUnder(declaration, "packageOrTypeName")[0];
   if (qualified === undefined) return undefined;
-  const name = qualifiedNameOf(qualified);
-  const isStatic = tokensUnder(declaration, "Static").length > 0;
-  const isWildcard = tokensUnder(declaration, "Star").length > 0;
-  if (isStatic) {
-    return isWildcard
-      ? { kind: "static-wildcard", owner: name }
-      : { kind: "static-member", owner: name.split(".").slice(0, -1).join(".") };
+  const importToken = tokensUnder(declaration, "Import")[0];
+  return {
+    name: qualifiedNameOf(qualified),
+    isStatic: tokensUnder(declaration, "Static").length > 0,
+    isWildcard: tokensUnder(declaration, "Star").length > 0,
+    line: importToken?.startLine ?? declaration.location.startLine ?? 1,
+    offset: declaration.location.startOffset,
+  };
+}
+
+/** One `import` declaration as the reach rule reads it; the grammar guarantees the qualified name. */
+function importOf(declaration: CstNode): JavaImport | undefined {
+  const raw = rawImportOf(declaration);
+  if (raw === undefined) return undefined;
+  if (raw.isStatic) {
+    return raw.isWildcard
+      ? { kind: "static-wildcard", owner: raw.name }
+      : { kind: "static-member", owner: raw.name.split(".").slice(0, -1).join(".") };
   }
-  return isWildcard ? { kind: "class-wildcard", packageName: name } : { kind: "class", name };
+  return raw.isWildcard ? { kind: "class-wildcard", packageName: raw.name } : { kind: "class", name: raw.name };
 }
 
 const importsOf = (unit: CstNode): readonly JavaImport[] =>
@@ -733,7 +750,12 @@ function functionSpanOfNode(node: CstNode): Readonly<{ offset: number; span: Jav
     const anchor = node.name === "constructorDeclaration"
       ? rulesUnder(node, "constructorDeclarator")[0]
       : rulesUnder(node, "simpleTypeName")[0];
-    const name = firstIdentifierImage(anchor);
+    // For generic constructors (`public <T> Box(T x)`), constructorDeclarator contains
+    // typeParameters before simpleTypeName, so read simpleTypeName for the constructor name.
+    const nameNode = node.name === "constructorDeclaration" && anchor !== undefined
+      ? rulesUnder(anchor, "simpleTypeName")[0]
+      : anchor;
+    const name = firstIdentifierImage(nameNode);
     if (anchor === undefined || name === undefined) return null;
     return {
       offset: node.location.startOffset,
@@ -780,16 +802,11 @@ export const parseJavaImports = (text: string): DomainResult<readonly JavaImport
   const unit = ordinaryUnitOf(parsed.value) ?? parsed.value;
   const found = rulesUnder(unit, "importDeclaration")
     .flatMap((declaration) => {
-      const qualified = rulesUnder(declaration, "packageOrTypeName")[0];
-      if (qualified === undefined) return [];
-      const name = qualifiedNameOf(qualified);
-      const isStatic = tokensUnder(declaration, "Static").length > 0;
-      const isWildcard = tokensUnder(declaration, "Star").length > 0;
-      const importToken = tokensUnder(declaration, "Import")[0];
-      const line = importToken?.startLine ?? declaration.location.startLine ?? 1;
+      const raw = rawImportOf(declaration);
+      if (raw === undefined) return [];
       return [{
-        offset: declaration.location.startOffset,
-        entry: Object.freeze({ line, specifier: isWildcard ? `${name}.*` : name, isStatic, isWildcard }),
+        offset: raw.offset,
+        entry: Object.freeze({ line: raw.line, specifier: raw.isWildcard ? `${raw.name}.*` : raw.name }),
       }];
     })
     .sort((left, right) => left.offset - right.offset)

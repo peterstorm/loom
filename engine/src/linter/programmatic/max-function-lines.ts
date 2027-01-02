@@ -144,8 +144,9 @@ function countBraces(line: string): { open: number; close: number } {
 }
 
 /**
- * The Java measurement: a line that starts a function opens a span, tracked by
- * brace depth until it closes. A function nested in a tracked one is not seen.
+ * Fallback Java measurement for unparseable edits: a line that starts a
+ * function opens a span, tracked by brace depth until it closes. A function
+ * nested in a tracked one is not seen.
  */
 function bracketDepthSpans(content: string): readonly FunctionSpan[] {
   const spans: FunctionSpan[] = [];

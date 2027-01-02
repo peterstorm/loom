@@ -44,9 +44,8 @@ export type PurityClassification =
   | Readonly<{ kind: "test" }>
   | Readonly<{ kind: "unscoped" }>;
 
-/** Import specifiers that indicate I/O capability or ambient non-determinism */
-export const IO_IMPORTS: readonly string[] = [
-  // Node.js / TypeScript
+/** Node.js / TypeScript import specifiers that indicate I/O capability or ambient non-determinism. */
+export const SCRIPT_IO_IMPORTS: readonly string[] = Object.freeze([
   "node:fs",
   "node:net",
   "node:http",
@@ -69,7 +68,10 @@ export const IO_IMPORTS: readonly string[] = [
   "http",
   "https",
   "child_process",
-  // Java
+]);
+
+/** Java package/class import prefixes that indicate I/O capability. */
+export const JAVA_IO_IMPORTS: readonly string[] = Object.freeze([
   "java.io",
   "java.nio.file",
   "java.nio.channels",
@@ -79,12 +81,18 @@ export const IO_IMPORTS: readonly string[] = [
   "jakarta.servlet",
   "javax.servlet",
   "java.lang.ProcessBuilder",
-];
+]);
 
-/** Whether a Java import specifier names a banned I/O package/class (or `java.nio.*` wildcard). */
+/** Combined import specifiers that indicate I/O capability or ambient non-determinism. */
+export const IO_IMPORTS: readonly string[] = Object.freeze([
+  ...SCRIPT_IO_IMPORTS,
+  ...JAVA_IO_IMPORTS,
+]);
+
+/** Whether a Java import specifier names a banned Java I/O package/class (or `java.nio.*` wildcard). */
 function isJavaIoImport(specifier: string): boolean {
   if (specifier === "java.nio.*") return true;
-  return IO_IMPORTS.some((io) => specifier === io || specifier.startsWith(`${io}.`));
+  return JAVA_IO_IMPORTS.some((io) => specifier === io || specifier.startsWith(`${io}.`));
 }
 
 const JAVA_IMPORT_FALLBACK_RE = /^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;/;
@@ -229,7 +237,7 @@ function scriptIoImportViolations(
 
     for (const importMatch of imports.filter((match) => match.index >= lineStart && match.index < nextLineStart)) {
       const specifier = importMatch[1];
-      const isIOImport = IO_IMPORTS.some((io) => specifier === io || specifier.startsWith(io + "/"));
+      const isIOImport = SCRIPT_IO_IMPORTS.some((io) => specifier === io || specifier.startsWith(io + "/"));
       const offset = importMatch.index;
       const isAllowed = PURE_ALLOW_LIST.some((a) => specifier === a || specifier.startsWith(a + "/")) ||
         capabilityImports.some(({ start, end }) => offset >= start && offset + importMatch[0].length <= end);

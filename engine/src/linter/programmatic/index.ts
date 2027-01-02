@@ -309,6 +309,10 @@ function importBoundaryRules(config: ProgrammaticConfig, projectRoot: string | n
       extensions: [...SCRIPT_EXTENSIONS, ".java"],
       handler: (content, filePath) => ioInPureHandler(content, filePath, scope),
       tier: "immediate",
+      // Cold-loading java-parser on the first pure .java edit exceeds the 100ms
+      // per-file edit hook deadline; declaring firstCallSetup keeps setup out of
+      // the fail-closed deadline (zero cost on TS/JS edits).
+      firstCallSetup: true,
       fixHint: "Extract I/O to the imperative shell or inject via a dependency parameter",
       enabled: true,
       source: "default",

@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isTypeScriptSource } from "../../../src/core/type-diagnostics";
+import { isDiagnosticSource } from "../../../src/core/type-diagnostics";
 
 const BASH = spawnSync("bash", ["-c", "command -v bash"], { encoding: "utf-8" }).stdout.trim();
 const SHIM = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "hooks", "scripts", "type-diagnostics.sh");
@@ -60,8 +60,10 @@ describe("type-diagnostics.sh", () => {
     ["file_path", "/repo/src/view.tsx"],
     ["file_path", "src/esm.mts"],
     ["file_path", "src/cjs.cts"],
+    ["file_path", "src/lib.rs"],
+    ["file_path", "src/main/java/Order.java"],
     ["path", "src/a.ts"],
-  ])("hands a TypeScript edit (%s: %s) to the engine's type-diagnostics route", (key, path) => {
+  ])("hands a supported source edit (%s: %s) to the engine's type-diagnostics route", (key, path) => {
     const input = hookInput({ [key]: path });
     const run = runShim(input, { CLAUDE_PLUGIN_ROOT: stubPluginRoot() });
     expect(run.status).toBe(0);
@@ -79,12 +81,12 @@ describe("type-diagnostics.sh", () => {
   });
 
   it.each([
-    "src/a.ts", "src/a.tsx", "src/a.mts", "src/a.cts",
+    "src/a.ts", "src/a.tsx", "src/a.mts", "src/a.cts", "src/lib.rs", "src/Order.java",
     "src/a.d.ts", "src/a.d.mts", "src/a.d.cts", "src/a.js", "src/a.ts.bak", "README.md", "src/types.d.tsx",
   ])("forwards %s to the engine exactly when the core would check it", (path) => {
     const run = runShim(hookInput({ file_path: path }), { CLAUDE_PLUGIN_ROOT: stubPluginRoot() });
     expect(run.status).toBe(0);
-    expect(run.stdout !== "").toBe(isTypeScriptSource(path));
+    expect(run.stdout !== "").toBe(isDiagnosticSource(path));
   });
 
   it("skips the engine when switched off with LOOM_TYPE_DIAGNOSTICS=off", () => {

@@ -2031,7 +2031,6 @@
     "engine/src/handlers/subagent-stop/dispatch.ts::catch",
     "engine/src/handlers/type-diagnostics-run-slot.ts::catch",
     "engine/src/handlers/type-diagnostics-run-slot.ts::catch",
-    "engine/src/handlers/type-diagnostics-runner.ts::catch",
     "engine/src/handlers/type-diagnostics-runner.ts::located.ok",
     "engine/src/linter/clones/index-cache.ts::catch",
     "engine/src/linter/clones/project-corpus.ts::catch",
