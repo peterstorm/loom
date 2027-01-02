@@ -201,7 +201,7 @@ describe("directTestStage", () => {
     }));
   });
 
-  it("caps the stage end by question.deadlineMs when an outer deadline is tighter than budgetMs (loom#620)", async () => {
+  it("caps the stage end by stage deadlineMs when an outer deadline is tighter than budgetMs (loom#620)", async () => {
     const clock = { ms: 9_500 };
     const launches: string[] = [];
     const read = (path: string): ModuleRead =>
@@ -209,15 +209,38 @@ describe("directTestStage", () => {
         : path === "a.test.ts" ? { kind: "text", text: `import "./${LEDGER.path}";` }
           : { kind: "absent" };
     const stage = directTestStage({
-      direct: { found: [{ path: "a.test.ts", tookMs: null }], trialLimitMs: 1_000, budgetMs: 120_000, perFile: 10, countsAgainstBudget: true },
+      direct: { found: [{ path: "a.test.ts", tookMs: null }], trialLimitMs: 1_000, budgetMs: 120_000, perFile: 10 },
       expectation: emptyAcceptanceExpectation(1), longestRunMs: 300_000, now: () => clock.ms, read,
+      deadlineMs: 10_000,
     });
     // Outer deadline is only 500 ms away (< trialLimitMs of 1000 ms), even though budgetMs is 120 s.
     const killed = await stage.ask({
       file: LEDGER,
       text: SOURCE,
       filesToCome: 0,
-      deadlineMs: 10_000,
+      launch: (test) => success(async () => { launches.push(test); return GREEN; }),
+    });
+    expect(killed.size).toBe(0);
+    expect(launches).toEqual([]);
+    expect(stage.notAsked()).toEqual(["a.test.ts (no time left to try it alone)"]);
+  });
+
+  it("still honors budgetMs when deadlineMs is later than stageEnds (loom#620)", async () => {
+    const clock = { ms: 0 };
+    const launches: string[] = [];
+    const read = (path: string): ModuleRead =>
+      path === LEDGER.path ? { kind: "text", text: SOURCE }
+        : path === "a.test.ts" ? { kind: "text", text: `import "./${LEDGER.path}";` }
+          : { kind: "absent" };
+    const stage = directTestStage({
+      direct: { found: [{ path: "a.test.ts", tookMs: null }], trialLimitMs: 1_000, budgetMs: 500, perFile: 10 },
+      expectation: emptyAcceptanceExpectation(1), longestRunMs: 300_000, now: () => clock.ms, read,
+      deadlineMs: 100_000,
+    });
+    const killed = await stage.ask({
+      file: LEDGER,
+      text: SOURCE,
+      filesToCome: 0,
       launch: (test) => success(async () => { launches.push(test); return GREEN; }),
     });
     expect(killed.size).toBe(0);

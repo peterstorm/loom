@@ -35,21 +35,13 @@ export type DirectTests = Readonly<{
   budgetMs: number;
   /** How many tests one file gets at most: a file that most tests import has hundreds. */
   perFile: number;
-  /**
-   * When true, time spent in this stage counts against the caller's outer
-   * mutation budget rather than pausing it (Task Mutation Check, loom#620,
-   * stays inside its 480 s wall-clock deadline; Change Gate leaves this false
-   * per ADR-0208).
-   */
-  countsAgainstBudget?: boolean;
 }>;
 
-/** One file's question: its open mutants, its text, how many files may still ask after it, an optional outer deadline cap, and what forms a test's run in its worktree. */
+/** One file's question: its open mutants, its text, how many files may still ask after it, and what forms a test's run in its worktree. */
 export type DirectQuestion = Readonly<{
   file: FileMutants;
   text: string;
   filesToCome: number;
-  deadlineMs?: number;
   launch: (test: string) => DomainResult<RunTaskFile, string>;
 }>;
 
@@ -61,13 +53,14 @@ export type DirectTestStage = Readonly<{
   notAsked: () => readonly string[];
 }>;
 
-/** What one stage needs besides the mutants. */
+/** What one stage needs besides the mutants. Optional `deadlineMs` caps the stage to a shared outer deadline (loom#620). */
 type StageInput = Readonly<{
   direct: DirectTests;
   expectation: AcceptanceExpectation;
   longestRunMs: number;
   now: () => number;
   read: ReadModule;
+  deadlineMs?: number;
 }>;
 
 const placeOf = ({ path, line, column }: TaskMutant): string => `${path}:${line}:${column}`;
@@ -127,7 +120,7 @@ export function directTestStage(input: StageInput): DirectTestStage {
     ask: async (question) => {
       const started = now();
       const stageEnds = started + budgetMs - spentMs;
-      const boundedEnds = question.deadlineMs === undefined ? stageEnds : Math.min(stageEnds, question.deadlineMs);
+      const boundedEnds = input.deadlineMs === undefined ? stageEnds : Math.min(stageEnds, input.deadlineMs);
       try {
         return await askAll(question, boundedEnds);
       } finally {

@@ -22,12 +22,10 @@ import {
   type StopCheckRunnerLock,
   type StopChecksPorts,
 } from "../../core/affected-stop-check-types";
-import { directTestsForFiles, repositoryCandidateTests } from "../../core/direct-tests";
+import { directStopCheckTargets, selectDirectStopCheckTests } from "../../core/direct-tests";
 import { sha256Hex } from "../../core/digest";
 import type { ImplementationAuthorityDigest } from "../../core/implementation-completion";
-import { ownerLanguageOf } from "../../core/owner-verification/language";
 import { frozenRedThenGreenEra } from "../../core/proof-obligations";
-import { testFileClassOf } from "../../core/test-file-classification";
 import { runnableRunners } from "../../core/toolchains";
 import type { FrozenVerificationManifest } from "../../core/verification-manifest";
 import type { OpenStopCheck, StopEnd } from "../../core/open-stop-checks";
@@ -74,18 +72,11 @@ export type StopCheckShellPorts = StopChecksPorts<AttemptRepositoryRoot, Complet
 /** Maximum fast-fail direct test files run in the affected stop check's pre-stage (loom#620). */
 export const DIRECT_STOP_CHECK_TEST_CAP = 24;
 
-const isTypescriptSource = (path: string): boolean => {
-  const source = ownerLanguageOf(path);
-  return source.kind === "supported" && source.language === "typescript";
-};
-
 /**
  * Production direct-test discovery for the affected stop check (loom#620):
- * when the attempt changed TypeScript/JavaScript implementation files, gather
- * the Task's changed/declared tests plus up to `DIRECT_STOP_CHECK_TEST_CAP`
- * direct importers of those files so hub-module breakages block in seconds
- * before the full `affectedRunner` runs. Returns empty when only tests changed
- * (where `plan.command` already runs only those tests). Never throws.
+ * thin I/O adapter around `directStopCheckTargets` and
+ * `selectDirectStopCheckTests` supplying Git tree listing, file reads, and
+ * stderr logging for tree/read failures. Never throws.
  */
 export function observeDirectAffectedTests(
   root: AttemptRepositoryRoot,
@@ -96,10 +87,14 @@ export function observeDirectAffectedTests(
   const era = frozenRedThenGreenEra(manifest);
   const runners = runnableRunners(manifest);
   if (era.kind === "not-owed" || runners === null) return [];
-  const selected = affectedRunnerFiles(runners.affectedRunner.cwd, plan.selections);
-  const ownTests = selected.filter((path) => testFileClassOf(path, era.testFiles) === "test");
-  const changedSources = selected.filter((path) => testFileClassOf(path, era.testFiles) === "implementation" && isTypescriptSource(path));
-  if (changedSources.length === 0) return [];
+  const { ownTests, changedTsSources } = directStopCheckTargets(
+    affectedRunnerFiles(runners.affectedRunner.cwd, plan.selections),
+    era.testFiles,
+  );
+  if (changedTsSources.length === 0) return [];
+  if (ownTests.length >= DIRECT_STOP_CHECK_TEST_CAP) {
+    return Object.freeze(ownTests.slice(0, DIRECT_STOP_CHECK_TEST_CAP));
+  }
   let tree: readonly string[];
   try {
     tree = listTree(root);
@@ -107,9 +102,19 @@ export function observeDirectAffectedTests(
     process.stderr.write(`loom(stop-checks): skipping direct-import discovery at ${root}: ${describe(cause)}\n`);
     return Object.freeze(ownTests.slice(0, DIRECT_STOP_CHECK_TEST_CAP));
   }
-  const candidates = repositoryCandidateTests(tree, runners, era.testFiles, ownTests);
-  const direct = directTestsForFiles(changedSources, candidates, (path) => readRepositoryText(root, path), DIRECT_STOP_CHECK_TEST_CAP);
-  return Object.freeze([...new Set([...ownTests, ...direct.tests])].slice(0, DIRECT_STOP_CHECK_TEST_CAP));
+  const selected = selectDirectStopCheckTests(
+    ownTests,
+    changedTsSources,
+    tree,
+    runners,
+    era.testFiles,
+    (path) => readRepositoryText(root, path),
+    DIRECT_STOP_CHECK_TEST_CAP,
+  );
+  if (selected.unread.length > 0) {
+    process.stderr.write(`loom(stop-checks): direct-import discovery skipped unreadable files at ${root}: ${selected.unread.join("; ")}\n`);
+  }
+  return selected.tests;
 }
 
 const describe = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);

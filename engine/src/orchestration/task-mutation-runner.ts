@@ -343,7 +343,19 @@ export async function admitQuickTests<T>(
  */
 export type MutationOrder = Readonly<{ kind: "affected-only" }> | QuickTestsFirst;
 
-type QuickTestsFirst = Readonly<{ kind: "quick-tests-first"; fileRunner: FileRunner; quickLimitMs: number; togetherMs: number; direct: DirectTests }>;
+type QuickTestsFirst = Readonly<{
+  kind: "quick-tests-first";
+  fileRunner: FileRunner;
+  quickLimitMs: number;
+  togetherMs: number;
+  direct: DirectTests;
+  /**
+   * `"separate"` (default, Change Gate per ADR-0208) pauses the outer mutation
+   * clock while direct tests run; `"shared"` (Task Mutation Check, loom#620)
+   * bounds direct tests by the outer deadline and counts their time against it.
+   */
+  directBudget?: "separate" | "shared";
+}>;
 
 /** What runs one test file alone: `fileRunner`, from where the affected runner runs. */
 const aloneRunner = (fileRunner: FileRunner, { cwd }: AffectedRunner): AffectedRunner => ({ ...fileRunner, cwd });
@@ -495,8 +507,8 @@ async function quickTests(
   ));
 }
 
-/** What a step runs alone: the changed tests asked first, the direct tests' stage asked next, and what runs each of the stage's tests. */
-type AloneRuns = Readonly<{ quick: readonly QuickTest[]; stage: DirectTestStage; runner: AffectedRunner }>;
+/** What a step runs alone: the changed tests asked first, the direct tests' stage asked next, what runs each of the stage's tests, and whether the outer clock pauses during the direct stage. */
+type AloneRuns = Readonly<{ quick: readonly QuickTest[]; stage: DirectTestStage; runner: AffectedRunner; pauseOuterClock: boolean }>;
 
 /** One file's place in the step: who may be asked about it, how many after it may ask the direct tests, whether the affected run may still be asked, and the step's end. */
 type FileStep = Readonly<{ file: FileMutants; text: string; askers: MutationAskers<AloneRuns>; filesToCome: number; mayAskAffected: boolean; deadlineMs: number }>;
@@ -519,7 +531,6 @@ async function runFile(input: MutationRun, { file, text, askers, filesToCome, ma
       file: open,
       text,
       filesToCome,
-      ...(input.order.kind === "quick-tests-first" && input.order.direct.countsAgainstBudget === true ? { deadlineMs } : {}),
       launch: (test) => {
         const formed = commandOver(alone.runner, [test], longestRunOf(input, runner));
         return formed.ok ? success(over(formed.value)) : formed;
@@ -574,7 +585,9 @@ async function runFiles(
  * Another toolchain's test is left out before both, so it takes no place of a
  * file's.
  */
-async function aloneRuns(input: MutationRun, base: string, anyFile: string): Promise<DomainResult<AloneRuns & Readonly<{ leftOut: readonly LeftOutTest[] }> | null, string>> {
+async function aloneRuns(
+  input: MutationRun, base: string, anyFile: string, deadlineMs: number,
+): Promise<DomainResult<AloneRuns & Readonly<{ leftOut: readonly LeftOutTest[] }> | null, string>> {
   const { order, runners, root, expectation, now } = input;
   if (order.kind === "affected-only") return success(null);
   const { affectedRunner } = runners;
@@ -583,11 +596,18 @@ async function aloneRuns(input: MutationRun, base: string, anyFile: string): Pro
   if (!tried.ok) return tried;
   const { admitted, leftOut } = tried.value;
   const found = [...own.found, ...leftOut.flatMap(({ path, deferred }) => deferred ? [{ path, tookMs: null }] : [])];
+  const sharesBudget = order.directBudget === "shared";
   return success({
     quick: admitted,
     leftOut,
+    pauseOuterClock: !sharesBudget,
     stage: directTestStage({
-      direct: { ...order.direct, found }, expectation, longestRunMs: longestRunOf(input, affectedRunner), now, read: (path) => readRepositoryText(root, path),
+      direct: { ...order.direct, found },
+      expectation,
+      longestRunMs: longestRunOf(input, affectedRunner),
+      now,
+      read: (path) => readRepositoryText(root, path),
+      ...(sharesBudget ? { deadlineMs } : {}),
     }),
     runner: aloneRunner(order.fileRunner, affectedRunner),
   });
@@ -598,8 +618,9 @@ async function aloneRuns(input: MutationRun, base: string, anyFile: string): Pro
  * kill. That matters only when no mutant is killed and none survives, so such a
  * result is never given on their word: the affected run is asked about them all.
  *
- * The clock stands still while the direct tests are asked, which have a budget
- * of their own, so they take no time from the affected run.
+ * When `directBudget` is `"separate"` (default, ADR-0208), the outer clock
+ * stands still while the direct tests are asked, so they take no time from the
+ * affected run; when `"shared"` (loom#620), they share the outer deadline.
  */
 async function decide(input: MutationRun): Promise<ChangedLineAnswer> {
   const deadlineMs = input.now() + input.budgetMs;
@@ -609,13 +630,12 @@ async function decide(input: MutationRun): Promise<ChangedLineAnswer> {
   const files = mutantsByFile(selected.mutants);
   const [firstFile] = files;
   if (firstFile === undefined) return { result: taskMutationResultOf([], selected.candidates), evidence: NO_MUTATION_EVIDENCE };
-  const formed = await aloneRuns(input, base, firstFile.path);
+  const formed = await aloneRuns(input, base, firstFile.path, deadlineMs);
   if (!formed.ok) return unavailable(formed.error);
   const alone = formed.value;
   const leftOut = alone?.leftOut ?? [];
-  const pauseClockDuringDirect = input.order.kind === "quick-tests-first" && input.order.direct.countsAgainstBudget !== true;
-  const outsideStage: MutationRun = pauseClockDuringDirect
-    ? { ...input, now: () => input.now() - (alone?.stage.spentMs() ?? 0) }
+  const outsideStage: MutationRun = alone?.pauseOuterClock === true
+    ? { ...input, now: () => input.now() - alone.stage.spentMs() }
     : input;
   const under = (runs: AloneRuns | null): Promise<FileRuns> => runFiles(outsideStage, files, texts, runs, deadlineMs);
   const first = await under(alone);
@@ -681,12 +701,12 @@ function taskMutationOrder(
     fileRunner,
     quickLimitMs,
     togetherMs,
+    directBudget: "shared",
     direct: Object.freeze({
       found: taskCandidateTests(root, graph, duty, listTree),
       trialLimitMs: quickLimitMs,
       budgetMs: TASK_MUTATION_DIRECT_BUDGET_MS,
       perFile: TASK_MUTATION_DIRECT_PER_FILE,
-      countsAgainstBudget: true,
     }),
   });
 }
@@ -701,10 +721,13 @@ export async function runTaskMutationCheck(
   const execute = ports.execute ?? runOnce;
   const listTree = ports.listTree ?? ((at) => worktreeVisibleLeafPaths(at, "."));
   const order = taskMutationOrder(root, graph, duty, listTree);
-  const { result } = await faultAsUnavailable(() => decide({
+  const { result, evidence } = await faultAsUnavailable(() => decide({
     root, subject: `Task ${taskId}`, base: startSha, runners, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order, mutantCap: MUTANT_CAP_PER_TASK,
     longestRunMs: null, budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now, execute,
   }));
+  if (evidence.notAsked.length > 0) {
+    process.stderr.write(`loom(mutation-check): direct tests not asked for ${taskId}: ${evidence.notAsked.join("; ")}\n`);
+  }
   return result;
 }
 

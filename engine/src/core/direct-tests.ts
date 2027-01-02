@@ -123,18 +123,58 @@ export function repositoryCandidateTests(
   testFiles: FrozenTestFiles,
   excluded: readonly string[] = [],
 ): readonly FoundTest[] {
-  const skip = new Set(excluded);
-  const seen = new Set<string>();
+  const seen = new Set(excluded);
   const { cwd } = runners.affectedRunner;
   const out: FoundTest[] = [];
   for (const path of tree) {
-    if (skip.has(path) || seen.has(path)) continue;
+    if (seen.has(path)) continue;
     if (ownerOf(runners, path) !== null || !beneathCwd(cwd, path)) continue;
     if (!isTypescript(path) || testFileClassOf(path, testFiles) !== "test") continue;
     seen.add(path);
     out.push(Object.freeze({ path, tookMs: null }));
   }
   return Object.freeze(out);
+}
+
+/**
+ * Split the affected stop check's selected paths into the Task's own test files
+ * and its changed TypeScript/JavaScript implementation files (loom#620).
+ */
+export function directStopCheckTargets(
+  selected: readonly string[],
+  testFiles: FrozenTestFiles,
+): Readonly<{ ownTests: readonly string[]; changedTsSources: readonly string[] }> {
+  const ownTests = selected.filter((path) => testFileClassOf(path, testFiles) === "test");
+  const changedTsSources = selected.filter((path) => testFileClassOf(path, testFiles) === "implementation" && isTypescript(path));
+  return Object.freeze({ ownTests: Object.freeze(ownTests), changedTsSources: Object.freeze(changedTsSources) });
+}
+
+/**
+ * Pure selection policy for the affected stop check's fast-fail direct-test
+ * pre-stage (loom#620): combines the Task's own test files with direct
+ * importers of changed TS/JS source files up to `cap`, surfacing any unreadable
+ * files or tsconfig errors in `unread`.
+ */
+export function selectDirectStopCheckTests(
+  ownTests: readonly string[],
+  changedTsSources: readonly string[],
+  tree: readonly string[],
+  runners: RunnableRunners,
+  testFiles: FrozenTestFiles,
+  read: ReadModule,
+  cap: number,
+): LeadingTests {
+  if (changedTsSources.length === 0 || cap <= 0) {
+    return Object.freeze({ tests: Object.freeze([]), unread: Object.freeze([]) });
+  }
+  const keptOwn = ownTests.slice(0, cap);
+  const remaining = cap - keptOwn.length;
+  if (remaining <= 0) {
+    return Object.freeze({ tests: Object.freeze(keptOwn), unread: Object.freeze([]) });
+  }
+  const candidates = repositoryCandidateTests(tree, runners, testFiles, keptOwn);
+  const direct = directTestsForFiles(changedTsSources, candidates, read, remaining);
+  return Object.freeze({ tests: Object.freeze([...keptOwn, ...direct.tests]), unread: direct.unread });
 }
 
 /**

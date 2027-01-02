@@ -132,6 +132,50 @@ describe("observeDirectAffectedTests (loom#620)", () => {
     expect(found.length).toBe(DIRECT_STOP_CHECK_TEST_CAP);
   });
 
+  it("returns empty without scanning the tree when only non-TypeScript implementation files changed", () => {
+    const root = tempRoot();
+    const manifest = mutationManifest({ affectedRunner: AFFECTED_RUNNER, acceptanceRunner: ACCEPTANCE_RUNNER, testFileSuffixes: ["Test.java"] });
+    const graph = makeGraph(manifest, ["src/Alert.java", "src/AlertTest.java"]);
+    const planned = planStopChecks(graph, "T1", changed(root, "src/Alert.java"), { ...NO_ATTEMPT_TREE, exists: () => true });
+    if (planned.kind !== "known" || planned.affected.kind !== "on") throw new Error("expected on plan");
+    const listTree = vi.fn(() => ["src/Alert.java", "src/AlertTest.java"]);
+    expect(observeDirectAffectedTests(root, manifest, planned.affected, listTree)).toEqual([]);
+    expect(listTree).not.toHaveBeenCalled();
+  });
+
+  it("skips tree scanning when ownTests already fills DIRECT_STOP_CHECK_TEST_CAP", () => {
+    const root = tempRoot();
+    const ownTests = Array.from({ length: DIRECT_STOP_CHECK_TEST_CAP + 2 }, (_, idx) => `src/own-${idx}.test.ts`);
+    const manifest = mutationManifest({ affectedRunner: AFFECTED_RUNNER, acceptanceRunner: ACCEPTANCE_RUNNER, testFileSuffixes: [".test.ts"] });
+    const graph = makeGraph(manifest, ["src/hub.ts", ...ownTests]);
+    const planned = planStopChecks(graph, "T1", changed(root, "src/hub.ts"), { ...NO_ATTEMPT_TREE, exists: () => true });
+    if (planned.kind !== "known" || planned.affected.kind !== "on") throw new Error("expected on plan");
+    const listTree = vi.fn(() => ["src/hub.ts", ...ownTests, "src/caller.test.ts"]);
+    const found = observeDirectAffectedTests(root, manifest, planned.affected, listTree);
+    expect(found).toEqual(ownTests.slice(0, DIRECT_STOP_CHECK_TEST_CAP));
+    expect(listTree).not.toHaveBeenCalled();
+  });
+
+  it("logs unread diagnostics to stderr when a candidate test or tsconfig cannot be parsed", () => {
+    const root = tempRoot();
+    writeRepoFile(root, "src/hub.ts", "export const hub = 1;\n");
+    writeRepoFile(root, "src/hub.test.ts", 'import { hub } from "./hub";\n');
+    writeRepoFile(root, "tsconfig.json", "{ broken json");
+    writeRepoFile(root, "src/caller.test.ts", 'import { hub } from "@/hub";\n');
+    const manifest = mutationManifest({ affectedRunner: AFFECTED_RUNNER, acceptanceRunner: ACCEPTANCE_RUNNER, testFileSuffixes: [".test.ts"] });
+    const graph = makeGraph(manifest, ["src/hub.ts", "src/hub.test.ts"]);
+    const planned = planStopChecks(graph, "T1", changed(root, "src/hub.ts"), { ...NO_ATTEMPT_TREE, exists: () => true });
+    if (planned.kind !== "known" || planned.affected.kind !== "on") throw new Error("expected on plan");
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const found = observeDirectAffectedTests(root, manifest, planned.affected, () => ["src/hub.ts", "src/hub.test.ts", "src/caller.test.ts"]);
+      expect(found).toEqual(["src/hub.test.ts"]);
+      expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("direct-import discovery skipped unreadable files"));
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
   it("falls back to own tests and logs stderr when listTree throws", () => {
     const root = tempRoot();
     const manifest = mutationManifest({ affectedRunner: AFFECTED_RUNNER, testFileSuffixes: [".test.ts"] });
@@ -156,6 +200,9 @@ describe("runStopChecks direct-test fast-fail pre-stage (loom#620)", () => {
     onRun: (command: StopCheckCommand) => Readonly<{ result: CompletionCheckRunnerResult; bytes?: Uint8Array }>;
     now?: () => number;
     hookStartedAtMs?: number;
+    fileList?: readonly string[];
+    changedFile?: string;
+    onDirectDiscovery?: () => void;
   }>) {
     const root = tempRoot();
     const launches: StopCheckCommand[] = [];
@@ -179,17 +226,20 @@ describe("runStopChecks direct-test fast-fail pre-stage (loom#620)", () => {
       blocks: UNKEPT_BLOCK_COUNTERS,
       pathExists: () => true,
       spellWrite: (_r, p) => ({ ok: true, value: p }),
-      directAffectedTests: () => options.directFiles,
+      directAffectedTests: () => {
+        options.onDirectDiscovery?.();
+        return options.directFiles;
+      },
       keepOpen: () => null,
       now: options.now ?? (() => 1_000_000),
     };
     const input: StopChecksInput = {
-      loadGraph: () => makeGraph(options.manifest),
+      loadGraph: () => makeGraph(options.manifest, options.fileList),
       stateFilePath: join(root, ".loom/active_task_graph.json"),
       taskId: "T1",
       attempt: null,
       agentKey: "s.a",
-      changedFiles: () => ({ kind: "observed", changed: changed(root, "src/hub.ts") }),
+      changedFiles: () => ({ kind: "observed", changed: changed(root, options.changedFile ?? "src/hub.ts") }),
       taskMutation: () => TASK_RECORD_CHECK_OFF,
       taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
       lint: () => ({ ok: true, value: { kind: "clean" } }),
@@ -220,7 +270,8 @@ describe("runStopChecks direct-test fast-fail pre-stage (loom#620)", () => {
     expect(launches).toHaveLength(1);
     expect(launches[0].args.slice(-2)).toEqual(["src/hub.test.ts", "src/caller.test.ts"]);
     expect(launches[0].args[0]).toBe("run");
-    expect(launches[0].timeoutMs).toBeLessThanOrEqual(60_000);
+    // Slack above 240 s AFFECTED_RUNNER at fresh 270 s stop budget is 30 s.
+    expect(launches[0].timeoutMs).toBe(30_000);
   });
 
   it("still runs the full affected runner when the direct pre-stage passes", async () => {
@@ -282,7 +333,52 @@ describe("runStopChecks direct-test fast-fail pre-stage (loom#620)", () => {
     expect(passingRun.launches).toHaveLength(1);
   });
 
-  it("falls through to the full affected runner when the direct pre-stage cannot build a command or times out", async () => {
+  it("skips direct discovery and pre-stage when remaining hook budget is smaller than directTimeoutMs", async () => {
+    const manifest = mutationManifest({ affectedRunner: AFFECTED_RUNNER, acceptanceRunner: ACCEPTANCE_RUNNER, testFileSuffixes: [".test.ts"] });
+    const hookStartedAtMs = 1_000_000;
+    // Leave 30 s before deadline (< 60 s baseDirectTimeoutMs and < 240 s AFFECTED_RUNNER).
+    const nowAt = hookStartedAtMs + STOP_HOOK_BUDGET_MS - SETTLEMENT_RESERVE_MS - 30_000;
+    const discovered = vi.fn();
+    const { ports, input, launches } = setup({
+      manifest,
+      directFiles: ["src/hub.test.ts"],
+      hookStartedAtMs,
+      now: () => nowAt,
+      onDirectDiscovery: discovered,
+      onRun: (command) => makeResult(command, [{ file: "src/hub.test.ts", name: "hub > ok", outcome: "passed" }]),
+    });
+
+    const outcome = await runStopChecks(input, ports);
+
+    expect(outcome.kind).toBe("note");
+    if (outcome.kind !== "note") throw new Error("expected budget-exhausted note");
+    expect(outcome.message).toContain("stop hook budget was exhausted before the affected runner could run in full");
+    expect(discovered).not.toHaveBeenCalled();
+    expect(launches).toHaveLength(0);
+  });
+
+  it("caps directTimeoutMs to slack above plan.command.timeoutMs and skips pre-stage when slack is below 5 s", async () => {
+    const manifest = mutationManifest({ affectedRunner: AFFECTED_RUNNER, acceptanceRunner: ACCEPTANCE_RUNNER, testFileSuffixes: [".test.ts"] });
+    const hookStartedAtMs = 1_000_000;
+    const deadline = hookStartedAtMs + STOP_HOOK_BUDGET_MS - SETTLEMENT_RESERVE_MS;
+    // 242 s left => 2 s slack above 240 s affectedRunner (< 5 s floor), so skip pre-stage and run full affectedRunner directly.
+    const discovered = vi.fn();
+    const tight = setup({
+      manifest,
+      directFiles: ["src/hub.test.ts"],
+      hookStartedAtMs,
+      now: () => deadline - 242_000,
+      onDirectDiscovery: discovered,
+      onRun: (command) => makeResult(command, [{ file: "src/hub.test.ts", name: "hub > ok", outcome: "passed" }]),
+    });
+
+    expect(await runStopChecks(tight.input, tight.ports)).toEqual({ kind: "passed" });
+    expect(discovered).not.toHaveBeenCalled();
+    expect(tight.launches).toHaveLength(1);
+    expect(tight.launches[0].args[0]).toBe("related");
+  });
+
+  it("falls through to the full affected runner when the direct pre-stage cannot build a command or times out, logging diagnostics", async () => {
     const manifest = mutationManifest({ affectedRunner: AFFECTED_RUNNER, acceptanceRunner: ACCEPTANCE_RUNNER, testFileSuffixes: [".test.ts"] });
     const engineManifest = mutationManifest({
       affectedRunner: { ...AFFECTED_RUNNER, cwd: "engine" },
@@ -292,47 +388,19 @@ describe("runStopChecks direct-test fast-fail pre-stage (loom#620)", () => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       // Command refusal (file outside runner.cwd) logs and falls through to full affected run.
-      const refusedRoot = tempRoot();
-      const refusedLaunches: StopCheckCommand[] = [];
-      const refusedReports = new Map<string, Uint8Array>();
-      const refusedPorts: StopCheckShellPorts = {
-        attemptRoot: () => ({ ok: true, root: refusedRoot }),
-        acquireRunner: () => ({ kind: "acquired", release: () => null }),
-        runCheck: async (command) => {
-          refusedLaunches.push(command);
-          const answer = makeResult(command, [{ file: "engine/src/hub.test.ts", name: "hub > ok", outcome: "passed" }]);
-          if (command.reportPolicy.kind === "required-file") {
-            refusedReports.set(join(refusedRoot, command.reportPolicy.path), answer.bytes);
-          }
-          return answer.result;
-        },
-        readReport: (path) => refusedReports.get(path) ?? new Uint8Array(),
-        blocks: UNKEPT_BLOCK_COUNTERS,
-        pathExists: () => true,
-        spellWrite: (_r, p) => ({ ok: true, value: p }),
-        directAffectedTests: () => ["outside/escape.test.ts"],
-        keepOpen: () => null,
-        now: () => 1_000_000,
-      };
-      const refusedInput: StopChecksInput = {
-        loadGraph: () => makeGraph(engineManifest, ["engine/src/hub.ts", "engine/src/hub.test.ts"]),
-        stateFilePath: join(refusedRoot, ".loom/active_task_graph.json"),
-        taskId: "T1",
-        attempt: null,
-        agentKey: "s.a",
-        changedFiles: () => ({ kind: "observed", changed: changed(refusedRoot, "engine/src/hub.ts") }),
-        taskMutation: () => TASK_RECORD_CHECK_OFF,
-        taskOwnerCheck: () => TASK_RECORD_CHECK_OFF,
-        lint: () => ({ ok: true, value: { kind: "clean" } }),
-        hookStartedAtMs: 1_000_000,
-        undelivered: async () => null,
-      };
-      expect(await runStopChecks(refusedInput, refusedPorts)).toEqual({ kind: "passed" });
-      expect(refusedLaunches).toHaveLength(1);
-      expect(refusedLaunches[0].args[0]).toBe("related");
+      const refused = setup({
+        manifest: engineManifest,
+        directFiles: ["outside/escape.test.ts"],
+        fileList: ["engine/src/hub.ts", "engine/src/hub.test.ts"],
+        changedFile: "engine/src/hub.ts",
+        onRun: (command) => makeResult(command, [{ file: "engine/src/hub.test.ts", name: "hub > ok", outcome: "passed" }]),
+      });
+      expect(await runStopChecks(refused.input, refused.ports)).toEqual({ kind: "passed" });
+      expect(refused.launches).toHaveLength(1);
+      expect(refused.launches[0].args[0]).toBe("related");
       expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("skipping direct-test pre-stage"));
 
-      // Timeout during direct pre-stage does not block or pass; falls through to full affected run.
+      // Timeout during direct pre-stage logs reason, does not block or pass, and falls through to full affected run.
       let call = 0;
       const timedOut = setup({
         manifest,
@@ -348,6 +416,7 @@ describe("runStopChecks direct-test fast-fail pre-stage (loom#620)", () => {
       expect(timedOut.launches).toHaveLength(2);
       expect(timedOut.launches[0].args[0]).toBe("run");
       expect(timedOut.launches[1].args[0]).toBe("related");
+      expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("direct-test pre-stage for T1 did not decide"));
     } finally {
       stderrSpy.mockRestore();
     }

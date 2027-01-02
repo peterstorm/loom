@@ -111,6 +111,41 @@ describe("runTaskMutationCheck fast-test prioritization (loom#620)", () => {
     expect(result.kind).toBe("unavailable");
   });
 
+  it("skips direct tests and logs notAsked when declared quick tests leave less than one trial before TASK_RECORD_CHECK_DEADLINE_MS", async () => {
+    const at = taskMutationRepo({ tests: "weak" });
+    at.write(DIRECT, ledgerTestText("strong"));
+    const duty = taskMutationDuty(at.graph, LEDGER.taskId);
+    if (duty.kind !== "owed") throw new Error("expected owed duty");
+
+    let clockMs = 0;
+    const runs: string[] = [];
+    let mutantCalls = 0;
+    const execute: ExecuteMatrixTest = async (workspace, command, variant) => {
+      const files = command.args.slice(1).join(" ");
+      runs.push(files);
+      if (files === LEDGER.test && variant.kind === "mutant") {
+        mutantCalls++;
+        // Leave only 10 s before TASK_RECORD_CHECK_DEADLINE_MS (< 30 s runner timeout) after the first quick mutant run.
+        if (mutantCalls === 1) clockMs = TASK_RECORD_CHECK_DEADLINE_MS - 10_000;
+      }
+      return runOnce(workspace, command, variant);
+    };
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const result = await runTaskMutationCheck(
+        { root: at.root, graph: at.graph, duty, now: () => clockMs },
+        { execute },
+      );
+      expect(runs).toContain(LEDGER.test);
+      expect(runs).not.toContain(DIRECT);
+      expect(runs).not.toContain(WIDE);
+      expect(result.kind).toBe("unavailable");
+      expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining(`${DIRECT} (no time left to try it alone)`));
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
   it("falls back to declared tests and the affected run when repository tree listing throws, logging the cause", async () => {
     const at = taskMutationRepo({ tests: "strong" });
     const duty = taskMutationDuty(at.graph, LEDGER.taskId);

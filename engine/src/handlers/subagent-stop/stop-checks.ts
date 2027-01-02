@@ -773,44 +773,56 @@ const resultOf = <Plan>(arm: Arm<Plan>): CheckResult => isRunnable(arm) ? IDLE :
 
 /** Longest timeout allowed for the fast-fail direct-test pre-stage of the affected stop check (loom#620). */
 const DIRECT_STOP_CHECK_TIMEOUT_MS = 60_000;
+/** Shortest slack worth launching the direct-test pre-stage when the full affected runner still fits. */
+const MIN_DIRECT_STOP_CHECK_TIMEOUT_MS = 5_000;
 
 /**
  * Fast-fail pre-stage for the affected stop check (loom#620): runs changed,
  * declared, and direct-importing tests via `fileRunnerOf` before the full
  * `affectedRunner` so hub-module breakages block in seconds instead of timing
- * out the stop hook. Returns a failing `CheckResult` immediately when a direct
- * test fails, or null so the full affected check proceeds (never falsely
- * passing on a partial subset).
+ * out the stop hook. When the full affected runner fits the remaining budget,
+ * the pre-stage is capped to the slack above `plan.command.timeoutMs` so a
+ * passing pre-stage never starves the full run. Returns a `Failing` result
+ * immediately when a direct test fails, or null so the full affected check
+ * proceeds (never falsely passing on a partial subset).
  */
 async function tryDirectAffectedPreStage(
-  input: StopChecksInput,
+  taskId: string,
   plan: OnAffected,
   context: AffectedContext,
   root: AttemptRepositoryRoot,
   deadline: number,
   ports: StopCheckShellPorts,
-): Promise<CheckResult | null> {
+): Promise<Failing | null> {
   const manifest = context.graph.verification_manifest;
   if (ports.directAffectedTests === undefined || manifest?.affectedRunner === undefined) return null;
-  const directFiles = nonEmpty(ports.directAffectedTests(root, manifest, plan));
-  if (directFiles === null) return null;
+  const left = deadline - ports.now();
   const fileRunner = fileRunnerOf(manifest.affectedRunner, manifest.acceptanceRunner);
   const directRunner: AffectedRunner = { ...fileRunner, cwd: manifest.affectedRunner.cwd };
-  const directTimeoutMs = Math.min(DIRECT_STOP_CHECK_TIMEOUT_MS, directRunner.timeoutMs);
-  if (deadline - ports.now() < directTimeoutMs) return null;
+  const baseDirectTimeoutMs = Math.min(DIRECT_STOP_CHECK_TIMEOUT_MS, directRunner.timeoutMs);
+  const minDirectTimeoutMs = Math.min(MIN_DIRECT_STOP_CHECK_TIMEOUT_MS, baseDirectTimeoutMs);
+  const directTimeoutMs = left >= plan.command.timeoutMs
+    ? Math.min(baseDirectTimeoutMs, left - plan.command.timeoutMs)
+    : baseDirectTimeoutMs;
+  if (directTimeoutMs < minDirectTimeoutMs || left < directTimeoutMs) return null;
+  const directFiles = nonEmpty(ports.directAffectedTests(root, manifest, plan));
+  if (directFiles === null) return null;
   const command = runnerCommandWithin(directRunner, directFiles, directTimeoutMs);
   if (!command.ok) {
-    process.stderr.write(`loom(stop-checks): skipping direct-test pre-stage for ${input.taskId}: ${command.error}\n`);
+    process.stderr.write(`loom(stop-checks): skipping direct-test pre-stage for ${taskId}: ${command.error}\n`);
     return null;
   }
   const directResult = await runAffected(
-    input.taskId,
+    taskId,
     { ...plan, command: command.value, reportPath: directRunner.report.path },
     context,
     root,
     ports,
   );
-  return directResult.kind === "failing" ? directResult : null;
+  if (directResult.kind === "undecided") {
+    process.stderr.write(`loom(stop-checks): direct-test pre-stage for ${taskId} did not decide: ${directResult.reason}\n`);
+  }
+  return failingOf(directResult);
 }
 
 /** Run the direct-test pre-stage when configured, then the full affected runner while budget holds its whole timeout. */
@@ -828,7 +840,7 @@ async function runAffectedWithinBudget(
     expectation: graphAcceptanceExpectation(graph, task.wave),
     stubbed: engineStubbedContracts(graph),
   });
-  const directFailure = await tryDirectAffectedPreStage(input, plan, context, root, deadline, ports);
+  const directFailure = await tryDirectAffectedPreStage(input.taskId, plan, context, root, deadline, ports);
   if (directFailure !== null) return directFailure;
   const left = deadline - ports.now();
   if (left < plan.command.timeoutMs) {
