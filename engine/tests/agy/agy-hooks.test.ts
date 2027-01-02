@@ -571,7 +571,7 @@ describe("Child PreInvocation & PreToolUse guards", () => {
     writeFileSync(stateFile, JSON.stringify({ current_phase: "execute", tasks: [] }), "utf8");
     process.env.LOOM_STATE_PATH = stateFile;
 
-    // Non-Loom child (e.g. research) is still blocked by guardStateFile.
+    // Non-Loom child (e.g. research) is admitted at PreInvocation and held to shared safety guards at PreToolUse.
     writeAgySpawnSidecar({
       schemaVersion: 1,
       rootConversationId: PARENT_ID,
@@ -585,6 +585,10 @@ describe("Child PreInvocation & PreToolUse guards", () => {
       startState: "ready",
       startError: null,
     });
+    expect(await dispatchAgyHook("pre-invocation", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+    }))).toEqual({});
     expect(await dispatchAgyHook("pre-tool-use", payloadJson({
       conversationId: CHILD_ID,
       rootConversationId: PARENT_ID,
@@ -1196,10 +1200,13 @@ describe("Parent SessionStart, PreInvocation note draining, post-compaction resu
 });
 
 describe("Parent rules gate on agy", () => {
-  it("admits an ungated parent run_command with an empty JSON response", async () => {
+  it("admits an ungated parent run_command with an empty JSON response and blocks manage_task send_input", async () => {
     expect(await dispatchAgyHook("pre-tool-use", payloadJson({
       toolCall: { name: "run_command", args: { CommandLine: "ls" } },
     }))).toEqual({});
+    expect(await dispatchAgyHook("pre-tool-use", payloadJson({
+      toolCall: { name: "manage_task", args: { Action: "send_input", TaskId: "t1", Input: "ls\n" } },
+    }))).toMatchObject({ decision: "deny", reason: expect.stringContaining("manage_task send_input") });
   });
 
   it("blocks edits until all required Loom rules/skills and the target file are read post-CHECKPOINT, while exempting agy scratch dir", async () => {
@@ -1210,13 +1217,24 @@ describe("Parent rules gate on agy", () => {
     const transcriptPath = join(root, "parent-transcript.jsonl");
     writeFileSync(transcriptPath, `${JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "edit" })}\n`, "utf8");
 
-    // 1. Blocked before reading rules.
+    // 1. Blocked before reading rules (both direct edits and short code-mutating run_command without ellipsis truncation).
     const blocked = await dispatchAgyHook("pre-tool-use", payloadJson({
       transcriptPath,
       stepIdx: 2,
       toolCall: { name: "edit_file", args: { Path: targetFile, Target: "1", Replacement: "2" } },
     }));
     expect(blocked).toMatchObject({ decision: "deny", reason: expect.stringContaining("read_file") });
+
+    const shortCmd = "echo x > src.ts";
+    const blockedCmd = await dispatchAgyHook("pre-tool-use", payloadJson({
+      transcriptPath,
+      stepIdx: 2,
+      toolCall: { name: "run_command", args: { CommandLine: shortCmd } },
+    }));
+    expect(blockedCmd).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining(`mutate code files via run_command: ${shortCmd},`),
+    });
 
     // 2. Scratch file under <appDataDir>/brain/<conversationId>/scratch/ is exempt.
     const scratchTarget = join(root, "appdata", "brain", PARENT_ID, "scratch", "tmp.ts");

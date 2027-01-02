@@ -152,6 +152,9 @@ export async function handleAgyParentPreInvocation(payload: AgyHookPayload): Pro
 export async function handleAgyParentPreToolUse(payload: AgyHookPayload): Promise<AgyHookResponse> {
   if (payload.toolName === "invoke_subagent") return handleAgyPreInvokeSubagent(payload);
   if (payload.toolName === "define_subagent") return handleAgyPreDefineSubagent(payload);
+  if (payload.toolName === "manage_task" && payload.toolArgs.Action === "send_input") {
+    return agyDeny("BLOCKED: typing into a running command via manage_task send_input cannot be judged; pass input when starting run_command.");
+  }
 
   const claudeJson = JSON.stringify(toClaudeToolPayload(payload));
   if (payload.toolName === "write_file" || payload.toolName === "edit_file") {
