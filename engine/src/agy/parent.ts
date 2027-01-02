@@ -138,8 +138,11 @@ export async function handleAgyParentPreInvocation(payload: AgyHookPayload): Pro
   const stopCheckText = renderStopCheckNotes(drained.notes);
   if (stopCheckText !== null) messages.push(stopCheckText);
   for (const fault of drained.faults) process.stderr.write(`loom(agy): unreadable note sidecar: ${fault}\n`);
+  if (drained.faults.length > 0) {
+    messages.push(`Loom could not read ${drained.faults.length} stop-check note(s): ${drained.faults.join("; ")}`);
+  }
 
-  if (payload.invocationNum === 0 && needsPostCompactionResume(payload.transcriptPath)) {
+  if (needsPostCompactionResume(payload.transcriptPath)) {
     const resumeText = resumeContextForCwd(payload.cwd);
     if (resumeText !== null) messages.push(resumeText);
   }
@@ -192,10 +195,11 @@ export async function composeAgyEditPostResult(
     }
   }
   if (notices.length === 0) return AGY_EMPTY_RESPONSE;
-  const original = payload.result
-    ?? readAgyStepResultFromTranscript(payload.transcriptPath, payload.stepIdx)
-    ?? payload.error;
-  const base = original !== null && original !== "" ? original : "File edit succeeded.";
+  const nonEmpty = (value: string | null): string | null => (value !== null && value !== "" ? value : null);
+  const original = nonEmpty(payload.result)
+    ?? nonEmpty(readAgyStepResultFromTranscript(payload.transcriptPath, payload.stepIdx))
+    ?? nonEmpty(payload.error);
+  const base = original ?? "File edit succeeded.";
   return agyOverwriteResult(`${base}\n\n${notices.join("\n\n")}`);
 }
 

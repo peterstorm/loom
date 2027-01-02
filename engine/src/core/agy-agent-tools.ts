@@ -107,8 +107,8 @@ function hasFlagBeforeDoubleDash(args: readonly (string | null)[]): boolean {
 }
 
 /** Admit `rg` strictly when every argument has one static spelling and no command-executing option appears anywhere. */
-function isSafeRipgrep(words: readonly string[], spell: (word: string) => string | null): boolean {
-  if (words[0] === undefined || commandName(words[0]) !== "rg") return false;
+function isSafeRipgrep(words: readonly [string, ...string[]], spell: (word: string) => string | null): boolean {
+  if (commandName(words[0]) !== "rg") return false;
   const spellings = words.slice(1).map(spell);
   if (spellings.some((word) => word === null)) return false;
   const concrete = spellings as readonly string[];
@@ -139,10 +139,8 @@ function isStrictLocalReadOnlyFilter(words: readonly string[], spell: (word: str
 }
 
 /** Admit `grep`/`egrep`/`fgrep` or simple local read-only commands when every word has one static spelling. */
-function isStrictLocalReadOnlyCommand(words: readonly string[], spell: (word: string) => string | null): boolean {
-  const headWord = words[0];
-  if (headWord === undefined) return false;
-  const headSpelling = spell(headWord);
+function isStrictLocalReadOnlyCommand(words: readonly [string, ...string[]], spell: (word: string) => string | null): boolean {
+  const headSpelling = spell(words[0]);
   if (headSpelling === null) return false;
   if (!STRICT_LOCAL_READONLY_COMMANDS.has(headSpelling)) return false;
   return words.slice(1).every((word) => spell(word) !== null);
@@ -170,8 +168,9 @@ function isReadOnlySegment(rawSegment: string, budget: ReadingBudget): boolean {
   if (hasOutputRedirect(text)) return false;
   // Refuse any environment variable prefix (`PATH=...`, `LD_PRELOAD=...`, `RIPGREP_CONFIG_PATH=...`, etc.).
   if (stripEnvPrefix(text) !== text) return false;
-  const words = stripSafeStderrRedirects(shellWords(text));
-  if (words.length === 0) return false;
+  const [head, ...rest] = stripSafeStderrRedirects(shellWords(text));
+  if (head === undefined) return false;
+  const words: readonly [string, ...string[]] = [head, ...rest];
   const staticSpell = spellingWithin(budget);
   const spell = (word: string): string | null => literalSpelling(word) ?? staticSpell(word);
   return isStrictLocalReadOnlyCommand(words, spell)

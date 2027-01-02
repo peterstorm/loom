@@ -1,14 +1,15 @@
 /**
- * `helper agy-install` — generate and atomically install (or safely remove)
- * Loom's Antigravity CLI (`agy`) plugin (ADR-0233).
+ * `helper agy-install` — generate and install (or safely remove) Loom's
+ * Antigravity CLI (`agy`) plugin (ADR-0233).
  *
  * Default destination: `~/.gemini/config/plugins/loom` (`--global`).
  * Optional workspace destination: `--workspace <dir>` (`<dir>/.agents/plugins/loom`).
  *
- * Hardened against symlink escapes (checks every path component below the
- * home/workspace root), non-generated directories (verifies `.loom-generated`
+ * Hardened against symlink escapes (checks every path component below
+ * `anchorRoot` when supplied, which the CLI always sets to the home or
+ * workspace root), non-generated directories (verifies `.loom-generated`
  * via `O_NOFOLLOW | O_NONBLOCK` and `generator === "loom"`), path traversal,
- * and partial writes (atomic sibling staging + safe rollback).
+ * and partial writes (sibling staging with rename-and-rollback).
  */
 
 import { randomUUID } from "node:crypto";
@@ -44,7 +45,7 @@ import { isRecord } from "../../core/plain-record";
 import type { HookHandler, HookResult } from "../../types";
 import { describeCause } from "../../utils/describe-cause";
 import { LOOM_PACKAGE_ROOT } from "../../utils/loom-package-root";
-import { argumentValue, hasFlag, unconsumedValueArguments } from "./cli-args";
+import { argumentValues, hasFlag, unconsumedValueArguments } from "./cli-args";
 
 const USAGE =
   "Usage: helper agy-install [--global | --workspace <dir>] [--uninstall] [--package-root <dir>]";
@@ -297,7 +298,11 @@ export function installAgyPlugin(options: Readonly<{
     writeStagedFiles(stagingDir, generated.value);
     swapStagedPlugin(stagingDir, options.targetDir, backupDir, hadPrevious);
   } catch (error) {
-    rmSync(stagingDir, { recursive: true, force: true });
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch (cleanupError) {
+      process.stderr.write(`loom(agy-install): warning: could not remove staging ${stagingDir}: ${describeCause(cleanupError)}\n`);
+    }
     return { kind: "error", message: `agy-install failed writing ${options.targetDir}: ${describeCause(error)}` };
   }
 
@@ -330,24 +335,30 @@ function parseInstallArgs(args: readonly string[]): Readonly<{ ok: true; isGloba
   if (unconsumed.length > 0) {
     return { ok: false, message: `${USAGE}\nUnknown argument(s): ${unconsumed.join(" ")}` };
   }
-  const hasWorkspaceFlag = hasFlag(args, "--workspace");
-  const workspace = argumentValue(args, "--workspace");
-  if (hasWorkspaceFlag && workspace === null) {
+  const workspaces = argumentValues(args, "--workspace");
+  if (workspaces === null) {
     return { ok: false, message: `${USAGE}\n--workspace requires a directory path` };
   }
-  const hasPackageRootFlag = hasFlag(args, "--package-root");
-  const packageRootArg = argumentValue(args, "--package-root");
-  if (hasPackageRootFlag && packageRootArg === null) {
+  if (workspaces.length > 1) {
+    return { ok: false, message: `${USAGE}\n--workspace may be given at most once` };
+  }
+  const packageRoots = argumentValues(args, "--package-root");
+  if (packageRoots === null) {
     return { ok: false, message: `${USAGE}\n--package-root requires a directory path` };
   }
+  if (packageRoots.length > 1) {
+    return { ok: false, message: `${USAGE}\n--package-root may be given at most once` };
+  }
+  const workspace = workspaces[0] ?? null;
+  const packageRootArg = packageRoots[0] ?? null;
   const hasGlobalFlag = hasFlag(args, "--global");
-  if (hasGlobalFlag && hasWorkspaceFlag) {
+  if (hasGlobalFlag && workspace !== null) {
     return { ok: false, message: `${USAGE}\nSpecify either --global or --workspace, not both` };
   }
-  const isGlobal = !hasWorkspaceFlag;
+  const isGlobal = workspace === null;
   const home = process.env.HOME && process.env.HOME !== "" ? resolve(process.env.HOME) : resolve(homedir());
-  const anchorRoot = isGlobal ? home : resolve(workspace as string);
-  const targetDir = isGlobal ? agyGlobalPluginDir(home) : agyWorkspacePluginDir(anchorRoot);
+  const anchorRoot = workspace === null ? home : resolve(workspace);
+  const targetDir = workspace === null ? agyGlobalPluginDir(home) : agyWorkspacePluginDir(anchorRoot);
   return {
     ok: true,
     isGlobal,

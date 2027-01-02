@@ -6,7 +6,7 @@
 
 import { match, P } from "ts-pattern";
 import { observeTaskGraphProjectBoundary } from "../config";
-import { PHASE_AGENT_MAP } from "../core/agent-catalog-projections";
+import { isImplementationAgent, PHASE_AGENT_MAP } from "../core/agent-catalog-projections";
 import {
   agyBashTestOutput,
   agyTranscriptCandidates,
@@ -15,6 +15,7 @@ import {
 } from "../core/agy-transcript-projection";
 import { parseDecomposeAgentId } from "../core/decompose-capture";
 import { environmentFault } from "../core/attempt-fault";
+import { identifyImplementationAttempt } from "../core/implementation-binding";
 import { parseSpecArtifactDirectory } from "../core/phase-artifact-paths";
 import { parseAgentType, parseSessionId, readEvidence } from "../machine";
 import { snapshotImplementationAttemptSidecar } from "../implementation-attempt-sidecar";
@@ -55,6 +56,7 @@ import {
   type EvidenceSnapshot,
   type ImplementationTranscriptObservation,
 } from "../handlers/subagent-stop/update-task-status";
+import { rollbackTaskExecutionRegistration } from "../handlers/task-execution";
 import {
   captureAgyStop,
   establishAgyStopRun,
@@ -152,15 +154,25 @@ async function settleAgyDecompose(
     .exhaustive();
 }
 
-async function readPhaseWrittenPaths(transcriptPath: string | null): Promise<readonly string[] | null> {
-  if (transcriptPath === null) return null;
+type PhaseWrittenPathsResult =
+  | Readonly<{ kind: "absent" }>
+  | Readonly<{ kind: "observed"; paths: readonly string[] }>
+  | Readonly<{ kind: "failed"; reason: string }>;
+
+async function readPhaseWrittenPaths(transcriptPath: string | null): Promise<PhaseWrittenPathsResult> {
+  if (transcriptPath === null) return { kind: "absent" };
+  let raw: string;
   try {
-    const raw = await readBoundedAgyTranscriptText(transcriptPath);
-    return agyTranscriptWriteTargets(parseAgyTranscript(raw.split("\n")));
+    raw = await readBoundedAgyTranscriptText(transcriptPath);
   } catch (error) {
-    process.stderr.write(`loom(agy): cannot read phase transcript: ${describeCause(error)}\n`);
-    return null;
+    return { kind: "failed", reason: `cannot read phase transcript: ${describeCause(error)}` };
   }
+  const transcript = parseAgyTranscript(raw.split("\n"));
+  const badLine = transcript.lines.find((line) => line.kind === "json-error");
+  if (badLine !== undefined && badLine.kind === "json-error") {
+    return { kind: "failed", reason: `corrupt agy phase transcript JSON at line ${badLine.lineNumber}: ${badLine.error}` };
+  }
+  return { kind: "observed", paths: agyTranscriptWriteTargets(transcript) };
 }
 
 function handleRefusedAgyPhase(
@@ -214,7 +226,12 @@ async function settleAgyPhase(
     return null;
   }
 
-  const writtenPaths = await readPhaseWrittenPaths(payload.transcriptPath);
+  const written = await readPhaseWrittenPaths(payload.transcriptPath);
+  if (written.kind === "failed") {
+    process.stderr.write(`loom(agy): phase ${completedPhase} advancement aborted: ${written.reason}\n`);
+    return null;
+  }
+  const writtenPaths = written.kind === "observed" ? written.paths : null;
   const end = observePhaseEnd({ completedPhase, state, writtenPaths, specDir: specDir.value, baseDir });
   if (end.kind === "unobserved") {
     process.stderr.write(`loom(agy): phase ${completedPhase} end unobserved: ${describeCause(end.cause)}\n`);
@@ -313,10 +330,13 @@ async function runAgyImplStopChecks(
   const decision = stopCheckDecision(stubNote, outcome);
   if (decision.kind === "block") return agyContinueStop(decision.message);
   if (decision.note !== null) {
-    publishStopCheckNote(sidecar.sessionId, sidecar.agentId, {
+    const published = publishStopCheckNote(sidecar.sessionId, sidecar.agentId, {
       taskId: sidecar.authority.taskId,
       message: decision.note,
     });
+    if (!published.ok) {
+      process.stderr.write(`loom(agy): failed to publish stop-check note for ${sidecar.authority.taskId}: ${published.reason}\n`);
+    }
   }
   return null;
 }
@@ -428,14 +448,39 @@ async function captureRunBoundAgyStop(
   return isRunOwnedCompletion(resolved.bound.request.program, resolved.bound.run.runsRoot, resolved.bound.run.runDirectory);
 }
 
+async function rollbackPendingAgyImplReservation(
+  payload: AgyHookPayload,
+  sidecar: AgySpawnSidecar,
+  agentType: string,
+): Promise<void> {
+  if (!isImplementationAgent(agentType)) return;
+  let mgr: StateManager | null;
+  try {
+    mgr = StateManager.fromLocalSession(payload.rootConversationId, payload.cwd);
+  } catch (error) {
+    process.stderr.write(`loom(agy): cannot inspect TaskGraph for pending stop rollback: ${describeCause(error)}\n`);
+    return;
+  }
+  if (mgr === null) return;
+  const identified = identifyImplementationAttempt({ kind: "prompt", text: sidecar.prompt }, mgr.load());
+  if (identified.kind !== "identified") return;
+  const rolled = await rollbackTaskExecutionRegistration([identified.authority], payload.cwd);
+  if (rolled.kind === "error" || rolled.kind === "block") {
+    process.stderr.write(`loom(agy): pending stop reservation rollback failed: ${rolled.message}\n`);
+  }
+}
+
 /** Child `Stop` handler for a Loom-owned `agy` subagent. */
 export async function handleAgyChildStop(
   payload: AgyHookPayload,
   sidecar: AgySpawnSidecar,
 ): Promise<AgyHookResponse> {
   const agentType = stripNamespace(sidecar.agentType);
-  // A child that never reached startState:"ready" never initialized; clean up without burning capture or TaskGraph state.
+  // A child that never reached startState:"ready" never initialized; release any pending reservation and clean up without burning capture or TaskGraph state.
   if (sidecar.startState !== "ready") {
+    if (sidecar.startState === "pending") {
+      await rollbackPendingAgyImplReservation(payload, sidecar, agentType);
+    }
     await cleanupAgyChild(payload, agentType);
     return AGY_EMPTY_RESPONSE;
   }
@@ -443,14 +488,16 @@ export async function handleAgyChildStop(
   if (payload.fullyIdle === false && isNormalStop(payload)) return AGY_EMPTY_RESPONSE;
 
   const evidenceSnapshot = snapshotEvidence(payload.rootConversationId);
-  if (await captureRunBoundAgyStop(payload, agentType, sidecar.prompt)) {
-    await cleanupAgyChild(payload, agentType);
-    return AGY_EMPTY_RESPONSE;
+  let holdResponse: AgyHookResponse | null = null;
+  try {
+    if (await captureRunBoundAgyStop(payload, agentType, sidecar.prompt)) {
+      return AGY_EMPTY_RESPONSE;
+    }
+    holdResponse = await settleAgyTaskGraph(payload, agentType, evidenceSnapshot);
+    return holdResponse ?? AGY_EMPTY_RESPONSE;
+  } finally {
+    if (holdResponse === null) {
+      await cleanupAgyChild(payload, agentType);
+    }
   }
-
-  const holdResponse = await settleAgyTaskGraph(payload, agentType, evidenceSnapshot);
-  if (holdResponse !== null) return holdResponse;
-
-  await cleanupAgyChild(payload, agentType);
-  return AGY_EMPTY_RESPONSE;
 }

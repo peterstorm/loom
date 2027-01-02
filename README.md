@@ -1,10 +1,6 @@
 # Loom
 
-<<<<<<< HEAD
-**Loom is an orchestration engine for AI coding agents.** You give it a feature request; it runs a phase pipeline to an architecture, decomposes the work into dependency-ordered Waves of parallel agents, and refuses to advance a Wave until evidence — not claims — says the work is done. It ships as a Claude Code plugin and a native Pi package over one harness-neutral TypeScript engine, and on Pi can route work across local models, `claude`, and `agy` by kind of work.
-=======
-**Loom is an orchestration engine for AI coding agents.** You give it a feature request; it runs a phase pipeline to an architecture, decomposes the work into dependency-ordered Waves of parallel agents, and refuses to advance a Wave until evidence — not claims — says the work is done. It ships as a Claude Code plugin, a native Pi package, and a native Antigravity CLI (`agy`) plugin over one harness-neutral TypeScript engine.
->>>>>>> af45a7f58 (feat(agy): add native Antigravity CLI parent harness support (ADR-0233))
+**Loom is an orchestration engine for AI coding agents.** You give it a feature request; it runs a phase pipeline to an architecture, decomposes the work into dependency-ordered Waves of parallel agents, and refuses to advance a Wave until evidence — not claims — says the work is done. It ships as a Claude Code plugin, a native Pi package (which can also route work across local models, `claude`, and `agy` by kind of work), and a native Antigravity CLI (`agy`) plugin over one harness-neutral TypeScript engine.
 
 Agents do semantic work. The engine owns deterministic mechanics: state, scope, request identity, model and Skill routing, retries, transcripts, aggregation, state transitions, Git staging, publication — all code-owned and auditable. Users make the real choices.
 

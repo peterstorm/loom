@@ -54,6 +54,7 @@ import cleanupSubagentFlag from "../handlers/subagent-stop/cleanup-subagent-flag
 import { rollbackTaskExecutionRegistration } from "../handlers/task-execution";
 import { handleAgyChildStop } from "./child-stop";
 import { composeAgyEditPostResult } from "./parent";
+import { handleAgyPreDefineSubagent } from "./spawn-gates";
 import {
   AGY_EMPTY_RESPONSE,
   agyDeny,
@@ -249,10 +250,23 @@ async function runClaudePreGuards(
 }
 
 async function runSharedChildSafetyGuards(payload: AgyHookPayload, claudeJson: string): Promise<AgyHookResponse | null> {
+  if (payload.toolName === "define_subagent") {
+    const defined = handleAgyPreDefineSubagent(payload);
+    return "decision" in defined ? defined : null;
+  }
+  if (payload.toolName === "invoke_subagent" && hasActiveLoomOrchestration(payload.rootConversationId)) {
+    return agyDeny("BLOCKED: child subagents cannot spawn nested subagents during active Loom orchestration.");
+  }
+  if (payload.toolName === "manage_task" && payload.toolArgs.Action === "send_input") {
+    return agyDeny("BLOCKED: typing into a running command via manage_task send_input cannot be judged; pass input when starting run_command.");
+  }
   if (payload.toolName === "write_file" || payload.toolName === "edit_file") {
     return runClaudePreGuards(claudeJson, [blockDirectEdits]);
   }
   if (payload.toolName === "run_command") {
+    if (payload.toolArgs.IsDaemon === true) {
+      return agyDeny("BLOCKED: a daemon command (IsDaemon: true) cannot be judged by Loom; run the command without IsDaemon.");
+    }
     return runClaudePreGuards(claudeJson, [guardStateFile, guardSubagentAuthority]);
   }
   return null;
@@ -271,6 +285,12 @@ async function runLoomChildPreToolUse(
   }
   if (payload.toolName === "send_message") {
     return agyDeny("BLOCKED: Loom subagents on Antigravity CLI must return their full final response directly as their final assistant message instead of calling send_message.");
+  }
+  if (payload.toolName === "define_subagent") {
+    return handleAgyPreDefineSubagent(payload);
+  }
+  if (payload.toolName === "invoke_subagent") {
+    return agyDeny("BLOCKED: Loom subagents cannot spawn nested subagents.");
   }
   if (payload.toolName === "manage_task" && payload.toolArgs.Action === "send_input") {
     return agyDeny("BLOCKED: typing into a running command via manage_task send_input cannot be judged; pass input when starting run_command.");
@@ -383,6 +403,9 @@ async function recordAgyToolEvidence(
   return collectAgyEvidenceNotices(sessionId, attribution.binding, call);
 }
 
+const nonEmptyText = (value: string | null): string | null =>
+  value !== null && value !== "" ? value : null;
+
 export async function handleAgyChildPostToolUse(payload: AgyHookPayload): Promise<AgyHookResponse> {
   const lookup = readAgySpawnSidecar(payload.rootConversationId, payload.conversationId);
   if (lookup.kind === "unreadable") {
@@ -391,21 +414,22 @@ export async function handleAgyChildPostToolUse(payload: AgyHookPayload): Promis
   }
   if (lookup.kind !== "found" || !lookup.sidecar.isLoomAgent) return AGY_EMPTY_RESPONSE;
 
-  const effectiveResult = payload.result ?? readAgyStepResultFromTranscript(payload.transcriptPath, payload.stepIdx);
+  const effectiveResult = nonEmptyText(payload.result)
+    ?? nonEmptyText(readAgyStepResultFromTranscript(payload.transcriptPath, payload.stepIdx));
   const notices = await recordAgyToolEvidence(payload, effectiveResult);
 
   if (payload.toolName === "write_file" || payload.toolName === "edit_file") {
     if (payload.error !== null && payload.error.trim() !== "") {
       if (notices.length === 0) return AGY_EMPTY_RESPONSE;
-      const base = effectiveResult ?? payload.error;
+      const base = effectiveResult ?? nonEmptyText(payload.error) ?? payload.error;
       return agyOverwriteResult(`${base}\n\n${notices.join("\n\n")}`);
     }
     return composeAgyEditPostResult(payload, notices);
   }
   if (notices.length === 0) return AGY_EMPTY_RESPONSE;
   // Never erase tool output via overwriteResult when neither PostToolUse nor transcript provides the original text.
-  const base = effectiveResult ?? payload.error;
-  if (base === null || base === "") {
+  const base = effectiveResult ?? nonEmptyText(payload.error);
+  if (base === null) {
     process.stderr.write(`loom(agy): PostToolUse notices (original result unavailable):\n${notices.join("\n")}\n`);
     return AGY_EMPTY_RESPONSE;
   }
@@ -413,10 +437,7 @@ export async function handleAgyChildPostToolUse(payload: AgyHookPayload): Promis
 }
 
 export async function handleAgyChildStopEvent(payload: AgyHookPayload): Promise<AgyHookResponse> {
-  let lookup = readAgySpawnSidecar(payload.rootConversationId, payload.conversationId);
-  if (lookup.kind === "absent" && hasActiveLoomOrchestration(payload.rootConversationId)) {
-    lookup = await waitForAgySpawnSidecar(payload.rootConversationId, payload.conversationId, subagentDir(), 2_000);
-  }
+  const lookup = await resolveChildSidecar(payload, 2_000);
   if (lookup.kind === "unreadable") {
     process.stderr.write(`loom(agy): Child Stop unreadable sidecar: ${lookup.reason}\n`);
     return AGY_EMPTY_RESPONSE;

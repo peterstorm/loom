@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchAgyHook } from "../../src/agy/dispatch";
+import { composeAgyEditPostResult } from "../../src/agy/parent";
 import { parseAgyHookPayload } from "../../src/agy/payload";
 import { withAnswerFormat } from "../../src/core/answer-formats";
 import { REVIEW_REQUEST_EXPANDING_HARNESSES, renderReviewRequestMarker } from "../../src/core/review-request-marker";
@@ -13,12 +14,14 @@ import { readAgySpawnSidecar, recordAgyStartError, writeAgySpawnSidecar } from "
 import { readAttemptBackend } from "../../src/orchestration/attempt-backend-store";
 import { buildContextPacket, encodeByteSection } from "../../src/orchestration/context-packets";
 import { RUN_DIR_ENV, RUNS_ROOT_ENV } from "../../src/orchestration/harness-capture-runtime";
-import { readSessionRunBindings } from "../../src/orchestration/session-run-bindings";
+import { ORCHESTRATION_RUNS_SUFFIX, readSessionRunBindings } from "../../src/orchestration/session-run-bindings";
 import { publishStopCheckNote } from "../../src/stop-check-note-sidecar";
 import { loadAgySourceAgent } from "../../src/handlers/helpers/agy-install";
 import modelProfilesHandler from "../../src/handlers/helpers/model-profiles";
 import { emitRunAction, type Emission } from "../../src/handlers/helpers/orchestration";
 import { renderExtractionOnlyTask } from "../../src/handlers/helpers/programs";
+import { snapshotImplementationAttemptSidecar } from "../../src/implementation-attempt-sidecar";
+import { runUpdateTaskStatus } from "../../src/handlers/subagent-stop/update-task-status";
 import { canonicalTempDir } from "../fixtures/canonical-temp-dir";
 import { catalogAuthority } from "../fixtures/reviewer-request";
 import { stageReviewRequestRun } from "../fixtures/spawn-marker-fixtures";
@@ -564,6 +567,7 @@ describe("Child PreInvocation & PreToolUse guards", () => {
   it("guards non-Loom children against touching the TaskGraph state file and blocks send_message/IsDaemon/mutations on Loom children", async () => {
     const stateFile = join(root, "workspace", ".claude", "state", "active_task_graph.json");
     mkdirSync(dirname(stateFile), { recursive: true });
+    rmSync(stateFile, { force: true });
     writeFileSync(stateFile, JSON.stringify({ current_phase: "execute", tasks: [] }), "utf8");
     process.env.LOOM_STATE_PATH = stateFile;
 
@@ -590,6 +594,26 @@ describe("Child PreInvocation & PreToolUse guards", () => {
       conversationId: CHILD_ID,
       rootConversationId: PARENT_ID,
       toolCall: { name: "write_file", args: { Path: stateFile, Content: "{}" } },
+    }))).toMatchObject({ decision: "deny" });
+    expect(await dispatchAgyHook("pre-tool-use", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      toolCall: { name: "manage_task", args: { Action: "send_input", TaskId: "t1", Input: "rm -f state\n" } },
+    }))).toMatchObject({ decision: "deny" });
+    expect(await dispatchAgyHook("pre-tool-use", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      toolCall: { name: "run_command", args: { CommandLine: "sh", IsDaemon: true } },
+    }))).toMatchObject({ decision: "deny" });
+    expect(await dispatchAgyHook("pre-tool-use", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      toolCall: { name: "invoke_subagent", args: { TypeName: "research", Role: "Nested", Prompt: "hi" } },
+    }))).toMatchObject({ decision: "deny" });
+    expect(await dispatchAgyHook("pre-tool-use", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      toolCall: { name: "define_subagent", args: { Name: "code-reviewer" } },
     }))).toMatchObject({ decision: "deny" });
 
     // Missing sidecar during active orchestration fails closed on PreInvocation and PreToolUse.
@@ -720,8 +744,9 @@ describe("Child PreInvocation & PreToolUse guards", () => {
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: ws });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: ws });
     execFileSync("git", ["add", ".gitignore", "plan.md", "src/a.ts"], { cwd: ws });
-    execFileSync("git", ["commit", "-qm", "baseline"], { cwd: ws });
+    execFileSync("git", ["commit", "--allow-empty", "-qm", "baseline"], { cwd: ws });
 
+    rmSync(stateFile, { force: true });
     writeFileSync(stateFile, JSON.stringify({
       ...graphFixture([
         taskFixture({
@@ -822,6 +847,7 @@ describe("Child PreInvocation & PreToolUse guards", () => {
     }
     expect(stopResponse).toEqual({});
     expect(stderrText).not.toContain("snapshot-read-failed");
+    expect(stderrText).not.toContain("cleanup-subagent-flag failed");
 
     const updatedRaw = readFileSync(stateFile, "utf8");
     expect(updatedRaw).not.toContain("snapshot-read-failed");
@@ -881,6 +907,30 @@ describe("Child PreInvocation & PreToolUse guards", () => {
       fullyIdle: true,
     }))).toEqual({});
     expect(readAgySpawnSidecar(PARENT_ID, CHILD_ID).kind).toBe("absent");
+
+    // 3. When establishAgyStopRun itself fails (invalid/missing explicit run dir), captureRunBoundAgyStop also skips TaskGraph settlement.
+    process.env[RUNS_ROOT_ENV] = join(root, "missing-runs");
+    process.env[RUN_DIR_ENV] = join(root, "missing-runs", "run.does-not-exist");
+    writeAgySpawnSidecar({
+      schemaVersion: 1,
+      rootConversationId: PARENT_ID,
+      childConversationId: CHILD_ID,
+      agentType: "specify-agent",
+      isLoomAgent: true,
+      prompt: "bound child with missing run",
+      model: "Gemini Neon (High)",
+      workspace: null,
+      createdAtMs: Date.now(),
+      startState: "ready",
+      startError: null,
+    });
+    expect(await dispatchAgyHook("stop", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      transcriptPath: null,
+      fullyIdle: true,
+    }))).toEqual({});
+    expect(readAgySpawnSidecar(PARENT_ID, CHILD_ID).kind).toBe("absent");
   });
 
   it("settles a TaskGraph impl attempt through settleOnFault when transcriptPath is missing", async () => {
@@ -910,6 +960,170 @@ describe("Child PreInvocation & PreToolUse guards", () => {
     expect(stderrText).toContain("transcript-unavailable");
     const updated = JSON.parse(readFileSync(stateFile, "utf8")) as { executing_tasks?: string[] };
     expect(updated.executing_tasks ?? []).not.toContain("T1");
+  });
+
+  it("aborts phase advancement when phase transcript is unreadable or corrupt JSONL and rolls back pending impl reservations on Stop", async () => {
+    const ws = join(root, "workspace");
+    const specDir = join(ws, ".claude", "specs", "demo");
+    mkdirSync(specDir, { recursive: true });
+    writeFileSync(join(specDir, "spec.md"), "# Spec\n\n## Requirements\n\n- REQ-1: must work\n", "utf8");
+    const stateFile = join(ws, ".claude", "state", "active_task_graph.json");
+    mkdirSync(dirname(stateFile), { recursive: true });
+    writeFileSync(stateFile, JSON.stringify(protectedGraphFixture({
+      current_phase: "specify",
+      phase_artifacts: {},
+      skipped_phases: [],
+      spec_dir: ".claude/specs/demo",
+      spec_file: null,
+      plan_file: null,
+      current_wave: 1,
+      tasks: [],
+      wave_gates: {},
+    })), "utf8");
+    process.env.LOOM_STATE_PATH = stateFile;
+
+    const corruptTranscript = join(root, "corrupt-phase.jsonl");
+    writeFileSync(corruptTranscript, "{not valid json\n", "utf8");
+    writeAgySpawnSidecar({
+      schemaVersion: 1,
+      rootConversationId: PARENT_ID,
+      childConversationId: CHILD_ID,
+      agentType: "specify-agent",
+      isLoomAgent: true,
+      prompt: "Write spec",
+      model: "Gemini Neon (High)",
+      workspace: null,
+      createdAtMs: Date.now(),
+      startState: "ready",
+      startError: null,
+    });
+    expect(await dispatchAgyHook("stop", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      transcriptPath: corruptTranscript,
+      fullyIdle: true,
+    }))).toEqual({});
+    const afterCorrupt = JSON.parse(readFileSync(stateFile, "utf8")) as { current_phase: string };
+    expect(afterCorrupt.current_phase).toBe("specify");
+
+    // Pending impl child that terminates before reaching startState:"ready" releases its reserved TaskGraph task.
+    await dispatchImplT1(ws, stateFile);
+    expect(readAgySpawnSidecar(PARENT_ID, CHILD_ID)).toMatchObject({ kind: "found", sidecar: { startState: "pending" } });
+    expect(await dispatchAgyHook("stop", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      fullyIdle: true,
+    }))).toEqual({});
+    expect(readAgySpawnSidecar(PARENT_ID, CHILD_ID).kind).toBe("absent");
+    const afterPendingStop = JSON.parse(readFileSync(stateFile, "utf8")) as { executing_tasks?: string[] };
+    expect(afterPendingStop.executing_tasks ?? []).not.toContain("T1");
+  });
+
+  it("surfaces non-edit PostToolUse notices via overwriteResult, handles snapshot read failure, logs establish rejection, and reports malformed Claude transcript", async () => {
+    const ws = join(root, "workspace");
+    const stateFile = join(ws, ".claude", "state", "active_task_graph.json");
+    const { expandedPrompt } = await dispatchImplT1(ws, stateFile);
+    const implTranscript = join(root, "impl-notices.jsonl");
+    writeFileSync(implTranscript, `${JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE", content: expandedPrompt })}\n`, "utf8");
+    expect(await dispatchAgyHook("session-start", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      transcriptPath: implTranscript,
+    }))).toEqual({});
+
+    // 1. Non-edit PostToolUse with an unreadable run-tests receipt returns overwriteResult preserving tool output.
+    const cliPath = join(PACKAGE_ROOT, "engine", "src", "cli.ts");
+    const postNotice = await dispatchAgyHook("post-tool-use", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      transcriptPath: implTranscript,
+      stepIdx: 2,
+      toolCall: { name: "run_command", args: { CommandLine: `bun ${cliPath} helper run-tests` } },
+      result: "Command exited with code 0.\n\nCommand output:\nmalformed receipt output",
+    }));
+    expect(postNotice).toMatchObject({
+      overwriteResult: expect.stringContaining("malformed receipt output"),
+    });
+
+    // 2. Unreadable evidence ledger makes snapshotEvidence return snapshot-failed (logged by update-task-status).
+    const evidenceFile = join(root, "subagents", `${PARENT_ID}.evidence.jsonl`);
+    rmSync(evidenceFile, { force: true });
+    mkdirSync(evidenceFile, { recursive: true });
+    let snapStderr = "";
+    const snapSpy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+      snapStderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      return true;
+    }) as typeof process.stderr.write);
+    try {
+      expect(await dispatchAgyHook("stop", payloadJson({
+        conversationId: CHILD_ID,
+        rootConversationId: PARENT_ID,
+        transcriptPath: implTranscript,
+        fullyIdle: true,
+      }))).toEqual({});
+    } finally {
+      snapSpy.mockRestore();
+      rmSync(evidenceFile, { recursive: true, force: true });
+    }
+    expect(snapStderr).toContain(`evidence snapshot for ${PARENT_ID} failed`);
+
+    // 3. Corrupt session run bindings file causes establishAgyStopRun to reject and log request-bound capture rejection.
+    const badBindingsFile = join(root, "subagents", `${PARENT_ID}${ORCHESTRATION_RUNS_SUFFIX}`);
+    writeFileSync(badBindingsFile, "{corrupt-json", "utf8");
+    writeAgySpawnSidecar({
+      schemaVersion: 1,
+      rootConversationId: PARENT_ID,
+      childConversationId: CHILD_ID,
+      agentType: "review-verifier-agent",
+      isLoomAgent: true,
+      prompt: "review",
+      model: "Gemini Neon (High)",
+      workspace: null,
+      createdAtMs: Date.now(),
+      startState: "ready",
+      startError: null,
+    });
+    let estStderr = "";
+    const estSpy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+      estStderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      return true;
+    }) as typeof process.stderr.write);
+    try {
+      expect(await dispatchAgyHook("stop", payloadJson({
+        conversationId: CHILD_ID,
+        rootConversationId: PARENT_ID,
+        transcriptPath: null,
+        fullyIdle: true,
+      }))).toEqual({});
+    } finally {
+      estSpy.mockRestore();
+      rmSync(badBindingsFile, { force: true });
+    }
+    expect(estStderr).toContain("request-bound capture rejected:");
+
+    // 4. Default Claude transcript reader in runUpdateTaskStatus settles malformed JSONL as transcript-malformed.
+    await dispatchImplT1(ws, stateFile);
+    expect(await dispatchAgyHook("session-start", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+    }))).toEqual({});
+    const badClaudeTranscript = join(root, "corrupt-claude.jsonl");
+    writeFileSync(badClaudeTranscript, "{not valid json\n", "utf8");
+    const malformedRes = await runUpdateTaskStatus(
+      JSON.stringify({
+        session_id: PARENT_ID,
+        agent_id: CHILD_ID,
+        agent_type: "code-implementer-agent",
+        agent_transcript_path: badClaudeTranscript,
+      }),
+      [],
+      { kind: "snapshot", events: [] },
+      snapshotImplementationAttemptSidecar(PARENT_ID, CHILD_ID),
+    );
+    expect(malformedRes).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("transcript-malformed"),
+    });
   });
 });
 
@@ -1058,6 +1272,16 @@ describe("Parent rules gate on agy", () => {
       stepIdx: 25,
       toolCall: { name: "edit_file", args: { Path: targetFile, Target: "1", Replacement: "2" } },
     }))).toEqual({});
+
+    // 4. composeAgyEditPostResult preserves original result text and appends notices via overwriteResult.
+    const parsedEdit = parseAgyHookPayload(payloadJson({
+      toolCall: { name: "edit_file", args: { Path: targetFile, Target: "1", Replacement: "2" } },
+      result: "Edited src.ts.",
+    }));
+    if (!parsedEdit.ok) throw new Error(parsedEdit.error);
+    expect(await composeAgyEditPostResult(parsedEdit.value, ["Advisory notice"])).toEqual({
+      overwriteResult: "Edited src.ts.\n\nAdvisory notice",
+    });
   });
 });
 

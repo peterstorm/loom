@@ -136,7 +136,7 @@ if [[ "$STATUS" -ne 0 ]] || [[ ! -s "$STDOUT_FILE" ]]; then
   emit_fail "exit=${STATUS} ${ERR_SUMMARY:-empty stdout}"
 fi
 
-# Verify stdout is a single JSON object before forwarding so non-JSON text cannot fail open.
+# Lightweight outer-brace smoke check (engine/src/agy-hook.ts serializes valid single-object JSON) so non-JSON text cannot fail open.
 TRIMMED_OUT="$(tr -d ' \t\r\n' <"$STDOUT_FILE" 2>/dev/null || true)"
 if [[ "$TRIMMED_OUT" != \{*\} ]]; then
   emit_fail "non-JSON hook stdout"
