@@ -72,6 +72,14 @@ export interface IssuedWriteGrant {
   readonly marker: string;
 }
 
+/**
+ * HMAC-SHA256 key derived from a write-grant token for signing and verifying a
+ * child's stop-check receipt (loom#624). Minted only by `deriveStopReceiptKey`.
+ */
+export type StopReceiptKey = string & { readonly __brand: "StopReceiptKey" };
+
+const STOP_RECEIPT_KEY_DOMAIN = "loom-pi-child-stop-receipt-v1" as const;
+
 export interface ConsumedWriteGrant {
   readonly agent: string;
   readonly taskId: string;
@@ -82,6 +90,8 @@ export interface ConsumedWriteGrant {
    * after every check in `consumePiWriteGrant` has passed.
    */
   readonly agentId: GrantedAgentId;
+  /** Domain-separated HMAC key derived from the consumed token for signing stop-check receipts. */
+  readonly stopReceiptKey: StopReceiptKey;
   /** The spawn cwd the grant was resolved against, re-minted from the stored
    *  record: scoped-target checks must resolve relative targets against THIS
    *  base (the authorizing one), not whatever cwd the enforcement site
@@ -417,11 +427,14 @@ export function consumePiWriteGrant(
   // spelled that way.
   const agentId = piGrantedAgentId(token);
   if (agentId === null) throw new Error("write grant minted an invalid capability identity");
+  const stopReceiptKey = deriveStopReceiptKey(token);
+  if (stopReceiptKey === null) throw new Error("write grant minted an invalid stop receipt key");
   return Object.freeze({
     agent: grant.agent,
     taskId: grant.taskId,
     taskGraphPath: grant.taskGraphPath,
     agentId,
+    stopReceiptKey,
     cwd: grantCwd,
     scopeDirs: grant.scopeDirs,
     evidenceLedger: consumedEvidenceLedger(grant),
@@ -436,6 +449,17 @@ export function consumePiWriteGrant(
  */
 export function piGrantedAgentId(token: string): GrantedAgentId | null {
   return TOKEN.test(token) ? parseGrantedAgentId(`${WRITE_GRANT_AGENT_NAMESPACE}${token.slice(0, 16)}`) : null;
+}
+
+/**
+ * The domain-separated HMAC key a grant token derives for signing and
+ * verifying a child's stop-check receipt (loom#624). Distinct from the raw
+ * token and from the grant's binding MAC; null for anything but a 64-hex token.
+ */
+export function deriveStopReceiptKey(token: string): StopReceiptKey | null {
+  return TOKEN.test(token)
+    ? (createHmac("sha256", Buffer.from(token, "hex")).update(STOP_RECEIPT_KEY_DOMAIN).digest("hex") as StopReceiptKey)
+    : null;
 }
 
 /** Parse the stored ledger address into branded ids, re-checking that it

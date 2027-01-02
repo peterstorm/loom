@@ -28,7 +28,7 @@ import {
 } from "../engine/src/machine";
 import type { AgentId } from "../engine/src/machine/evidence";
 import type { PiEvidenceLedgerAddress } from "../engine/src/machine/harness-tool-call-types";
-import { consumePiWriteGrant, isPhaseGrantTaskId } from "./write-grant";
+import { consumePiWriteGrant, isPhaseGrantTaskId, type StopReceiptKey } from "./write-grant";
 import type { AttemptWriteTree, CallerWriteMode } from "../engine/src/core/block-direct-edits";
 import { holdsWriteGrant } from "../engine/src/core/pi-write-grant-marker";
 import { callerWriteModeOf } from "../engine/src/handlers/attestation-mode";
@@ -61,7 +61,7 @@ type ActiveChildWriteGrantScope = Readonly<{
 
 /** Scoped write policy plus exact outstanding child cleanup authority. */
 export type ActiveChildWriteGrant = ActiveChildWriteGrantScope & (
-  | Readonly<{ kind: "active"; agentId: AgentId; pointerBinding: SessionTaskGraphPointerBinding; work: GrantedWork }>
+  | Readonly<{ kind: "active"; agentId: AgentId; pointerBinding: SessionTaskGraphPointerBinding; work: GrantedWork; stopReceiptKey?: StopReceiptKey }>
   | Readonly<{ kind: "roster-cleanup-pending"; agentId: AgentId; pointerBinding: null }>
   | Readonly<{ kind: "pointer-cleanup-pending"; agentId: null; pointerBinding: SessionTaskGraphPointerBinding }>
 );
@@ -205,6 +205,7 @@ export async function activatePiChildWriteGrant(
       scopeDirs: grant.scopeDirs,
       grantCwd: grant.cwd,
       work: grantedWork(grant),
+      stopReceiptKey: grant.stopReceiptKey,
       ...(grant.evidenceLedger === null ? {} : { evidenceLedger: grant.evidenceLedger }),
     });
     partialBinding = null;

@@ -50,9 +50,10 @@ beforeAll(() => {
   cpSync(join(fixturePiAgentDirectory(), "models.json"), join(agentDir, "models.json"));
 }, 60_000);
 
-/** The affected runner: its one test fails while the implementation file says it is broken. */
+/** The affected runner: its one test fails while the implementation file says it is broken, and logs each invocation when asked. */
 const RUNNER = `
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+if (process.env.LOOM_TEST_RUNNER_LOG) appendFileSync(process.env.LOOM_TEST_RUNNER_LOG, "run\\n");
 const failed = readFileSync(${JSON.stringify(IMPL)}, "utf8").includes("broken");
 mkdirSync(".loom/completion-reports", { recursive: true });
 writeFileSync(${JSON.stringify(AFFECTED_REPORT)}, '<testsuites><testsuite name="s" tests="1"><testcase classname="t" name="${TEST_NAME}">' +
@@ -96,6 +97,8 @@ type Run = Readonly<{
   files: Readonly<Record<string, string>>;
   graph: Readonly<Record<string, unknown>>;
   turns: readonly Turn[];
+  /** Optional mutation run after the child exits and before parent settlement (e.g. to trigger workspace-digest drift). */
+  afterChildExit?: (root: string) => void;
 }>;
 
 /** The digest of the attempt T1 was settled with, or null when the TaskGraph holds none. */
@@ -105,7 +108,7 @@ function latestAttemptDigest({ tasks }: Readonly<{ tasks: readonly Task[] }>): I
 }
 
 /** Spawn, run and settle one child in its own repository. */
-async function spawnedAndSettled(name: string, { mode, agent, task, files, graph, turns }: Run) {
+async function spawnedAndSettled(name: string, { mode, agent, task, files, graph, turns, afterChildExit }: Run) {
   const root = join(temp, name);
   mkdirSync(root);
   committedRepository(root, { ".gitignore": ".pi/\n.loom/\n", ...files });
@@ -113,11 +116,13 @@ async function spawnedAndSettled(name: string, { mode, agent, task, files, graph
   mkdirSync(dirname(graphPath), { recursive: true });
   writeFileSync(graphPath, JSON.stringify(graph));
   const subagents = join(temp, `${name}-subagents`);
+  const runnerLog = join(temp, `${name}-runner-runs.log`);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
     return await withEnvOverlay({
       ...NO_PARENT_MODEL_ENV, LOOM_STATE_PATH: undefined, LOOM_ORCHESTRATION_RUNS_ROOT: undefined, LOOM_ORCHESTRATION_RUN_DIR: undefined,
       PI_CODING_AGENT_DIR: agentDir, LOOM_SUBAGENT_DIR: subagents, HOME: join(temp, "home"),
+      LOOM_TEST_RUNNER_LOG: runnerLog,
     }, async () => {
       const parent = piProcess();
       const session = { cwd: root, hasUI: true, ui: { notify: () => undefined }, sessionManager: { getSessionId: () => `parent-${name}` } };
@@ -130,14 +135,23 @@ async function spawnedAndSettled(name: string, { mode, agent, task, files, graph
       writeFileSync(script, JSON.stringify({ work: root, agentDir, extension: join(PACKAGE, "pi/extension.ts"), agent, prompt, turns }));
       const child = await runChild(mode, script, prompt, root);
       const kept = readdirSync(subagents).filter((file) => file.endsWith(".pi-child-stop.json"));
+      const runnerRunsBeforeParent = existsSync(runnerLog) ? readFileSync(runnerLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
+      afterChildExit?.(root);
       const settled = await parent.emit("tool_result", {
         toolName, toolCallId: "call-1", input, content: [], isError: false,
         details: { mode: "single", results: [{ agent, task, exitCode: 0, messages: child.messages }] },
       }, session);
+      const runnerRunsTotal = existsSync(runnerLog) ? readFileSync(runnerLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
       const attempt = latestAttemptDigest(JSON.parse(readFileSync(graphPath, "utf8")));
       const open = attempt === null ? null : readKeptStopChecks(attempt);
       const left = readdirSync(subagents).filter((file) => /(?:pi-child-stop|-stop-check)\.json$/u.test(file));
-      return { root, child, kept, left, open, settled: JSON.stringify(settled), graph: JSON.parse(readFileSync(graphPath, "utf8")) as Record<string, unknown> };
+      return {
+        root, child, kept, left, open,
+        runnerRunsBeforeParent,
+        runnerRunsTotal,
+        settled: JSON.stringify(settled),
+        graph: JSON.parse(readFileSync(graphPath, "utf8")) as Record<string, unknown>,
+      };
     });
   } finally {
     stderr.mockRestore();
@@ -197,7 +211,7 @@ Socket.prototype.connect = () => { appendFileSync(${JSON.stringify(connected)}, 
 }, 60_000);
 
 describe("a held child of the installed Pi", () => {
-  it("json: repairs the failing test it is held over, and its last message is its answer", async () => {
+  it("json: repairs the failing test it is held over, reuses its verified stop receipt in the parent, and its last message is its answer", async () => {
     const run = await spawnedAndSettled("repaired", implementation([
       { write: { path: IMPL, content: BROKEN } }, { text: "FIRST: done" },
       { write: { path: IMPL, content: FIXED } }, { text: "SECOND: the whole report" }, { text: "THIRD: never asked for" },
@@ -212,6 +226,26 @@ describe("a held child of the installed Pi", () => {
     expect(run.kept).toHaveLength(1);
     expect(run.left).toEqual([]);
     expect(run.settled).not.toContain(TEST_NAME);
+    expect(run.settled).toContain("stop checks: every acceptance, affected-test, Task mutation, Task owner and lint check that ran for T1 passes");
+    expect(run.settled).toContain("this child checked itself and was held open 1 time(s) before it ended");
+    // Child ran the runner twice (fail -> hold, then fix -> pass + receipt); parent verified the receipt and ran it 0 times (loom#624).
+    expect(run.runnerRunsBeforeParent).toBe(2);
+    expect(run.runnerRunsTotal).toBe(2);
+  }, 60_000);
+
+  it("json: re-runs stop checks in the parent when the workspace drifts after the child exited (loom#624)", async () => {
+    const run = await spawnedAndSettled("drifted", {
+      ...implementation([{ write: { path: IMPL, content: FIXED } }, { text: "DONE: clean" }]),
+      afterChildExit: (repoRoot) => {
+        writeFileSync(join(repoRoot, IMPL), BROKEN);
+      },
+    });
+    expect(run.child.holds).toHaveLength(0);
+    expect(run.runnerRunsBeforeParent).toBe(1);
+    // Workspace drifted after child exit -> parent rejected receipt and re-ran the affected runner, catching the regression.
+    expect(run.runnerRunsTotal).toBe(2);
+    expect(run.settled).toContain(TEST_NAME);
+    expect(run.left).toEqual([]);
   }, 60_000);
 
   it("json: is let go at the cap, and its parent says that it was held", async () => {
