@@ -16,16 +16,24 @@ import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, stat
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  affectedRunnerFiles,
   STOP_HOOK_BUDGET_MS,
+  type AffectedPlan,
   type StopCheckRunnerLock,
   type StopChecksPorts,
 } from "../../core/affected-stop-check-types";
+import { directStopCheckTargets, selectDirectStopCheckTests } from "../../core/direct-tests";
 import { sha256Hex } from "../../core/digest";
 import type { ImplementationAuthorityDigest } from "../../core/implementation-completion";
+import { frozenRedThenGreenEra } from "../../core/proof-obligations";
+import { runnableRunners } from "../../core/toolchains";
+import type { FrozenVerificationManifest } from "../../core/verification-manifest";
 import type { OpenStopCheck, StopEnd } from "../../core/open-stop-checks";
 import { projectOfAgentWorktree } from "../../core/engine-owned-paths";
 import { subagentDir } from "../../config";
 import { runCompletionCheck, type CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
+import { readRepositoryText } from "../../orchestration/mutation-run-steps";
+import { worktreeVisibleLeafPaths } from "../../utils/git-leaves";
 import { readRunBytesNoFollow } from "../../utils/no-follow-fs";
 import { describePrefixProbeFailure, spellSuppliedOnBase } from "../../utils/repository-path";
 import { failure } from "../../core/orchestration-contract/identity";
@@ -49,7 +57,65 @@ const RUNNER_LOCK_STALE_MS = STOP_HOOK_BUDGET_MS + 60_000;
 export type StopCheckShellPorts = StopChecksPorts<AttemptRepositoryRoot, CompletionCheckRunnerResult> & Readonly<{
   /** Keep exactly these as the attempt's Open Stop Checks (ADR-0171), with how the stop ended (ADR-0216). Why they could not be kept, or null. Never throws. */
   keepOpen: (attempt: ImplementationAuthorityDigest, open: readonly OpenStopCheck[], end: StopEnd) => string | null;
+  /**
+   * Optional fast-fail direct tests (changed/declared tests + direct importers
+   * of changed source files) to run via `fileRunnerOf` before the full affected
+   * runner at stop (loom#620). Omitting it preserves the single-run contract.
+   */
+  directAffectedTests?: (
+    root: AttemptRepositoryRoot,
+    manifest: FrozenVerificationManifest,
+    plan: Extract<AffectedPlan, { kind: "on" }>,
+  ) => readonly string[];
 }>;
+
+/** Maximum fast-fail direct test files run in the affected stop check's pre-stage (loom#620). */
+export const DIRECT_STOP_CHECK_TEST_CAP = 24;
+
+/**
+ * Production direct-test discovery for the affected stop check (loom#620):
+ * thin I/O adapter around `directStopCheckTargets` and
+ * `selectDirectStopCheckTests` supplying Git tree listing, file reads, and
+ * stderr logging for tree/read failures. Never throws.
+ */
+export function observeDirectAffectedTests(
+  root: AttemptRepositoryRoot,
+  manifest: FrozenVerificationManifest,
+  plan: Extract<AffectedPlan, { kind: "on" }>,
+  listTree: (at: AttemptRepositoryRoot) => readonly string[] = (at) => worktreeVisibleLeafPaths(at, "."),
+): readonly string[] {
+  const era = frozenRedThenGreenEra(manifest);
+  const runners = runnableRunners(manifest);
+  if (era.kind === "not-owed" || runners === null) return [];
+  const { ownTests, changedTsSources } = directStopCheckTargets(
+    affectedRunnerFiles(runners.affectedRunner.cwd, plan.selections),
+    era.testFiles,
+  );
+  if (changedTsSources.length === 0) return [];
+  if (ownTests.length >= DIRECT_STOP_CHECK_TEST_CAP) {
+    return Object.freeze(ownTests.slice(0, DIRECT_STOP_CHECK_TEST_CAP));
+  }
+  let tree: readonly string[];
+  try {
+    tree = listTree(root);
+  } catch (cause) {
+    process.stderr.write(`loom(stop-checks): skipping direct-import discovery at ${root}: ${describe(cause)}\n`);
+    return Object.freeze(ownTests.slice(0, DIRECT_STOP_CHECK_TEST_CAP));
+  }
+  const selected = selectDirectStopCheckTests(
+    ownTests,
+    changedTsSources,
+    tree,
+    runners,
+    era.testFiles,
+    (path) => readRepositoryText(root, path),
+    DIRECT_STOP_CHECK_TEST_CAP,
+  );
+  if (selected.unread.length > 0) {
+    process.stderr.write(`loom(stop-checks): direct-import discovery skipped unreadable files at ${root}: ${selected.unread.join("; ")}\n`);
+  }
+  return selected.tests;
+}
 
 const describe = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
 
@@ -215,6 +281,7 @@ export const PRODUCTION_STOP_CHECK_PORTS: StopCheckShellPorts = Object.freeze({
     return spelled.ok ? spelled : failure({ reaches: spelled.error.reaches, reason: describePrefixProbeFailure(spelled.error) });
   },
   testSupportReach: observeJavaTestSupportReach,
+  directAffectedTests: observeDirectAffectedTests,
   keepOpen: keepOpenStopChecks,
   now: () => Date.now(),
 });

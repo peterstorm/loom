@@ -119,12 +119,14 @@ import { engineStubbedContracts } from "../../core/skeleton/graph-view";
 import type { LedgerObservation } from "../../core/red-then-green-types";
 import { parseJunitTestcasesUnder } from "../../core/report-run-root";
 import { renderChangedFileLintBlock, type ChangedFileLint } from "../../core/changed-file-lint";
-import type { FrozenVerificationManifest } from "../../core/verification-manifest";
+import { fileRunnerOf } from "../../core/toolchains";
+import type { AffectedRunner, FrozenVerificationManifest } from "../../core/verification-manifest";
 import type { Task, TaskGraph } from "../../types";
 import type { CompletionCheckRunnerResult } from "../../orchestration/completion-check-runner";
+import { runnerCommandWithin } from "../../orchestration/mutation-run-steps";
 import type { AttemptRepositoryRoot } from "../../attempt-workspace";
 import type { Evidence } from "../../machine/types";
-import { failure, success, type DomainResult } from "../../core/orchestration-contract/identity";
+import { failure, nonEmpty, success, type DomainResult } from "../../core/orchestration-contract/identity";
 import { describeCause } from "../../utils/describe-cause";
 import { ACCEPTANCE_STOP_CHECK_MAX_BLOCKS, type StopCheckShellPorts } from "./acceptance-stop-check";
 import { NO_BLOCKS_ISSUED } from "./stop-block-counters";
@@ -769,7 +771,61 @@ const stoppedBy = <Plan>(crash: string, arm: Arm<Plan>): CheckResult =>
 /** A non-runnable arm is already its result; a runnable one that never ran contributes nothing. */
 const resultOf = <Plan>(arm: Arm<Plan>): CheckResult => isRunnable(arm) ? IDLE : arm;
 
-/** The affected runner launches only when the time left before the deadline holds its whole timeout. */
+/** Longest timeout allowed for the fast-fail direct-test pre-stage of the affected stop check (loom#620). */
+const DIRECT_STOP_CHECK_TIMEOUT_MS = 60_000;
+/** Shortest slack worth launching the direct-test pre-stage when the full affected runner still fits. */
+const MIN_DIRECT_STOP_CHECK_TIMEOUT_MS = 5_000;
+
+/**
+ * Fast-fail pre-stage for the affected stop check (loom#620): runs changed,
+ * declared, and direct-importing tests via `fileRunnerOf` before the full
+ * `affectedRunner` so hub-module breakages block in seconds instead of timing
+ * out the stop hook. When the full affected runner fits the remaining budget,
+ * the pre-stage is capped to the slack above `plan.command.timeoutMs` so a
+ * passing pre-stage never starves the full run. Returns a `Failing` result
+ * immediately when a direct test fails, or null so the full affected check
+ * proceeds (never falsely passing on a partial subset).
+ */
+async function tryDirectAffectedPreStage(
+  taskId: string,
+  plan: OnAffected,
+  context: AffectedContext,
+  root: AttemptRepositoryRoot,
+  deadline: number,
+  ports: StopCheckShellPorts,
+): Promise<Failing | null> {
+  const manifest = context.graph.verification_manifest;
+  if (ports.directAffectedTests === undefined || manifest?.affectedRunner === undefined) return null;
+  const left = deadline - ports.now();
+  const fileRunner = fileRunnerOf(manifest.affectedRunner, manifest.acceptanceRunner);
+  const directRunner: AffectedRunner = { ...fileRunner, cwd: manifest.affectedRunner.cwd };
+  const baseDirectTimeoutMs = Math.min(DIRECT_STOP_CHECK_TIMEOUT_MS, directRunner.timeoutMs);
+  const minDirectTimeoutMs = Math.min(MIN_DIRECT_STOP_CHECK_TIMEOUT_MS, baseDirectTimeoutMs);
+  const directTimeoutMs = left >= plan.command.timeoutMs
+    ? Math.min(baseDirectTimeoutMs, left - plan.command.timeoutMs)
+    : baseDirectTimeoutMs;
+  if (directTimeoutMs < minDirectTimeoutMs || left < directTimeoutMs) return null;
+  const directFiles = nonEmpty(ports.directAffectedTests(root, manifest, plan));
+  if (directFiles === null) return null;
+  const command = runnerCommandWithin(directRunner, directFiles, directTimeoutMs);
+  if (!command.ok) {
+    process.stderr.write(`loom(stop-checks): skipping direct-test pre-stage for ${taskId}: ${command.error}\n`);
+    return null;
+  }
+  const directResult = await runAffected(
+    taskId,
+    { ...plan, command: command.value, reportPath: directRunner.report.path },
+    context,
+    root,
+    ports,
+  );
+  if (directResult.kind === "undecided") {
+    process.stderr.write(`loom(stop-checks): direct-test pre-stage for ${taskId} did not decide: ${directResult.reason}\n`);
+  }
+  return failingOf(directResult);
+}
+
+/** Run the direct-test pre-stage when configured, then the full affected runner while budget holds its whole timeout. */
 async function runAffectedWithinBudget(
   input: StopChecksInput,
   plan: OnAffected,
@@ -778,16 +834,18 @@ async function runAffectedWithinBudget(
   ports: StopCheckShellPorts,
 ): Promise<CheckResult> {
   const deadline = input.hookStartedAtMs + STOP_HOOK_BUDGET_MS - SETTLEMENT_RESERVE_MS;
-  const left = deadline - ports.now();
-  if (left < plan.command.timeoutMs) {
-    return affectedNote(input.taskId, "budget-exhausted", `${Math.max(left, 0)} ms left, the runner needs ${plan.command.timeoutMs} ms`);
-  }
   const context: AffectedContext = Object.freeze({
     graph,
     task,
     expectation: graphAcceptanceExpectation(graph, task.wave),
     stubbed: engineStubbedContracts(graph),
   });
+  const directFailure = await tryDirectAffectedPreStage(input.taskId, plan, context, root, deadline, ports);
+  if (directFailure !== null) return directFailure;
+  const left = deadline - ports.now();
+  if (left < plan.command.timeoutMs) {
+    return affectedNote(input.taskId, "budget-exhausted", `${Math.max(left, 0)} ms left, the runner needs ${plan.command.timeoutMs} ms`);
+  }
   return countingOtherToolchain(input.taskId, plan, await runAffected(input.taskId, plan, context, root, ports));
 }
 

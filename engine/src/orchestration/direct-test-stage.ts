@@ -53,13 +53,14 @@ export type DirectTestStage = Readonly<{
   notAsked: () => readonly string[];
 }>;
 
-/** What one stage needs besides the mutants. */
+/** What one stage needs besides the mutants. Optional `deadlineMs` caps the stage to a shared outer deadline (loom#620). */
 type StageInput = Readonly<{
   direct: DirectTests;
   expectation: AcceptanceExpectation;
   longestRunMs: number;
   now: () => number;
   read: ReadModule;
+  deadlineMs?: number;
 }>;
 
 const placeOf = ({ path, line, column }: TaskMutant): string => `${path}:${line}:${column}`;
@@ -118,8 +119,10 @@ export function directTestStage(input: StageInput): DirectTestStage {
   return Object.freeze({
     ask: async (question) => {
       const started = now();
+      const stageEnds = started + budgetMs - spentMs;
+      const boundedEnds = input.deadlineMs === undefined ? stageEnds : Math.min(stageEnds, input.deadlineMs);
       try {
-        return await askAll(question, started + budgetMs - spentMs);
+        return await askAll(question, boundedEnds);
       } finally {
         spentMs += now() - started;
       }

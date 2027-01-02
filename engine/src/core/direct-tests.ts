@@ -22,6 +22,7 @@
  * whole affected run, and the refusal is returned beside the tests.
  */
 
+import { beneathCwd } from "./affected-stop-check-types";
 import { parseJsoncText } from "./jsonc-text";
 import { filesLoadedBy } from "./owner-verification/coverage";
 import { moduleEdges, type ModuleEdges } from "./owner-verification/import-graph";
@@ -33,6 +34,8 @@ import { remembered } from "./remembered";
 import { repositoryRelative } from "./report-file-attribution";
 import { reportedFileTimes } from "./structured-test-report";
 import { namesakesFirst } from "./task-mutation-check";
+import { testFileClassOf, type FrozenTestFiles } from "./test-file-classification";
+import { ownerOf, type RunnableRunners } from "./toolchains";
 
 /** A test file the affected run found by itself, and how long its cases took there; null when the report does not say. */
 export type FoundTest = Readonly<{ path: string; tookMs: number | null }>;
@@ -104,6 +107,106 @@ export function directTestFinder(found: readonly FoundTest[], read: ReadModule):
     const through = ordered.filter(({ path }) => !loadsOf(path).straight.has(mutated) && loadsOf(path).all.has(mutated));
     return { tests: namesakesFirst(mutated, [...straight, ...through]).map(({ path }) => path), unread: unread() };
   };
+}
+
+/**
+ * Repository TypeScript/JavaScript test files eligible for direct-import
+ * discovery when no prior affected-tests report exists (Task Mutation Check
+ * and Affected-Test Stop Check, loom#620): test files owned by `affectedRunner`
+ * beneath its `cwd`, excluding `excluded` (tests already scheduled first).
+ * `tookMs` is `null` because no prior run timed them; `directTestFinder` still
+ * orders namesakes first, then straight importers, then re-export importers.
+ */
+export function repositoryCandidateTests(
+  tree: readonly string[],
+  runners: RunnableRunners,
+  testFiles: FrozenTestFiles,
+  excluded: readonly string[] = [],
+): readonly FoundTest[] {
+  const seen = new Set(excluded);
+  const { cwd } = runners.affectedRunner;
+  const out: FoundTest[] = [];
+  for (const path of tree) {
+    if (seen.has(path)) continue;
+    if (ownerOf(runners, path) !== null || !beneathCwd(cwd, path)) continue;
+    if (!isTypescript(path) || testFileClassOf(path, testFiles) !== "test") continue;
+    seen.add(path);
+    out.push(Object.freeze({ path, tookMs: null }));
+  }
+  return Object.freeze(out);
+}
+
+/**
+ * Split the affected stop check's selected paths into the Task's own test files
+ * and its changed TypeScript/JavaScript implementation files (loom#620).
+ */
+export function directStopCheckTargets(
+  selected: readonly string[],
+  testFiles: FrozenTestFiles,
+): Readonly<{ ownTests: readonly string[]; changedTsSources: readonly string[] }> {
+  const ownTests = selected.filter((path) => testFileClassOf(path, testFiles) === "test");
+  const changedTsSources = selected.filter((path) => testFileClassOf(path, testFiles) === "implementation" && isTypescript(path));
+  return Object.freeze({ ownTests: Object.freeze(ownTests), changedTsSources: Object.freeze(changedTsSources) });
+}
+
+/**
+ * Pure selection policy for the affected stop check's fast-fail direct-test
+ * pre-stage (loom#620): combines the Task's own test files with direct
+ * importers of changed TS/JS source files up to `cap`, surfacing any unreadable
+ * files or tsconfig errors in `unread`.
+ */
+export function selectDirectStopCheckTests(
+  ownTests: readonly string[],
+  changedTsSources: readonly string[],
+  tree: readonly string[],
+  runners: RunnableRunners,
+  testFiles: FrozenTestFiles,
+  read: ReadModule,
+  cap: number,
+): LeadingTests {
+  if (changedTsSources.length === 0 || cap <= 0) {
+    return Object.freeze({ tests: Object.freeze([]), unread: Object.freeze([]) });
+  }
+  const keptOwn = ownTests.slice(0, cap);
+  const remaining = cap - keptOwn.length;
+  if (remaining <= 0) {
+    return Object.freeze({ tests: Object.freeze(keptOwn), unread: Object.freeze([]) });
+  }
+  const candidates = repositoryCandidateTests(tree, runners, testFiles, keptOwn);
+  const direct = directTestsForFiles(changedTsSources, candidates, read, remaining);
+  return Object.freeze({ tests: Object.freeze([...keptOwn, ...direct.tests]), unread: direct.unread });
+}
+
+/**
+ * Up to `cap` direct-importing test files for a set of changed source files,
+ * deduplicated round-robin across `sourceFiles` so one hub file cannot crowd
+ * out the direct test of another changed file in the same Task (loom#620).
+ */
+export function directTestsForFiles(
+  sourceFiles: readonly string[],
+  found: readonly FoundTest[],
+  read: ReadModule,
+  cap: number,
+): LeadingTests {
+  if (sourceFiles.length === 0 || found.length === 0 || cap <= 0) {
+    return Object.freeze({ tests: Object.freeze([]), unread: Object.freeze([]) });
+  }
+  const finder = directTestFinder(found, read);
+  const perSource = sourceFiles.map((file) => finder(file));
+  const tests: string[] = [];
+  const seen = new Set<string>();
+  const maxLength = perSource.reduce((longest, entry) => Math.max(longest, entry.tests.length), 0);
+  for (let index = 0; index < maxLength && tests.length < cap; index++) {
+    for (const entry of perSource) {
+      const candidate = entry.tests[index];
+      if (candidate === undefined || seen.has(candidate)) continue;
+      seen.add(candidate);
+      tests.push(candidate);
+      if (tests.length >= cap) break;
+    }
+  }
+  const unread = [...new Set(perSource.flatMap((entry) => entry.unread))];
+  return Object.freeze({ tests: Object.freeze(tests), unread: Object.freeze(unread) });
 }
 
 /** When one file's turn ends, and when the whole stage does. */

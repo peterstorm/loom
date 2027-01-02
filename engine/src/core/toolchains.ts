@@ -17,7 +17,7 @@
 
 import { nonEmpty, nonEmptyOf, type NonEmpty } from "./orchestration-contract/identity";
 import { holdsPath, type SupportRootPrefix } from "./test-file-classification";
-import type { AffectedRunner, FrozenRunnerKeys } from "./verification-manifest";
+import type { AcceptanceRunner, AffectedRunner, FileRunner, FrozenRunnerKeys } from "./verification-manifest";
 
 /** The runners a frozen manifest declares: a toolchain's never without an `affectedRunner`. */
 export type DeclaredRunners = FrozenRunnerKeys;
@@ -27,6 +27,16 @@ export type RunnableRunners = Readonly<{
   affectedRunner: AffectedRunner;
   toolchainRunners?: FrozenRunnerKeys["toolchainRunners"];
 }>;
+
+/**
+ * What runs one or more specific test files directly: `acceptanceRunner` when
+ * it shares `affected`'s `cwd` (running exact files without scanning related
+ * modules), else `affected` itself.
+ */
+export function fileRunnerOf(affected: AffectedRunner, acceptance: AcceptanceRunner | undefined): FileRunner {
+  const { cwd: _cwd, ...runner } = acceptance?.cwd === affected.cwd ? acceptance : affected;
+  return runner;
+}
 
 /** The runners of a manifest that can run tests, or null when it declares no `affectedRunner`. */
 export const runnableRunners = ({ affectedRunner, toolchainRunners }: DeclaredRunners): RunnableRunners | null =>

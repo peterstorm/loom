@@ -7,10 +7,13 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { directTestFinder, fileTurn, foundTestsOf, mayStart, NO_MUTATION_EVIDENCE, mutationEvidenceText, type FoundTest } from "../../src/core/direct-tests";
+import { directStopCheckTargets, directTestFinder, directTestsForFiles, fileTurn, foundTestsOf, mayStart, NO_MUTATION_EVIDENCE, mutationEvidenceText, repositoryCandidateTests, selectDirectStopCheckTests, type FoundTest } from "../../src/core/direct-tests";
 import type { MatrixTestRun, ModuleRead } from "../../src/core/owner-verification/types";
 import { MAX_READ_ONCE_REPORT_BYTES } from "../../src/core/structured-test-report";
+import { runnableRunners } from "../../src/core/toolchains";
 import { RUN_ROOT } from "../fixtures/mocha-report";
+import { mixedManifest, runnerWriting } from "../fixtures/second-toolchain";
+import { mutationManifest } from "../fixtures/task-mutation";
 
 const produced = (xml: string): MatrixTestRun =>
   ({ kind: "exited", exitCode: 0, signal: null, report: { kind: "produced", bytes: new TextEncoder().encode(xml), runRoot: RUN_ROOT } });
@@ -221,5 +224,149 @@ describe("mutationEvidenceText", () => {
       "killed by one test file run alone: a.test.ts (src/ledger.ts:2:3, src/ledger.ts:9:3), b.test.ts (src/ledger.ts:4:3)",
       "what the tests that import a mutated file could not say alone: c.test.ts (fails alone), d.test.ts (runs no test alone)",
     ]);
+  });
+});
+
+describe("repositoryCandidateTests (loom#620)", () => {
+  it("keeps only deduplicated TS/JS test files owned by affectedRunner beneath its cwd, excluding already-scheduled tests", () => {
+    const manifest = mutationManifest({
+      cwd: "engine",
+      testFileSuffixes: [".test.ts", "Test.java"],
+      toolchains: [{ directory: "engine/scripts", testFileSuffixes: [".test.ts"], affectedRunner: runnerWriting("bun", "scripts.xml", "engine/scripts") }],
+    });
+    const runners = runnableRunners(manifest);
+    if (runners === null || manifest.testFiles === undefined) throw new Error("expected runnable runners and testFiles");
+    const tree = [
+      "engine/tests/a.test.ts",
+      "engine/tests/a.test.ts", // duplicate
+      "engine/tests/already.test.ts", // excluded
+      "engine/tests/b.test.ts",
+      "engine/src/impl.ts", // implementation, not a test
+      "engine/scripts/tool.test.ts", // another toolchain
+      "outside/c.test.ts", // outside cwd
+      "engine/tests/LedgerTest.java", // not TS/JS
+    ];
+    expect(repositoryCandidateTests(tree, runners, manifest.testFiles, ["engine/tests/already.test.ts"])).toEqual([
+      { path: "engine/tests/a.test.ts", tookMs: null },
+      { path: "engine/tests/b.test.ts", tookMs: null },
+    ]);
+  });
+});
+
+describe("directTestsForFiles (loom#620)", () => {
+  it("returns empty when sourceFiles, found, or cap is empty/non-positive", () => {
+    const { read } = files({ [LEDGER]: "export const x = 1;", "tests/a.test.ts": 'import "../src/ledger";' });
+    expect(directTestsForFiles([], found("tests/a.test.ts"), read, 5)).toEqual({ tests: [], unread: [] });
+    expect(directTestsForFiles([LEDGER], [], read, 5)).toEqual({ tests: [], unread: [] });
+    expect(directTestsForFiles([LEDGER], found("tests/a.test.ts"), read, 0)).toEqual({ tests: [], unread: [] });
+  });
+
+  it("interleaves direct importers round-robin across changed source files, deduplicating shared tests and honoring the cap", () => {
+    const texts: Readonly<Record<string, string>> = {
+      "src/hub.ts": "export const h = 1;",
+      "src/leaf.ts": "export const l = 1;",
+      "tests/hub.test.ts": 'import "../src/hub";',
+      "tests/alpha.test.ts": 'import "../src/hub";',
+      "tests/shared.test.ts": 'import "../src/hub";\nimport "../src/leaf";',
+      "tests/leaf.test.ts": 'import "../src/leaf";',
+    };
+    const candidates = found("tests/alpha.test.ts", "tests/shared.test.ts", "tests/hub.test.ts", "tests/leaf.test.ts");
+    const { read } = files(texts);
+    // Round-robin picks hub's namesake first, then leaf's namesake, before hub's second importer.
+    expect(directTestsForFiles(["src/hub.ts", "src/leaf.ts"], candidates, read, 2)).toEqual({
+      tests: ["tests/hub.test.ts", "tests/leaf.test.ts"],
+      unread: [],
+    });
+    // Full list deduplicates shared.test.ts.
+    expect(directTestsForFiles(["src/hub.ts", "src/leaf.ts"], candidates, read, 10)).toEqual({
+      tests: ["tests/hub.test.ts", "tests/leaf.test.ts", "tests/alpha.test.ts", "tests/shared.test.ts"],
+      unread: [],
+    });
+  });
+
+  it("deduplicates unread diagnostics across source files", () => {
+    const read = (path: string): ModuleRead =>
+      path === "tests/broken.test.ts"
+        ? { kind: "unreadable", failure: { kind: "repository-file-unreadable", detail: "denied" } }
+        : { kind: "absent" };
+    expect(directTestsForFiles(["src/a.ts", "src/b.ts"], found("tests/broken.test.ts"), read, 5)).toEqual({
+      tests: [],
+      unread: ["tests/broken.test.ts cannot be read: denied"],
+    });
+  });
+
+  it("property: output never exceeds cap, contains no duplicates, and is always a subset of found", () => {
+    const sources = ["src/a.ts", "src/b.ts", "src/c.ts"] as const;
+    fc.assert(fc.property(
+      fc.array(fc.subarray([...sources]), { minLength: 0, maxLength: 6 }),
+      fc.integer({ min: 0, max: 8 }),
+      (importsPerTest, cap) => {
+        const texts: Record<string, string> = Object.fromEntries(sources.map((s) => [s, "export const v = 1;"]));
+        const candidates: FoundTest[] = [];
+        for (const [idx, targets] of importsPerTest.entries()) {
+          const testPath = `tests/t${idx}.test.ts`;
+          candidates.push({ path: testPath, tookMs: null });
+          texts[testPath] = targets.map((t) => `import "../${t.replace(/\.ts$/, "")}";`).join("\n");
+        }
+        const { tests } = directTestsForFiles(sources, candidates, files(texts).read, cap);
+        expect(tests.length).toBeLessThanOrEqual(cap);
+        expect(new Set(tests).size).toBe(tests.length);
+        const candidateSet = new Set(candidates.map(({ path }) => path));
+        for (const test of tests) expect(candidateSet.has(test)).toBe(true);
+      },
+    ));
+  });
+
+  it("excludes another toolchain's files when mixedManifest is passed to repositoryCandidateTests", () => {
+    const manifest = mixedManifest();
+    const runners = runnableRunners(manifest);
+    if (runners === null) throw new Error("expected runners");
+    expect(repositoryCandidateTests(["scripts/a.test.ts", "src/test/java/A.java"], runners, manifest.testFiles)).toEqual([]);
+  });
+});
+
+describe("directStopCheckTargets & selectDirectStopCheckTests (loom#620)", () => {
+  it("splits selected paths into own tests and changed TypeScript/JavaScript sources only", () => {
+    const manifest = mutationManifest({ testFileSuffixes: [".test.ts", "Test.java"] });
+    if (manifest.testFiles === undefined) throw new Error("expected testFiles");
+    expect(directStopCheckTargets(
+      ["src/hub.ts", "src/Alert.java", "src/hub.test.ts", "src/AlertTest.java", "README.md"],
+      manifest.testFiles,
+    )).toEqual({
+      ownTests: ["src/hub.test.ts", "src/AlertTest.java"],
+      changedTsSources: ["src/hub.ts"],
+    });
+  });
+
+  it("caps direct importers to remaining slots after ownTests, skips scanning when ownTests fills cap, and surfaces unread diagnostics", () => {
+    const manifest = mutationManifest({ testFileSuffixes: [".test.ts"] });
+    const runners = runnableRunners(manifest);
+    if (runners === null || manifest.testFiles === undefined) throw new Error("expected runners and testFiles");
+    const texts: Readonly<Record<string, string>> = {
+      "src/hub.ts": "export const h = 1;",
+      "tests/own.test.ts": 'import "../src/hub";',
+      "tests/a.test.ts": 'import "../src/hub";',
+      "tests/b.test.ts": 'import "../src/hub";',
+    };
+    const read = (path: string): ModuleRead => {
+      if (path === "tests/unreadable.test.ts") {
+        return { kind: "unreadable", failure: { kind: "repository-file-unreadable", detail: "EACCES" } };
+      }
+      const text = texts[path];
+      return text === undefined ? { kind: "absent" } : { kind: "text", text };
+    };
+    const tree = ["tests/own.test.ts", "tests/a.test.ts", "tests/b.test.ts", "tests/unreadable.test.ts"];
+    // Cap of 2 keeps own.test.ts + 1 direct importer (remaining = 1) and returns unread diagnostics.
+    expect(selectDirectStopCheckTests(["tests/own.test.ts"], ["src/hub.ts"], tree, runners, manifest.testFiles, read, 2)).toEqual({
+      tests: ["tests/own.test.ts", "tests/a.test.ts"],
+      unread: ["tests/unreadable.test.ts cannot be read: EACCES"],
+    });
+    // When ownTests already fills cap, no candidate is read.
+    const { read: trackingRead, reads } = files(texts);
+    expect(selectDirectStopCheckTests(["tests/own.test.ts", "tests/a.test.ts"], ["src/hub.ts"], tree, runners, manifest.testFiles, trackingRead, 2)).toEqual({
+      tests: ["tests/own.test.ts", "tests/a.test.ts"],
+      unread: [],
+    });
+    expect(reads).toEqual([]);
   });
 });
