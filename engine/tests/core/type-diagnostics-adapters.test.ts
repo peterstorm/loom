@@ -182,9 +182,11 @@ describe("parseCargoCheckOutput and outcomeOfCargoExit", () => {
 describe("parseJavacOutput and outcomeOfJavacExit", () => {
   it("parses Maven [ERROR] with [ERROR]-prefixed detail lines and plain javac/Gradle diagnostics", () => {
     const output = [
+      "[ERROR]   symbol: orphan before any diagnostic",
       "[ERROR] /repo/service/src/main/java/Order.java:[14,22] incompatible types: java.lang.String cannot be converted to int",
       "[ERROR]   required: int",
       "[ERROR]   found:    java.lang.String",
+      "[INFO] BUILD FAILURE",
       "src/main/java/Line.java:8: error: cannot find symbol",
       "  symbol:   variable missing",
       "  location: class Line",

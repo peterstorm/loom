@@ -729,15 +729,15 @@ const blockBodyLines = (body: CstNode): number =>
 const firstIdentifierImage = (node: CstNode | undefined): string | undefined =>
   node === undefined ? undefined : tokensOf(node).find(isIdentifier)?.image;
 
-function functionSpanOfNode(node: CstNode): Readonly<{ offset: number; span: JavaFunctionSpan }> | null {
+function functionSpanOfNode(node: CstNode): Readonly<{ offset: number; span: JavaFunctionSpan }> | undefined {
   if (node.name === "methodDeclaration" || node.name === "interfaceMethodDeclaration") {
     const body = rulesUnder(node, "methodBody")[0];
     const block = body === undefined ? undefined : rulesUnder(body, "block")[0];
     const header = rulesUnder(node, "methodHeader")[0];
-    if (block === undefined || header === undefined) return null;
+    if (block === undefined || header === undefined) return;
     const declarator = rulesUnder(header, "methodDeclarator")[0];
     const name = firstIdentifierImage(declarator);
-    if (name === undefined) return null;
+    if (name === undefined) return;
     const modifierKey = node.name === "methodDeclaration" ? "methodModifier" : "interfaceMethodModifier";
     return {
       offset: node.location.startOffset,
@@ -746,7 +746,7 @@ function functionSpanOfNode(node: CstNode): Readonly<{ offset: number; span: Jav
   }
   if (node.name === "constructorDeclaration" || node.name === "compactConstructorDeclaration") {
     const body = rulesUnder(node, "constructorBody")[0];
-    if (body === undefined) return null;
+    if (body === undefined) return;
     const anchor = node.name === "constructorDeclaration"
       ? rulesUnder(node, "constructorDeclarator")[0]
       : rulesUnder(node, "simpleTypeName")[0];
@@ -756,7 +756,7 @@ function functionSpanOfNode(node: CstNode): Readonly<{ offset: number; span: Jav
       ? rulesUnder(anchor, "simpleTypeName")[0]
       : anchor;
     const name = firstIdentifierImage(nameNode);
-    if (anchor === undefined || name === undefined) return null;
+    if (anchor === undefined || name === undefined) return;
     return {
       offset: node.location.startOffset,
       span: Object.freeze({ name: Object.freeze({ kind: "named", name }), startLine: declarationStartLine(node, "constructorModifier", anchor), bodyLines: blockBodyLines(body) }),
@@ -765,13 +765,13 @@ function functionSpanOfNode(node: CstNode): Readonly<{ offset: number; span: Jav
   if (node.name === "lambdaExpression") {
     const body = rulesUnder(node, "lambdaBody")[0];
     const block = body === undefined ? undefined : rulesUnder(body, "block")[0];
-    if (block === undefined) return null;
+    if (block === undefined) return;
     return {
       offset: node.location.startOffset,
       span: Object.freeze({ name: Object.freeze({ kind: "anonymous" }), startLine: node.location.startLine ?? 1, bodyLines: blockBodyLines(block) }),
     };
   }
-  return null;
+  return;
 }
 
 /**
@@ -784,7 +784,7 @@ export const parseJavaFunctions = (text: string): DomainResult<readonly JavaFunc
   const found: { offset: number; span: JavaFunctionSpan }[] = [];
   const visit = (node: CstNode): void => {
     const entry = functionSpanOfNode(node);
-    if (entry !== null) found.push(entry);
+    if (entry !== undefined) found.push(entry);
     for (const child of ruleChildren(node)) visit(child);
   };
   visit(parsed.value);
