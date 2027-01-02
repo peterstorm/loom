@@ -35,13 +35,21 @@ export type DirectTests = Readonly<{
   budgetMs: number;
   /** How many tests one file gets at most: a file that most tests import has hundreds. */
   perFile: number;
+  /**
+   * When true, time spent in this stage counts against the caller's outer
+   * mutation budget rather than pausing it (Task Mutation Check, loom#620,
+   * stays inside its 480 s wall-clock deadline; Change Gate leaves this false
+   * per ADR-0208).
+   */
+  countsAgainstBudget?: boolean;
 }>;
 
-/** One file's question: its open mutants, its text, how many files may still ask after it, and what forms a test's run in its worktree. */
+/** One file's question: its open mutants, its text, how many files may still ask after it, an optional outer deadline cap, and what forms a test's run in its worktree. */
 export type DirectQuestion = Readonly<{
   file: FileMutants;
   text: string;
   filesToCome: number;
+  deadlineMs?: number;
   launch: (test: string) => DomainResult<RunTaskFile, string>;
 }>;
 
@@ -118,8 +126,10 @@ export function directTestStage(input: StageInput): DirectTestStage {
   return Object.freeze({
     ask: async (question) => {
       const started = now();
+      const stageEnds = started + budgetMs - spentMs;
+      const boundedEnds = question.deadlineMs === undefined ? stageEnds : Math.min(stageEnds, question.deadlineMs);
       try {
-        return await askAll(question, started + budgetMs - spentMs);
+        return await askAll(question, boundedEnds);
       } finally {
         spentMs += now() - started;
       }

@@ -54,13 +54,15 @@ import {
   type TaskMutantRun,
   type TaskMutationResult,
 } from "../core/task-mutation-check";
-import { mutationAskers, testsRunAlone, type MutationAskers, type RunnableRunners } from "../core/toolchains";
+import { fileRunnerOf, mutationAskers, testsRunAlone, type MutationAskers, type RunnableRunners } from "../core/toolchains";
 import { changedHeadLines } from "../core/unified-diff";
+import { frozenRedThenGreenEra } from "../core/proof-obligations";
 import type { AffectedRunner, FileRunner } from "../core/verification-manifest";
 import type { TaskGraph } from "../types";
 import { describeCause } from "../utils/describe-cause";
+import { worktreeVisibleLeafPaths } from "../utils/git-leaves";
 import type { CanonicalRepositoryRoot } from "../utils/workspace-digest";
-import { NO_MUTATION_EVIDENCE, type MutationEvidence } from "../core/direct-tests";
+import { NO_MUTATION_EVIDENCE, repositoryCandidateTests, type FoundTest, type MutationEvidence } from "../core/direct-tests";
 import { directTestStage, type DirectTests, type DirectTestStage } from "./direct-test-stage";
 import { ownerAtBase, readRepositoryText, resolveWaveBase, runnerCommandWithin, runOnce, type ExecuteMatrixTest, type MatrixTestCommand, type RunTaskFile } from "./mutation-run-steps";
 import { withMutationWorkspace, type MutationWorkspace, type OwnerVariant } from "./owner-mutation-workspace";
@@ -376,9 +378,15 @@ export type ChangedLineMutation = Readonly<{
 export type TaskMutationRunInput = Readonly<{
   /** The real workspace. It is only ever read. */
   root: CanonicalRepositoryRoot;
-  graph: Pick<TaskGraph, "tasks" | "acceptance_contracts">;
+  graph: Pick<TaskGraph, "tasks" | "acceptance_contracts" | "verification_manifest">;
   duty: OwedTaskMutation;
   now: () => number;
+}>;
+
+/** Optional ports for `runTaskMutationCheck`: production uses `runOnce` and Git worktree listing. */
+export type TaskMutationRunPorts = Readonly<{
+  execute?: ExecuteMatrixTest;
+  listTree?: (root: CanonicalRepositoryRoot) => readonly string[];
 }>;
 
 /** The input with how one run is executed. */
@@ -507,10 +515,16 @@ async function runFile(input: MutationRun, { file, text, askers, filesToCome, ma
   const ran = await inWorkspace(input, runner, file.path, async (workspace) => {
     const over = (formed: MatrixTestCommand): RunTaskFile => (variant, limitMs) => input.execute(workspace, shortenedTo(formed, limitMs), variant);
     const quick = namesakesFirst(file.path, alone?.quick ?? []).map(({ path, command: test, limitMs }) => ({ path, run: over(test), limitMs }));
-    const direct = alone === null ? undefined : (open: FileMutants) => alone.stage.ask({ file: open, text, filesToCome, launch: (test) => {
-      const formed = commandOver(alone.runner, [test], longestRunOf(input, runner));
-      return formed.ok ? success(over(formed.value)) : formed;
-    } });
+    const direct = alone === null ? undefined : (open: FileMutants) => alone.stage.ask({
+      file: open,
+      text,
+      filesToCome,
+      ...(input.order.kind === "quick-tests-first" && input.order.direct.countsAgainstBudget === true ? { deadlineMs } : {}),
+      launch: (test) => {
+        const formed = commandOver(alone.runner, [test], longestRunOf(input, runner));
+        return formed.ok ? success(over(formed.value)) : formed;
+      },
+    });
     const affected = mayAskAffected ? over(command.value) : null;
     const runs = await runFileMutantsQuickFirst({ quick, affected, direct }, file, text, input.expectation, budget);
     finished.push(runs);
@@ -599,7 +613,10 @@ async function decide(input: MutationRun): Promise<ChangedLineAnswer> {
   if (!formed.ok) return unavailable(formed.error);
   const alone = formed.value;
   const leftOut = alone?.leftOut ?? [];
-  const outsideStage: MutationRun = { ...input, now: () => input.now() - (alone?.stage.spentMs() ?? 0) };
+  const pauseClockDuringDirect = input.order.kind === "quick-tests-first" && input.order.direct.countsAgainstBudget !== true;
+  const outsideStage: MutationRun = pauseClockDuringDirect
+    ? { ...input, now: () => input.now() - (alone?.stage.spentMs() ?? 0) }
+    : input;
   const under = (runs: AloneRuns | null): Promise<FileRuns> => runFiles(outsideStage, files, texts, runs, deadlineMs);
   const first = await under(alone);
   const onlyInvalid = first.ok && first.value.every(({ outcome }) => outcome === "invalid");
@@ -625,13 +642,68 @@ export async function runChangedLineMutation(input: ChangedLineMutation, execute
   return faultAsUnavailable(() => decide({ ...input, execute }));
 }
 
-/** Run the Task mutation check for a Task that owes it. Never throws. */
-export async function runTaskMutationCheck({ root, graph, duty, now }: TaskMutationRunInput): Promise<TaskMutationResult> {
+/** How long one test file may run alone unmutated during a Task mutation check (loom#620). */
+const TASK_MUTATION_TEST_ALONE_LIMIT_MS = 60_000;
+/** How long admitted Task tests may take together unmutated before extra ones defer to the direct/affected stages. */
+const TASK_MUTATION_TOGETHER_LIMIT_MS = 120_000;
+/** Share of the 480 s Task mutation budget direct-importing tests may spend before falling back to the affected runner. */
+const TASK_MUTATION_DIRECT_BUDGET_MS = 120_000;
+/** Cap on direct-importing tests asked per mutated file during a Task mutation check. */
+const TASK_MUTATION_DIRECT_PER_FILE = 12;
+
+function taskCandidateTests(
+  root: CanonicalRepositoryRoot,
+  graph: TaskMutationRunInput["graph"],
+  duty: OwedTaskMutation,
+  listTree: (root: CanonicalRepositoryRoot) => readonly string[],
+): readonly FoundTest[] {
+  const era = frozenRedThenGreenEra(graph.verification_manifest);
+  if (era.kind === "not-owed") return [];
+  try {
+    return repositoryCandidateTests(listTree(root), duty.runners, era.testFiles, duty.tests);
+  } catch (cause) {
+    process.stderr.write(`loom(mutation-check): skipping direct-import discovery for ${duty.taskId}: ${describeCause(cause)}\n`);
+    return [];
+  }
+}
+
+function taskMutationOrder(
+  root: CanonicalRepositoryRoot,
+  graph: TaskMutationRunInput["graph"],
+  duty: OwedTaskMutation,
+  listTree: (root: CanonicalRepositoryRoot) => readonly string[],
+): MutationOrder {
+  const fileRunner = fileRunnerOf(duty.runners.affectedRunner, graph.verification_manifest?.acceptanceRunner);
+  const quickLimitMs = Math.min(TASK_MUTATION_TEST_ALONE_LIMIT_MS, fileRunner.timeoutMs);
+  const togetherMs = Math.min(TASK_MUTATION_TOGETHER_LIMIT_MS, duty.runners.affectedRunner.timeoutMs);
+  return Object.freeze({
+    kind: "quick-tests-first",
+    fileRunner,
+    quickLimitMs,
+    togetherMs,
+    direct: Object.freeze({
+      found: taskCandidateTests(root, graph, duty, listTree),
+      trialLimitMs: quickLimitMs,
+      budgetMs: TASK_MUTATION_DIRECT_BUDGET_MS,
+      perFile: TASK_MUTATION_DIRECT_PER_FILE,
+      countsAgainstBudget: true,
+    }),
+  });
+}
+
+/** Run the Task mutation check for a Task that owes it, prioritizing declared and direct-importing tests before the full affected run (loom#620). Never throws. */
+export async function runTaskMutationCheck(
+  { root, graph, duty, now }: TaskMutationRunInput,
+  ports: TaskMutationRunPorts = {},
+): Promise<TaskMutationResult> {
   const { taskId, startSha, runners, mutable, tests, wave } = duty;
   if (startSha === null) return taskMutationUnavailable(`Task ${taskId} records no start_sha, so the lines it changed cannot be told`);
+  const execute = ports.execute ?? runOnce;
+  const listTree = ports.listTree ?? ((at) => worktreeVisibleLeafPaths(at, "."));
+  const order = taskMutationOrder(root, graph, duty, listTree);
   const { result } = await faultAsUnavailable(() => decide({
-    root, subject: `Task ${taskId}`, base: startSha, runners, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order: { kind: "affected-only" }, mutantCap: MUTANT_CAP_PER_TASK,
-    longestRunMs: null, budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now, execute: runOnce,
+    root, subject: `Task ${taskId}`, base: startSha, runners, mutable, tests, expectation: graphAcceptanceExpectation(graph, wave), order, mutantCap: MUTANT_CAP_PER_TASK,
+    longestRunMs: null, budgetMs: TASK_RECORD_CHECK_DEADLINE_MS, now, execute,
   }));
   return result;
 }

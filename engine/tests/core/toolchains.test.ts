@@ -6,7 +6,7 @@ import { nonEmpty } from "../../src/core/orchestration-contract";
 import { frozenNonTestFiles, renderTaskScopeProblem } from "../../src/core/task-scope-rules";
 import { engineRunnable } from "../../src/core/test-evidence-authority";
 import { isTestFile, testFileClassOf, testFileRuleOf } from "../../src/core/test-file-classification";
-import { describeOwner, mutationAskers, ownedBy, ownerOf, runnableRunners, runnerOf, testsRunAlone, toolchainRuns } from "../../src/core/toolchains";
+import { describeOwner, fileRunnerOf, mutationAskers, ownedBy, ownerOf, runnableRunners, runnerOf, testsRunAlone, toolchainRuns } from "../../src/core/toolchains";
 import { defaultVerificationManifest, parseFrozenVerificationManifest } from "../../src/core/verification-manifest";
 import { canonicalizeManifestSource, frozenReportPaths, manifestExecutables, manifestReportPaths } from "../../src/core/verification-manifest-install";
 import { present } from "../fixtures/parse-result";
@@ -223,6 +223,20 @@ describe("who owns a file", () => {
     const runners = runnersOf();
     const found = [{ path: "scripts/b.test.ts", tookMs: 1 }, { path: "src/test/java/a/OtherTest.java", tookMs: 2 }];
     expect(testsRunAlone(runners, { changed: [SCRIPT_TEST, JAVA_TEST], found })).toEqual({ changed: [JAVA_TEST], found: [found[1]] });
+  });
+
+  it("picks acceptanceRunner over affectedRunner for direct file runs only when both share a cwd", () => {
+    const sameCwd = mixedManifest({ acceptanceRunner: runnerWriting("bun", "acc.xml", ".") });
+    const otherCwd = mixedManifest({ acceptanceRunner: runnerWriting("bun", "acc.xml", "other") });
+    const noAcceptance = mixedManifest({ acceptanceRunner: undefined });
+    const affected = present("affectedRunner", sameCwd.affectedRunner);
+    const sameAcc = present("acceptanceRunner", sameCwd.acceptanceRunner);
+    const otherAcc = present("acceptanceRunner", otherCwd.acceptanceRunner);
+    const { cwd: _a, ...sameFile } = sameAcc;
+    const { cwd: _m, ...affectedFile } = affected;
+    expect(fileRunnerOf(affected, sameAcc)).toEqual(sameFile);
+    expect(fileRunnerOf(affected, otherAcc)).toEqual(affectedFile);
+    expect(fileRunnerOf(present("affectedRunner", noAcceptance.affectedRunner), undefined)).toEqual(affectedFile);
   });
 
   it("splits files into one run per owner, losing and repeating none", () => {

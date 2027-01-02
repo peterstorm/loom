@@ -201,6 +201,30 @@ describe("directTestStage", () => {
     }));
   });
 
+  it("caps the stage end by question.deadlineMs when an outer deadline is tighter than budgetMs (loom#620)", async () => {
+    const clock = { ms: 9_500 };
+    const launches: string[] = [];
+    const read = (path: string): ModuleRead =>
+      path === LEDGER.path ? { kind: "text", text: SOURCE }
+        : path === "a.test.ts" ? { kind: "text", text: `import "./${LEDGER.path}";` }
+          : { kind: "absent" };
+    const stage = directTestStage({
+      direct: { found: [{ path: "a.test.ts", tookMs: null }], trialLimitMs: 1_000, budgetMs: 120_000, perFile: 10, countsAgainstBudget: true },
+      expectation: emptyAcceptanceExpectation(1), longestRunMs: 300_000, now: () => clock.ms, read,
+    });
+    // Outer deadline is only 500 ms away (< trialLimitMs of 1000 ms), even though budgetMs is 120 s.
+    const killed = await stage.ask({
+      file: LEDGER,
+      text: SOURCE,
+      filesToCome: 0,
+      deadlineMs: 10_000,
+      launch: (test) => success(async () => { launches.push(test); return GREEN; }),
+    });
+    expect(killed.size).toBe(0);
+    expect(launches).toEqual([]);
+    expect(stage.notAsked()).toEqual(["a.test.ts (no time left to try it alone)"]);
+  });
+
   it("property: it never outlasts its budget, and settles only what a test green alone kills", async () => {
     const script = fc.record({ ms: fc.integer({ min: 1, max: 40_000 }), green: fc.boolean(), killed: fc.uniqueArray(fc.integer({ min: 0, max: COUNT - 1 })) });
     await fc.assert(fc.asyncProperty(fc.array(script, { maxLength: 6 }), fc.integer({ min: 0, max: 400_000 }), async (all, budgetMs) => {

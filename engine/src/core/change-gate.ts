@@ -28,11 +28,10 @@ import {
 } from "./task-mutation-check";
 import { taskRecordDigest, type ObservedTaskFile, type TaskRecordDigest } from "./task-record";
 import { ENGINE_DEFAULT_TEST_FILES, testFileClassOf } from "./test-file-classification";
-import { ownerOf, runnableRunners, type RunnableRunners } from "./toolchains";
+import { fileRunnerOf, ownerOf, runnableRunners, type RunnableRunners } from "./toolchains";
 import type { TypeCheckOutcome, TypeDiagnostic } from "./type-diagnostics";
 import {
   taskMutationCheckSetting,
-  type AcceptanceRunner,
   type AffectedRunner,
   type FileRunner,
   type FrozenVerificationManifest,
@@ -82,17 +81,6 @@ export type ChangedPath = Readonly<{ path: string; standing: "file" | "gone" }>;
 export type ChangeRunner =
   | Readonly<{ kind: "declared"; runners: RunnableRunners; fileRunner: FileRunner; mutation: TaskMutationCheckSetting }>
   | Readonly<{ kind: "undeclared"; reason: string }>;
-
-/**
- * What runs one test file by itself. An `acceptanceRunner` runs exactly the
- * files it is given; a related-tests `affectedRunner` first works out what
- * they affect, which can take longer than the test. One that launches in
- * another directory may not reach the same files, so it is not used.
- */
-function fileRunnerOf(affected: AffectedRunner, acceptance: AcceptanceRunner | undefined): FileRunner {
-  const { cwd: _cwd, ...runner } = acceptance?.cwd === affected.cwd ? acceptance : affected;
-  return runner;
-}
 
 export type ChangeScope = Readonly<{
   /** Every changed file the working tree holds. */
