@@ -20,7 +20,9 @@
 import { match } from "ts-pattern";
 import { agentRequiresInteractiveTransport } from "./agent-catalog-projections";
 import { artifactWriteRoots } from "./artifact-write-scope";
+import type { CliMachine } from "./backend-availability";
 import { isCliAnswerRole, issuedCliRefusal, type CliAnswerRole, type CliBackend, type JudgedWork } from "./cli-backend";
+import { cliMachineObstacle } from "./cli-machine";
 import { projectOfAgentWorktree } from "./engine-owned-paths";
 import { parseEmissionDescriptor } from "./issued-emission-capability";
 import { resolveAgentPolicy, type AgentPolicy, type LoomAgentName } from "./model-profiles";
@@ -90,12 +92,16 @@ function settlementRefusal({ agent, kind }: AgentPolicy<LoomAgentName>, { task, 
   return authorRefusal(agent, tools, place?.hasUser === true) ?? (holdsWriteGrant(task) ? null : `${agent} writes a document, and this task holds no permission of a Loom run to write one`);
 }
 
+/** The judged work a document-writing Agent runs with; callers must have checked `writesDocument(agent)`. */
+function documentWork(agent: LoomAgentName, tools: readonly string[] | null): JudgedWork {
+  if (agentRequiresInteractiveTransport(agent)) return "interview";
+  return mayRunCommands(tools) ? "document" : "document-from-files";
+}
+
 /** The judged work a Loom Agent is started for when it writes, or null for one that leaves nothing behind. */
 function writingWork({ agent, kind }: AgentPolicy<LoomAgentName>, tools: readonly string[] | null): JudgedWork | null {
   if (kind.kind === "impl") return "implement";
-  if (!writesDocument(agent)) return null;
-  if (agentRequiresInteractiveTransport(agent)) return "interview";
-  return mayRunCommands(tools) ? "document" : "document-from-files";
+  return writesDocument(agent) ? documentWork(agent, tools) : null;
 }
 
 /** A task judged by the tools of its Agent alone. `mustProve` is one whose answer does not settle it: what its commands print does. */
@@ -131,42 +137,42 @@ export function cliRequestOf(asked: CliTask, place: CliPlace | null): CliRequest
 }
 
 /** What work a backend usually does for an Agent, or why it can never do what the Agent is there for. */
-export type UsualCliWork =
+type UsualCliWork =
   | Readonly<{ kind: "work"; work: JudgedWork | "answer" }>
   | Readonly<{ kind: "refused"; reason: string }>;
 
-/**
- * The kind of work `backend` usually does for this Agent (with its best place,
- * permission, and user where applicable), or why it can never do it. Used by
- * the port to pair role eligibility with machine checks (`cliMachineObstacle`).
- */
-export function usualCliWork({ agent, tools }: Omit<CliTask, "task">, backend: CliBackend): UsualCliWork {
+function usualCliWork({ agent, tools }: Omit<CliTask, "task">, backend: CliBackend): UsualCliWork {
   const policy = resolveAgentPolicy(agent);
   const isIssued = policy.ok && match(policy.value.kind)
-    .with({ kind: "impl" }, { kind: "phase" }, { kind: "arch-panel" }, { kind: "utility" }, () => false)
+    .with({ kind: "impl" }, { kind: "phase" }, { kind: "utility" }, () => false)
     .with({ kind: "reviewer" }, { kind: "review-verifier" }, { kind: "spec-check" }, () => true)
-    // Of a security audit's Agents only the verifier is issued; the parent briefs the hunter and the critic.
-    .with({ kind: "security-verdict" }, () => isCliAnswerRole(policy.value.agent))
+    // Of a security audit's or arch panel's Agents only the answer roles are issued directly; the rest are briefed by the parent.
+    .with({ kind: "security-verdict" }, { kind: "arch-panel" }, () => isCliAnswerRole(policy.value.agent))
     .exhaustive();
   if (isIssued && isCliAnswerRole(policy.value.agent)) return Object.freeze({ kind: "work", work: "answer" });
   if (policy.ok && writesDocument(policy.value.agent)) {
     const refusal = authorRefusal(policy.value.agent, tools, true);
-    if (refusal !== null) return Object.freeze({ kind: "refused", reason: refusal });
-    return Object.freeze({ kind: "work", work: writingWork(policy.value, tools) ?? "answer" });
+    return refusal !== null
+      ? Object.freeze({ kind: "refused", reason: refusal })
+      : Object.freeze({ kind: "work", work: documentWork(policy.value.agent, tools) });
   }
   const request = isIssued ? requestByTools(agent, tools, true) : cliRequestOf({ agent, tools, task: "" }, { backend, cwd: null });
-  return request.kind === "refused"
-    ? Object.freeze({ kind: "refused", reason: request.reason })
-    : Object.freeze({ kind: "work", work: request.kind === "judged" ? request.work : "answer" });
+  return match(request)
+    .with({ kind: "refused" }, (result) => result)
+    .with({ kind: "judged" }, ({ work }) => Object.freeze({ kind: "work" as const, work }))
+    .with({ kind: "plain" }, { kind: "issued" }, () => Object.freeze({ kind: "work" as const, work: "answer" as const }))
+    .exhaustive();
 }
 
 /**
- * Why `backend` can never do the work this Agent is there for, or null when it
- * can: what an operator is told who has yet to start a task. A Loom Agent whose
+ * Why `backend` cannot do the work this Agent is there for on `machine`, or null
+ * when it can: what an operator is told who has yet to start a task. A Loom Agent whose
  * work is issued is judged as an issued request is, one that writes a document as if it
- * had its permission and a user to ask, and any other by its tools.
+ * had its permission and a user to ask, and any other by its tools. Role eligibility is
+ * checked before machine obstacles.
  */
-export function usualCliRefusal(agent: Omit<CliTask, "task">, backend: CliBackend): string | null {
+export function usualCliRefusal(agent: Omit<CliTask, "task">, backend: CliBackend, machine: CliMachine): string | null {
   const usual = usualCliWork(agent, backend);
-  return usual.kind === "refused" ? usual.reason : null;
+  if (usual.kind === "refused") return usual.reason;
+  return cliMachineObstacle(usual.work, backend, machine);
 }

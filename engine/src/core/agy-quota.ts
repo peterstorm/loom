@@ -25,17 +25,39 @@ const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? valu
 
 const words = (value: unknown): string => typeof value === "string" ? value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() : "";
 
-const padded = (value: unknown): string => ` ${words(value)} `;
+const hasPhrase = (phrase: string, ...fields: readonly string[]): boolean => {
+  const normalized = fields.map(words).filter((text) => text !== "").join(" ");
+  return normalized !== "" && ` ${normalized} `.includes(` ${phrase} `);
+};
 
 /** `agy models` IDs may end with an effort suffix (for example "gemini-4-neon-high" or "claude-opus-5-5-high"). */
 const EFFORT_SUFFIX = /-(?:none|low|medium|high|xhigh|max)$/iu;
 
 const GENERIC_FAMILY = new Set(["model", "models", "other", "and", "the"]);
 
-/** The single group matching `predicate`, or undefined when none or more than one matches (never guess between split groups). */
-function uniqueGroup(groups: readonly UnknownRecord[], predicate: (group: UnknownRecord) => boolean): UnknownRecord | undefined {
+type UsageBucket = Readonly<{ remainingFraction: number; resetTime: string | null }>;
+type UsageGroup = Readonly<{ name: string; description: string; buckets: readonly UsageBucket[] }>;
+
+function parseGroup(raw: UnknownRecord): UsageGroup {
+  const buckets = list(raw.buckets).filter(isRecord).flatMap(({ remaining_fraction: left, reset_time: at }) =>
+    typeof left === "number" ? [Object.freeze({ remainingFraction: left, resetTime: typeof at === "string" ? at : null })] : []);
+  return Object.freeze({
+    name: typeof raw.name === "string" ? raw.name : "",
+    description: typeof raw.description === "string" ? raw.description : "",
+    buckets: Object.freeze(buckets),
+  });
+}
+
+type GroupMatch =
+  | Readonly<{ kind: "unique"; group: UsageGroup }>
+  | Readonly<{ kind: "ambiguous" }>
+  | Readonly<{ kind: "none" }>;
+
+/** Whether `predicate` picks one group, several (ambiguous), or none. */
+function findUniqueGroup(groups: readonly UsageGroup[], predicate: (group: UsageGroup) => boolean): GroupMatch {
   const matched = groups.filter(predicate);
-  return matched.length === 1 ? matched[0] : undefined;
+  if (matched.length === 1) return { kind: "unique", group: matched[0]! };
+  return matched.length > 1 ? { kind: "ambiguous" } : { kind: "none" };
 }
 
 /**
@@ -43,24 +65,26 @@ function uniqueGroup(groups: readonly UnknownRecord[], predicate: (group: Unknow
  * `agy usage --json` names models in prose ("Gemini Neon", "Claude Opus 5.5"), whereas
  * `agy models` / routing IDs insert generation numbers ("gemini-4-neon"), prefixes
  * ("gemini-pro-orchestrator-neon"), or effort suffixes ("gemini-4-neon-high").
+ * An ambiguous match at a more specific tier stops immediately rather than guessing via a coarser tier.
  */
-function groupFor(groups: readonly UnknownRecord[], model: string): UnknownRecord | undefined {
+function groupFor(groups: readonly UsageGroup[], model: string): UsageGroup | undefined {
   const trimmed = model.trim();
   const base = trimmed.replace(EFFORT_SUFFIX, "") || trimmed;
   const exact = words(base);
   if (exact === "") return undefined;
-  const direct = uniqueGroup(groups, (group) => padded(`${words(group.name)} ${words(group.description)}`).includes(` ${exact} `));
-  if (direct !== undefined) return direct;
+  const direct = findUniqueGroup(groups, (group) => hasPhrase(exact, group.name, group.description));
+  if (direct.kind !== "none") return direct.kind === "unique" ? direct.group : undefined;
   const tokens = exact.split(" ");
   const withoutNumbers = tokens.filter((token) => !/^\d+$/u.test(token));
   if (withoutNumbers.length >= 2 && withoutNumbers.length < tokens.length) {
     const alpha = withoutNumbers.join(" ");
-    const byAlpha = uniqueGroup(groups, (group) => padded(group.description).includes(` ${alpha} `));
-    if (byAlpha !== undefined) return byAlpha;
+    const byAlpha = findUniqueGroup(groups, (group) => hasPhrase(alpha, group.description));
+    if (byAlpha.kind !== "none") return byAlpha.kind === "unique" ? byAlpha.group : undefined;
   }
   const family = tokens.length >= 2 ? tokens[0] : undefined;
   if (family !== undefined && !GENERIC_FAMILY.has(family)) {
-    return uniqueGroup(groups, (group) => padded(group.name).includes(` ${family} `));
+    const byFamily = findUniqueGroup(groups, (group) => hasPhrase(family, group.name));
+    return byFamily.kind === "unique" ? byFamily.group : undefined;
   }
   return undefined;
 }
@@ -70,11 +94,10 @@ type Quota = Readonly<{ spent: false }> | Readonly<{ spent: true; resetsAt: numb
 
 const LEFT: Quota = Object.freeze({ spent: false });
 
-function quotaOf(group: UnknownRecord): Quota {
-  const spent = list(group.buckets).filter(isRecord)
-    .filter(({ remaining_fraction: left }) => typeof left === "number" && left < SPENT_BELOW);
+function quotaOf(group: UsageGroup): Quota {
+  const spent = group.buckets.filter(({ remainingFraction }) => remainingFraction < SPENT_BELOW);
   if (spent.length === 0) return LEFT;
-  const resets = spent.map(({ reset_time: at }) => typeof at === "string" ? Date.parse(at) : Number.NaN).filter((at) => !Number.isNaN(at));
+  const resets = spent.map(({ resetTime }) => resetTime === null ? Number.NaN : Date.parse(resetTime)).filter((at) => !Number.isNaN(at));
   return Object.freeze({ spent: true, resetsAt: resets.length === 0 ? null : Math.max(...resets) });
 }
 
@@ -85,7 +108,7 @@ function quotaOf(group: UnknownRecord): Quota {
  */
 function quotaFor(report: unknown, model: string): Quota | null {
   if (!isRecord(report) || report.status !== "SUCCESS" || !isRecord(report.command) || !isRecord(report.command.data)) return null;
-  const groups = list(report.command.data.groups).filter(isRecord);
+  const groups = list(report.command.data.groups).filter(isRecord).map(parseGroup);
   const own = groupFor(groups, model);
   if (own !== undefined) return quotaOf(own);
   const ends = groups.map(quotaOf).flatMap((quota) => quota.spent ? [quota.resetsAt] : []);
@@ -94,7 +117,7 @@ function quotaFor(report: unknown, model: string): Quota | null {
 }
 
 const SIGNED_OUT = /\b(?:not logged in|not signed in|sign in|log ?in (?:again|required)|authentication failed|unauthenticated|invalid_grant)/iu;
-const QUOTA_EXCEEDED = /\b(?:usage.?limits?|quota.?(?:exceeded|reached|exhausted|used\s+up)|insufficient_quota)\b/iu;
+const QUOTA_EXCEEDED = /\b(?:(?:usage.?limits?|quota).?(?:exceeded|reached|exhausted|used\s+up|hit)|(?:exceeded|reached|exhausted|hit)\s+(?:\w+\s+){0,3}(?:usage.?limits?|quota)|insufficient_quota)\b/iu;
 /** A status counts where an error opens with it or names it as one: the text may hold other numbers. */
 const RATE_LIMITED = /(?:^|\(|\b(?:http|status|code|error)[: ]+)429\b|RESOURCE_EXHAUSTED|rate.?limit(?:ed| exceeded| reached)|too many requests/iu;
 const UNREACHED = /connection (?:refused|reset|timed out)|no such host|network is unreachable|\bdial tcp\b/iu;

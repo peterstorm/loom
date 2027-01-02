@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { writeGrantMarker } from "../../src/core/pi-write-grant-marker";
+import type { CliMachine } from "../../src/core/backend-availability";
 import { CLI_BACKENDS } from "../../src/core/cli-backend";
+import { READER_NEEDS_NODE, SEARCH_NEEDS_NODE } from "../../src/core/cli-machine";
 import { cliRequestOf, usualCliRefusal, type CliPlace, type CliTask } from "../../src/core/cli-worker-request";
 import { AGENT_CATALOG } from "../../src/core/model-profiles";
 import { REFUTATION_VERDICT_SCHEMA_V1 } from "../../src/core/review-panel";
@@ -20,6 +22,8 @@ const installedTools = (agent: string): readonly string[] | null => {
   return line === undefined || line === "" ? null : line.split(",").map((tool) => tool.trim());
 };
 
+const READY_MACHINE: CliMachine = Object.freeze({ node: true, bun: true, agyCustomizations: Object.freeze({ ok: true, value: Object.freeze([]) }) });
+const machine = (over: Partial<CliMachine> = {}): CliMachine => Object.freeze({ ...READY_MACHINE, ...over });
 const judge = (task: Partial<CliTask>, place: CliPlace | null = null) => cliRequestOf({ agent: "scout", tools: READ_ONLY, task: "Look around.", ...task }, place);
 const refusalOf = (task: Partial<CliTask>, place: CliPlace | null = null): string | null => {
   const request = judge(task, place);
@@ -60,7 +64,7 @@ describe("a task with no issued request", () => {
 describe("what a backend can usually do for an Agent", () => {
   it("is open to exactly these installed Loom Agents: those that write code, plan, review, or answer an issued request", () => {
     for (const backend of CLI_BACKENDS) {
-      const open = Object.keys(AGENT_CATALOG).filter((agent) => usualCliRefusal({ agent, tools: installedTools(agent) }, backend) === null);
+      const open = Object.keys(AGENT_CATALOG).filter((agent) => usualCliRefusal({ agent, tools: installedTools(agent) }, backend, READY_MACHINE) === null);
       expect(open.sort()).toEqual([
         "adr-writer-agent", "arch-designer-agent", "arch-interviewer-agent", "arch-judge-agent", "architecture-agent", "architecture-tech-lead", "brainstorm-agent", "clarify-agent", "code-implementer-agent", "code-reviewer", "code-simplifier", "comment-analyzer", "decompose-agent",
         "distill-agent", "frontend-agent", "java-test-agent", "plan-alignment-agent", "pr-test-analyzer", "review-verifier-agent", "security-agent", "security-critic-agent", "security-hunter-agent", "security-verifier-agent",
@@ -73,23 +77,62 @@ describe("what a backend can usually do for an Agent", () => {
     for (const agent of ["security-hunter-agent", "security-critic-agent"]) {
       for (const tools of [READ_ONLY, [...READ_ONLY, "bash"], ["read", "write"]]) {
         const request = cliRequestOf({ agent, tools, task: "Judge this run." }, { backend: "claude", cwd: "/repo" });
-        expect(usualCliRefusal({ agent, tools }, "claude")).toBe(request.kind === "refused" ? request.reason : null);
+        expect(usualCliRefusal({ agent, tools }, "claude", READY_MACHINE)).toBe(request.kind === "refused" ? request.reason : null);
       }
     }
   });
 
   it("judges an Agent whose work is issued as its issued request is", () => {
-    for (const agent of ["code-reviewer", "spec-check-invoker", "review-verifier-agent", "security-verifier-agent"]) {
+    for (const agent of ["code-reviewer", "spec-check-invoker", "review-verifier-agent", "security-verifier-agent", "arch-judge-agent"]) {
       for (const tools of [READ_ONLY, [...READ_ONLY, "bash"], ["read", "bash", "write"]])
-        expect(usualCliRefusal({ agent, tools }, "claude")).toBe(refusalOf({ agent, tools, task: ISSUED }));
+        expect(usualCliRefusal({ agent, tools }, "claude", READY_MACHINE)).toBe(refusalOf({ agent, tools, task: ISSUED }));
     }
-    expect(usualCliRefusal({ agent: "code-reviewer", tools: READ_ONLY }, "claude")).toBe("code-reviewer must prove what it read, and may run no command that would");
+    expect(usualCliRefusal({ agent: "code-reviewer", tools: READ_ONLY }, "claude", READY_MACHINE)).toBe("code-reviewer must prove what it read, and may run no command that would");
   });
 
   it("says why not, by the tools", () => {
-    expect(usualCliRefusal({ agent: "security-hunter-agent", tools: ["read", "write"] }, "claude")).toBe("security-hunter-agent may use write, and only a Loom Agent that is given a permission writes on this backend");
-    expect(usualCliRefusal({ agent: "worker", tools: ["read", "write"] }, "agy")).toBe("worker may use write, and only a Loom Agent that is given a permission writes on this backend");
-    for (const tools of [READ_ONLY, [...READ_ONLY, "bash"]]) expect(usualCliRefusal({ agent: "scout", tools }, "agy")).toBeNull();
+    expect(usualCliRefusal({ agent: "security-hunter-agent", tools: ["read", "write"] }, "claude", READY_MACHINE)).toBe("security-hunter-agent may use write, and only a Loom Agent that is given a permission writes on this backend");
+    expect(usualCliRefusal({ agent: "worker", tools: ["read", "write"] }, "agy", READY_MACHINE)).toBe("worker may use write, and only a Loom Agent that is given a permission writes on this backend");
+    for (const tools of [READ_ONLY, [...READ_ONLY, "bash"]]) expect(usualCliRefusal({ agent: "scout", tools }, "agy", READY_MACHINE)).toBeNull();
+  });
+
+  it("checks machine obstacles for the work each role runs, after role eligibility", () => {
+    const noNode = machine({ node: false });
+    const noBun = machine({ bun: false });
+    const withMcp = machine({ agyCustomizations: Object.freeze({ ok: true, value: Object.freeze(["~/.gemini/config/mcp_config.json"]) }) });
+    // Plain readers and issued answer roles run unjudged ("answer"): on agy they need node, never bun.
+    for (const agent of [
+      { agent: "scout", tools: READ_ONLY },
+      { agent: "review-verifier-agent", tools: READ_ONLY },
+      { agent: "arch-judge-agent", tools: READ_ONLY },
+    ]) {
+      expect(usualCliRefusal(agent, "agy", noNode)).toBe(READER_NEEDS_NODE);
+      expect(usualCliRefusal(agent, "agy", noBun)).toBeNull();
+      expect(usualCliRefusal(agent, "claude", noNode)).toBeNull();
+      expect(usualCliRefusal(agent, "claude", noBun)).toBeNull();
+    }
+    // Command-capable judged roles need bun on either backend and do not need node on agy.
+    for (const agent of [
+      { agent: "scout", tools: [...READ_ONLY, "bash"] },
+      { agent: "code-reviewer", tools: [...READ_ONLY, "bash"] },
+      { agent: "brainstorm-agent", tools: installedTools("brainstorm-agent") },
+      { agent: "code-implementer-agent", tools: installedTools("code-implementer-agent") },
+    ]) {
+      expect(usualCliRefusal(agent, "agy", noNode)).toBeNull();
+      expect(usualCliRefusal(agent, "agy", noBun)).toContain("needs bun");
+      expect(usualCliRefusal(agent, "claude", noBun)).toContain("needs bun");
+    }
+    // Document authors without commands need both bun (for judging) and node (for Loom's search MCP on agy).
+    const aligner = { agent: "plan-alignment-agent", tools: installedTools("plan-alignment-agent") };
+    expect(usualCliRefusal(aligner, "agy", noNode)).toBe(SEARCH_NEEDS_NODE);
+    expect(usualCliRefusal(aligner, "agy", noBun)).toContain("needs bun");
+    expect(usualCliRefusal(aligner, "claude", noNode)).toBeNull();
+    expect(usualCliRefusal(aligner, "claude", noBun)).toContain("needs bun");
+    // Role refusal takes precedence over machine obstacles.
+    const brokenMachine = machine({ node: false, bun: false, agyCustomizations: withMcp.agyCustomizations });
+    expect(usualCliRefusal({ agent: "worker", tools: ["read", "write"] }, "agy", brokenMachine)).toContain("may use write");
+    expect(usualCliRefusal({ agent: "code-reviewer", tools: READ_ONLY }, "agy", brokenMachine)).toBe("code-reviewer must prove what it read, and may run no command that would");
+    expect(usualCliRefusal({ agent: "scout", tools: READ_ONLY }, "agy", withMcp)).toContain("your own global customizations");
   });
 });
 
@@ -129,7 +172,7 @@ describe("an Agent that writes a document", () => {
     it("gets no commands its definition does not give it, so without them it is refused", () => {
       const reason = "specify-agent asks the user questions but may run no commands, which no work on this backend is for";
       expect(refusalOf({ ...asked("specify-agent"), tools: ["read", "write"] }, { backend: "agy", cwd: "/repo", hasUser: true })).toBe(reason);
-      expect(usualCliRefusal({ agent: "specify-agent", tools: ["read", "write"] }, "agy")).toBe(reason);
+      expect(usualCliRefusal({ agent: "specify-agent", tools: ["read", "write"] }, "agy", READY_MACHINE)).toBe(reason);
     });
   });
 
