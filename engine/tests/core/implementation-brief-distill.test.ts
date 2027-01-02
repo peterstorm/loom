@@ -106,11 +106,13 @@ describe("a Distill Task's implementation brief (ADR-0068 §8)", () => {
 
   it("carries the dispatch's distill appendix in place of the attempt-1 literal", () => {
     const context = section(prompt, "Engine-Issued Implementation Retry Context");
-    // The section's value is everything before the template's own explanation of it.
-    const [value, ...explanation] = context.split("\n\nWhen this is an exact");
+    // Only the distill explanation is injected; retry and attestation prose stay stripped (loom#625).
+    const [value, ...explanation] = context.split("\n\nWhen it carries a `LOOM_DISTILL_PASS: 1` appendix");
     expect(value).toBe(distillPromptAppendix(PASS));
     expect(value).not.toContain(NO_RETRY_CONTEXT);
     expect(explanation.join("")).toContain("The appendix then replaces \"Required Workflow\" below");
+    expect(context).not.toContain("When this is an exact `LOOM_IMPLEMENTATION_RETRY_CONTEXT`");
+    expect(context).not.toContain("When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT`");
   });
 
   it("is admitted by the spawn gate and carries no unsubstituted variable", () => {

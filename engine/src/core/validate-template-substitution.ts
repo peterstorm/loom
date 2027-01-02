@@ -36,8 +36,10 @@ export const LOOM_TEMPLATE_VARIABLES: ReadonlySet<string> = new Set([
   "date_slug",
   "deferred_advisories",
   "dependencies",
+  "executable_models",
   "feature_description",
   "file_list",
+  "final_verification_run",
   "frozen_signatures",
   "implementation_retry_context",
   "interview_file_path",
@@ -45,6 +47,7 @@ export const LOOM_TEMPLATE_VARIABLES: ReadonlySet<string> = new Set([
   "judge_verdicts",
   "lens_name",
   "lens_prompt",
+  "local_code_context",
   "loom_dir",
   "marker_count",
   "operator_note",
@@ -65,6 +68,7 @@ export const LOOM_TEMPLATE_VARIABLES: ReadonlySet<string> = new Set([
   "task_id",
   "verification_policy",
   "wave",
+  "workflow_lead",
 ]);
 
 /**
