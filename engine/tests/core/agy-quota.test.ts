@@ -95,6 +95,13 @@ describe("why an agy run failed", () => {
       quotaGroup("Preview Models", "Gemini Neon", 0.9, "2026-12-27T12:00:00Z"),
     );
     expect(outage("gemini-4-neon", ambiguousNeon)).toBeNull();
+
+    // Stripping numbers down to a single word never matches a multi-word model description.
+    const singleWordTrap = groupsReport(
+      quotaGroup("Other Models", "Gemini Neon", 0, "2026-12-26T12:00:00Z"),
+      quotaGroup("Extra Models", "Argon", 0.9, "2026-12-27T12:00:00Z"),
+    );
+    expect(outage("neon-4", singleWordTrap)).toBeNull();
   });
 
   it("reads quota wording as a model-scoped usage limit when the usage report could not prove it", () => {

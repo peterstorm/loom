@@ -76,7 +76,7 @@ function groupFor(groups: readonly UsageGroup[], model: string): UsageGroup | un
   if (direct.kind !== "none") return direct.kind === "unique" ? direct.group : undefined;
   const tokens = exact.split(" ");
   const withoutNumbers = tokens.filter((token) => !/^\d+$/u.test(token));
-  if (withoutNumbers.length >= 2 && withoutNumbers.length < tokens.length) {
+  if (withoutNumbers.length >= 2) {
     const alpha = withoutNumbers.join(" ");
     const byAlpha = findUniqueGroup(groups, (group) => hasPhrase(alpha, group.description));
     if (byAlpha.kind !== "none") return byAlpha.kind === "unique" ? byAlpha.group : undefined;
