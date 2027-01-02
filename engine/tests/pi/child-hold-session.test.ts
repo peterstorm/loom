@@ -226,6 +226,8 @@ describe("a held child of the installed Pi", () => {
     expect(run.kept).toHaveLength(1);
     expect(run.left).toEqual([]);
     expect(run.settled).not.toContain(TEST_NAME);
+    expect(run.settled).toContain("stop checks: every acceptance, affected-test, Task mutation, Task owner and lint check that ran for T1 passes");
+    expect(run.settled).toContain("this child checked itself and was held open 1 time(s) before it ended");
     // Child ran the runner twice (fail -> hold, then fix -> pass + receipt); parent verified the receipt and ran it 0 times (loom#624).
     expect(run.runnerRunsBeforeParent).toBe(2);
     expect(run.runnerRunsTotal).toBe(2);

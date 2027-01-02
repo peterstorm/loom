@@ -16,6 +16,7 @@ import {
   childStopPath,
   keepChildStop,
   ledgerDigestOf,
+  parseChildStop,
   readChildStop,
   signChildStopReceipt,
   stopCheckReportPaths,
@@ -23,6 +24,7 @@ import {
   type ChildStop,
   type ChildStopCheckReceipt,
   type ChildStopReceiptExpectation,
+  type ReceiptMac,
 } from "../../../pi/child-stop-record";
 import { createPiChildWriteGrants, type ActiveChildWriteGrant } from "../../../pi/child-write-grant";
 import { piEpochEvidence } from "../../../pi/evidence-recorder";
@@ -183,13 +185,36 @@ describe("signChildStopReceipt and verifyChildStopReceipt", () => {
   it("rejects wrong key, tampered MAC, tampered reportLine, and every mismatched binding field", () => {
     const valid = signed("passes");
     expect(verifyChildStopReceipt(KEY_B, valid, EXPECTATION)).toEqual({ kind: "rejected", reason: "receipt MAC mismatch" });
-    expect(verifyChildStopReceipt(KEY_A, { ...valid, mac: "0".repeat(64) }, EXPECTATION)).toEqual({ kind: "rejected", reason: "receipt MAC mismatch" });
+    expect(verifyChildStopReceipt(KEY_A, { ...valid, mac: "0".repeat(64) as ReceiptMac }, EXPECTATION)).toEqual({ kind: "rejected", reason: "receipt MAC mismatch" });
     expect(verifyChildStopReceipt(KEY_A, { ...valid, reportLine: "forged" }, EXPECTATION)).toEqual({ kind: "rejected", reason: "receipt MAC mismatch" });
     expect(verifyChildStopReceipt(KEY_A, valid, { ...EXPECTATION, taskId: "T2" })).toEqual({ kind: "rejected", reason: "receipt Task T1 does not match T2" });
     expect(verifyChildStopReceipt(KEY_A, valid, { ...EXPECTATION, attempt: ATTEMPT_2 })).toEqual({ kind: "rejected", reason: "receipt attempt authority does not match" });
     expect(verifyChildStopReceipt(KEY_A, valid, { ...EXPECTATION, manifestDigest: MANIFEST_2 })).toEqual({ kind: "rejected", reason: "verification manifest changed since child stop check" });
     expect(verifyChildStopReceipt(KEY_A, valid, { ...EXPECTATION, workspaceDigest: WORKSPACE_2 })).toEqual({ kind: "rejected", reason: "workspace digest drifted since child stop check" });
     expect(verifyChildStopReceipt(KEY_A, valid, { ...EXPECTATION, ledgerDigest: LEDGER_2 })).toEqual({ kind: "rejected", reason: "child ledger changed since child stop check" });
+  });
+
+  it("rejects tampering any bound receipt field even when expected matches the forged value", () => {
+    const valid = signed("passes");
+    const tamperedCases: readonly [string, ChildStopCheckReceipt, ChildStopReceiptExpectation][] = [
+      ["version", { ...valid, version: 2 as unknown as typeof CHILD_STOP_RECEIPT_VERSION }, EXPECTATION],
+      ["taskId", { ...valid, taskId: "T2" }, { ...EXPECTATION, taskId: "T2" }],
+      ["attempt", { ...valid, attempt: ATTEMPT_2 }, { ...EXPECTATION, attempt: ATTEMPT_2 }],
+      ["manifestDigest", { ...valid, manifestDigest: MANIFEST_2 }, { ...EXPECTATION, manifestDigest: MANIFEST_2 }],
+      ["workspaceDigest", { ...valid, workspaceDigest: WORKSPACE_2 }, { ...EXPECTATION, workspaceDigest: WORKSPACE_2 }],
+      ["ledgerDigest", { ...valid, ledgerDigest: LEDGER_2 }, { ...EXPECTATION, ledgerDigest: LEDGER_2 }],
+    ];
+    for (const [label, forgedReceipt, matchingExpectation] of tamperedCases) {
+      expect(verifyChildStopReceipt(KEY_A, forgedReceipt, matchingExpectation), label).toEqual({ kind: "rejected", reason: "receipt MAC mismatch" });
+    }
+  });
+
+  it("rejects malformed, short, uppercase, and trailing-garbage receipt MACs without throwing", () => {
+    const valid = signed("passes");
+    for (const badMac of ["", "abcd", "z".repeat(64), `${valid.mac}zz`, valid.mac.toUpperCase()]) {
+      expect(verifyChildStopReceipt(KEY_A, { ...valid, mac: badMac as ReceiptMac }, EXPECTATION), badMac)
+        .toEqual({ kind: "rejected", reason: "receipt MAC mismatch" });
+    }
   });
 
   it("rejects any altered reportLine without re-signing (property)", () => {
@@ -225,6 +250,9 @@ describe("parseChildStop with receipt", () => {
     ["receipt on held", { kind: "held", holds: 1, receipt: validReceipt }, /unknown key\(s\)/],
     ["receipt on undecided", { kind: "undecided", holds: 0, reason: "cap", receipt: validReceipt }, /unknown key\(s\)/],
   ])("rejects %s", (_label, raw, pattern) => {
+    const pureParsed = parseChildStop(raw);
+    expect(pureParsed.ok).toBe(false);
+    if (!pureParsed.ok) expect(pureParsed.error).toMatch(pattern);
     mkdirSync(dirname(childStopPath(KEY)), { recursive: true });
     writeFileSync(childStopPath(KEY), JSON.stringify(raw));
     const parsed = readChildStop(KEY);
@@ -290,6 +318,7 @@ describe("createPiChildHold receipt minting", () => {
     let call = 0;
     const digestQueue = options.digests ?? [okDigest(WORKSPACE_1), okDigest(WORKSPACE_1)];
     const receivedOptions: (readonly string[] | undefined)[] = [];
+    const notes: string[] = [];
     const { ports: baseShell } = recordingStopCheckPorts({
       root,
       report: () => {
@@ -307,13 +336,13 @@ describe("createPiChildHold receipt minting", () => {
         return digestQueue[Math.min(call++, digestQueue.length - 1)]!;
       },
       onTermination: () => () => undefined,
-      note: () => undefined,
+      note: (line) => notes.push(line),
       ...options.ports,
     });
     const ctx = { sessionManager: { getSessionId: () => CHILD, getEntries: () => [] } };
     hold.observeAgentStart(ctx);
     const settle = () => hold.beforeSettle({ type: "agent_before_settle", entries: [], continue: false, outcome: "completed" } as never, ctx);
-    return { settle, receivedOptions };
+    return { settle, receivedOptions, notes };
   }
 
   it("mints a verifiable signed receipt on a clean pass and excludes manifest stop-check report paths", async () => {
@@ -338,13 +367,14 @@ describe("createPiChildHold receipt minting", () => {
     expect(run.receivedOptions).toEqual([[".loom/completion-reports/affected.junit.xml"], [".loom/completion-reports/affected.junit.xml"]]);
   });
 
-  it("omits receipt when workspace digest drifts during the check", async () => {
+  it("omits receipt and notes the cause when workspace digest drifts during the check", async () => {
     const run = makeChild({ stopReceiptKey: KEY_A, digests: [okDigest(WORKSPACE_1), okDigest(WORKSPACE_2)] });
     expect(await run.settle()).toBeUndefined();
     expect(readChildStop(KEY)).toEqual({ kind: "judged", holds: 0 });
+    expect(run.notes).toContainEqual(expect.stringContaining("workspace digest drifted during stop check"));
   });
 
-  it("omits receipt when child ledger gains a write during the check", async () => {
+  it("omits receipt and notes the cause when child ledger gains a write during the check", async () => {
     const run = makeChild({
       stopReceiptKey: KEY_A,
       onRunCheck: () => {
@@ -355,20 +385,25 @@ describe("createPiChildHold receipt minting", () => {
     });
     expect(await run.settle()).toBeUndefined();
     expect(readChildStop(KEY)).toEqual({ kind: "judged", holds: 0 });
+    expect(run.notes).toContainEqual(expect.stringContaining("child ledger changed during stop check"));
   });
 
-  it("omits receipt when observeWorkspaceDigest fails before or after the check", async () => {
+  it("omits receipt and notes the cause when observeWorkspaceDigest fails before or after the check", async () => {
     const digestErr: WorkspaceDigestResult<WorkspaceDigestObservation> = {
       ok: false, error: { kind: "git-command-failed", operation: "list-paths", message: "git down" },
     };
-    for (const digests of [[digestErr], [okDigest(WORKSPACE_1), digestErr]]) {
+    for (const [digests, expectedNote] of [
+      [[digestErr], /omitted before checks: workspace digest unavailable/],
+      [[okDigest(WORKSPACE_1), digestErr], /omitted after checks: workspace digest unavailable/],
+    ] as const) {
       const run = makeChild({ stopReceiptKey: KEY_A, digests });
       expect(await run.settle()).toBeUndefined();
       expect(readChildStop(KEY)).toEqual({ kind: "judged", holds: 0 });
+      expect(run.notes).toContainEqual(expect.stringMatching(expectedNote));
     }
   });
 
-  it("omits receipt when the manifest changes or the graph becomes unreadable during the check", async () => {
+  it("omits receipt and notes the cause when the manifest changes or the graph becomes unreadable during the check", async () => {
     const manifest2 = freezeVerificationManifest(new TextEncoder().encode(JSON.stringify({
       schemaVersion: 2, kind: "loom-verification-manifest", checks: [],
       affectedRunner: { executable: "vitest", args: ["related", "{files}"], cwd: ".", timeoutMs: 45_000, report: { kind: "required-file", path: ".loom/completion-reports/affected.junit.xml" } },
@@ -386,6 +421,7 @@ describe("createPiChildHold receipt minting", () => {
     });
     expect(await changedManifest.settle()).toBeUndefined();
     expect(readChildStop(KEY)).toEqual({ kind: "judged", holds: 0 });
+    expect(changedManifest.notes).toContainEqual(expect.stringContaining("verification manifest changed during stop check"));
 
     const brokenAfter = makeChild({
       stopReceiptKey: KEY_A,
@@ -393,6 +429,7 @@ describe("createPiChildHold receipt minting", () => {
     });
     expect(await brokenAfter.settle()).toBeUndefined();
     expect(readChildStop(KEY)).toEqual({ kind: "judged", holds: 0 });
+    expect(brokenAfter.notes).toContainEqual(expect.stringMatching(/omitted after checks: task graph unreadable/));
   });
 
   it("mints a receipt for an informed note with zero unanswered checks and preserves its reportLine", async () => {
@@ -467,6 +504,8 @@ describe("settleImplementationStopChecks (parent receipt verification)", () => {
   it("skips re-running stop checks when a valid receipt matches live workspace, manifest, and ledger digests", async () => {
     const { ports, launches } = recordingStopCheckPorts({ root, report: () => failingReport });
     const lines: string[] = [];
+    const rejections: string[] = [];
+    const digestCalls: [string, readonly string[] | undefined][] = [];
     const note = await settleImplementationStopChecks({
       manager: { load: testGraph, getPath: () => join(root, ".pi/state/active_task_graph.json") },
       ended: ENDED,
@@ -476,11 +515,17 @@ describe("settleImplementationStopChecks (parent receipt verification)", () => {
       grantToken: TOKEN_A,
       ports,
       notifyOperator: (line) => lines.push(line),
-      observeDigest: () => okDigest(WORKSPACE_1),
+      logRejection: (line) => rejections.push(line),
+      observeDigest: (startPath, options) => {
+        digestCalls.push([startPath, options?.completionReportPaths]);
+        return okDigest(WORKSPACE_1);
+      },
     });
     expect(launches).toHaveLength(0);
     expect(note).toEqual({ taskId: "T2", message: "stop checks: T2 passed" });
     expect(lines).toEqual(["stop checks: T2 passed"]);
+    expect(rejections).toEqual([]);
+    expect(digestCalls).toEqual([[attemptRootAt(root), [REPORT]]]);
   });
 
   it("skips re-running and returns null without notifying when verified receipt has null reportLine", async () => {
@@ -495,6 +540,7 @@ describe("settleImplementationStopChecks (parent receipt verification)", () => {
       grantToken: TOKEN_A,
       ports,
       notifyOperator: (line) => lines.push(line),
+      logRejection: () => undefined,
       observeDigest: () => okDigest(WORKSPACE_1),
     });
     expect(launches).toHaveLength(0);
@@ -502,47 +548,69 @@ describe("settleImplementationStopChecks (parent receipt verification)", () => {
     expect(lines).toEqual([]);
   });
 
+  const alternateManifest = (() => {
+    const parsed = freezeVerificationManifest(new TextEncoder().encode(JSON.stringify({
+      schemaVersion: 2, kind: "loom-verification-manifest", checks: [],
+      acceptanceRunner: { executable: "vitest", args: ["run", "{files}"], cwd: ".", timeoutMs: 45_000, report: { kind: "required-file", path: REPORT } },
+    })));
+    if (!parsed.ok) throw new Error(parsed.error.errors.join("; "));
+    return parsed.value;
+  })();
+
   it.each<[string, {
     grantToken?: string;
     ledger?: LedgerObservation;
     childStop?: ChildStop | null;
     digest?: WorkspaceDigestResult<WorkspaceDigestObservation>;
-    expectedStderr: RegExp | null;
+    graph?: () => TaskGraph;
+    ended?: { taskId: string; attempt: typeof ATTEMPT_1 };
+    expectedRejection: RegExp | null;
+    expectedRuns?: number;
   }]>([
-    ["workspace digest drifted", { grantToken: TOKEN_A, digest: okDigest(WORKSPACE_2), expectedStderr: /workspace digest drifted/ }],
-    ["ledger changed", { grantToken: TOKEN_A, ledger: { kind: "read", events: [{ kind: "FileWrite", path: "/x", via: "tool" }] }, expectedStderr: /child ledger changed/ }],
-    ["unreadable ledger epoch", { grantToken: TOKEN_A, ledger: { kind: "unreadable", reason: "ENOENT" }, expectedStderr: /child ledger epoch unreadable/ }],
-    ["wrong grant token (MAC mismatch)", { grantToken: TOKEN_B, expectedStderr: /receipt MAC mismatch/ }],
-    ["missing grant token", { grantToken: undefined, expectedStderr: /grant token unavailable/ }],
-    ["malformed grant token", { grantToken: "not-hex", expectedStderr: /grant token unavailable/ }],
-    ["digest observation failed", { grantToken: TOKEN_A, digest: { ok: false, error: { kind: "workspace-file-drift", path: "a.ts" } }, expectedStderr: /workspace digest unavailable/ }],
-    ["child judged without receipt", { grantToken: TOKEN_A, childStop: { kind: "judged", holds: NO_HOLDS }, expectedStderr: null }],
-    ["child was undecided", { grantToken: TOKEN_A, childStop: { kind: "undecided", holds: NO_HOLDS, reason: "cap" }, expectedStderr: null }],
+    ["workspace digest drifted", { grantToken: TOKEN_A, digest: okDigest(WORKSPACE_2), expectedRejection: /workspace digest drifted/ }],
+    ["ledger changed", { grantToken: TOKEN_A, ledger: { kind: "read", events: [{ kind: "FileWrite", path: "/x", via: "tool" }] }, expectedRejection: /child ledger changed/ }],
+    ["unreadable ledger epoch", { grantToken: TOKEN_A, ledger: { kind: "unreadable", reason: "ENOENT" }, expectedRejection: /child ledger epoch unreadable/ }],
+    ["wrong grant token (MAC mismatch)", { grantToken: TOKEN_B, expectedRejection: /receipt MAC mismatch/ }],
+    ["missing grant token", { grantToken: undefined, expectedRejection: /grant token unavailable/ }],
+    ["malformed grant token", { grantToken: "not-hex", expectedRejection: /grant token unavailable/ }],
+    ["digest observation failed", { grantToken: TOKEN_A, digest: { ok: false, error: { kind: "workspace-file-drift", path: "a.ts" } }, expectedRejection: /workspace digest unavailable/ }],
+    ["manifest changed", { grantToken: TOKEN_A, graph: () => ({ ...testGraph(), verification_manifest: alternateManifest }), expectedRejection: /verification manifest changed/ }],
+    ["manifest absent", { grantToken: TOKEN_A, graph: () => ({ ...testGraph(), verification_manifest: undefined }), expectedRejection: /verification manifest changed/, expectedRuns: 0 }],
+    ["ended taskId mismatch", { grantToken: TOKEN_A, ended: { taskId: "T1", attempt: ATTEMPT_1 }, expectedRejection: /receipt Task T2 does not match T1/, expectedRuns: 0 }],
+    ["ended attempt mismatch", { grantToken: TOKEN_A, ended: { taskId: "T2", attempt: ATTEMPT_2 }, expectedRejection: /receipt attempt authority does not match/ }],
+    ["unreadable child stop record", { grantToken: TOKEN_A, childStop: { kind: "unreadable", reason: "bad json" }, expectedRejection: /child stop record unreadable: bad json/ }],
+    ["child judged without receipt", { grantToken: TOKEN_A, childStop: { kind: "judged", holds: NO_HOLDS }, expectedRejection: null }],
+    ["child was undecided", { grantToken: TOKEN_A, childStop: { kind: "undecided", holds: NO_HOLDS, reason: "cap" }, expectedRejection: null }],
   ])("re-runs stop checks when %s", async (_label, scenario) => {
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const { ports, launches } = recordingStopCheckPorts({ root, report: () => failingReport });
     const lines: string[] = [];
+    const rejections: string[] = [];
     const note = await settleImplementationStopChecks({
-      manager: { load: testGraph, getPath: () => join(root, ".pi/state/active_task_graph.json") },
-      ended: ENDED,
+      manager: { load: scenario.graph ?? testGraph, getPath: () => join(root, ".pi/state/active_task_graph.json") },
+      ended: scenario.ended ?? ENDED,
       ledger: scenario.ledger ?? NO_WRITES,
       codeRoot: attemptRootAt(root),
       childStop: scenario.childStop === undefined ? { kind: "judged", holds: NO_HOLDS, receipt: validReceipt() } : scenario.childStop,
       grantToken: scenario.grantToken,
       ports,
       notifyOperator: (line) => lines.push(line),
+      logRejection: (line) => rejections.push(line),
       observeDigest: () => scenario.digest ?? okDigest(WORKSPACE_1),
     });
-    expect(launches).toHaveLength(1);
-    expect(note?.message).toContain(NAME);
-    const written = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
-    if (scenario.expectedStderr !== null) expect(written).toMatch(scenario.expectedStderr);
-    else expect(written).not.toContain("child stop receipt");
+    const expectedRuns = scenario.expectedRuns ?? 1;
+    expect(launches).toHaveLength(expectedRuns);
+    if (expectedRuns > 0) expect(note?.message).toContain(NAME);
+    if (scenario.expectedRejection !== null) {
+      expect(rejections).toHaveLength(1);
+      expect(rejections[0]).toMatch(scenario.expectedRejection);
+    } else {
+      expect(rejections).toEqual([]);
+    }
   });
 
   it("re-runs stop checks cleanly when manager.load throws or ended attempt is null", async () => {
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const { ports, launches } = recordingStopCheckPorts({ root, report: () => failingReport });
+    const rejections: string[] = [];
     const crashed = await settleImplementationStopChecks({
       manager: { load: () => { throw new Error("corrupt graph"); }, getPath: () => join(root, ".pi/state/active_task_graph.json") },
       ended: ENDED,
@@ -552,10 +620,11 @@ describe("settleImplementationStopChecks (parent receipt verification)", () => {
       grantToken: TOKEN_A,
       ports,
       notifyOperator: () => undefined,
+      logRejection: (line) => rejections.push(line),
       observeDigest: () => okDigest(WORKSPACE_1),
     });
     expect(crashed?.message).toContain("corrupt graph");
-    expect(stderr.mock.calls.map(([c]) => String(c)).join("")).toContain("task graph unreadable: corrupt graph");
+    expect(rejections).toContainEqual(expect.stringContaining("task graph unreadable: corrupt graph"));
 
     const noAttempt = await settleImplementationStopChecks({
       manager: { load: testGraph, getPath: () => join(root, ".pi/state/active_task_graph.json") },
@@ -566,6 +635,7 @@ describe("settleImplementationStopChecks (parent receipt verification)", () => {
       grantToken: TOKEN_A,
       ports,
       notifyOperator: () => undefined,
+      logRejection: (line) => rejections.push(line),
       observeDigest: () => okDigest(WORKSPACE_1),
     });
     expect(launches).toHaveLength(1);

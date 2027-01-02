@@ -10,11 +10,15 @@
  * a message and one more turn, after which Pi asks again. For a child on
  * `claude` the process that judges its calls asks instead (`cli-child-session.ts`).
  *
- * Nothing here is evidence: the parent judges everything again once the child
- * has ended. So every doubt lets the child go: a fault, a count that cannot be
- * trusted, a signal to end. `beforeSettle` never throws, because Pi reports a
- * throw as an extension error and a launcher reads that as a failed child. How
- * each judgement ended is left for the parent (`child-stop-record.ts`).
+ * Nothing here is completion evidence (the Wave Gate still judges every Task):
+ * for an implementation child whose checks decided cleanly on an unchanged
+ * workspace, manifest, and ledger, this module attaches an HMAC-signed receipt
+ * so the parent can verify and skip re-running the stop checks (loom#624);
+ * otherwise the parent re-runs every check from scratch. So every doubt lets
+ * the child go: a fault, a count that cannot be trusted, a signal to end.
+ * `beforeSettle` never throws, because Pi reports a throw as an extension error
+ * and a launcher reads that as a failed child. How each judgement ended is
+ * left for the parent (`child-stop-record.ts`).
  *
  * A child is held only when its active grant names the parent's ledger and
  * either an implementation Task or a phase its agent ends. The parent session,
@@ -27,7 +31,6 @@ import type { AttemptRepositoryRoot } from "../engine/src/attempt-workspace";
 import { observeTaskGraphProjectBoundary } from "../engine/src/config";
 import type { ImplementationAuthorityDigest } from "../engine/src/core/implementation-completion";
 import { NO_HOLDS, oneMoreHold, type HoldCount } from "../engine/src/core/open-stop-checks";
-import type { ArtifactDigest } from "../engine/src/core/orchestration-contract";
 import type { LedgerObservation } from "../engine/src/core/red-then-green-types";
 import { observeChangedFileLint } from "../engine/src/handlers/helpers/changed-file-lint-observation";
 import { decidePhaseResult, notReadyDiagnostic } from "../engine/src/handlers/helpers/phase-end-judgement";
@@ -40,7 +43,6 @@ import { contractStubStopNote } from "../engine/src/orchestration/contract-stub-
 import { observeTaskMutation } from "../engine/src/orchestration/task-mutation-record";
 import { observeTaskOwnerCheck } from "../engine/src/orchestration/task-owner-check-record";
 import { StateManager } from "../engine/src/state-manager";
-import type { TaskGraph } from "../engine/src/types";
 import { describeCause } from "../engine/src/utils/describe-cause";
 import { LOOM_COMMANDS } from "../engine/src/utils/loom-package-root";
 import {
@@ -53,11 +55,11 @@ import {
   CHILD_HOLD_MESSAGE,
   childStopKey,
   keepChildStop,
-  ledgerDigestOf,
+  observeChildStopReceiptExpectation,
   signChildStopReceipt,
-  stopCheckReportPaths,
   type ChildStopCheckReceipt,
   type ChildStopKey,
+  type ChildStopReceiptExpectation,
   type KeptChildStop,
 } from "./child-stop-record";
 import { childSessionKey, type ActiveChildWriteGrant, type GrantedWork, type PiChildWriteGrants } from "./child-write-grant";
@@ -80,6 +82,8 @@ export type PiChildHoldPorts = Readonly<{
   lint: StopChecksInput["lint"];
   /** Observe the workspace digest before and after an implementation stop check to mint a verifiable receipt (loom#624). */
   observeWorkspaceDigest?: (startPath: string, options?: WorkspaceDigestOptions) => WorkspaceDigestResult<WorkspaceDigestObservation>;
+  /** Read the child's parent-ledger epoch; defaults to `piEpochEvidence` when omitted. */
+  readEpoch?: typeof piEpochEvidence;
   /** Call `end` when this process is told to end; the answer stops listening. */
   onTermination: (end: () => void) => () => void;
   note: (line: string) => void;
@@ -96,6 +100,7 @@ export const PRODUCTION_CHILD_HOLD_PORTS: PiChildHoldPorts = Object.freeze({
   taskOwnerCheck: observeTaskOwnerCheck(LOOM_COMMANDS),
   lint: observeChangedFileLint,
   observeWorkspaceDigest,
+  readEpoch: piEpochEvidence,
   // Pi waits for a running handler before it tells an extension that the session ends, so the signal itself is heard.
   onTermination: (end: () => void) => {
     for (const signal of TERMINATION_SIGNALS) process.on(signal, end);
@@ -143,51 +148,48 @@ function taskGraphAt(path: string): StateManager {
   return graph;
 }
 
-/** Pre-check workspace, manifest, and ledger snapshot used to verify zero drift across `runStopChecks`. */
+/** Pre-check receipt snapshot carrying all proven preconditions so post-check minting needs no re-checks. */
 type ReceiptSnapshot = Readonly<{
+  key: StopReceiptKey;
   root: AttemptRepositoryRoot;
-  reportPaths: readonly string[];
-  manifestDigest: ArtifactDigest | null;
-  workspaceDigest: ArtifactDigest;
-  ledgerDigest: ArtifactDigest;
+  expectation: ChildStopReceiptExpectation;
+  observeDigest: NonNullable<PiChildHoldPorts["observeWorkspaceDigest"]>;
 }>;
 
 /**
  * Capture the pre-check workspace, manifest, and ledger digests when the child
- * is eligible to mint a signed stop-check receipt. Any fault simply omits the
- * snapshot so `runStopChecks` proceeds normally and the parent falls back to
- * running the stop checks itself.
+ * is eligible to mint a signed stop-check receipt. Any fault notes why the
+ * receipt will be omitted so `runStopChecks` proceeds normally and the parent
+ * re-runs fail-closed.
  */
 function observeReceiptSnapshot(
+  key: StopReceiptKey,
   graph: StateManager,
   taskId: string,
+  attempt: ImplementationAuthorityDigest,
   ledger: LedgerObservation,
   shell: Pick<StopCheckShellPorts, "attemptRoot">,
   observeDigest: NonNullable<PiChildHoldPorts["observeWorkspaceDigest"]>,
+  note: PiChildHoldPorts["note"],
 ): ReceiptSnapshot | null {
-  const ledgerDigest = ledgerDigestOf(ledger);
-  if (ledgerDigest === null) return null;
-  let loaded: TaskGraph;
-  try {
-    loaded = graph.load();
-  } catch {
-    // unread-failure: runStopChecks loads the graph itself and turns a load fault into its own undecided outcome
+  const resolvedRoot = shell.attemptRoot(graph.getPath(), taskId);
+  if (!resolvedRoot.ok) {
+    note(`child stop receipt for ${taskId} omitted before checks: ${resolvedRoot.reason}`);
     return null;
   }
-  const resolvedRoot = shell.attemptRoot(graph.getPath(), taskId);
-  // unread-failure: missing root simply omits the receipt; runStopChecks reports the root fault and parent re-runs
-  if (!resolvedRoot.ok) return null;
-  const reportPaths = stopCheckReportPaths(loaded);
-  const observed = observeDigest(resolvedRoot.root, { completionReportPaths: reportPaths });
-  // unread-failure: unavailable workspace digest omits the receipt so the parent re-runs stop checks fail-closed
-  if (!observed.ok) return null;
-  return Object.freeze({
-    root: resolvedRoot.root,
-    reportPaths,
-    manifestDigest: loaded.verification_manifest?.manifestDigest ?? null,
-    workspaceDigest: observed.value.digest,
-    ledgerDigest,
+  const observed = observeChildStopReceiptExpectation({
+    taskId,
+    attempt,
+    loadGraph: () => graph.load(),
+    codeRoot: resolvedRoot.root,
+    ledger,
+    observeDigest,
   });
+  if (!observed.ok) {
+    note(`child stop receipt for ${taskId} omitted before checks: ${observed.error}`);
+    return null;
+  }
+  return Object.freeze({ key, root: resolvedRoot.root, expectation: observed.value, observeDigest });
 }
 
 /**
@@ -197,34 +199,34 @@ function observeReceiptSnapshot(
 function mintVerifiedReceipt(
   child: JudgedChild,
   graph: StateManager,
-  taskId: string,
-  attempt: ImplementationAuthorityDigest,
   before: ReceiptSnapshot,
   reportLine: string | null,
-  observeDigest: NonNullable<PiChildHoldPorts["observeWorkspaceDigest"]>,
+  readEpoch: typeof piEpochEvidence,
+  note: PiChildHoldPorts["note"],
 ): ChildStopCheckReceipt | undefined {
-  if (child.stopReceiptKey === undefined) return undefined;
-  let afterGraph: TaskGraph;
-  try {
-    afterGraph = graph.load();
-  } catch {
-    // unread-failure: an unreadable graph after checks omits the receipt so the parent re-runs fail-closed
-    return undefined;
-  }
-  if ((afterGraph.verification_manifest?.manifestDigest ?? null) !== before.manifestDigest) return undefined;
-  const afterLedger = ledgerDigestOf(piEpochEvidence(child.ledger.sessionId, child.agentId, child.ledger.agentType));
-  if (afterLedger !== before.ledgerDigest) return undefined;
-  const afterWorkspace = observeDigest(before.root, { completionReportPaths: before.reportPaths });
-  // unread-failure: any post-check digest error or drift omits the receipt so the parent re-runs fail-closed
-  if (!afterWorkspace.ok || afterWorkspace.value.digest !== before.workspaceDigest) return undefined;
-  return signChildStopReceipt(child.stopReceiptKey, {
+  const { taskId, attempt } = before.expectation;
+  const after = observeChildStopReceiptExpectation({
     taskId,
     attempt,
-    manifestDigest: before.manifestDigest,
-    workspaceDigest: before.workspaceDigest,
-    ledgerDigest: before.ledgerDigest,
-    reportLine,
+    loadGraph: () => graph.load(),
+    codeRoot: before.root,
+    ledger: readEpoch(child.ledger.sessionId, child.agentId, child.ledger.agentType),
+    observeDigest: before.observeDigest,
   });
+  if (!after.ok) {
+    note(`child stop receipt for ${taskId} omitted after checks: ${after.error}`);
+    return undefined;
+  }
+  const drift =
+    after.value.manifestDigest !== before.expectation.manifestDigest ? "verification manifest changed during stop check"
+    : after.value.ledgerDigest !== before.expectation.ledgerDigest ? "child ledger changed during stop check"
+    : after.value.workspaceDigest !== before.expectation.workspaceDigest ? "workspace digest drifted during stop check"
+    : null;
+  if (drift !== null) {
+    note(`child stop receipt for ${taskId} omitted: ${drift}`);
+    return undefined;
+  }
+  return signChildStopReceipt(before.key, { ...before.expectation, reportLine });
 }
 
 /** The stop of an implementation child, in the order of Claude Code's: contract stubs first, so the checks see them. */
@@ -241,10 +243,10 @@ async function judgeTask(
   const graph = taskGraphAt(taskGraphPath);
   const stubNote = await contractStubStopNote(graph, taskId);
   if (stubNote !== null) ports.note(stubNote);
-  const epoch = piEpochEvidence(ledger.sessionId, agentId, ledger.agentType);
-  const observeDigest = ports.observeWorkspaceDigest;
-  const before = stopReceiptKey !== undefined && attempt !== null && observeDigest !== undefined
-    ? observeReceiptSnapshot(graph, taskId, epoch, shell, observeDigest)
+  const readEpoch = ports.readEpoch ?? piEpochEvidence;
+  const epoch = readEpoch(ledger.sessionId, agentId, ledger.agentType);
+  const before = stopReceiptKey !== undefined && attempt !== null && ports.observeWorkspaceDigest !== undefined
+    ? observeReceiptSnapshot(stopReceiptKey, graph, taskId, attempt, epoch, shell, ports.observeWorkspaceDigest, ports.note)
     : null;
   const outcome = await runStopChecks({
     loadGraph: () => graph.load(),
@@ -260,8 +262,8 @@ async function judgeTask(
     undelivered: async () => signal.aborted ? TOLD_TO_END : null,
   }, shell);
   const receiptFor = (): ChildStopCheckReceipt | undefined =>
-    before !== null && attempt !== null && observeDigest !== undefined && !signal.aborted
-      ? mintVerifiedReceipt(child, graph, taskId, attempt, before, stopChecksReportLine(taskId, outcome), observeDigest)
+    before !== null && !signal.aborted
+      ? mintVerifiedReceipt(child, graph, before, stopChecksReportLine(taskId, outcome), readEpoch, ports.note)
       : undefined;
   return match(outcome)
     .with({ kind: "block" }, ({ message }) => hold(message))

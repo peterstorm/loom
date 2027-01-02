@@ -56,14 +56,14 @@ A failure keeps it working.** `pi/child-hold.ts` answers `agent_before_settle`.
   shell keeps that record only after it knows whether the block reaches the agent, so a block for an agent that had handed
   back, or was told to end, is not counted.
 
-### The parent judges everything again
-What the child decided is never evidence. The parent runs every check once more, over the bytes it settles.
+### The parent judges everything again (amended 2027-01-02 by loom#624)
+Originally the parent re-ran every stop check unconditionally after each child ended, doubling acceptance and affected runner wall-clock time on every Pi Task.
 
-- **What it costs.** One more run of the acceptance and affected runners for each settled child: at most 120 s each, usually
-  much less. A child that is held pays for one more run per hold.
-- **Why.** Between the child's check and its end, a background process of the child or another extension can still write.
-  The child also runs in the process the model works in, so its word about itself proves nothing. A skip would need a
-  digest of everything the runners read, which no check knows.
+**Amendment (loom#624): verified receipt reuse for implementation children.** When an implementation child's stop checks all decide cleanly (`judged`, zero unanswered checks) and the workspace tree digest, frozen verification manifest digest, and child ledger epoch digest stay identical across `runStopChecks`, `pi/child-hold.ts` attaches an HMAC-SHA256 `ChildStopCheckReceipt` (keyed by a domain-separated key derived from the child's write-grant token) to the child's stop record. On settlement, `pi/subagent-stop.ts` (`settleImplementationStopChecks`) verifies the receipt against its own live workspace, manifest, and ledger observations through the shared `observeChildStopReceiptExpectation` seam:
+
+- **When verified:** the parent reuses the receipt's report line and skips re-running the five parent-side stop checks.
+- **When missing, unreadable, invalid, or drifted:** the parent fails closed and re-runs every stop check from scratch (report-only). Phase children never emit or reuse receipts; the parent always runs phase settlement.
+- **Trust and digest boundary:** because the write-grant token is present in the child's prompt, the HMAC guards against cross-attempt reuse, stale records, and post-exit drift rather than an adversarial child process; and the workspace digest excludes canonical State File paths, gitignored files, declared stop-check report paths, and out-of-tree subagent records. This trade-off is safe because stop checks are never completion evidence (INV-3): the Wave Gate still independently verifies every Task.
 
 ### Older versions
 Pi before 0.87.0 never fires the event, and registering for it does nothing. Such a child ends as before, the parent reports
