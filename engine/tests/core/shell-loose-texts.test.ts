@@ -162,10 +162,11 @@ describe("what the net leaves alone", () => {
     expect(authority(`cat <<<'rm d"i"r/x'; eval "$x"; cd "$D"`)).toBe("refuse");
   });
 
-  it("what a text leaves to its runtime, though the same is refused where it is typed: nobody knows that it runs", () => {
+  it("what a text leaves to its runtime is refused as the typed command it would be", () => {
     const operation = `loom helper "$H" verify`;
     expect(authority(operation, PROTECTED_DIR_CONTEXT)).toBe("refuse");
-    expect(authority(`x=${single(operation)}; eval "$x"`, PROTECTED_DIR_CONTEXT)).toBe("allow");
+    expect(decideSubagentAuthority(`x=${single(operation)}; eval "$x"`, PROTECTED_DIR_CONTEXT))
+      .toMatchObject({ kind: "refuse", refusal: { rule: "unopened-text", asCommand: "authority-helper-operation" } });
   });
 
   it("a text that only reads, and a value of one word", () => {

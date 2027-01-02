@@ -670,29 +670,50 @@ type JudgedTexts = Readonly<{
   covers: (text: string, place: PathScope) => boolean;
 }>;
 
-const recordedPlace = (place: PathScope): JudgedPlace => ({
+const recordedPlace = (place: PathScope, shellState: string): JudgedPlace => ({
   cwds: [...place.cwds],
   home: place.home,
   mode: place.mode,
   cwdUnresolved: place.cwdUnresolved,
   unplacedEnds: [...place.unplacedEnds].sort(),
-  shellState: shellStateKey(place.shell),
+  shellState,
 });
+
+const samePlace = (left: JudgedPlace, right: JudgedPlace): boolean =>
+  left.home === right.home && left.mode === right.mode && left.cwdUnresolved === right.cwdUnresolved &&
+  left.shellState === right.shellState && left.cwds.length === right.cwds.length &&
+  left.cwds.every((directory, index) => directory === right.cwds[index]) &&
+  left.unplacedEnds.length === right.unplacedEnds.length &&
+  left.unplacedEnds.every((end, index) => end === right.unplacedEnds[index]);
 
 /** The record of one decision, empty. Comparing the directories is paid from `budget`. */
 function judgedTexts(budget: ReadingBudget): JudgedTexts {
-  const places = new Map<string, readonly JudgedPlace[]>();
+  const places = new Map<string, JudgedPlace[]>();
+  const keys = new WeakMap<LineShell, string>();
+  const placeOf = (place: PathScope): JudgedPlace => {
+    let shellState = keys.get(place.shell);
+    if (shellState === undefined) {
+      shellState = shellStateKey(place.shell);
+      keys.set(place.shell, shellState);
+    }
+    return recordedPlace(place, shellState);
+  };
   return {
     note: (text, place) => {
-      const recorded = recordedPlace(place);
       const known = places.get(text);
+      // Recording a place copies its directories and shell state, and checks the places already recorded for the text:
+      // both grow with the state and are charged before either is done.
+      const cost = STATE_COST * (2 + place.cwds.length + place.unplacedEnds.length + place.shell.variables.size +
+        place.shell.writtenValues.size + place.shell.pinned.size + place.shell.inertNames.size + (known?.length ?? 0));
+      if (!spend(budget, cost)) return;
+      const recorded = placeOf(place);
       if (known === undefined) places.set(text, [recorded]);
-      else places.set(text, [...known, recorded]);
+      else if (!known.some((judged) => samePlace(judged, recorded))) known.push(recorded);
     },
     covers: (text, place) => {
       const known = places.get(text);
       if (known === undefined) return false;
-      const here = recordedPlace(place);
+      const here = placeOf(place);
       for (const judged of known) {
         if (!spend(budget, judged.cwds.length * STATE_COST)) return false;
       }
@@ -2371,9 +2392,10 @@ function judgeScopedLine({ line, everywhere, chains }: ScopedLine, context: Lite
   return later === null ? unreadable : refusing(later);
 }
 
-/** The scope loose texts are judged in: script mode, with the line's own unknown placement kept so a relative script word is
- *  never reported as only in the directories the guard happens to know. */
-const looseScopeOf = (everywhere: PathScope): PathScope => ({ ...asScript(everywhere), cwdUnresolved: false });
+/** The scope loose texts are judged in: typed mode (a loose text is not a script FILE, so the script exception does not
+ *  apply), with the line's own unknown placement kept so a relative script word is never reported as only in the directories
+ *  the guard happens to know. */
+const looseScopeOf = (everywhere: PathScope): PathScope => ({ ...everywhere, mode: "typed", cwdUnresolved: false });
 
 /** Judge every text that no reading of the typed line opened and that a program on it may run (core/shell-loose-texts), by
  *  what it names literally, in every directory the line is known to reach: nobody knows that it runs, so what it leaves to

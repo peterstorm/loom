@@ -853,7 +853,7 @@ function commandTokens(text: string): readonly CommandToken[] {
 /** `word` up to its first unquoted `)` that closes no `(` opened in it — the
  *  close of a subshell around the command (`(cd x)`), which bash reads as an
  *  operator, never word text. */
-function beforeCloser(word: string): string {
+export function beforeCloser(word: string): string {
   let depth = 0;
   const at = scanUnquoted<number>(word, 0, (char, index) => {
     if (char === "(") depth++;
@@ -911,7 +911,7 @@ export function redirectsInWord(word: string): Readonly<{ before: string; redire
     const isDescribed = isFirst && !operator.startsWith("&") && REDIRECT_DESCRIPTOR.test(beforeText);
     const afterOperator = at + operator.length;
     const next = nextRedirectAt(word, afterOperator);
-    const inline = word.slice(afterOperator, next ?? word.length);
+    const inline = beforeCloser(word.slice(afterOperator, next ?? word.length));
     redirects.push({
       before: isFirst ? (isDescribed ? "" : beforeText) : "",
       fd: isDescribed ? beforeText : "",

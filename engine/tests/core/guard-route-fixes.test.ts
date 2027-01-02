@@ -106,6 +106,14 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     expect(ruleIn(context, "head --line 100 < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, "tac -s : < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, "tail -s 1 -f < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "tail -fn 1 < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "head -vn 1 < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "less -p x < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "less --pattern x < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, 'trap "$(cat evil.sh)" EXIT')).toBe("authority-helper-operation");
+    expect(ruleIn(context, 'trap "$(head -1 evil.sh)" EXIT')).toBe("authority-helper-operation");
+    expect(ruleIn(context, "(bash < evil.sh)")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "(bash <evil.sh)")).toBe("authority-helper-operation");
     expect(ruleIn(context, "cat /dev/null - < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, `eval "$(< /repo/evil.sh)"`)).toBe("authority-helper-operation");
     expect(ruleIn(context, `bash -c "$(< /repo/evil.sh)"`)).toBe("authority-helper-operation");
@@ -163,6 +171,27 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     const deep = `bash -c "$($($($($($($(g\\it reset --hard)))))))"`;
     expect(gitInvocations(deep, gitContext)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "unread-line", cause: "unread-program" })]));
     expect(decideSharedTreeGit(deep, gitContext, () => ({ kind: "project" }))).not.toBeNull();
+  });
+
+  it("judges a loose text as the typed command it would be", () => {
+    expect(authorityRule("printf -v a 'rm -rf /%s' protected; eval \"$a\"")).toBe("unopened-text");
+    expect(authorityRule(`x="$(printf 'rm -rf /protected')"; bash -c "$x"`)).toBe("unopened-text");
+    expect(authorityRule(`x='bash <&3'; eval "$x"`)).toBe("unopened-text");
+    expect(authorityRule(`x='cat f1 f2 f3 f4 f5 f6 f7 f8 f9 | bash'; eval "$x"`)).toBe("unopened-text");
+  });
+
+  it("widens the collectors' scope with a plain-spelling move", () => {
+    const context: SubagentAuthorityContext = {
+      ...PROTECTED_DIR_CONTEXT,
+      cwd: "/repo",
+      protectedDirectories: [],
+      environment: parseInheritedEnvironment({}),
+    };
+    const command = `{cd,/tmp/other}; printf -v x '%s' 'git reset --hard'; bash -c "$x"`;
+    const probe = (path: string) => path.startsWith("/tmp/other") ? { kind: "project" as const } : { kind: "elsewhere" as const };
+    const read = gitInvocations(command, context).find((one) => one.kind === "read");
+    expect(read?.kind === "read" ? read.start : null).toEqual({ kind: "known", directories: expect.arrayContaining(["/tmp/other"]) });
+    expect(decideSharedTreeGit(command, context, probe)).not.toBeNull();
   });
 
   it("keeps both the static and the runtime-fed verify invocation of the same text", () => {

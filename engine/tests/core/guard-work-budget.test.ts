@@ -230,11 +230,11 @@ describe("the price of a reading", () => {
     ["a read", "cat a.txt", 1_215],
     ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_099],
     ["a pattern", "cat /a/.*/b*", 1_564],
-    ["a line with another spelling", "cat $'a b' # c", 3_171],
-    ["a script", "bash run.sh", 5_700],
+    ["a line with another spelling", "cat $'a b' # c", 3_183],
+    ["a script", "bash run.sh", 5_712],
     ["a move", "cd a; cat b", 3_883],
     ["a move and one back", "cd a; cd /repo; cat b", 6_637],
-    ["a move nobody can place", "cd a; cd $(x); cat b", 7_819],
+    ["a move nobody can place", "cd a; cd $(x); cat b", 7_839],
   ])("to the authority guard: %s", (_what, command, units) => {
     expect(spentBy((budget) => decision(command, budget, context))).toBe(units);
   });
