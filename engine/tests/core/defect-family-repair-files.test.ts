@@ -8,6 +8,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../../src/core/digest";
+import { canonicalJson } from "../../src/core/review-packet";
 import {
   authorizeRemediationChecks,
   createCandidateRepositoryWitness,
@@ -295,15 +296,32 @@ describe("runner-over-files critical-repair checks (loom#621)", () => {
     expect(nonTestRes.ok).toBe(false);
     if (!nonTestRes.ok) expect(nonTestRes.error.failures[0]?.message).toContain("must be test files");
 
-    // A persisted operator-file manifest without testFiles falls back to ENGINE_DEFAULT_TEST_FILES and still rejects non-test files.
-    const rawWithoutTestFiles = JSON.parse(JSON.stringify(manifest)) as Record<string, unknown>;
-    delete rawWithoutTestFiles.testFiles;
-    const withoutTestFiles = parseFrozenVerificationManifest(rawWithoutTestFiles);
-    if (withoutTestFiles.ok) {
-      const res = prepareDefectFamilyVerification(nonTestAcc, withoutTestFiles.value);
-      expect(res.ok).toBe(false);
-      if (!res.ok) expect(res.error.failures[0]?.message).toContain("must be test files");
-    }
+    // A persisted pre-I6 operator-file manifest without testFiles falls back to ENGINE_DEFAULT_TEST_FILES and still rejects non-test files.
+    if (manifest.source.kind !== "operator-file" || manifest.affectedRunner === undefined) throw new Error("expected operator-file manifest with affectedRunner");
+    const { affectedRunner } = manifest;
+    const rawWithoutTestFiles: Record<string, unknown> = {
+      schemaVersion: manifest.schemaVersion,
+      kind: manifest.kind,
+      source: manifest.source,
+      projectChecks: [],
+      affectedRunner,
+      manifestDigest: sha256Hex(canonicalJson({
+        source: { kind: manifest.source.kind, path: manifest.source.path, digest: manifest.source.digest },
+        projectChecks: [],
+        affectedRunner: {
+          executable: affectedRunner.executable,
+          args: [...affectedRunner.args],
+          cwd: affectedRunner.cwd,
+          timeoutMs: affectedRunner.timeoutMs,
+          report: { kind: affectedRunner.report.kind, path: affectedRunner.report.path },
+        },
+      })),
+    };
+    const withoutTestFiles = value(parseFrozenVerificationManifest(rawWithoutTestFiles));
+    expect(withoutTestFiles.testFiles).toBeUndefined();
+    const withoutTestFilesRes = prepareDefectFamilyVerification(nonTestAcc, withoutTestFiles);
+    expect(withoutTestFilesRes.ok).toBe(false);
+    if (!withoutTestFilesRes.ok) expect(withoutTestFilesRes.error.failures[0]?.message).toContain("must be test files");
 
     const noRunnerManifest = value(freezeVerificationManifest(new TextEncoder().encode(JSON.stringify({
       schemaVersion: 2,
