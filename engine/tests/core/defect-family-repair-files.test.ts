@@ -271,6 +271,7 @@ describe("runner-over-files critical-repair checks (loom#621)", () => {
 
   it("refuses malformed files checks, protected paths, non-test files (even without manifest.testFiles), missing affectedRunner, and checkId collisions", () => {
     const inv = source();
+    expect(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [])).ok).toBe(false);
     expect(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [{ files: [], historicalRed: HISTORICAL_RED }])).ok).toBe(false);
     expect(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [{ files: ["tests/a.test.ts", "tests/a.test.ts"], historicalRed: HISTORICAL_RED }])).ok).toBe(false);
     expect(prepareDefectFamilyAccounting(inv, filesDeclarationRaw(inv, [{ checkId: "project:verify", files: ["tests/a.test.ts"], historicalRed: HISTORICAL_RED }])).ok).toBe(false);
