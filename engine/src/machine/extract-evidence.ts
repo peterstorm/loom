@@ -131,7 +131,8 @@ export interface ClassifiedTestCommand {
  */
 export function classifyTestCommandDetailed(command: string): ClassifiedTestCommand | null {
   const plain = plainReading(command);
-  const written = plain.kind === "readable" ? classifyReading(command) : null;
+  if (plain.kind !== "readable") return null;
+  const written = classifyReading(command);
   if (written === null || plain.text === command) return written;
   const respelled = classifyReading(plain.text);
   return respelled !== null && samePlace(written, respelled) ? written : null;

@@ -117,6 +117,19 @@ export const commandShown = (command: string): string =>
 const ANY_NUMBER = "[-0-9]*";
 const BACKSLASH = 0x5c;
 
+/** What a sequence counts through, one option at a time: who asks says how far, for the range may have no end in sight. */
+type Sequence = () => Iterable<string>;
+
+/** `from`, and each number a step further, up to `to`. */
+function* counted(from: number, to: number, magnitude: number): Iterable<number> {
+  const step = from <= to ? magnitude : -magnitude;
+  for (let at = from; step > 0 ? at <= to : at >= to; at += step) yield at;
+}
+
+function* mapped<From, To>(all: Iterable<From>, as: (one: From) => To): Iterable<To> {
+  for (const one of all) yield as(one);
+}
+
 /** Options of a `{…}` sequence body (`a..c`, `1..3`, `3..1`, `a..y..4`,
  *  `10..1..-3`), or null when the body is not a sequence. Covers the forms
  *  bash expands: alpha and signed-integer endpoints, optionally stepped
@@ -125,10 +138,9 @@ const BACKSLASH = 0x5c;
  *  MAGNITUDE is used, and a zero step means a full step-1 enumeration
  *  (verified against real bash). A body whose endpoints mix alpha and
  *  numeric types, or carry any other shape, is literal in bash and returns
- *  null. A range of more than MAX_BRACE_VIEWS numbers is the one option
- *  ANY_NUMBER, a glob that matches each of them. The `\` a letter sequence
- *  passes (`{Y..b}`) quotes what follows it and is gone from the word. */
-function sequenceOptions(content: string): readonly string[] | null {
+ *  null. The `\` a letter sequence passes (`{Y..b}`) quotes what follows it and
+ *  is gone from the word. */
+function sequenceOf(content: string): Sequence | null {
   const seq = content.match(/^([A-Za-z]|[+-]?\d+)\.\.([A-Za-z]|[+-]?\d+)(?:\.\.([+-]?\d+))?$/);
   if (seq === null) return null;
   const first = seq[1], second = seq[2], stepText = seq[3];
@@ -136,17 +148,9 @@ function sequenceOptions(content: string): readonly string[] | null {
   const secondIsAlpha = /^[A-Za-z]$/.test(second);
   if (firstIsAlpha !== secondIsAlpha) return null; // `{a..10..2}` stays literal in bash
   const magnitude = Math.max(1, Math.abs(parseInt(stepText ?? "1", 10)));
-  const out: string[] = [];
   if (firstIsAlpha) {
-    const a = first.charCodeAt(0), b = second.charCodeAt(0);
-    const direction = a <= b ? 1 : -1;
-    for (let c = a; direction > 0 ? c <= b : c >= b; c += direction * magnitude) {
-      out.push(c === BACKSLASH ? "" : String.fromCharCode(c));
-    }
-    return out;
+    return () => mapped(counted(first.charCodeAt(0), second.charCodeAt(0), magnitude), (c) => (c === BACKSLASH ? "" : String.fromCharCode(c)));
   }
-  const a = parseInt(first, 10), b = parseInt(second, 10);
-  const direction = a <= b ? 1 : -1;
   // Zero-padding fidelity (verified against real bash): when either
   // endpoint's digits start with `0`, every produced integer is rendered
   // left-padded so its TOTAL length (sign included) equals the longer RAW
@@ -170,11 +174,18 @@ function sequenceOptions(content: string): readonly string[] | null {
     const body = String(Math.abs(c)).padStart(padWidth - (negative ? 1 : 0), "0");
     return (negative ? "-" : "") + body;
   };
-  for (let c = a; direction > 0 ? c <= b : c >= b; c += direction * magnitude) {
-    out.push(render(c));
-    if (out.length > MAX_BRACE_VIEWS) return [ANY_NUMBER];
+  return () => mapped(counted(parseInt(first, 10), parseInt(second, 10), magnitude), render);
+}
+
+/** The options of a sequence as views. Of more than MAX_BRACE_VIEWS, which only numbers are, one stands for each: a glob
+ *  that matches them. */
+function sequenceViews(sequence: Sequence): readonly string[] {
+  const options: string[] = [];
+  for (const option of sequence()) {
+    options.push(option);
+    if (options.length > MAX_BRACE_VIEWS) return [ANY_NUMBER];
   }
-  return out;
+  return options;
 }
 
 /**
@@ -191,10 +202,11 @@ const NOTHING_WRITTEN = solidly("");
 const BLANK_WRITTEN: Fragments = { solid: NONE, heads: new Set([""]), tails: new Set([""]) };
 
 /** A brace group of a text: the `}` that ends it, and what it counts through when it is a sequence. */
-type BraceGroup = Readonly<{ close: number; sequence: readonly string[] | null }>;
+export type BraceGroup = Readonly<{ close: number; sequence: Sequence | null }>;
 
-/** The braces of a text: its groups, by where each starts, and the braces that a bash may drop though they are no group. */
-type Braces = Readonly<{ groups: ReadonlyMap<number, BraceGroup>; droppable: ReadonlySet<number> }>;
+/** The braces of a text: its groups, by where each starts; where each `{…}` ends that has a `..` for its separator and
+ *  counts through nothing; and the braces that a bash may drop though they are no group. */
+type Braces = Readonly<{ groups: ReadonlyMap<number, BraceGroup>; brokenRanges: ReadonlyMap<number, number>; droppable: ReadonlySet<number> }>;
 
 /**
  * The brace groups of `text`, by where each starts. bash ends a group at the
@@ -210,7 +222,7 @@ type Braces = Readonly<{ groups: ReadonlyMap<number, BraceGroup>; droppable: Rea
  * that is quoted or of a deeper level, and drops its braces: `sta{te/..{,}}` is
  * `state/..` there, and `sta{te/..}` to bash 5.3.
  */
-function bracesOf(text: string): Braces {
+export function bracesOf(text: string): Braces {
   const balanced = new Map<number, number>();
   const open: number[] = [];
   for (const { index, 0: brace } of text.matchAll(/[{}]/g)) {
@@ -222,6 +234,7 @@ function bracesOf(text: string): Braces {
     if (start !== undefined) balanced.set(start, index);
   }
   const groups = new Map<number, BraceGroup>();
+  const brokenRanges = new Map<number, number>();
   const droppable = new Set<number>();
   const none = text.length;
   const comma = new Int32Array(none + 1).fill(none);
@@ -242,11 +255,15 @@ function bracesOf(text: string): Braces {
     const end = at(close, at(separator, index + 1));
     if (end === none) continue;
     const isList = at(comma, index + 1) < end;
-    const sequence = isList ? null : sequenceOptions(text.slice(index + 1, end));
-    if (isList || sequence !== null) groups.set(index, { close: end, sequence });
-    else if (anyComma < end) droppable.add(index).add(end);
+    const sequence = isList ? null : sequenceOf(text.slice(index + 1, end));
+    if (isList || sequence !== null) {
+      groups.set(index, { close: end, sequence });
+      continue;
+    }
+    brokenRanges.set(index, end);
+    if (anyComma < end) droppable.add(index).add(end);
   }
-  return { groups, droppable };
+  return { groups, brokenRanges, droppable };
 }
 
 /** The reading of one text: its braces, where the parts of its words begin, the words found, what it may still spend, and
@@ -381,7 +398,7 @@ function appendText(reading: Reading, word: WordReading, end: number, next: numb
 /** A group begins at `index`: a sequence is appended whole, a list is opened. */
 function readGroup(reading: Reading, word: WordReading, index: number, { close, sequence }: BraceGroup): void {
   appendText(reading, word, index, sequence === null ? index + 1 : close + 1);
-  if (sequence !== null) return append(reading, word, solidly(...sequence));
+  if (sequence !== null) return append(reading, word, solidly(...sequenceViews(sequence)));
   word.open.push({ close, before: word.here, options: [] });
   word.here = NOTHING_WRITTEN;
 }
@@ -854,7 +871,7 @@ function foldDotSegments(view: string, budget: ReadingBudget): readonly string[]
     const folded = path.includes("/") ? foldedPaths(path, budget) : [path];
     if (folded === null) return null;
     first += folded[0] ?? "";
-    others.push(...folded.slice(1));
+    for (const other of folded.slice(1)) others.push(other);
   }
   return [first, ...others];
 }
@@ -907,9 +924,9 @@ export function foldedPaths(path: string, budget: ReadingBudget): readonly strin
     for (const place of places) {
       const parent = parentOf(place);
       next.add(segment === ".." && parent !== null ? parent : { segment, above: place });
-      for (let up = rising ? parent : null; up !== null; up = parentOf(up)) next.add(up);
+      for (let up = rising ? parent : null; up !== null && next.size <= MAX_FOLDINGS; up = parentOf(up)) next.add(up);
+      if (next.size > MAX_FOLDINGS) return null;
     }
-    if (next.size > MAX_FOLDINGS) return null;
     places = next;
   }
   if (!spend(budget, places.size * path.length)) return null;

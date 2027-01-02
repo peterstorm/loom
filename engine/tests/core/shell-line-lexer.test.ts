@@ -7,6 +7,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { plainReading, readingSteps } from "../../src/core/shell-line-lexer";
+import { isUnspelled, plainTextOf } from "../fixtures/plain-text";
 import { markedLine } from "../fixtures/shell-line-grammar";
 
 /** An operator where a line starts, which bash rejects but in the one condition of the grammar that has it. */
@@ -27,7 +28,7 @@ describe("the generated lines", () => {
   });
 });
 
-const spelled = (line: string): string => plainReading(line).text;
+const spelled = plainTextOf;
 const readable = (line: string): boolean => plainReading(line).kind === "readable";
 
 /** `line` as it is read: what a row marks `«…»` is a comment, all spaces; what
@@ -212,6 +213,22 @@ describe("what a reading may cost", () => {
     expect(readable(nested(3000))).toBe(false);
   });
 
+  it("spells braces out to one room for the whole text, those whose words stay as they are written too", () => {
+    const group = (options: number): string => `{${"abcdefgh,".repeat(options)}i}`;
+    const manyWords = group(40).repeat(2);
+    // A cut leaves room for a few words more, so what is asked for behind it is a quarter of the whole room.
+    const isCut = (line: string): boolean => isUnspelled(`${line}; echo x/${group(40)}${group(20)}`);
+    // A redirect takes one word, and a path behind a variable stays one: neither is written out, and both were spelled.
+    for (const kept of [`ls > ${manyWords}`, `ls $dir/${manyWords}`]) {
+      expect(spelled(kept), kept).toBe(kept);
+      expect([isCut(kept), isCut(Array.from({ length: 4 }, () => kept).join("; "))], kept).toEqual([false, true]);
+    }
+    // One of which words were left out stays only where each of them begins with a path: `-c` may be among them.
+    const long = `ls $dir/${group(100).repeat(3)}`;
+    expect(spelled(long)).toBe(long);
+    expect(isUnspelled(`ls {$dir/a,-c}${group(100).repeat(3)}`)).toBe(true);
+  });
+
   it("counts a step for each character it reads", () => expect(["", "ls", "ls -l"].map(readingSteps)).toEqual([0, 2, 5]));
 
   const documents = (depth: number): string => (depth === 0 ? "x" : `$((cat <<E\n${documents(depth - 1)}\nE\n) )`);
@@ -300,6 +317,13 @@ describe("a here-document", () => {
 
   it.each(["", ";ls", "'E", "\"E", "`E", "$(E", "${E", "$[E"])("is unreadable with no word: `<<%s`", (written) => {
     expect(readable(`cat <<${written}\nx`)).toBe(false);
+  });
+
+  it.each<[string, boolean]>([
+    ["$(a;b)", false], ["$(a|b)", false], ["x<(a&&b)", false], [">(a >b)", false], ["$( a)", false], ["$(a  b)", false],
+    ["$(a)", true], ["$(a b)", true], ["x<(./a-b.c d)", true], ["$((1;2))", true],
+  ])("reads a delimiter only where bash looks for it as it is written: %s", (delimiter, isKnown) => {
+    expect(readable(`cat <<${delimiter}\nx\n${delimiter}\nls`)).toBe(isKnown);
   });
 
   it.each([
@@ -474,6 +498,7 @@ describe("text the walk calls unclosed, so a guard refuses it", () => {
     ["a `let` behind a redirect", ">f let 'a[$(rm x)]=1'"],
     ["a separator in an array", "a=(1; 2)"],
     ["a redirect in an array", "a=(1 <f)"],
+    ["an array behind a command that declares none", "echo b=(x)"],
   ])("%s", (_name, line) => expect(readable(line)).toBe(false));
 
   it.each([

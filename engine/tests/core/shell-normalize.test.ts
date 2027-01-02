@@ -1,6 +1,7 @@
+import fc from "fast-check";
 import { describe, it, expect } from "vitest";
 import { decodeAnsiC } from "../../src/core/shell-ansi-c";
-import { normalizeShellSpan, normalizeShellVariants } from "../../src/core/shell-normalize";
+import { braceCloses, normalizeShellSpan, normalizeShellVariants } from "../../src/core/shell-normalize";
 import { holdsAnyTag } from "../../src/core/shell-word-parts";
 import { extractShellWriteTargets } from "../../src/core/shell-write-targets";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
@@ -24,6 +25,26 @@ const views = (t: string): readonly string[] => {
   expect(variants).not.toBeNull();
   return [...variants!].sort();
 };
+
+describe("where the braces of a text close (braceCloses)", () => {
+  /** The close of the `{` at `open`, counted from there: right, and as long a search for each as the text. */
+  const countedFrom = (text: string, open: number): number | undefined => {
+    let depth = 0;
+    for (let at = open; at < text.length; at++) {
+      if (text[at] === "{") depth++;
+      if (text[at] === "}" && --depth === 0) return at;
+    }
+    return undefined;
+  };
+
+  it("property: for each brace what counting from it finds, whatever stays open around it", () => {
+    fc.assert(fc.property(fc.array(fc.constantFrom("{", "{", "}", "$", "a"), { maxLength: 40 }).map((parts) => parts.join("")), (text) => {
+      const closes = braceCloses(text);
+      const opens = Array.from(text, (_, at) => at).filter((at) => text[at] === "{");
+      expect(opens.map(closes)).toEqual(opens.map((open) => countedFrom(text, open)));
+    }), { numRuns: 500 });
+  });
+});
 
 describe("the matching view (normalizeShellVariants) — bash word-normalization rules", () => {
 

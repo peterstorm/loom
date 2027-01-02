@@ -45,7 +45,8 @@
 import { match, P } from "ts-pattern";
 import {
   analyzeCommandHead,
-  commandName,
+  calledCommand,
+  evaluatedWords,
   loopHeader,
   MAX_EVAL_DEPTH,
   mayBindUnseenName,
@@ -54,6 +55,7 @@ import {
   resolvedCommand,
   shellWords,
   unquote,
+  withoutQuotes,
   withoutReservedWords,
   type CutCommand,
 } from "./shell-command-head";
@@ -253,12 +255,14 @@ type MoveCommand = CutCommand<"as-bash-splits">;
 
 function writtenAt(segment: string, depth: number): WrittenMove {
   if (depth > MAX_EVAL_DEPTH) return shell("indirect", null, false);
-  const analyzed = analyzeCommandHead(segment, "as-bash-splits");
+  // A function body's first command stands behind its definition (`f() { cd …`), wherever the function is called.
+  const body = calledCommand(segment);
+  const analyzed = analyzeCommandHead(body, "as-bash-splits");
   // A loop header binds its name (`for cd in …`); it runs nothing.
-  if (analyzed === null || loopHeader(shellWords(withoutReservedWords(segment))) !== null) return STAYS;
+  if (analyzed === null || loopHeader(shellWords(withoutReservedWords(body))) !== null) return STAYS;
   let command: MoveCommand = analyzed;
   for (let first = command.args[0]; IN_SHELL_RUNNERS.has(command.head) && first !== undefined && !unquote(first).startsWith("-"); first = command.args[0]) {
-    command = { cut: command.cut, head: commandName(first), args: command.args.slice(1) };
+    command = { cut: command.cut, head: withoutQuotes(first), args: command.args.slice(1) };
   }
   // `command -v cd` / `command -V cd` describes the command; it runs nothing.
   if (command.head === "command" && /^-[A-Za-z]*[vV]/.test(unquote(command.args[0] ?? ""))) return STAYS;
@@ -300,7 +304,7 @@ function builtinMove({ head, args: written }: MoveCommand, prefixed: boolean): W
  * name built at runtime may be a move; anything else that moves is unplaced.
  */
 function evalMove(words: readonly string[], depth: number): WrittenMove {
-  const program = words.map(unquote).join(" ");
+  const program = evaluatedWords(words).map(unquote).join(" ");
   const segments = pipeChains(program).flat();
   const runtimeHead = segments.some((segment) => {
     const analyzed = analyzeCommandHead(segment, "as-bash-splits");

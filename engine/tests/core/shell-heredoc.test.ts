@@ -12,11 +12,27 @@
  * A code body is minted only by the module (`HeredocCode`), so its expected
  * shape here is a plain object.
  */
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { executedShellTexts, splitHeredocs } from "../../src/core/shell-heredoc";
+import { executedShellTexts, MAX_SUBSTITUTION_DEPTH, splitHeredocs, stdinUse } from "../../src/core/shell-heredoc";
+import { MODERN_BASH } from "../fixtures/modern-bash";
 import { OPAQUE } from "../fixtures/word-tags";
 
 const bodiesOf = (line: string): readonly object[] => splitHeredocs(line).bodies;
+
+describe("what a command does with its stdin", () => {
+  const nested = (depth: number, inner: string): string => `echo ${"$(echo ".repeat(depth - 1)}$(${inner})${")".repeat(depth - 1)}`;
+
+  it("is that of the substitutions in it, as deep as the guards read; one deeper may read it, and is not looked into", () => {
+    for (const depth of [1, 3, MAX_SUBSTITUTION_DEPTH]) {
+      expect(stdinUse(nested(depth, "cat"), []).reads, String(depth)).toBe(true);
+      expect(stdinUse(nested(depth, "ls"), []).reads, String(depth)).toBe(false);
+    }
+    expect(stdinUse(nested(MAX_SUBSTITUTION_DEPTH + 1, "ls"), []).reads).toBe(true);
+    expect(stdinUse("echo x", [nested(MAX_SUBSTITUTION_DEPTH - 1, "ls")]).reads).toBe(false);
+    expect(stdinUse("echo x", [nested(MAX_SUBSTITUTION_DEPTH, "ls")]).reads).toBe(true);
+  });
+});
 
 describe("the shell texts a command runs", () => {
   const nested = (depth: number): string => `${"$(".repeat(depth)}echo x > a.ts${")".repeat(depth)}`;
@@ -26,9 +42,44 @@ describe("the shell texts a command runs", () => {
   });
 });
 
+describe("a here-document's delimiter is one word of bash's", () => {
+  /** What may stand right behind a delimiter without being of it. */
+  const BEHIND = ["", " ", "\t", ";", "&", "&&", "|", ">f", "<f", "; sh <&3", ")"];
+  /** Delimiters as bash spells the line that ends the body. */
+  const DELIMITERS = [
+    ["E", "E"], ["'E'", "E"], ["E}", "E}"], ["E#x", "E#x"], ["E\\;", "E;"], ["\"E;F\"", "E;F"], ["$(a b)", "$(a b)"], ["`a|b`", "`a|b`"], ["${a>b}", "${a>b}"], ["E<(x)", "E<(x)"],
+  ] as const;
+
+  it.each(DELIMITERS)("%s ends at the first character that ends a word", (written, line) => {
+    for (const behind of BEHIND) {
+      const split = splitHeredocs(`cat <<${written}${behind}\na b\n${line}\nafter`);
+      expect(split.documents.map(({ text }) => text), behind).toEqual(["a b\n"]);
+      expect(split.stripped, behind).toBe(`cat ${behind}\nafter`);
+    }
+  });
+
+  it.skipIf(MODERN_BASH === null).each(DELIMITERS)("%s is that word to bash", (written, line) => {
+    const run = (command: string): string => execFileSync(MODERN_BASH ?? "bash", ["-c", command], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+    expect(run(`cat <<${written}; echo behind\nbody\n${line}\necho after`)).toBe("body\nbehind\nafter\n");
+    expect(run(`(cat <<${written})\nbody\n${line}\necho after`)).toBe("body\nafter\n");
+  });
+
+  it("is missing where an operator stands in its place", () => {
+    expect(splitHeredocs("cat <<; ls\na\nE")).toMatchObject({ documents: [], bodies: [] });
+  });
+
+  it("is missing where a substitution in it does not end on its line, so a shell may run all that follows", () => {
+    for (const open of ["$(a\nb c)", "$(a\nb c", "`a\nb c"]) {
+      const split = splitHeredocs(`bash <<${open}\nrm x`);
+      expect(split, open).toMatchObject({ documents: [], bodies: [{ kind: "shell", text: `${open.slice(open.indexOf("\n") + 1)}\nrm x` }] });
+    }
+  });
+});
+
 describe("a here-document body is what the program reading it makes of it", () => {
   it.each<[string, string, readonly object[]]>([
     ["a shell reads it", "bash <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["a shell reads one with no delimiter on its line, all that follows", "bash <<\nrm x\nEOF", [{ kind: "shell", text: "rm x\nEOF" }]],
     ["busybox's shell reads it", "busybox sh <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
     ["xargs runs its lines as arguments", "cat <<'EOF' | xargs rm\nf\nEOF", [{ kind: "shell", text: "f\n" }]],
     [
@@ -50,6 +101,11 @@ describe("a here-document body is what the program reading it makes of it", () =
     // It reads stdin once its inline program is done, and that program runs a shell on it: the stronger run is the body's.
     ["an interpreter that runs stdin beside a program that runs a shell", "python3 -ic 'sh' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
     ["the same with a program held in a variable", "python3 -ic \"$P\" <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["a loop evaluates what it reads", "while read -r c; do eval \"$c\"; done <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["a loop hands what it reads to a shell", "while read -r c; do bash -c \"$c\"; done <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["source reads its stdin by a name", ". /dev/stdin <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["a shell in a subshell whose brackets are words", "( bash ) <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["a shell behind a pattern whose bracket is a word", "case a in a ) bash ;; esac <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
     // #315: the inline program is read by the shell's option grammar, in any cluster.
     ["a clustered `-ec` inline program runs a shell", "bash -ec 'sh' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
     ["each of perl's inline programs is read", "perl -e 1 -e 'exec \"sh\"' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
@@ -125,7 +181,10 @@ describe("a here-document body is what the program reading it makes of it", () =
     // An inline program in a cluster is the program: stdin is the program's data.
     ["python3 -Sc reads its program from its argument", "python3 -Sc 'print(1)' <<'EOF'\nrm x\nEOF", []],
     ["node -pe reads its program from its argument", "node -pe 'process.stdin' <<'EOF'\nrm x\nEOF", []],
-    ["a shell in the text eval is given", "eval 'sh' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
+    ["a group that only reads it", "{ read -r a; } <<'EOF'\nrm x\nEOF", []],
+    ["a group that evaluates what it did not read", "{ eval \"$x\"; } <<'EOF'\nrm x\nEOF", []],
+    ["eval of a command that reads it by a name", "eval cat /dev/stdin <<'EOF'\nrm x\nEOF", []],
+    ["a shell in the text eval is given","eval 'sh' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
     // A shell's program that bash may not parse may run all of its stdin; another interpreter's text is not bash's to parse.
     ["a shell program that does not parse", "bash -c 'echo $(' <<'EOF'\nrm x\nEOF", [{ kind: "shell", text: "rm x\n" }]],
     ["code that is no shell text", "python3 -c 'a = \"$(\"' <<'EOF'\nrm x\nEOF", []],

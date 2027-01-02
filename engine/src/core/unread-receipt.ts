@@ -8,9 +8,10 @@
  * refused later for a run it did make, or the operator never hears of the
  * problem.
  *
- * Every harness tells the agent in these words: Claude Code as the call's
- * `additionalContext`, Pi in the tool result, which is also what a `claude` or
- * `agy` in the place of a Pi child is told.
+ * When the call can be attributed to an agent, that agent is told in these words,
+ * on every harness: by Claude Code as the call's `additionalContext`, by Pi in the
+ * tool result, which is also how a `claude` or `agy` in the place of a Pi child is
+ * told.
  *
  * Pure module: no I/O, no clock, no randomness.
  */

@@ -13,7 +13,8 @@
  * and both subagent decisions start from `readAuthorityLine`.
  *
  * Only lines the state guard can read are compared: a line it cannot flatten
- * (an unclosed substitution) it blocks without reading any move.
+ * (an unclosed substitution) it blocks without reading any move, and so do both
+ * guards a line of which some words are not known.
  */
 import fc from "fast-check";
 import { match } from "ts-pattern";

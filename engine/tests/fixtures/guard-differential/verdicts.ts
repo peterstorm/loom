@@ -16,6 +16,7 @@ import type { GuardedLocations } from "../../../src/core/guarded-locations";
 import { flattenSubstitutions, guardScope, guardStateFileDecision, stateGuardLineMoves } from "../../../src/core/guard-state-file";
 import type { DirectoryMove } from "../../../src/core/shell-directory-moves";
 import { splitHeredocs } from "../../../src/core/shell-heredoc";
+import { plainReading } from "../../../src/core/shell-line-lexer";
 import { leadingDotPolicyOf } from "../../../src/core/shell-match-views";
 import { literalFields, literalText } from "../../../src/core/shell-word-parts";
 import {
@@ -91,14 +92,15 @@ export const SUBAGENT_CONTEXTS: readonly SubagentAuthorityContext[] = [
 
 /**
  * The moves the state guard reads on a line's own segments, in line order, or
- * null when it cannot read the line (an unclosed substitution, which it blocks
- * unread): its own reading (`stateGuardLineMoves`, which its judgment of
+ * null when it cannot read the line (an unclosed substitution, or some words
+ * not known, which it blocks unread): its own reading (`stateGuardLineMoves`, which its judgment of
  * every line calls) of the line flattened exactly as its decision flattens it,
  * the line and the locations first read as outside text (`literalText`,
  * `literalFields`), as the decision reads them.
  */
 export function stateGuardMoves(raw: string): readonly DirectoryMove[] | null {
   const command = literalText(raw);
+  if (plainReading(command).kind === "unspelled") return null;
   const scope = guardScope(literalFields(LOCATIONS), leadingDotPolicyOf(command));
   const flat = flattenSubstitutions(splitHeredocs(command).stripped, scope);
   return flat === null ? null : stateGuardLineMoves(command, flat.flattened, scope).flat().map(({ move }) => move);

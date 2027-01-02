@@ -101,7 +101,12 @@ doubles the directories a later word is placed in, and each of those paths is re
 - **One decision holds one budget of 128 million units**, a unit being one character spelled out (`ReadingBudget` in
   `core/shell-match-views.ts`). Every reader takes the decision's budget as a parameter that it cannot leave out.
 - **Work is charged before it is done:** spelling out, matching, parsing, placing a path in a directory, resolving a path
-  (for each of its levels, since the filesystem is asked at each), and reading a script.
+  (for each of its levels, since the filesystem is asked at each), and reading a script. A value is charged at its length
+  for each place it is written in, and a directory at its length for each place it is reached from, before either is
+  built: a guard whose process is killed for its memory refuses nothing.
+- **What is not charged grows with the text and no faster.** A product is bounded before it is made, not cut after; a walk
+  that looks for the end of something finds all the ends once; and a list is added to another one item at a time, since a
+  call takes only so many arguments.
 - **A spent budget refuses.** A reader that cannot pay answers as if its text could name anything, and whoever asked stops
   there. The refusal has a reason of its own, `too-much-to-read` in the authority guard. It does not say that the command
   changes authority; it says to split the command, and to write long text with the Write tool.
@@ -118,6 +123,9 @@ doubles the directories a later word is placed in, and each of those paths is re
   were refused before and now get this reason.
 - The State File guard changes no answer on those lines. One spends its whole budget, and it was blocked before.
 - Half of the lines cost the authority guard less than 68,000 units, and 999 of 1,000 less than 2.1 million.
-- The Git pass and the check of `verify --from` spend at most 4 million units on any of them.
+- The Git pass and the check of `verify --from` spend at most 8 million units on any of them.
+- 79 kinds of text built to cost the most, each at 16, 64 and 256 KB, were read by both guards and by those two in a
+  process that is given 3 GB. None was killed, the largest took 1.1 GB, and the slowest 16 seconds. Before every product was
+  charged first, some were killed at 64 KB.
 - Loops and long scripts that change directory many times are what meets the bound. Absolute paths, or one `cd` at the
   start, keep a command far below it.

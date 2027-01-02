@@ -273,7 +273,8 @@ notice naming why and which policy applies.
   counts as part of the path (`cd`, `env -C`, a runner's `--cwd`, `-C`, `--dir`
   or `--prefix`), and a path known only in part is judged by the end that can be
   read: `cd "$ROOT/engine" && bun src/cli.ts "$1"` is refused, `cd "$ROOT" && bun
-  src/cli.ts "$1"` is not. Another project's CLI may be given a first word known
+  src/cli.ts "$1"` is not. A variable that the line gives a value and may bind
+  again counts as known only in part. Another project's CLI may be given a first word known
   only at runtime (`node dist/cli.js "$FILE"`, a package manager's shim); a hook
   type, or words that may spell a `helper` operation, are refused there too.
   `echo`, `grep`, a commit message or a test filter that mentions a route stays
@@ -366,18 +367,25 @@ notice naming why and which policy applies.
 A refused subagent is told to return its result to the parent session, which
 runs every write. The guard is **defence in depth, not the proof**: it reads
 shell strings, and it does not see a command or helper name the shell builds
-from pieces (`eval "$a $b"`), a variable whose value it cannot see (built at
-runtime, set by a shell profile, or inherited with a value that does not
-splice) holding an authority path, interpreter code built at runtime, a
-pattern that matches only an ancestor of an authority root and that a program
-hands to a shell (`watch "rm -rf /tm*"`) or that code expands in a way the
-guard does not read (`glob.glob("/" + "t*")`), names spelled in
-`printf` escapes, or a script whose text is runtime-built.
-`engine/tests/core/subagent-authority.test.ts` pins each of these as a known
-gap. It also trusts that the harness gives the agent's shell the environment
-it gives the hook. State an earlier Bash call leaves behind (`HOME`, `CDPATH`,
-`IFS`, an alias or a function) reaches a later call only through the protected
-shell state or the user's own profile. None of these gaps can produce an *attested*
+from pieces, none of which it would refuse by itself, a variable
+whose value it cannot see (built at runtime, set by a shell profile, or
+inherited with a value that does not splice) holding an authority path,
+interpreter code built at runtime, a pattern that matches only an ancestor of
+an authority root and that a program hands to a shell (`watch "rm -rf /tm*"`)
+or that code expands in a way the guard does not read
+(`glob.glob("/" + "t*")`), or a script whose text is runtime-built.
+`engine/tests/core/subagent-authority.test.ts` pins an example of most of these
+as a known gap. A command of which the guard cannot tell every word, such as one
+with a very large brace expansion, is refused (ADR-0179). What `printf` and `echo` print for a shell is read with its escapes
+decoded. On a line that also runs a shell or an interpreter, what is printed,
+a here-document and a here-string are judged even where no known route leads
+to it, and beside a shell the value of a variable too (ADR-0179). That net is
+not whole: other kinds of text pass it, and so does any text beside a program
+it does not know. The guard also trusts that the harness gives the agent's
+shell the environment it gives the hook. State an earlier Bash call leaves
+behind (`HOME`, `CDPATH`, `IFS`, an alias or a function) reaches a later call
+only through the protected shell state or the user's own profile. None of
+these gaps can produce an *attested*
 capture: the capturing harness writes a capture attestation into
 `<subagent dir>/security-capture-attestations/` (one immutable entry per
 verifier attempt, never swept), `verify --from` requires it for every ballot,

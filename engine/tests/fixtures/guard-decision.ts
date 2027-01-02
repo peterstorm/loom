@@ -25,6 +25,12 @@ export const defaultGuardedLocations = (): GuardedLocations =>
 export const guardDecision = (command: string): "allow" | "block" =>
   guardStateFileDecision(command, defaultGuardedLocations()).kind === "block" ? "block" : "allow";
 
+/** The text the guard blocks `command` with; empty when it allows it. */
+export const guardMessage = (command: string): string => {
+  const decision = guardStateFileDecision(command, defaultGuardedLocations());
+  return decision.kind === "block" ? decision.message : "";
+};
+
 /** `text` as a known heredoc word: a quoted `cat` heredoc standing as a whole
  *  double-quoted word, the one substitution whose output the guards know. */
 export const heredocWord = (text: string): string => `"$(cat <<'EOF'\n${text}\nEOF\n)"`;

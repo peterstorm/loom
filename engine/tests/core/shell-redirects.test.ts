@@ -12,6 +12,7 @@ import fc from "fast-check";
 import {
   hasOutputRedirect,
   outputRedirectTargets,
+  redirectOperands,
   redirectTargetsOf,
   redirectsOf,
   type OutputRedirect,
@@ -23,6 +24,22 @@ import { splitCommandSegments, stripComment } from "../../src/core/shell-command
 import { shellText } from "../fixtures/shell-text-arbitrary";
 
 const kinds = (segment: string): readonly string[] => redirectsOf(segment).map(({ kind }) => kind);
+
+describe("redirectOperands: a redirect's descriptor", () => {
+  const read = (segment: string): readonly (readonly [string, string, string | undefined])[] =>
+    redirectOperands(segment).map(({ fd, operator, operand }) => [fd, operator, operand]);
+
+  it("is a number or a {name} right before the operator", () => {
+    expect(read("a 3<b 10> c {fd}<d 0<&3")).toEqual([["3", "<", "b"], ["10", ">", "c"], ["{fd}", "<", "d"], ["0", "<&", "3"]]);
+  });
+
+  it("is none where another word is glued to the operator", () => {
+    for (const word of ["}", "done", "fi", "a", "a3", "}}", "{1}", "{a,b}", "'3'", "\\3", "x=1"]) {
+      expect(read(`${word}<b`), word).toEqual([["", "<", "b"]]);
+      expect(read(`${word}<<<b`), word).toEqual([["", "<<<", "b"]]);
+    }
+  });
+});
 
 describe("redirectsOf — every output redirect, typed", () => {
   it.each([

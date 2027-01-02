@@ -70,8 +70,8 @@ Two smaller gaps sat beside it.
   the program through `judgeCode` (its tokens are `embedded` pieces, ADR-0147) and excludes its word from the
   segment's path judgment, as it already did for a shell's `-c` program. A regex such as `[^}]*` in code reaches
   no ancestor of an authority root.
-- **A redirect is a word that opens, after an optional fd number, with an UNQUOTED operator**
-  (`isFusedRedirect`, `core/shell-command-head.ts`, over the quote-aware `splitFusedRedirect`). Both word cuts
+- **A redirect is a word that opens, after an optional descriptor, a number or a `{name}`, with an UNQUOTED operator**
+  (`redirectIn`, `core/shell-command-head.ts`, over the quote-aware `splitFusedRedirect`). Both word cuts
   consume `<<<'a b'` with its target, and keep a quoted `'<STDIN>'` as the argument it is. The subagent guard's
   after-the-fact filter of `<`/`>` words is deleted.
 - **A subagent refusal names the rule that matched** (`Rule: <rule>`), beside the path, helper, route or harness it

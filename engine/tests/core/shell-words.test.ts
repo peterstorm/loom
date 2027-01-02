@@ -43,10 +43,11 @@ describe("shellWords", () => {
 });
 
 /**
- * The hand-rolled tokenizer commandWords replaced, kept verbatim as the
- * differential oracle: commandWords moved onto the shared quote scan, and its
- * behaviour (backticks as quotes, escape pairs kept inside a word, unquoted
- * `( ) { }` standalone) must not move with it.
+ * The hand-rolled tokenizer commandWords replaced, kept as the differential
+ * oracle: commandWords moved onto the shared quote scan, and its behaviour
+ * (backticks as quotes, escape pairs kept inside a word, unquoted `( ) { }`
+ * standalone) must not move with it. One rule came later (ADR-0179): a `{name}`
+ * that begins a word right before `<` or `>` is the descriptor of that redirect.
  */
 function referenceCommandWords(text: string): string[] {
   const words: string[] = [];
@@ -62,6 +63,8 @@ function referenceCommandWords(text: string): string[] {
     }
     if (c === "\\") { current += c + (text[i + 1] ?? ""); i++; continue; }
     if (c === '"' || c === "'" || c === "`") { quote = c; current += c; continue; }
+    const descriptor = current === "" ? /^\{[A-Za-z_]\w*\}[<>]/.exec(text.slice(i)) : null;
+    if (descriptor !== null) { current = descriptor[0]; i += descriptor[0].length - 1; continue; }
     if (c === "(" || c === ")" || c === "{" || c === "}") {
       if (current !== "") { words.push(current); current = ""; }
       words.push(c);
@@ -86,12 +89,14 @@ describe("commandWords", () => {
     ["a trailing backslash is kept", "echo a\\", ["echo", "a\\"]],
     ["an unterminated quote runs to the end", `echo "a (b c`, ["echo", `"a (b c`]],
     ["a parameter span is NOT special", "echo ${A}", ["echo", "$", "{", "A", "}"]],
+    ["the name of a redirect's descriptor is of its word", "{a}< b ({c}>d {e_1}<<<f", ["{a}<", "b", "(", "{c}>d", "{e_1}<<<f"]],
+    ["a brace that names none is not", "{a} <b x{a}<b {1}<b {a,b}<c", ["{", "a", "}", "<b", "x", "{", "a", "}", "<b", "{", "1", "}", "<b", "{", "a,b", "}", "<c"]],
   ])("%s", (_name, text, words) => {
     expect(commandWords(text)).toEqual(words);
   });
 
   it("agrees with the hand-rolled reference tokenizer on arbitrary shell-ish text", () => {
-    const alphabet = ["a", "b", " ", "\t", "\n", "(", ")", "{", "}", "\\", '"', "'", "`", "$", ";", "<", ">", "&", "|"];
+    const alphabet = ["a", "b", " ", "\t", "\n", "(", ")", "{", "}", "\\", '"', "'", "`", "$", ";", "<", ">", "&", "|", "{a}<", "{b_2}>"];
     const shellish = fc.array(fc.constantFrom(...alphabet), { maxLength: 40 }).map((chars) => chars.join(""));
     fc.assert(fc.property(shellish, (text) => {
       expect(commandWords(text)).toEqual(referenceCommandWords(text));

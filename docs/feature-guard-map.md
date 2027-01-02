@@ -362,16 +362,28 @@ the State File through the old contract). Design, verified in source:
   whole for a guarded name.
 - **A text handed to a shell of its own is judged as a typed line** (`core/shell-nested-programs.ts`, ADR-0179): the
   program of a `bash -c`, `eval`, `xargs`, `find -exec` or `env -S`, a trap's action, a here-string, and literal text
-  piped or printed to a shell. It is judged at every depth, and whether or not the outer line names guarded state, since
-  the quotes inside the text are the inner shell's.
+  piped or printed to a shell, through a group, a loop or a branch too. It is judged at every depth, and whether or not
+  the outer line names guarded state, since the quotes inside the text are the inner shell's. What `printf` and `echo`
+  print is read as they print it, line breaks and escapes included. A text the guard cannot tell is refused where a shell
+  gets it.
+- **A text that no known route opened is judged too, on a line that holds a program known to run texts**
+  (`core/shell-loose-texts.ts`, ADR-0179): what is printed, a here-document and a here-string, and beside a shell the value
+  of a variable. Such a text is refused when it would be refused as a command, though no route is known, and so is a line
+  nested too deeply to look for one in. The net is not whole: it leaves out the texts whose refusal cost too many harmless
+  commands, such as what is only written to a file or kept as a Git or GitHub message, and it does not know every program.
+  The refusal shows the text and says to write it to a file, or to give it a call of its own. The subagent authority guard
+  has the same net, and its refusal names the rule that the text breaks as a command.
 - **Brace expansion** is read one word at a time, as bash does it (`braceWords`), so a script full of object
   literals is not refused for its size, and a group inside a function body or a group command is expanded:
-  `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199).
+  `{ rm -rf .claude/sta{te,x}; }` names the state directory (ADR-0199). The plain spelling writes the words out
+  (`core/shell-brace-expansion.ts`, ADR-0179), so a command's name and its operation are read from them too. A command
+  of which some words are not known, because they are too many or because bash versions make different ones, is refused by
+  every guard, whatever part of it they stand in.
 - **One decision reads its command within one budget** (`ReadingBudget` in `core/shell-match-views.ts`, ADR-0199),
   in this guard and in the subagent authority guard. What a guard spells out, matches, places, parses, resolves or reads
   from a script is charged before it is done, as so many characters. A command that costs more is refused for its size:
-  the refusal says that the guard could not read it all, shows how it begins, and says to split it and to write long text
-  with the Write tool. A refusal found before the budget is spent stands.
+  the refusal says that the guard could not read it all, and says to split it and to write long text with the Write tool.
+  The authority guard's also shows how the command begins. A refusal found before the budget is spent stands.
 - **Substitutions** (`$(…)`, backticks, `<(…)`, `>(…)`) are extracted and recursively
   judged depth-capped, then replaced by placeholders that preserve guarded-token
   status; unbalanced substitution syntax fails closed. A path segment that is such an output may be any
@@ -414,11 +426,15 @@ the evidence ledger build on — the guard *sees* and the ledger *mints* the sam
 | `shell-normalize.ts` | THE one word normalizer: quote stripping, backslash escapes, line continuation, ANSI-C decode (NUL truncates), `$"…"`, parameter expansion — including the **default** forms (`${x:-w}` yields `w`) and the **alternate** forms (`${x:+w}`/`${x+w}`: empty on unset, `w` on set — the round-24 fail-open). Two entry points: `normalizeShellSpan` (the evidence reader's redirect word, every variable unset) and `normalizeShellVariants` (the guard's matching view: every reveal/empty combination of the optional word forms, null past the bound) | guard vs evidence scanner disagreeing about what a word *is* |
 | `shell-line-lexer.ts` | THE one walk that knows where in a whole text bash is (`plainReading`): it respells comments, continued lines, backticks, `${ …; }`, here-document delimiters and what else the scanners read otherwise, so none of them needs a rule for it; pinned against real bash (ADR-0179) | `# it's` read as an open quote by every scanner, and each of them fixed alone |
 | `shell-ansi-c.ts` | shared `$'…'` decode | `\x2e`-spelled paths seen by one scanner and not the other |
-| `shell-command.ts` / `shell-command-head.ts` | segment splitting (an `&` or `\|` binds to a redirect only after a `>` the walk read unquoted: `>&`, `>\|`; `readShellOperator` owns that walk for the splitter and the heredoc group walk alike), tokenizer (`( ) { }` standalone so compound syntax never hides a head), wrapper unwrap (`sudo env timeout …`), the read-only head | truncated-body analysis; `echo \>& rm <state>` read as one `echo` |
+| `shell-command.ts` / `shell-command-head.ts` | segment splitting (an `&` or `\|` binds to a redirect only after a `>` the walk read unquoted: `>&`, `>\|`, and an `&` after such a `<` too: `<&`; `readShellOperator` owns that walk for the splitter and the heredoc group walk alike), tokenizer (`( ) { }` standalone so compound syntax never hides a head), wrapper unwrap (`sudo env timeout …`), the read-only head | truncated-body analysis; `echo \>& rm <state>` read as one `echo` |
 | `shell-redirects.ts` | THE one output-redirect scan (`redirectsOf`: file-write, fd-dup, stderr-discard, and the targets a guard cannot name — file-dup, read-write, process-substitution, missing-target); `hasOutputRedirect`, `outputRedirectTargets` and the evidence reader's `redirectTargetsOf` are its projections, each by an exhaustive per-kind table | `>\|` named to the guard, minted as nothing |
-| `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment | the heredoc inline-program gap |
+| `shell-heredoc.ts` | opener-line groups (compound-tracking), body data-vs-executed judgment; THE one answer to what a command does with its stdin (`stdinUse`), for a here-document and for every other route | the heredoc inline-program gap; a loop that reads and evals known to run a here-document, and not a here-string or a pipe |
 | `shell-inline-program.ts` | THE one table of interpreters and the one reading of an invocation (`readInterpreter`): every program it may run (`ProgramSource`: inline, file, module, stdin), by its own option grammar (`InlineGrammar`; ADR-0150, ADR-0209); where shells or versions differ, each way is followed | `perl -lne`, `python3 -Sc`, `bash -ec`, `perl -e a -e b` read as no program: friction on a brace regex, and code never judged (#315); three lists of interpreters and a second flag scan for stdin (#388) |
-| `shell-nested-programs.ts` | THE one answer to which texts a command hands to a shell of its own (`nestedShellTexts`), each as that shell receives it, and which of them run later (`deferredShellTexts`: a trap, a function's body) (ADR-0179) | a path split by quotes refused when typed and allowed inside `bash -c '…'`: one guard descended, the other read the text as words |
+| `shell-brace-expansion.ts` | the words bash makes of one word's braces, in bash's order (`braceExpansion`), for the plain spelling; both readings of a word of which bash 5.3 and older versions make different ones (ADR-0179) | an operation read from the word as typed, while a path was matched in every spelling of its braces |
+| `shell-nested-programs.ts` | THE one answer to which texts a line hands to a program that runs them (`lineTexts`), each as that program receives it: per segment, from its words and on its stdin, and those no one segment runs (a trap's action, what passes through a group or a loop). `nestedShellTexts` is its projection for a guard to which places are nothing (ADR-0179) | a path split by quotes refused when typed and allowed inside `bash -c '…'`: one guard descended, the other read the text as words; then two lists of what a pipe or a here-string feeds a shell, and a shorter one for a compound than for a command |
+| `shell-argument-commands.ts` | the commands that `xargs` and `find` start from their own words (`argumentCommands`), and whether the one `xargs` starts runs nothing of what it is given (`givesOnlyArguments`), which `stdinUse` asks for every route (ADR-0179) | `xargs grep` read as a program from a here-document and as data from a pipe |
+| `shell-printed-text.ts` | what `echo` and `printf` print of their words (`printedBy`): a format is parsed into its pieces once and used again until no word is left; what it cannot tell is `unread` with the reason (ADR-0179) | the words of a `printf` joined with blanks where its format puts each on a line of its own |
+| `shell-loose-texts.ts` | the net under the readings above (`looseTexts`): every text of a line that no reading opened, on a line where a program may run it (ADR-0179) | a list of routes to a shell that each review found one more of |
 | `shell-match-views.ts` | reveal-monotonic matching views + glob intersection vs a directory, and the budget one decision reads within (`ReadingBudget`) | guards missing brace/class/parameter spellings of a path |
 | `shell-path-pieces.ts` | where a path may hide in a word or a token of code, and whether the shell globs it there (`PieceExpansion`: a whole word is `globbed`, text inside one or code is `embedded`); the one text for every spelling of a path (`lexicalPath`) | a Javadoc `/**` inside a quoted script read as a glob reaching `/tmp` (#378) |
 | `shell-write-targets.ts` | the ledger-side reader: redirect targets (`redirectTargetsOf`: by kind, valued by the normalizer), `tee`, `mv`/`git mv`/`cp` destinations (device streams never targets) | evidence missing writes the guard would see |
@@ -811,8 +827,8 @@ frontend, java-test, security, security-hunter, ts-test) share these mechanics:
   **Residual:** a pass that runs no test before its first edit leaves nothing to judge.
 - **Problem Reports (ADR-0178, loom#331 C5).** An implementation agent that finds a bug it may not fix, a file
   outside its list that must change, or a wrong frozen acceptance test runs `helper report-problem`. The recorder
-  mints a `ProblemReport` fact from its receipt, as it mints an engine run (the agent is told when either call was not
-  recorded and why, `core/unread-receipt.ts`), and the settlement copies the attempt's
+  mints a `ProblemReport` fact from its receipt, as it mints an engine run (where the call is attributed to an agent, that
+  agent is told when either was not recorded and why, `core/unread-receipt.ts`), and the settlement copies the attempt's
   own reports to `problem_reports`, whatever the outcome (`withProblemReports`). No Proof or outcome reads one. An
   open report is a failed start prerequisite of its Wave's gate (`openProblemReportsReason`), and status names it
   with its recovery and its command until the operator runs `helper orchestration answer-report`. A repeat adds

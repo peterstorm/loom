@@ -73,7 +73,11 @@
  * here-string: core/shell-nested-programs) is judged as a line too, one level
  * deeper, whether or not this line names guarded state: the quotes inside that
  * text are the inner shell's, and only its own reading takes them off. What the
- * outer line's reading refuses stays refused.
+ * outer line's reading refuses stays refused. Under this lies a net for the
+ * routes nobody knows (`judgeLooseTexts`): where a program on the line is known
+ * to run texts, a printed, given or kept text blocks too if it would as a
+ * command, and so does what was not read. The net is not whole
+ * (core/shell-loose-texts says what it leaves out).
  *
  * One decision reads its command within one budget (`ReadingBudget`,
  * core/shell-match-views, ADR-0199), and a command that costs more is blocked
@@ -133,7 +137,9 @@
  *    as a spelling a later walker could read as literal text.
  *  - commandWords / splitFusedRedirect / unquote — the simple-command
  *    tokenizer feeding analyzeCommandHead; treats `( ) { }` as standalone
- *    tokens so compound syntax never hides a head. The caller names the cut
+ *    tokens so compound syntax never hides a head. redirectIn is the one parse
+ *    of a word's redirect: its descriptor, its operator and the operand it
+ *    holds, for the head walk and for redirectOperands. The caller names the cut
  *    of the words after the head (`WordCut`): `head-judgment` for a judgment
  *    by the head, `as-bash-splits` for a move's operand.
  *  - directoryMove (core/shell-directory-moves) — THE one move resolver:
@@ -150,6 +156,12 @@
  *    inline `-c` programs because they inherit the command's stdin).
  *  - unquoted-heredoc bodies are scanned quote-INSENSITIVELY (only `\`
  *    escapes), because quote chars are literal data there.
+ *  - stdinUse (core/shell-heredoc) — what ONE command does with its stdin:
+ *    runs it, reads it, or runs what was read. commandsExecuteStdin joins it
+ *    over a here-document's group and core/shell-nested-programs over a whole
+ *    line, so a pipe and a here-document have one answer.
+ *  - looseTexts (core/shell-loose-texts) — the net under all of these: the
+ *    texts that none of them opened, on a line that may run one.
  *
  * When adding a walker, prefer extending these rather than writing a new
  * quote loop; when changing quote semantics, run the walker net + every pin
@@ -158,7 +170,8 @@
 
 import { match, P } from "ts-pattern";
 import type { HookResult } from "../types";
-import { findSubstitutions, scanSubstitutions, substitutionOutput, type SubstitutionContext } from "./shell-substitution";
+import { append } from "./append";
+import { findSubstitutions, scanSubstitutions, substitutionOutput, type RenderedBodies, type SubstitutionContext } from "./shell-substitution";
 import { displayText, holdsAnyTag, literalFields, literalText, tagAt, wordParts, type LiteralFields, type LiteralText, type WordPart } from "./shell-word-parts";
 import { guardedDirsOf, protectedDirsOf, type GuardedLocations } from "./guarded-locations";
 import { scriptArguments } from "./bun-root-start";
@@ -189,11 +202,13 @@ import {
   type MoveBindings,
   type SegmentMove,
 } from "./shell-directory-moves";
-import { MAX_SUBSTITUTION_DEPTH, splitHeredocs } from "./shell-heredoc";
-import { plainReading } from "./shell-line-lexer";
-import { nestedShellTexts } from "./shell-nested-programs";
+import { MAX_SUBSTITUTION_DEPTH, splitHeredocs, type HeredocBody, type HeredocDocument } from "./shell-heredoc";
+import { plainReading, UNSPELLED_ADVICE } from "./shell-line-lexer";
+import { nestedShellTexts, placeNested } from "./shell-nested-programs";
 import { hasOutputRedirect, outputRedirectTargets } from "./shell-redirects";
+import { LOOSE_TEXT_ADVICE, looseTexts, type LooseText } from "./shell-loose-texts";
 import {
+  commandShown,
   isSpent,
   leadingDotPolicyOf,
   PARSED_COST,
@@ -315,7 +330,7 @@ function literalQuotedPatternPositions(segment: string): readonly number[] {
       return CONTINUE;
     }
     if (token.kind === "close" && token.quote === region.quote) {
-      if (region.literal) inert.push(...region.positions);
+      if (region.literal) append(inert, region.positions);
       region = null;
     } else if (region.quote === '"' && expandsInDoubleQuotes(token)) {
       region.literal = false;
@@ -383,11 +398,13 @@ export interface GuardScope {
    *  (`LiteralLocations`, ADR-0125), so it is one literal part: no character
    *  of it can be a tag. */
   readonly protectedPlaceholder: (output: WordPart) => readonly WordPart[];
-  /** The answer for each text this decision has judged, by its depth and the
-   *  text (`decideAt`). One text is reached as a substitution's body, as what
-   *  it prints and from both spellings of its line, so without this the work
-   *  would multiply at every level and spend the budget. */
-  readonly judged: Map<string, HookResult>;
+  /** The decision for a text at a depth (`decideAt`), made once in this scope.
+   *  One text is reached as a substitution's body, as what it prints and from
+   *  both spellings of its line, so without this the work would multiply at
+   *  every level and spend the budget. */
+  readonly judgedOnce: Judge;
+  /** Has `judgedOnce` been asked for this text as a shell's, at any depth? */
+  readonly wasJudged: (text: string) => boolean;
   /** What is left of this decision's reading: every reader it asks spends from here. */
   readonly budget: ReadingBudget;
   /** The one spelling bash gives a word (`spellingWithin` the budget), or null. */
@@ -436,14 +453,34 @@ export function guardScope(
   const guardedSegments = guardedDirs.map(toSegments);
   const protectedSegments = protectedDirs.map(toSegments);
   const insideSubagentDir = wordParts(`${locations.subagentDir}/`);
-  return {
+  const scope: GuardScope = {
     guardedState: (text) => referencesPattern(text, statePattern, guardedSegments, policy, budget),
     protectedDir: (text) => referencesPattern(text, protectedPattern, protectedSegments, policy, budget),
     ancestorOfGuarded: (path) => guardedSegments.some((dir) => endsWithLeadingPart(toSegments(path), dir)),
     protectedPlaceholder: (output) => [...insideSubagentDir, output],
-    judged: new Map(),
+    ...rememberedJudgments((text, kind, depth) => decideBothSpellings(text, kind, depth, scope)),
     budget,
     spell: spellingWithin(budget),
+  };
+  return scope;
+}
+
+/** The decision for a text of a kind, at its nesting depth. */
+type Judge = (text: string, kind: HeredocBody["kind"], depth: number) => HookResult;
+
+/** What one decision remembers of its judgments: the answers `judge` gave so far are its own. */
+function rememberedJudgments(judge: Judge): Pick<GuardScope, "judgedOnce" | "wasJudged"> {
+  const answers = new Map<string, HookResult>();
+  const judged = new Set<string>();
+  return {
+    judgedOnce: (text, kind, depth) => {
+      const key = `${kind}:${depth}:${text}`;
+      const answer = answers.get(key) ?? judge(text, kind, depth);
+      answers.set(key, answer);
+      if (kind === "shell") judged.add(text);
+      return answer;
+    },
+    wasJudged: (text) => judged.has(text),
   };
 }
 
@@ -458,9 +495,8 @@ const endsWithLeadingPart = (path: readonly string[], dir: readonly string[]): b
 /** The guarded class a guarded placeholder starts with, as literal text. */
 const GUARDED_CLASS: readonly WordPart[] = wordParts("active_task_graph_");
 
-interface FlattenedCommand {
-  /** Substitution bodies, outermost-first — each is judged as its own line. */
-  readonly bodies: readonly string[];
+/** A line without its substitutions: each body is judged as its own line. */
+interface FlattenedCommand extends RenderedBodies {
   /** The line with each substitution replaced by a token-preserving placeholder. */
   readonly flattened: string;
 }
@@ -526,7 +562,7 @@ export function flattenSubstitutions(
 ): FlattenedCommand | null {
   const scan = scanSubstitutions(command, (body, context) => placeholderFor(body, scope, context));
   if (scan.unclosed) return null;
-  return { bodies: scan.bodies, flattened: scan.rebuilt };
+  return { bodies: scan.bodies, starts: scan.starts, resumes: scan.resumes, flattened: scan.rebuilt };
 }
 
 /**
@@ -544,50 +580,87 @@ export function guardStateFileDecision(command: string, configured: GuardedLocat
   return isSpent(budget) ? TOO_MUCH_BLOCK : decision;
 }
 
-/** The decision for a command line read as outside text: the grammar's entry. */
-const decide = (line: LiteralText, scope: GuardScope): HookResult => decideAt(line, 0, scope);
+/** The decision for a command line read as outside text: the grammar's entry. What the reading of the line allows, the
+ *  net under it may still refuse (`judgeLooseTexts`). */
+function decide(line: LiteralText, scope: GuardScope): HookResult {
+  const judged = decideAt(line, 0, scope);
+  return judged.kind === "block" ? judged : judgeLooseTexts(line, scope);
+}
+
+/** The judgment of every text that no reading of the line opened and that a program on it may run
+ *  (core/shell-loose-texts): one that names guarded state is judged as the line it would be, and what was not read may name
+ *  it. */
+function judgeLooseTexts(line: LiteralText, scope: GuardScope): HookResult {
+  for (const one of looseTexts(line, scope.budget, scope.wasJudged)) {
+    if (one.kind === "unread") return unreadBlock(`could not read ${displayText(one.source)}: ${displayText(one.reason)}`);
+    if (scope.guardedState(one.text) && decideAt(one.text, 1, scope).kind === "block") return looseBlock(one);
+  }
+  return { kind: "allow" };
+}
+
+/** The block for a line that holds such a text. */
+const looseBlock = ({ text, source }: Extract<LooseText, { kind: "literal" }>): HookResult => ({
+  kind: "block",
+  message: [
+    "BLOCKED: A text on this line names loom-guarded state, and a program on the line may run it.",
+    `The text, ${source}: ${JSON.stringify(displayText(commandShown(text)))}`,
+    LOOSE_TEXT_ADVICE,
+    "State is managed by hooks and helper scripts only.",
+    ALLOWED_LINE,
+  ].join("\n"),
+});
 
 /** What may hide a name from who reads a text without opening it: a quote or a backslash, which a shell further in takes
  *  off, and a substitution joined to other text, which its output completes. */
 const MAY_HIDE_A_NAME = /['"\\]|[^\s(;|&]\$\(|\)[^\s);|&]|[^\s(;|&]`|`[^\s);|&]/;
 
 /** May a text name guarded state, itself or in a text nested in it? One that names none and hides nothing is not opened,
- *  so what only nests deeply costs little and is not refused for its depth. */
+ *  so what only nests deeply costs little and is not refused for its depth, on a line that runs no text (`judgeLooseTexts`). */
 const mayNameGuarded = (text: string, scope: GuardScope): boolean => MAY_HIDE_A_NAME.test(text) || scope.guardedState(text);
 
 /** The decision for guard text at a nesting depth: the line at 0, and each
  *  text cut from it (a heredoc's, a substitution's, a nested shell's) one
- *  level deeper. Each text is judged once in a decision (`GuardScope.judged`). */
-function decideAt(command: string, depth: number, scope: GuardScope): HookResult {
-  const key = `${depth}:${command}`;
-  const known = scope.judged.get(key);
-  if (known !== undefined) return known;
-  const decision = decideBothSpellings(command, depth, scope);
-  scope.judged.set(key, decision);
-  return decision;
-}
+ *  level deeper. */
+const decideAt = (command: string, depth: number, scope: GuardScope, kind: HeredocBody["kind"] = "shell"): HookResult =>
+  scope.judgedOnce(command, kind, depth);
 
 /** A text is judged as written and in its plain spelling, and either may refuse
  *  it (ADR-0179); a text bash may not parse is refused for a guarded name
- *  anywhere in it. */
-function decideBothSpellings(command: string, depth: number, scope: GuardScope): HookResult {
+ *  anywhere in it. A command of which some words are not known is refused for
+ *  that; code of another interpreter has no such words. */
+function decideBothSpellings(command: string, kind: HeredocBody["kind"], depth: number, scope: GuardScope): HookResult {
   if (!spend(scope.budget, command.length * PARSED_COST)) return TOO_MUCH_BLOCK;
   const plain = plainReading(command);
+  if (plain.kind === "unspelled" && kind === "shell") return unspelledBlock(plain.reason);
   if (plain.kind === "unreadable" && plain.spellings.some(scope.guardedState)) return BLOCK;
-  const written = judgeReading(command, depth, scope);
-  return written.kind === "block" || plain.text === command ? written : judgeReading(plain.text, depth, scope);
+  const written = judgeReading(command, depth, scope, kind);
+  const respelled = plain.kind === "unspelled" ? plain.shown : plain.text;
+  return written.kind === "block" || respelled === command ? written : judgeReading(respelled, depth, scope, kind);
 }
 
+/** The block for a command of which some words are not known. */
+const unspelledBlock = (reason: string): HookResult => ({
+  kind: "block",
+  message: [
+    "BLOCKED: The guard cannot tell every word of this command, so it cannot tell whether it changes loom-guarded state.",
+    `What the guard found: ${reason}.`,
+    UNSPELLED_ADVICE,
+  ].join("\n"),
+});
+
 /** The judgment of one spelling of a text. */
-function judgeReading(command: string, depth: number, scope: GuardScope): HookResult {
+function judgeReading(command: string, depth: number, scope: GuardScope, kind: HeredocBody["kind"] = "shell"): HookResult {
   if (!command) return { kind: "allow" };
 
   // Heredoc bodies are data, not command text: strip them BEFORE the front
   // gate so inert prose inside a heredoc (backticked package names, mentions
   // of the state dirs, the review-invocations literal) can never block a
   // command whose only writes are unguarded. Live parts of unquoted bodies
-  // come back through `bodies` below.
-  const hd = splitHeredocs(command);
+  // come back through `bodies` below. Another interpreter's code is no shell
+  // text: a `<<` in it is an operator of its language, never a heredoc opener.
+  const hd = kind === "code"
+    ? { stripped: command, bodies: [] as readonly HeredocBody[], documents: [] as readonly HeredocDocument[], unparseable: false }
+    : splitHeredocs(command);
   if (hd.unparseable && scope.guardedState(hd.stripped)) return BLOCK;
 
   // Unquoted-heredoc bodies: substitutions execute, the rest is data. These
@@ -599,16 +672,17 @@ function judgeReading(command: string, depth: number, scope: GuardScope): HookRe
   // are inside that text.
   if (depth > MAX_SUBSTITUTION_DEPTH) return BLOCK;
   for (const body of hd.bodies) {
-    if (decideAt(body.text, depth + 1, scope).kind === "block") return BLOCK;
+    if (decideAt(body.text, depth + 1, scope, body.kind).kind === "block") return BLOCK;
   }
 
   // Lines that never reference a guarded path are not this guard's business.
   // (Checked on the quote-COLLAPSED line: a token hidden inside a
   // substitution body is still present in the raw text, and a token split
   // across adjacent quoted parts — `.cl'aude'/state/…` — reassembles under
-  // collapse, so neither escapes this gate. Patterns resolve machinesDir()
-  // at decision time — a re-pointed LOOM_MACHINES_DIR is guarded without a
-  // module reload.)
+  // collapse. One that is split by the quotes INSIDE a text the line hands to
+  // a shell does not: that text passes this gate and is judged by itself,
+  // below. Patterns resolve machinesDir() at decision time — a re-pointed
+  // LOOM_MACHINES_DIR is guarded without a module reload.)
   // An engine helper's quoted literal argument is the literal it spells (ADR-0142, `inertHelperPatterns`).
   const namesGuarded = scope.guardedState(inertHelperPatterns(hd.stripped));
   const flat = flattenSubstitutions(hd.stripped, scope);
@@ -620,22 +694,36 @@ function judgeReading(command: string, depth: number, scope: GuardScope): HookRe
   }
 
   const own: HookResult = namesGuarded ? judgePipeChains(command, flat.flattened, scope) : { kind: "allow" };
-  return own.kind === "block" ? own : judgeNestedTexts(flat, depth, scope);
+  return own.kind === "block" ? own : judgeNestedTexts(flat, hd.documents, depth, scope);
 }
 
 /**
  * The judgment of every text the line hands to a shell of its own (core/shell-nested-programs), each as a line one
  * level deeper. A line's own reading takes one layer of quotes off, so it does not show what the quotes inside such a
- * text spell (`bash -c 'rm -rf ".claude"/state'`): the text is read as the shell that gets it reads it.
+ * text spell (`bash -c 'rm -rf ".claude"/state'`): the text is read as the shell that gets it reads it. One the guard
+ * cannot tell may name guarded state whatever the line shows.
  */
-function judgeNestedTexts({ flattened, bodies }: FlattenedCommand, depth: number, scope: GuardScope): HookResult {
-  for (const text of nestedShellTexts({ chains: pipeChains(flattened), bodies })) {
-    if (!mayNameGuarded(text, scope)) continue;
-    const judged = decideAt(text, depth + 1, scope);
+function judgeNestedTexts(flat: FlattenedCommand, documents: readonly HeredocDocument[], depth: number, scope: GuardScope): HookResult {
+  for (const handed of nestedShellTexts(placeNested(placedPipeChains(flat.flattened), flat.flattened, flat, documents).chains, scope.budget)) {
+    if (handed.kind === "unread") {
+      return unreadBlock(`cannot tell what text a shell is given by ${displayText(handed.source)}: ${displayText(handed.reason)}`);
+    }
+    if (!mayNameGuarded(handed.text, scope)) continue;
+    const judged = decideAt(handed.text, depth + 1, scope);
     if (judged.kind === "block") return judged;
   }
   return { kind: "allow" };
 }
+
+/** The block for a line with a text that the guard cannot tell, for the `failure`: what the guard could not do, and why. */
+const unreadBlock = (failure: string): HookResult => ({
+  kind: "block",
+  message: [
+    "BLOCKED: This command runs text the guard cannot read, so the guard cannot tell whether it changes loom-guarded state.",
+    `The guard ${failure}.`,
+    "Write the commands out on the line, or put them in a script file and run that.",
+  ].join("\n"),
+});
 
 /** The block for a guarded line on which a command name may run another program. */
 const REBOUND_BLOCK: HookResult = {

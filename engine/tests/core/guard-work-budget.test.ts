@@ -6,6 +6,7 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { append } from "../../src/core/append";
 import { guardStateFileDecision } from "../../src/core/guard-state-file";
 import { decideSharedTreeGit, sharedTreeGitRefusal } from "../../src/core/shared-tree-git";
 import { foldedPaths, isSpent, readingBudget, segmentGlobMatches, spellingWithin, wordViews, type ReadingBudget } from "../../src/core/shell-match-views";
@@ -13,6 +14,7 @@ import { everyWordPiece, wordPieces } from "../../src/core/shell-path-pieces";
 import {
   decideSubagentAuthority,
   decideProtectedPathWrite,
+  parseInheritedEnvironment,
   readAuthorityLine,
   renderSubagentAuthorityRefusal,
   type SubagentAuthorityContext,
@@ -47,6 +49,9 @@ const observing = (scripts: Readonly<Record<string, string>>) => {
   };
   return { asked, read, context };
 };
+
+const withInherited = (variables: Readonly<Record<string, string>>): SubagentAuthorityContext =>
+  ({ ...PROTECTED_DIR_CONTEXT, environment: parseInheritedEnvironment(variables) });
 
 const decision = (command: string, budget: ReadingBudget, context: SubagentAuthorityContext = PROTECTED_DIR_CONTEXT) =>
   readAuthorityLine(command, context, budget).decision();
@@ -118,6 +123,46 @@ describe("the work of a decision is charged", () => {
     expect(asked.length).toBeLessThan(20_000);
   });
 
+  it("each directory at its length: moves that go ever deeper cost the text of every path they lead to", () => {
+    const cost = (moves: number): number => spentBy((budget) => decision(`${"cd abcdefgh || ".repeat(moves)}rm x`, budget));
+    // Twice the moves lead to twice the directories, each twice as deep, from twice the places.
+    expect(cost(200)).toBeGreaterThan(6 * cost(100));
+  });
+
+  it.each([
+    ["a value set on the line", (value: string, reads: string) => `T=${value}; rm ${reads}`, PROTECTED_DIR_CONTEXT],
+    ["one of two values", (value: string, reads: string) => `T=a; T=${value}; rm ${reads}`, PROTECTED_DIR_CONTEXT],
+    ["an inherited value", (_value: string, reads: string) => `rm ${reads}`, withInherited({ T: "x".repeat(130_000) })],
+  ])("a value for each place it is read in, before it is written there: %s", (_what, command, context) => {
+    // Written out, the word would be longer than a string can be.
+    const text = command("x".repeat(130_000), "$T".repeat(65_000));
+    expect(decision(text, readingBudget(), context)).toMatchObject({ kind: "refuse", refusal: { rule: "too-much-to-read" } });
+  });
+
+  it("the names of a line, for each line nested in it that binds one more and for no other", () => {
+    const NESTED = 40;
+    const names = (count: number): string => Array.from({ length: count }, (_, index) => `A${index}=1`).join("; ");
+    const cost = (count: number, nested: string): number => spentBy((budget) => decision(`${names(count)}; ${`bash -c '${nested}'; `.repeat(NESTED)}`, budget));
+    const more = (nested: string): number => cost(300, nested) - cost(100, nested);
+    expect(more("Z=1") - more("ls ")).toBeGreaterThanOrEqual(200 * NESTED);
+  });
+
+  it("each separator a line sets for one command, for the whole line it is searched for in", () => {
+    const SETS = 200;
+    const line = (value: (index: number) => string): string => Array.from({ length: SETS }, (_, index) => `IFS=${value(index)} read x`).join("; ");
+    const cost = (command: string): number => spentBy((budget) => decision(command, budget));
+    const distinct = line((index) => String(100 + index));
+    expect(cost(distinct) - cost(line(() => "100"))).toBeGreaterThanOrEqual((SETS - 1) * distinct.length / 8);
+  });
+
+  it("a list is added to another however many items it holds, where a call would throw for its number of arguments", () => {
+    const items = Array.from({ length: 1_000_000 }, (_, index) => index);
+    const list = [-1];
+    append(list, items);
+    expect(list).toHaveLength(items.length + 1);
+    expect([list[0], list[1], list.at(-1)]).toEqual([-1, 0, items.length - 1]);
+  });
+
   it("each directory a script is looked for in, before it is read there", () => {
     const { read, context } = observing({});
     const moves = Array.from({ length: 12 }, (_, index) => `cd d${index}`).join("; ");
@@ -182,21 +227,22 @@ describe("the price of a reading", () => {
   const { context } = observing({ "/repo/run.sh": "cat a.txt\n" });
 
   it.each([
-    ["a read", "cat a.txt", 1_201],
-    ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_041],
-    ["a pattern", "cat /a/.*/b*", 1_547],
-    ["a line with another spelling", "cat $'a b' # c", 2_861],
-    ["a script", "bash run.sh", 5_503],
-    ["a move", "cd a; cat b", 3_845],
-    ["a move nobody can place", "cd a; cd $(x); cat b", 7_724],
+    ["a read", "cat a.txt", 1_215],
+    ["a read through a variable", "A=/x; B=$A/y; cat $A $B", 5_099],
+    ["a pattern", "cat /a/.*/b*", 1_564],
+    ["a line with another spelling", "cat $'a b' # c", 3_183],
+    ["a script", "bash run.sh", 5_712],
+    ["a move", "cd a; cat b", 3_883],
+    ["a move and one back", "cd a; cd /repo; cat b", 6_637],
+    ["a move nobody can place", "cd a; cd $(x); cat b", 7_839],
   ])("to the authority guard: %s", (_what, command, units) => {
     expect(spentBy((budget) => decision(command, budget, context))).toBe(units);
   });
 
   it.each([
-    ["a read of guarded state", "cat .claude/state/a.json", 4_206],
-    ["a read of it in another spelling", "cat $'.claude/state/a.json' # c", 10_282],
-    ["a pattern", "cat .claude/st*/a", 3_844],
+    ["a read of guarded state", "cat .claude/state/a.json", 4_230],
+    ["a read of it in another spelling", "cat $'.claude/state/a.json' # c", 10_313],
+    ["a pattern", "cat .claude/st*/a", 3_861],
   ])("to the State File guard: %s", (_what, command, units) => {
     expect(spentBy((budget) => guardStateFileDecision(command, LOCATIONS, budget))).toBe(units);
   });
@@ -232,7 +278,7 @@ describe("a refused reading says so", () => {
     const text = renderSubagentAuthorityRefusal(refused.refusal, PROTECTED_DIR_CONTEXT);
     expect(text).toContain("Rule: too-much-to-read");
     expect(text).toContain(ADVICE);
-    expect(text).toContain('Command: "cd {1..16}');
+    expect(text).toContain('Command: "cd \\"{1..16}');
     expect(text).not.toMatch(/may not change|cannot be parsed|Do not retry/);
     expect(text.length).toBeLessThan(1_000);
   });
@@ -251,7 +297,7 @@ describe("a refused reading says so", () => {
     expect(write).toMatchObject({ effect: { kind: "unread-line", cause: "too-much" }, repository: null });
     expect(sharedTreeGitRefusal("T1", write)).toContain(ADVICE);
     expect(sharedTreeGitRefusal("T1", write)).not.toContain("it names a Git command");
-    expect(decideProtectedPathWrite(SPENDING_COMMAND, context, ["/repo/src/a.ts"])).toMatchObject({ kind: "too-much", segment: expect.stringContaining("cd {1..16}") });
+    expect(decideProtectedPathWrite(SPENDING_COMMAND, context, ["/repo/src/a.ts"])).toMatchObject({ kind: "too-much", segment: expect.stringContaining('cd "{1..16}') });
   });
 });
 

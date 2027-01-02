@@ -27,6 +27,7 @@
 import { match } from "ts-pattern";
 import { analyzeCommandHead, evaluatedText, headBase, resolvedCommand, unquote, withoutQuotes } from "./shell-command-head";
 import { lexicalPath } from "./shell-path-pieces";
+import { holdsAnyTag } from "./shell-word-parts";
 
 /** Shell-family interpreters: `-c` takes the program from the first operand. */
 const SH_FAMILY_HEADS: readonly string[] = ["bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh"];
@@ -287,7 +288,8 @@ const DESCRIPTOR_PATH = /^\/(?:dev\/(?:stdin|fd\/\d+)|proc\/(?:self|thread-self|
 /**
  * Is `word` a descriptor, which a here-document may be bound to? `no` only when
  * its last segment says so in plain characters, whatever directory the shell
- * completes before it (`"$D/x.py"`). A word the shell may complete to
+ * completes before it (`"$D/x.py"`). One beyond ASCII is plain to every shell,
+ * unless it is a tag, which stands for text the guard does not know. A word the shell may complete to
  * `/dev/stdin`, `-` or nothing (`$X`, `*.py`), `-` itself (`--`), and one named
  * `stdin` or a number (`3` inside `/dev/fd`) `may-be` one.
  */
@@ -295,7 +297,8 @@ function descriptorNamed(word: string): "is" | "may-be" | "no" {
   const path = lexicalPath(withoutQuotes(word));
   if (DESCRIPTOR_PATH.test(path)) return "is";
   const last = path.slice(path.lastIndexOf("/") + 1);
-  return /^[\p{L}\p{N}_.@%+=:,~ -]+$/u.test(last) && !/^(?:-+|stdin|\d+)$/.test(last) ? "no" : "may-be";
+  const isPlain = /^(?:[\w.@%+=:,~ -]|[^\x00-\x7f])+$/.test(last) && !holdsAnyTag(last);
+  return isPlain && !/^(?:-+|stdin|\d+)$/.test(last) ? "no" : "may-be";
 }
 
 /** May `word` name a descriptor a here-document is bound to? The one rule, for a script, an option's value and `source`. */
@@ -319,6 +322,18 @@ function readApplet(args: readonly string[]): InterpreterReading | null {
   const applet = headBase(unquote(args[at] ?? "--"));
   if (applet === "--") return { family: "shell", sources: [STDIN] };
   return applet === "awk" || isShell(applet) ? readInterpreter(applet, args.slice(at + 1)) : null;
+}
+
+/** A segment's command as the shell runs it: its literal head (for `cd` and
+ *  executed paths), the head and arguments behind any wrapper, and how that
+ *  head reads them when it is an interpreter (null: it is none). */
+export type SegmentCommand = Readonly<{ literalHead: string; head: string; args: readonly string[]; reading: InterpreterReading | null }>;
+
+export function segmentCommand(segment: string): SegmentCommand {
+  const analyzed = analyzeCommandHead(segment, "head-judgment");
+  const resolved = analyzed === null ? null : resolvedCommand(analyzed);
+  const { head, args } = resolved ?? analyzed ?? { head: "", args: [] };
+  return { literalHead: analyzed?.head ?? "", head, args, reading: readInterpreter(head, args) };
 }
 
 /**

@@ -732,6 +732,72 @@
       }
     },
     {
+      "id": "project:guard-routes-one-reader-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/shell-printed-text.test.ts",
+        "tests/core/guard-brace-words.test.ts",
+        "tests/core/shell-nested-programs.test.ts",
+        "tests/core/shell-nested-programs-texts.test.ts",
+        "tests/core/guard-unread-texts.test.ts",
+        "--outputFile=../.loom/completion-reports/guard-routes-one-reader-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/guard-routes-one-reader-repair.xml"
+      }
+    },
+    {
+      "id": "project:guard-routes-net-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/shell-heredoc.test.ts",
+        "tests/core/shell-redirects.test.ts",
+        "tests/core/shell-nested-programs-texts.test.ts",
+        "tests/core/shell-loose-texts.test.ts",
+        "tests/core/guard-stdin-routes.test.ts",
+        "--outputFile=../.loom/completion-reports/guard-routes-net-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/guard-routes-net-repair.xml"
+      }
+    },
+    {
+      "id": "project:host-tools-probe-repair",
+      "scope": "wave",
+      "executable": "npm",
+      "args": [
+        "run",
+        "test:report",
+        "--",
+        "tests/core/shell-nested-programs-texts.test.ts",
+        "tests/core/shell-loose-texts.test.ts",
+        "tests/core/guard-stdin-routes.test.ts",
+        "tests/fixtures/gnu-tools.test.ts",
+        "tests/fixtures/finished-bash.test.ts",
+        "--outputFile=../.loom/completion-reports/host-tools-probe-repair.xml"
+      ],
+      "cwd": "engine",
+      "timeoutMs": 300000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/host-tools-probe-repair.xml"
+      }
+    },
+    {
       "id": "project:operator-gemini-md-repair",
       "scope": "wave",
       "executable": "npm",

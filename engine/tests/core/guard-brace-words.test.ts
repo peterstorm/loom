@@ -18,10 +18,15 @@ import {
   wordViews as wordViewsWithin,
   type ReadingBudget,
 } from "../../src/core/shell-match-views";
+import { braceExpansion } from "../../src/core/shell-brace-expansion";
+import { plainReading } from "../../src/core/shell-line-lexer";
 import { normalizeShellSpan } from "../../src/core/shell-normalize";
 import { literalFields } from "../../src/core/shell-word-parts";
+import { decideSubagentAuthority, gitInvocations, securityAuditVerifyInvocations } from "../../src/core/subagent-authority";
+import { PROTECTED_DIR_CONTEXT } from "../fixtures/authority-context";
 import { LOCATIONS } from "../fixtures/guard-differential/verdicts";
-import { MODERN_BASH } from "../fixtures/modern-bash";
+import { DROPS_RANGE_BRACES, MODERN_BASH } from "../fixtures/modern-bash";
+import { isUnspelled, plainTextOf as spelled } from "../fixtures/plain-text";
 
 const stateDecision = (command: string): string => guardStateFileDecision(command, LOCATIONS).kind;
 
@@ -35,6 +40,10 @@ const bashWords = (texts: readonly string[]): readonly (readonly string[])[] =>
     { encoding: "utf-8", env: { ...process.env, LC_ALL: "C" } })
     .split("\u0002").slice(0, texts.length)
     .map((words) => words.split("\u0001").slice(0, -1));
+
+/** The places of the braces, commas and dots of `word` that neither quotes nor a backslash make text. */
+const unquotedSyntax = (word: string): ReadonlySet<number> =>
+  new Set([...word.matchAll(/\\[^]|'[^']*'|"[^"]*"|[{},.]/g)].filter(({ 0: piece }) => piece.length === 1).map(({ index }) => index));
 
 const names = (text: string, name: string, dirs: readonly (readonly string[])[] = [], budget: ReadingBudget = readingBudget()): boolean =>
   referencesPattern(text, new RegExp(name.replace(/\./g, "\\.")), dirs, "explicit-only", budget);
@@ -56,7 +65,7 @@ describe.skipIf(MODERN_BASH === null)("what bash makes of braces, the guard find
       });
       expect(missed).toEqual([]);
     }), { numRuns: 40 });
-  });
+  }, 120_000);
 
   /** `.loom` with some of its characters quoted or offered by a group, between pieces that quote, fold, open and close. */
   const SPELLED = fc.tuple(...[...".loom"].map((c) => fc.oneof({ weight: 3, arbitrary: fc.constant(c) }, fc.constantFrom(
@@ -72,7 +81,7 @@ describe.skipIf(MODERN_BASH === null)("what bash makes of braces, the guard find
           : []);
       expect(missed).toEqual([]);
     }), { numRuns: 15 });
-  });
+  }, 120_000);
 
   /** Text with groups in groups, each a list, a sequence, or braces around text that is neither. */
   const { text: NESTED } = fc.letrec<{ text: string; group: string }>((tie) => ({
@@ -93,6 +102,242 @@ describe.skipIf(MODERN_BASH === null)("what bash makes of braces, the guard find
         if (read !== null) expect(new Set(read.filter((word) => word !== "")), text).toEqual(new Set(words.filter((word) => word !== "")));
       });
     }), { numRuns: 40 });
+  }, 120_000);
+});
+
+describe.skipIf(MODERN_BASH === null)("the plain spelling writes a brace word as the words bash makes of it", () => {
+  const QUOTED_PIECES = ["{", "{", "{", "}", "}", "}", ",", ",", ",", "a", "b", "#", "..", "1", "3", "{}", "' '", "'{'", "\\}", '"x,y"', "\\,", "{1..3}", "{c..a}"];
+  const wordOf = (pieces: readonly string[]) => fc.array(fc.constantFrom(...pieces), { minLength: 3, maxLength: 12 }).map((all) => `a${all.join("")}`);
+  const WORD = wordOf([...QUOTED_PIECES, "$'\\x2c'", "$'\\x2e.'", "$'\\\\,'", "$(echo {d,e})", "${x:-f,g}", "`echo {h,i}`", "\\\n"]);
+
+  const plainOf = (text: string): string => spelled(`x ${text}`).slice(2);
+  /** The words of `word` as this bash has them, where bash versions make different ones too. */
+  const wordsHere = (word: string): string => {
+    const expansion = braceExpansion(word, unquotedSyntax(word), 16_384);
+    // One that was cut is the property of `guard-unspelled-words.test.ts`.
+    if (expansion === null || expansion.isCut) return word;
+    return ((DROPS_RANGE_BRACES ? expansion.olderWords : null) ?? expansion.words).join(" ");
+  };
+  /** Those of `texts` of which bash makes other words than of what `spell` writes for them. */
+  const spelledWrong = (texts: readonly string[], spell: (text: string) => string) => {
+    // Each spelling runs beside its text: bash says what both are, so a brace left alive would show.
+    const plain = texts.map(spell);
+    const [written, spelled] = [bashWords(texts), bashWords(plain)];
+    return texts.flatMap((text, index) => String(written[index]) === String(spelled[index]) ? [] : [{ text, plain: plain[index] }]);
+  };
+
+  it("the same words where a range that is none stands round a group", () => {
+    const [starts, middles, ends] = [["3", "-3", "+3", "33", "x", "xy", "-", "3'", "3..4..", "x..y..", "3..", "x.."], ["{b,c}", "{1..3}", "{a..c}", "{b}"], ["..4", "..x", "..\\}", "..-", "", "..x..{d,e}", "'..'4"]];
+    const texts = starts.flatMap((start) => middles.flatMap((middle) => ends.flatMap((end) => [`a{${start}${middle}${end}}`, `{b,{${start}${middle}${end}}}{{{`])))
+      // A quote that nothing closes would take in the next text.
+      .filter((text) => (text.match(/'/g) ?? []).length % 2 === 0);
+    expect(texts.length).toBeGreaterThan(400);
+    expect(spelledWrong(texts, wordsHere)).toEqual([]);
+  });
+
+  it("property: the same words, in the same order, with no group left to expand, in each version of bash", () => {
+    fc.assert(fc.property(fc.array(wordOf(QUOTED_PIECES), { minLength: 50, maxLength: 150 }), (texts) => {
+      expect(spelledWrong(texts, wordsHere)).toEqual([]);
+    }), { numRuns: 40 });
+  }, 120_000);
+
+  it("property: the same in the plain spelling, or no spelling where bash versions make different words", () => {
+    fc.assert(fc.property(fc.array(WORD, { minLength: 50, maxLength: 150 }), (texts) => {
+      const known = texts.filter((text) => !isUnspelled(`x ${text}`));
+      expect(known.length).toBeGreaterThan(texts.length / 2);
+      expect(spelledWrong(known, plainOf)).toEqual([]);
+    }), { numRuns: 40 });
+  }, 120_000);
+
+  it("property: the words of a line are each spelled as they are alone, and all of them are known or none", () => {
+    fc.assert(fc.property(fc.array(WORD, { minLength: 2, maxLength: 4 }), (words) => {
+      const line = words.join(" ");
+      expect(isUnspelled(`x ${line}`)).toBe(words.some((word) => isUnspelled(`x ${word}`)));
+      if (!isUnspelled(`x ${line}`)) expect(plainOf(line)).toBe(words.map(plainOf).join(" "));
+    }), { numRuns: 500 });
+  });
+});
+
+describe("the plain spelling of a brace word", () => {
+  it.each([
+    ["the words of a command, its name included", "{rm,-rf,a{b,c}} x{1..3}", "rm -rf ab ac x1 x2 x3"],
+    ["a command in a substitution, in a group and behind an assignment", "{ x=1 a{b,c}; }; echo $(a{b,c})", "{ x=1 ab ac; }; echo $(ab ac)"],
+    ["a command in a substitution of a here-document", "a <<E\nx {b,c} $(d {e,f})\nE", "a <<E\nx {b,c} $(d e f)\nE"],
+    ["the words of an array, and of a loop's body", "for i in a; do {b,c}; done; x=({a,b})", "for i in a; do b c; done; x=(a b)"],
+    ["a word behind a variable that may be a name", "$a/b {$c,d} $e{f,g} {$h/i,j}", "$a/b $c d $ef $eg $h/i j"],
+    ["a path behind a variable where a command may be named", "$b/{c,d} e; x=1 $b/{c,d}; >f $b/{c,d}; a | $b/{c,d}", "$b/c $b/d e; x=1 $b/c $b/d; >f $b/c $b/d; a | $b/c $b/d"],
+    ["one behind a wrapper, or behind a name that may be one", "/bin/env -i $b/{c,d}; s'u'do $b/{c,d}; $a $b/{c,d}; {a,b} $b/{c,d}", "/bin/env -i $b/c $b/d; s'u'do $b/c $b/d; $a $b/c $b/d; a b $b/c $b/d"],
+    ["a path behind text the shell completes in another way", "a ${b%/*}{c,d} $(e /){f,g}", "a ${b%/*}c ${b%/*}d $(e /)f $(e /)g"],
+    ["an empty word is none", "a {,b}", "a b"],
+    ["a brace that stays is text, whatever the group beside it makes of it", "a{xy..zz}{b,c}", "a\\{xy..zz\\}b a\\{xy..zz\\}c"],
+    ["a group of numbers without dots is a group, at the start of a word too", "{3,4}x a{3,4} {3{b,c}}", "3x 4x a3 a4 \\{3b\\} \\{3c\\}"],
+    ["a group in what begins as a range of numbers and is none is text","a{3{1..3}..\\}}{{{", "a\\{3\\{1..3\\}..\\}\\}\\{\\{\\{"],
+    ["one in a list is an option of it", "a {b,{3{1..3}..x}}", "a b \\{3\\{1..3\\}..x\\}"],
+    ["a word that begins with # opens no comment", "a {#,b}; c", "a \\# b; c"],
+    ["a number before a redirect is a word", "a {1,2}>f", "a 1 2 >f"],
+    ["a character of a sequence that is syntax is text", "a {Z..a}", "a Z \\[ \\] \\^ \\_ \\` a"],
+    ["a {} that begins an option is text", "a {z,{},x}}", "a z\\} \\{\\}\\} x\\}"],
+    ["a {} behind a group in an option is text", "a {z,{a,b}{},x}}", "a z\\} a\\{\\}\\} b\\{\\}\\} x\\}"],
+  ])("%s", (_name, line, plain) => expect(spelled(line)).toBe(plain));
+
+  it.each([
+    ["a range that is none around a list", "a{x..{b,c}}", ["a\\{x..b\\}", "a\\{x..c\\}"], ["ax..b", "ax..c"]],
+    ["one that bash 5.3 keeps whole", "{b,a{3{c,d}..4}}", ["b", "a\\{3\\{c,d\\}..4\\}"], ["b", "a3c..4", "a3d..4"]],
+    ["one that an older bash keeps whole", "a{x..{1..2}}", ["a\\{x..1\\}", "a\\{x..2\\}"], ["a\\{x..\\{1..2\\}\\}"]],
+    ["one with no group beside it, and a comma that is quoted", "a{x..','}", ["a\\{x..','\\}"], ["ax..','"]],
+    ["a list in one is text to bash 5.3, and a group behind it is not", "{-3{b,c}..4{d,e}}{f,g}",
+      ["\\{-3\\{b,c\\}..4\\{d,e\\}\\}f", "\\{-3\\{b,c\\}..4\\{d,e\\}\\}g"],
+      ["-3b..4df", "-3b..4dg", "-3b..4ef", "-3b..4eg", "-3c..4df", "-3c..4dg", "-3c..4ef", "-3c..4eg"]],
+    ["a group in what begins as a range of letters and is none is text to it", "{x..y..5{b,c}}", ["\\{x..y..5\\{b,c\\}\\}"], ["x..y..5b", "x..y..5c"]],
+    ["a group in what begins as a range with a number only is a group", "{3..x{b,c}}", ["\\{3..xb\\}", "\\{3..xc\\}"], ["3..xb", "3..xc"]],
+    ["the same behind the number", "{3{b,x}y..z}", ["\\{3by..z\\}", "\\{3xy..z\\}"], ["3by..z", "3xy..z"]],
+    ["the same where only the end is a number", "{xy{b,c}..4}", ["\\{xyb..4\\}", "\\{xyc..4\\}"], ["xyb..4", "xyc..4"]],
+    ["dots in quotes are the ones that part a range to bash", "{3'..'{b,c}..5}", ["\\{3'..'b..5\\}", "\\{3'..'c..5\\}"], ["3'..'b..5", "3'..'c..5"]],
+  ])("has the words of bash 5.3 and those of an older one, so the line has no spelling: %s", (_name, word, words, olderWords) => {
+    expect(braceExpansion(word, unquotedSyntax(word), 4_096)).toMatchObject({ words, olderWords, isCut: false });
+    expect(isUnspelled(`a ${word}`)).toBe(true);
+  });
+
+  it.each([["", "a{x..$'\\x2c'}"], [", beside a line break too", "a{x..$'\\x2c\\n'}"]])("sees a comma that only decoding shows%s", (_name, word) => {
+    expect(isUnspelled(`a ${word}`)).toBe(true);
+  });
+
+  it("keeps every word of a list, however long, and has no spelling where groups nest too deep to follow", () => {
+    const list = Array.from({ length: 9_000 }, (_, index) => `word${index}`);
+    expect(spelled(`a {${list.join(",")}}`)).toBe(`a ${list.join(" ")}`);
+    const nested = (levels: number): string => `a ${"{b,".repeat(levels)}c${"}".repeat(levels)}`;
+    expect(spelled(nested(200))).toBe(`a ${"b ".repeat(200)}c`);
+    expect(isUnspelled(nested(201))).toBe(true);
+  });
+
+  it.each([
+    ["an assignment", "x={a,b} y={a,b} c"],
+    ["quoted braces", "a '{b,c}' \"{b,c}\" \\{b,c} ${x:-{b,c}}"],
+    ["braces that are no group", "find . -exec a {} \\; ; { b; }; c {d}"],
+    ["a comparison", "[[ a == {b,c} ]]"],
+    ["a pattern", "case a in ({b,c}) d;; esac"],
+    ["a redirect to several words, which bash refuses", "a > {b,c}"],
+    // Neither names what runs, and each is matched in every spelling as one word.
+    ["the words a loop goes through", "for i in a/{b,c} {d,e}; do f; done"],
+    ["a path behind a variable among the arguments of a command", "a $b/c{d,e} \"$b\"/{d,e} ${b}/{d,e}/f"],
+    ["one in an array, or in the command after a wrapper's", "x=($b/{c,d}); env; a $b/{c,d}"],
+    ["a range that is none, alone in its word", "a b{xy..zz}"],
+    ["the same around a comma that a backslash hides in the word it decodes to", "a {x..$'\\,\\n'}"],
+  ])("leaves %s", (_name, line) => expect(spelled(line)).toBe(line));
+
+  it("follows a redirect to one word", () => expect(spelled("a > b{c..c}")).toBe("a > bc"));
+
+  it("writes the words of a line out as far as one room goes, and else none", () => {
+    const large = "{1..100}{1..100}";
+    expect(spelled(`a ${large}`)).toMatch(/^a 11 12 .* 100100$/);
+    for (const line of [`a ${"{1..100}".repeat(4)}; b {c,d}`, `a ${large}; b ${large}`]) expect(isUnspelled(line), line).toBe(true);
+    // Words that are empty do not use up what may be spelled.
+    expect(spelled(`{${"{,}".repeat(40)},a,b}`)).toBe("a b");
+  });
+
+  /** `word` with every brace, comma and dot of it read as syntax, within `room`. */
+  const expansionOf = (word: string, room: number) => {
+    const expansion = braceExpansion(word, new Set(Array.from(word, (_, at) => at).filter((at) => /[{},.]/.test(word.charAt(at)))), room);
+    if (expansion === null) throw new Error(`${word} holds no group`);
+    return expansion;
+  };
+
+  it("counts a sequence out no further than it has room for, and to its first option always", () => {
+    expect(expansionOf("{1..200}", 4_096)).toMatchObject({ isCut: false, words: { length: 200 } });
+    // Each option takes its length and the blank behind it.
+    expect(expansionOf("{1..200}", 6)).toEqual({ words: ["1", "2", "3"], olderWords: null, isCut: true, joins: 0 });
+    expect(expansionOf("{1..200}", 0)).toEqual({ words: ["1"], olderWords: null, isCut: true, joins: 0 });
+    expect(expansionOf("{a,b,c}", 0)).toEqual({ words: ["a", "b", "c"], olderWords: null, isCut: false, joins: 0 });
+    // Of two readings one may fit and the other not: some words are left out all the same.
+    expect(expansionOf("{x..{1..200}}", 60)).toMatchObject({ olderWords: ["\\{x..\\{1..200\\}\\}"], isCut: true });
+  });
+
+  it("counts each join of two texts, an empty one too", () => {
+    expect(expansionOf("{a,b}{c,d}", 4_096).joins).toBe(4);
+    expect(expansionOf("{,}{,}", 4_096).joins).toBe(4);
+  });
+
+  it.each<[string, (size: number) => string]>([
+    ["two lists of empty options", (size) => `{${",".repeat(size)}}`.repeat(2)],
+    ["three of them", (size) => `{${",".repeat(size)}}`.repeat(3)],
+    ["one of them beside a list of words", (size) => `{${",".repeat(size)}}{${"a,".repeat(size)}}`],
+    ["many short ones", (size) => "{,}".repeat(size)],
+    ["lists of empty options in a list", (size) => `{${`{${",".repeat(40)}}{${",".repeat(40)}},`.repeat(size / 40)}}`],
+    ["two lists of words", (size) => `{${"a,".repeat(size)}}`.repeat(2)],
+  ])("joins no more than it has room for, however long the word: %s", (_name, builder) => {
+    const ROOM = 4_096;
+    // Empty words take no room, and 64 of them are kept of each product.
+    for (const size of [500, 1_000, 2_000]) {
+      expect(expansionOf(builder(size), ROOM).joins, `${size}`).toBeLessThanOrEqual(ROOM + 64 * builder(size).split("{").length);
+    }
+  });
+});
+
+describe("a helper operation is known by the words bash makes of its braces", () => {
+  const rule = (command: string): string => {
+    const decision = decideSubagentAuthority(command, PROTECTED_DIR_CONTEXT);
+    return decision.kind === "refuse" ? decision.refusal.rule : "allow";
+  };
+
+  it.each([
+    ["both names in one word", "loom {helper,security-audit} finalize"],
+    ["the helper and its operation in one word", "loom helper {security-audit,finalize}"],
+    ["the whole command in one word", "{loom,helper,security-audit,finalize}"],
+    ["behind another word of the group", "loom helper security-audit {finalize,--out,/audits/run-1}"],
+    ["a name in pieces", "loom helper sec{u..u}rity-audit fin{a..a}lize"],
+    ["a program in one word with its shell", "{bash,-c,'loom helper security-audit finalize'}"],
+    ["behind a wrapper", "env A=1 {loom,helper} security-audit finalize"],
+    ["in a nested text", "bash -c 'loom {helper,security-audit} finalize'"],
+    ["a program and its script behind a variable", "$d/{bun,engine/src/cli.ts} helper security-audit finalize"],
+    ["a wrapper and a shell behind a variable", "$d/{env,bash} -c 'loom h\"elper\" security-audit finalize'"],
+    ["both behind a wrapper and a variable", "x=1 env A=1 $d/{nice,bash} -c 'loom h\"elper\" security-audit finalize'"],
+    ["both behind a variable, for xargs to run", "ls | xargs $d/{env,bash} -c 'loom h\"elper\" security-audit finalize'"],
+  ])("refuses %s", (_name, command) => expect(rule(command)).toBe("authority-helper-operation"));
+
+  it("refuses a parent-only helper and a read outside bash's own", () => {
+    expect(rule("loom {helper,revise-contract} x")).toBe(rule("loom helper revise-contract x"));
+    expect(rule("loom {helper,revise-contract} x")).toBe("parent-only-helper");
+  });
+
+  it("allows a read-only operation spelled so, and words that name no helper", () => {
+    expect(rule("loom helper {security-audit,inspect-ballots}")).toBe(rule("loom helper security-audit inspect-ballots"));
+    expect(rule("mkdir -p src/{core,handlers}/{a,b} && for i in {1..300}; do echo $i; done")).toBe("allow");
+  });
+
+  it("finds the verification run that such a line holds", () => {
+    const found = securityAuditVerifyInvocations("loom helper security-audit {verify,--from,/audits/run-1/b.json}", PROTECTED_DIR_CONTEXT);
+    expect(found.length).toBeGreaterThan(0);
+  });
+
+  it("finds the Git command that such a line holds", () => {
+    const programs = gitInvocations("{git,add,.}", PROTECTED_DIR_CONTEXT);
+    expect(programs.map(({ kind }) => kind)).toEqual(gitInvocations("git add .", PROTECTED_DIR_CONTEXT).map(({ kind }) => kind));
+  });
+});
+
+describe("a brace word of which bash versions make different words is refused", () => {
+  const rule = (command: string): string => {
+    const decision = decideSubagentAuthority(command, PROTECTED_DIR_CONTEXT);
+    return decision.kind === "refuse" ? decision.refusal.rule : "allow";
+  };
+
+  it.each([
+    ["a wrapper and its shell", (text: string) => `{/bin/../bin/{env,bash}} -c ${text}`],
+    ["a shell, for a wrapper", (text: string) => `env A=1 {/bin/../bin/{nice,bash}} -c ${text}`],
+    ["a shell and its option", (text: string) => `{/bin/../bin/{env,sh},-c,${text}}`],
+  ])("where it may be %s to an older one", (_name, line) => {
+    expect(stateDecision(line(`'rm -rf .cl"aude"/state'`))).toBe("block");
+    expect(rule(line(`'loom h"elper" security-audit finalize'`))).not.toBe("allow");
+    expect(gitInvocations(line("'git st\"as\"h'"), PROTECTED_DIR_CONTEXT)).not.toEqual([]);
+  });
+
+  it("where every one of them runs what a guard refuses, and where none does", () => {
+    for (const command of [
+      "{loom,helper,security-audit,finalize,{a..{b,c}}}", "rm -rf {/protected/../protected/{dir,x}}", "rm -rf {.claude/../.claude/sta{te,x}}",
+      "echo {a..{b,c}}", "ls src/{x..','}", "git log --format={a..{1..2}}", "cat < {a..{b,c}}",
+    ]) {
+      expect([command, stateDecision(command), rule(command)]).toEqual([command, "block", "unspelled-words"]);
+    }
   });
 });
 
@@ -416,6 +661,16 @@ describe("a reading past its bounds fails closed", () => {
     expect(expandBraces("{1..256}")).toHaveLength(256);
     expect(expandBraces("{1..257}")).toHaveLength(1);
   });
+});
+
+describe("a brace word in text bash may not parse", () => {
+  it.each([
+    ["a backtick", "ls; echo a/{b,c}`; rm d"], ["a substitution", "ls; echo a/{b,c}$(rm d"], ["a parameter", "ls; echo a/{b,c}${x; rm d"],
+  ])("is not written out where it leaves %s open, which it would close by standing twice", (_what, command) => {
+    expect(isUnspelled(command)).toBe(true);
+  });
+
+  it("does not end where a backtick in its group is left open", () => expect(plainReading("echo {a,`rm d,e}").kind).toBe("unreadable"));
 });
 
 describe("a guarded directory whose name holds a blank", () => {

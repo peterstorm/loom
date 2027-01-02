@@ -12,6 +12,7 @@ import {
   LEXICAL_FILESYSTEM,
   decideProtectedPathWrite,
   decideSubagentAuthority,
+  gitInvocations,
   parseInheritedEnvironment,
   readAuthorityLine,
   securityAuditVerifyInvocations,
@@ -514,11 +515,9 @@ describe("every authority entry is protected", () => {
  */
 describe("known gaps (documented bypass classes, allowed by design)", () => {
   it.each([
-    ["eval of runtime-built words", 'a="loom helper security-audit"; b=submit; eval "$a $b"'],
     ["a command held whole in a variable", 'c="loom helper security-audit submit"; $c --out "$OUT"'],
     ["a variable holding a whole authority path", 'P=$(cat /tmp/p); rm "$P"'],
     ["an interpreter building the code at runtime", "python3 -c \"exec(__import__('base64').b64decode('cHJpbnQoMSk='))\""],
-    ["a command name spelled in printf escapes, piped to a shell", "printf '\\x6c\\x6f\\x6f\\x6d helper security-audit submit' | bash"],
     ["a script whose text is runtime-built, then run", 'printf "%s" "$PAYLOAD" > s.sh; bash s.sh'],
     ["a symlink whose target the shell builds at runtime, created on the same line", 'T=$(cat /tmp/p); ln -s "${T}its/run-1" /tmp/l; echo x > /tmp/l/ledger.json'],
     ["an executed interpreter script file", "/repo/tool.py"],
@@ -537,9 +536,22 @@ describe("known gaps (documented bypass classes, allowed by design)", () => {
     ["an ancestor an extended group names", "node -e 'globSync(\"/@(tmp|var)\").forEach(rm)'"],
     ["an ancestor pattern Bun's Glob object expands", "bun -e 'for (const p of new Glob(\"t*\").scanSync(\"/\")) rm(\"/\" + p)'"],
     // A substitution's output is matched as one path segment, in code as in a word (ADR-0113).
-    ["a substitution's output standing for a deeper path in code", "python3 <<EOF\nopen(\"$(echo /tmp/claude-subagents)/x\", \"w\")\nEOF"],
+    ["a substitution's output standing for a deeper path in code", "python3 <<EOF\nopen(\"$(printenv DIR)/x\", \"w\")\nEOF"],
   ])("%s", (_name, command) => {
     expect(verdict(command)).toBe("allow");
+  });
+
+  it("no more where the line shows what is printed: printf escapes piped to a shell, and a path echoed into a here-document", () => {
+    expect(verdict("printf '\\x6c\\x6f\\x6f\\x6d helper security-audit submit' | bash")).toBe("authority-helper-operation");
+    expect(verdict("python3 <<EOF\nopen(\"$(echo /tmp/claude-subagents)/x\", \"w\")\nEOF")).toBe("authority-path-write");
+  });
+
+  it("no more where bash looks for a here-document's end under another spelling (ADR-0179)", () => {
+    expect(verdict("cat <<$(a;b)\nx\n$(a; b)\nloom helper security-audit submit\n$(a;b)")).toBe("unparseable-authority-command");
+  });
+
+  it("no more where a part of what eval builds is refused by itself (ADR-0179, the net)", () => {
+    expect(verdict('a="loom helper security-audit"; b=submit; eval "$a $b"')).toBe("unopened-text");
   });
 });
 
@@ -555,10 +567,61 @@ describe("fence normalisations (F)", () => {
     ["coproc", "coproc loom helper security-audit publish --out /x"],
     ["named coproc", "coproc FORGE { loom helper security-audit publish --out /x; }"],
     ["negation", "! loom helper security-audit publish --out /x"],
+    ["a redirect with its file as a word of its own", "2> /dev/null loom helper security-audit publish --out /x"],
+    ["an input with its file as a word of its own", "< /dev/null loom helper security-audit publish --out /x"],
+    ["a redirect to a descriptor the shell picks", "{fd}</dev/null loom helper security-audit publish --out /x"],
     ["command / builtin", "command loom helper security-audit publish --out /x"],
     ["nice / nohup / timeout / stdbuf / setsid", "nice -n 5 nohup timeout 5 stdbuf -o0 setsid loom helper security-audit publish --out /x"],
   ])("%s is still the helper invocation", (_name, command) => {
     expect(verdict(command)).toBe("authority-helper-operation");
+  });
+
+  it.each([
+    ["behind the word", (word: string) => `${word}""`],
+    ["before it", (word: string) => `''${word}`],
+    ["within it", (word: string) => `${word.slice(0, 2)}""${word.slice(2)}`],
+    ["around a part of it", (word: string) => `${word.slice(0, 1)}'${word.slice(1)}'`],
+    ["around it, with the dollar of an ANSI-C quote", (word: string) => `$'${word}'`],
+  ])("quotes %s make no other word of any part of a command", (_name, quoted) => {
+    const words = ["loom", "helper", "security-audit", "submit"];
+    // Each word by itself, then all of them.
+    for (const spelled of [...words.map((_, at) => words.map((word, index) => (index === at ? quoted(word) : word))), words.map(quoted)]) {
+      for (const command of [spelled.join(" "), `env A=1 ${spelled.join(" ")}`, `${quoted("command")} ${spelled.join(" ")}`]) {
+        // Where only the word `helper` is quoted, the rule of the hook routes may be the one that says it.
+        expect(["authority-helper-operation", "harness-hook-entrypoint"], command).toContain(verdict(command));
+      }
+    }
+    expect(verdict(`${quoted("rm")} -rf ${R}/ledger.json`)).toBe("authority-path-write");
+    expect(verdict(`${quoted("claude")} -p hi`)).toBe("nested-harness");
+    expect(verdict(`${quoted("loom")} subagent-stop`)).toBe("harness-hook-entrypoint");
+    expect(verdict(`${quoted("bun")} ${LOOM}/engine/src/${quoted("cli.ts")} helper security-audit submit`)).toBe("authority-helper-operation");
+    expect(verdict(`${quoted("bash")} -c 'loom helper security-audit submit'`)).toBe("authority-helper-operation");
+  });
+
+  it.each([
+    ["f() { ", "; }; f"], ["f () (", "); f"], ["function f { ", "; }; f"], ["function f() { ", "; }"], ["f() { g() { ", "; }; }"], ["if true; then f() { ", "; }; fi"], ["f() { if ", "; then ls; fi; }"],
+  ])("the first command of a function's body is judged like one that stands alone: %s…%s", (opens, closes) => {
+    const inBody = (command: string): string => verdict(`${opens}${command}${closes}`);
+    for (const [command, rule] of [
+      ["loom helper security-audit submit", "authority-helper-operation"], ["loom\"\" helper security-audit submit", "authority-helper-operation"], ["$'loom' helper security-audit submit", "authority-helper-operation"],
+      ["claude -p hi", "nested-harness"], ["env A=1 \"claude\" -p hi", "nested-harness"], ["loom subagent-stop", "harness-hook-entrypoint"],
+      ["bash -c 'claude -p hi'", "nested-harness"], ["node -e 'require(\"child_process\").execSync(\"loom helper security-audit submit\")'", "interpreter-authority-code"],
+    ] as const) {
+      expect(verdict(command), command).toBe(rule);
+      expect(inBody(command), command).toBe(rule);
+    }
+    for (const command of ["loom helper security-audit status", "npm test", "grep -rn claude docs", "node -e 'console.log(1)'", "bun run build"]) expect(inBody(command), command).toBe("allow");
+  });
+
+  it("a Git command in a function's body starts where the function is called, which nobody follows", () => {
+    const starts = (command: string) => gitInvocations(command, context()).map((found) => (found.kind === "read" ? found.start.kind : found.kind));
+    for (const line of ["git add .", "if git add .; then ls; fi", "{ git add .; }"]) expect(starts(line), line).toEqual(["known"]);
+    for (const line of ["f() { git add .; }; f", "function f { git add .; }", "f() { g() { git add .; }; }", "f() { if git add .; then ls; fi; }"]) expect(starts(line), line).toEqual(["unknown"]);
+  });
+
+  it("the words of a brace expansion that quotes are joined to are read without them", () => {
+    expect(verdict('{loom,helper,security-audit,submit}""')).toBe("authority-helper-operation");
+    expect(verdict('loom {helper,security-audit}"" submit')).toBe("authority-helper-operation");
   });
 
   it.each([
@@ -568,12 +631,32 @@ describe("fence normalisations (F)", () => {
     ["a pipe from printf", "printf 'loom helper security-audit verify --out /x\\n' | sh -s"],
     ["a pipe from a script file", "cat forge.sh | bash"],
     ["an input redirect", "bash < forge.sh"],
+    ["an input redirect of a group", "{ bash; } < forge.sh"],
+    ["an input redirect of the whole line", "exec < forge.sh; bash"],
+    ["an input redirect of the whole line, for a later line", "exec 2>/dev/null <forge.sh\nls\nbash -s x"],
+    ["a loop that evals its stdin", "while read -r l; do eval \"$l\"; done < forge.sh"],
+    ["a loop that evals what a pipe brings", "cat forge.sh | while read -r l; do eval \"$l\"; done"],
+    // A move nobody can place leaves the directories the line is known to be in, before it and where it fails.
+    ["a script before a move to a runtime directory", "bash forge.sh; cd \"$D\""],
+    ["a script behind a move to a runtime directory", "cd \"$D\"; bash forge.sh"],
     ["a script file argument", "bash forge.sh"],
     ["a script file behind flags", "bash -e -o pipefail ./forge.sh"],
     ["source", "source forge.sh"],
     ["dot", ". /repo/forge.sh"],
   ])("%s: the fed script is judged", (_name, command) => {
     expect(verdict(command)).toBe("authority-helper-operation");
+  });
+
+  it("finds a script under the home directory, and tells that it cannot where none is known or it is another's", () => {
+    const scripts: SubagentFilesystemView = { ...FAKE_FILESYSTEM, readScript: (path) => path === "/home/u/forge.sh"
+      ? { kind: "text", text: SCRIPTS["/repo/forge.sh"]! } : { kind: "unreadable", reason: `read ${path}` } };
+    const answer = (command: string, home: string | null = "/home/u") => decideSubagentAuthority(command, context({ filesystem: scripts, home }));
+    expect(answer("bash ~/forge.sh")).toMatchObject({ refusal: { rule: "authority-helper-operation" } });
+    expect(answer("bash ~/helper.sh")).toMatchObject({ refusal: { rule: "unreadable-script", reason: "read /home/u/helper.sh" } });
+    for (const unknown of [answer("bash ~/helper.sh", null), answer("bash ~v/helper.sh")]) {
+      expect(unknown).toMatchObject({ kind: "refuse", refusal: { rule: "unreadable-script" } });
+      expect(JSON.stringify(unknown)).not.toContain("read /");
+    }
   });
 
   it("judges a fed script's authority path writes too", () => {
@@ -626,7 +709,8 @@ describe("fence normalisations (F)", () => {
       ["the CLI named by a variable the line binds", `CLI=${CLI}; bun "$CLI" "$1" "$2"`],
       ["a glob", `bun ${CLI} subagent-sto? dispatch`],
       ["the words xargs reads", `printf 'x y' | xargs bun ${CLI}`],
-      ["the word xargs puts in its place", `cat routes | xargs -I{} bun ${CLI} {}`],
+      ["the word xargs puts in its place", `ls routes | xargs -I{} bun ${CLI} {}`],
+      ["one of the words braces make", `bun ${CLI} {"$1",helper} contract-status`],
     ])("%s, known only at runtime, may be a hook route", (_name, line) => {
       for (const decided of bothWays(line)) expect(decided).toMatchObject(refusedAs(null));
     });
@@ -719,6 +803,40 @@ describe("fence normalisations (F)", () => {
       /** What twenty more entries cost on a line that goes to so many unknown directories. */
       const twentyMore = (moves: number): number => cost(moves, 21) - cost(moves, 1);
       expect(twentyMore(50) - twentyMore(0)).toBeGreaterThanOrEqual(20 * 50 * 16);
+    });
+
+    it("pays for the length of the directories it puts an entry in, known or not", () => {
+      const cost = (move: string, entries: number): number => {
+        const budget = { charactersLeft: 100_000_000 };
+        expect(readAuthorityLine(`${move}; bun ${"b/cli.ts ".repeat(entries)}"$1"`, context(), budget).decision()).toEqual({ kind: "allow" });
+        return 100_000_000 - budget.charactersLeft;
+      };
+      /** What twenty more entries cost after a move to a directory with a name of so many characters under `root`. */
+      const twentyMore = (root: string, length: number): number => {
+        const move = `cd "${root}/${"a".repeat(length)}"`;
+        return cost(move, 21) - cost(move, 1);
+      };
+      for (const root of ["$X", "/srv"]) expect(twentyMore(root, 4_000) - twentyMore(root, 1), root).toBeGreaterThanOrEqual(20 * 3_999);
+    });
+
+    it("holds the words of a command once, however many of them may name a helper", () => {
+      /** How many words are copied out of an array while the command is judged. */
+      const copied = (words: number): number => {
+        const slice = Array.prototype.slice;
+        let count = 0;
+        Array.prototype.slice = function (this: unknown[], ...range) {
+          const part = slice.apply(this, range);
+          count += part.length;
+          return part;
+        };
+        try {
+          expect(decide(`bun cli.ts ${"helper x ".repeat(words)}`)).toEqual({ kind: "allow" });
+        } finally {
+          Array.prototype.slice = slice;
+        }
+        return count;
+      };
+      expect(copied(400) / copied(100)).toBeLessThan(5);
     });
 
     it("judges a path with more values than it spells out by its end", () => {
@@ -836,6 +954,29 @@ describe("fence normalisations (F)", () => {
         expect(decide(`for r in ${OTHER} ${LOOM}; do bun "$r/engine/src/cli.ts" "$1"; done`, context(named(ANOTHER)))).toMatchObject(refusedAs(null));
       });
 
+      it.each([
+        ["reads it", `r=${OTHER}; read r`], ["reads it behind a prefix", `r=${OTHER}; IFS= read -r r`], ["reads it before", `read r; r=${OTHER}`],
+        ["adds to it", `r=${OTHER}; r+=/x`], ["prints into it", `r=${OTHER}; printf -v r %s "$X"`], ["gives it a default", `r=${OTHER}; unset r; : "\${r:=$X}"`],
+        ["reads a name nobody knows", `r=${OTHER}; read "$n"`], ["runs a file that may bind it", `r=${OTHER}; . ./env.sh`],
+        ["counts it", `r=${OTHER}; for ((r = 0; r < 1; r++)); do :; done`],
+      ])("refuses a root that the line binds and may bind again: %s", (_name, line) => {
+        const reading = context({ filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => path === `${OTHER}/engine/package.json` ? { kind: "text", text: ANOTHER } : { kind: "text", text: "" } } });
+        expect(decide(`${line}; bun "$r/engine/src/cli.ts" "$1"`, reading)).toMatchObject(refusedAs(null));
+        expect(decide(`${line}; bun "$r/tool/src/cli.ts" "$1"`, reading)).toEqual({ kind: "allow" });
+      });
+
+      it("refuses a root that the environment holds and the line may bind again", () => {
+        const inherited = context({ ...named(ANOTHER), environment: parseInheritedEnvironment({ ROOT: OTHER }) });
+        expect(decide("bun \"$ROOT/engine/src/cli.ts\" \"$1\"", inherited)).toEqual({ kind: "allow" });
+        expect(decide("read ROOT; bun \"$ROOT/engine/src/cli.ts\" \"$1\"", inherited)).toMatchObject(refusedAs(null));
+        expect(decide(": \"${ROOT:=$X}\"; bun \"$ROOT/engine/src/cli.ts\" \"$1\"", inherited)).toMatchObject(refusedAs(null));
+      });
+
+      it("refuses a root that a script binds again, where the line that runs it binds one", () => {
+        const reading = context({ filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => ({ kind: "text", text: path.endsWith("package.json") ? ANOTHER : "read r; bun \"$r/engine/src/cli.ts\" \"$1\"\n" }) } });
+        expect(decide(`export r=${OTHER}; bash s.sh`, reading)).toMatchObject(refusedAs(null));
+      });
+
       it("refuses where the directory is known only at runtime", () => {
         for (const line of ["cd \"$X\" && bun engine/src/cli.ts \"$1\"", "bun \"$X/engine/src/cli.ts\" \"$1\"", "bun ~other/engine/src/cli.ts \"$1\""])
           expect(decide(line, context(named(ANOTHER))), line).toMatchObject(refusedAs(null));
@@ -941,7 +1082,8 @@ describe("fence normalisations (F)", () => {
       ["a path that ends in a hook type", "ls hooks/subagent-stop dispatch.sh"],
       ["the function alone", "guard_verdict"],
       ["a helper of the CLI", `bun ${CLI} helper contract-status "$X"`],
-      ["a helper of the CLI that xargs gives its words", `cat specs | xargs bun ${CLI} helper contract-status`],
+      ["a helper of the CLI that xargs gives its words", `ls specs | xargs bun ${CLI} helper contract-status`],
+      ["a helper of the CLI that braces make", `bun ${CLI} {helper,contract-status}`],
       ["a runtime word given to another program", "node build.js \"$X\" dispatch"],
       ["a runtime command", "\"$TOOL\" \"$X\""],
       ["the CLI without words", `bun ${CLI}`],
@@ -971,7 +1113,38 @@ describe("fence normalisations (F)", () => {
     expect(verdict("bash ./missing.sh")).toBe("allow");
     expect(verdict("printf 'loom helper security-audit publish' > s.sh; bash s.sh")).toBe("unreadable-script");
     expect(verdict(`bash ./missing.sh ${R}`)).toBe("unreadable-script");
-    expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({ rule: "unreadable-script" });
+    // Where the line may still be after a move nobody can place, the script was looked for, and that it could not be read there is said.
+    expect(refusalOf("cd \"$D\" && bash x.sh helper")).toMatchObject({
+      rule: "unreadable-script", path: "x.sh", reason: "the directory it is looked for in is not known; /repo/x.sh: ENOENT",
+    });
+    expect(refusalOf("cd a; cd b; cd \"$D\"; bash x.sh helper")).toMatchObject({
+      reason: "the directory it is looked for in is not known; /repo/x.sh: ENOENT; /repo/a/x.sh: ENOENT; /repo/b/x.sh: ENOENT; and 1 more place",
+    });
+    expect(refusalOf("bash \"$D\"/x.sh helper")).toMatchObject({ reason: "the path is completed by the shell at runtime" });
+    expect(verdict("cd \"$D\" && bash x.sh")).toBe("allow");
+  });
+
+  it("judges a known script behind a move nobody can place in a script file too", () => {
+    const { rule } = refusalOf("bash s.sh", context({
+      filesystem: { ...FAKE_FILESYSTEM, readScript: (path) => (path === SCRIPT_AT ? { kind: "text", text: "cd \"$D\"\nbash forge.sh\n" } : FAKE_FILESYSTEM.readScript(path)) },
+    }));
+    expect(rule).toBe("authority-helper-operation");
+  });
+
+  it("refuses a text it cannot tell only when the line concerns authority, where another interpreter or a script's shell gets it", () => {
+    const UNTOLD = `printf "$format" a |`;
+    const inScript = (line: string) => context({ filesystem: scriptReading(`${line}\n`) });
+    expect(verdict(`${UNTOLD} bash`)).toBe("unread-program");
+    expect(verdict(`${UNTOLD} python3`)).toBe("allow");
+    expect(verdict("bash s.sh", inScript(`${UNTOLD} bash`))).toBe("allow");
+    // The refusal says where the text comes from and who gets it: a description is no path.
+    const untold = { rule: "unread-program", source: `the output of ${JSON.stringify('printf "$format" a')}`, reason: "the shell completes its format" };
+    const code = refusalOf(`${UNTOLD} python3; ls ${R}`);
+    expect(code).toMatchObject({ ...untold, reader: "interpreter" });
+    expect(refusalOf("bash s.sh", inScript(`${UNTOLD} bash; echo helper`))).toMatchObject({ ...untold, reader: "shell" });
+    expect(renderSubagentAuthorityRefusal(code, context())).toContain("An interpreter is given the output of ");
+    // In a script it is held as an unreadable script is, and what the script is comes first.
+    expect(verdict("bash s.sh", inScript(`${UNTOLD} bash; echo helper\nbun /opt/loom/engine/src/cli.ts subagent-stop dispatch`))).toBe("harness-hook-entrypoint");
   });
 
   describe("a script that loads another nobody can read", () => {
@@ -1097,12 +1270,18 @@ describe("securityAuditVerifyInvocations — the verify imports a line may make 
   it.each([
     ["a runtime --out", `loom helper security-audit verify --out "$OUT" --from run.verify-w1-a`],
     ["a substituted --from", `loom helper security-audit verify --out ${R} --from "$(cat f)"`],
-    ["a brace set", `loom helper security-audit verify --out ${R} --from run.verify-w1-{a,b}`],
     ["a glob", `loom helper security-audit verify --out ${R} --from run.verify-w1-*`],
     ["a runtime operation", `loom helper security-audit $OP --out ${R} --from run.verify-w1-a`],
     ["a runtime helper", `loom helper "$H" verify --out ${R} --from run.verify-w1-a`],
   ])("%s: unresolved", (_name, command) => {
     expect(invocations(command).map((invocation) => invocation.kind)).toEqual(["unresolved"]);
+  });
+
+  it("a brace set: unresolved as written, and with the words bash makes of it in its plain spelling", () => {
+    expect(invocations(`loom helper security-audit verify --out ${R} --from run.verify-w1-{a,b}`)).toEqual([
+      expect.objectContaining({ kind: "unresolved" }),
+      expect.objectContaining({ kind: "static", args: ["--out", R, "--from", "run.verify-w1-a", "run.verify-w1-b"] }),
+    ]);
   });
 
   it.each([
@@ -1146,6 +1325,27 @@ describe("securityAuditVerifyInvocations — fed forms are never static (F)", ()
     ["find -exec", `find . -maxdepth 0 -exec loom helper security-audit verify --out ${R} --from run.verify-w1-g1-a \;`],
   ])("%s: one static invocation", (_name, command) => {
     expect(invocations(command).map((invocation) => invocation.kind)).toEqual(["static"]);
+  });
+
+  it("finds the script of a substitution where the moves before it lead", () => {
+    const text = `loom helper security-audit verify --out ${R} --from run.verify-w1-g1-a`;
+    const there = context({ filesystem: { ...FAKE_FILESYSTEM,
+      readScript: (path) => path === "/work/import.sh" ? { kind: "text", text } : { kind: "text", text: "ls" } } });
+    const kinds = (command: string) => securityAuditVerifyInvocations(command, there).map(({ kind }) => kind);
+    for (const line of [(after: string) => `echo $(bash import.sh)${after}`, (after: string) => `echo "$(bash import.sh)"${after}`, (after: string) => `cat <(bash import.sh)${after}`]) {
+      expect(kinds(line("")), line("")).toEqual([]);
+      expect(kinds(line(" && cd /work")), line("")).toEqual([]);
+      expect(kinds(`cd /work && ${line("")}`), line("")).toEqual(["unresolved"]);
+      expect(kinds(`cd /work; ${line("")}`), line("")).toEqual(["unresolved"]);
+    }
+  });
+
+  it("reads a text nobody can tell as one that may import, only on a line that names an audit", () => {
+    const invocationsOf = (line: string) => securityAuditVerifyInvocations(line, context());
+    expect(invocationsOf("printf \"$f\" a | python3")).toEqual([]);
+    expect(invocationsOf("printf \"$f\" a | python3; ls security-audit")).toEqual([
+      { kind: "unresolved", segment: "python3", reason: expect.stringMatching(/^a program is given a text .*: the shell completes its format\)$/) },
+    ]);
   });
 
   it("reads a script that would import, as unresolved", () => {
@@ -1667,7 +1867,7 @@ describe("the environment the shell inherits, and $PWD", () => {
     ["readonly", "readonly \"$N=--output=/x/y\""],
     ["let", "let \"$N=1\""],
     ["arithmetic", "(( $N = 1 ))"],
-    ["eval", "eval \"$(cat /tmp/v)\""],
+    ["eval", "eval \"$(cat /repo/build.sh)\""],
     ["source", "source /repo/build.sh"],
     ["dot", ". /repo/build.sh"],
     ["mapfile", "mapfile -t \"$N\" < /tmp/v"],
