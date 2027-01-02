@@ -309,6 +309,13 @@ function usesOf(unit: CstNode): Uses {
 
 const NUMERIC_PRIMITIVES: ReadonlySet<string> = new Set(["byte", "short", "int", "long", "char", "float", "double"]);
 
+const BOUNDARY_SHIFTS: ReadonlyMap<string, string> = new Map([
+  ["<", "<="],
+  ["<=", "<"],
+  [">", ">="],
+  [">=", ">"],
+]);
+
 const COMPARISON_FLIPS: ReadonlyMap<string, string> = new Map([
   ["<", ">="],
   [">=", "<"],
@@ -453,9 +460,11 @@ function operatorSites(node: CstNode): readonly Site[] {
   // only when the node has a logical operator to swap.
   const swaps = !binaryOperators.some((token) => LOGICAL_SWAPS.has(token.image)) || !declaresPattern(node);
   const operatorTokens = binaryOperators.flatMap((token): readonly Site[] => {
+    const shifted = BOUNDARY_SHIFTS.get(token.image);
     const flipped = COMPARISON_FLIPS.get(token.image);
     const swapped = swaps ? LOGICAL_SWAPS.get(token.image) : undefined;
     return [
+      ...(shifted === undefined ? [] : [{ operator: "boundary-shift" as const, ...spanOf(token), replacement: shifted }]),
       ...(flipped === undefined ? [] : [{ operator: "comparison-flip" as const, ...spanOf(token), replacement: flipped }]),
       ...(swapped === undefined ? [] : [{ operator: "logical-swap" as const, ...spanOf(token), replacement: swapped }]),
     ];

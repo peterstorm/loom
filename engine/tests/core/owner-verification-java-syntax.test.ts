@@ -194,10 +194,29 @@ describe("parseJava", () => {
       ["guard-removal", 'if (reason.isEmpty() || threshold < 20) {\n      throw new IllegalStateException("no reason");\n    }', ";"],
       ["condition-negation", "reason.isEmpty() || threshold < 20", "!(reason.isEmpty() || threshold < 20)"],
       ["logical-swap", "||", "&&"],
+      ["boundary-shift", "<", "<="],
       ["comparison-flip", "<", ">="],
       ["return-value-replacement", 'List.of("allow")', "null"],
       ["return-value-replacement", "score >= threshold", "!(score >= threshold)"],
+      ["boundary-shift", ">=", ">"],
       ["comparison-flip", ">=", "<"],
+    ]);
+  });
+
+  it("loom#619: offers Java boundary-shift for <, <=, >, >= and not for == or !=", () => {
+    const source = [
+      "final class Bounds {",
+      "  boolean check(int a, int b) {",
+      "    return (a < b) && (a <= b) && (a > b) && (a >= b) && (a == b) && (a != b);",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    expect(sites(source).filter(([operator]) => operator === "boundary-shift")).toEqual([
+      ["boundary-shift", "<", "<="],
+      ["boundary-shift", "<=", "<"],
+      ["boundary-shift", ">", ">="],
+      ["boundary-shift", ">=", ">"],
     ]);
   });
 

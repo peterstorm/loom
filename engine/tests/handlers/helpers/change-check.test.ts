@@ -175,13 +175,13 @@ describe("helper change-check", () => {
       return readFileSync(log, "utf-8").trim().split("\n");
     };
     const [narrow, wide] = ["ledger.test.mjs", "ledger.mjs ledger.test.mjs"];
-    // The affected-tests step, then the baseline and three mutants, each killed by the changed tests alone.
-    expect(await runsOver(STRONG_TEST)).toEqual([wide, narrow, narrow, narrow, narrow]);
+    // The affected-tests step, then the baseline and four mutants, each killed by the changed tests alone.
+    expect(await runsOver(STRONG_TEST)).toEqual([wide, narrow, narrow, narrow, narrow, narrow]);
     // Whatever the weaker tests let live meets the wide run, after a baseline of its own.
     const weak = await runsOver(`${WEAK_TEST}// changed\n`);
-    expect(weak.slice(0, 5)).toEqual([wide, narrow, narrow, narrow, narrow]);
-    expect(weak.slice(5).length).toBeGreaterThan(1);
-    expect(new Set(weak.slice(5))).toEqual(new Set([wide]));
+    expect(weak.slice(0, 6)).toEqual([wide, narrow, narrow, narrow, narrow, narrow]);
+    expect(weak.slice(6).length).toBeGreaterThan(1);
+    expect(new Set(weak.slice(6))).toEqual(new Set([wide]));
   });
 
   it("asks an unchanged test that imports the changed file before the wider run, and the receipt names it (loom#559)", async () => {
@@ -194,9 +194,9 @@ process.argv.push(...readdirSync(".").filter((file) => file.endsWith(".test.mjs"
 ${RUNNER}`;
     const repo = repository({ ...LEDGER, "runner.mjs": related, "rules.test.mjs": STRONG_TEST }, { "ledger.mjs": FIXED });
     expect(await repo.check()).toEqual({ kind: "passthrough" });
-    // The affected-tests step; the weak test named after the file, alone and over three mutants; the strong one, alone and over what that let live. No wider run.
-    expect(readFileSync(log, "utf-8").trim().split("\n")).toEqual(["ledger.mjs", ...Array.from({ length: 4 }, () => "ledger.test.mjs"), "rules.test.mjs", "rules.test.mjs"]);
-    expect(repo.printed.join("")).toMatch(/mutation .* passed: 3 mutant\(s\) killed.*; killed by one test file run alone: .*rules\.test\.mjs \(ledger\.mjs:2:3\)/);
+    // The affected-tests step; the weak test named after the file, alone and over four mutants; the strong one, alone and over the two that let live (guard-removal, boundary-shift). No wider run.
+    expect(readFileSync(log, "utf-8").trim().split("\n")).toEqual(["ledger.mjs", ...Array.from({ length: 5 }, () => "ledger.test.mjs"), "rules.test.mjs", "rules.test.mjs", "rules.test.mjs"]);
+    expect(repo.printed.join("")).toMatch(/mutation .* passed: 4 mutant\(s\) killed.*; killed by one test file run alone: .*rules\.test\.mjs \(ledger\.mjs:2:3, ledger\.mjs:2:14\)/);
   });
 
   it("asks the changed tests with the acceptance runner, which runs exactly the file it is given", async () => {
@@ -207,8 +207,8 @@ ${RUNNER}`;
     const declared = JSON.stringify({ ...JSON.parse(MANIFEST), acceptanceRunner });
     const repo = repository({ ...LEDGER, ".loom/verification-manifest.json": declared, "exact.mjs": exact }, { "ledger.mjs": FIXED, "ledger.test.mjs": STRONG_TEST });
     expect(await repo.check()).toEqual({ kind: "passthrough" });
-    // The trial, then the three mutants.
-    expect(readFileSync(log, "utf-8").trim().split("\n")).toEqual(Array.from({ length: 4 }, () => "ledger.test.mjs"));
+    // The trial, then the four mutants.
+    expect(readFileSync(log, "utf-8").trim().split("\n")).toEqual(Array.from({ length: 5 }, () => "ledger.test.mjs"));
   });
 
   it("fails a guard its tests never exercise, naming the surviving mutant", async () => {

@@ -973,7 +973,7 @@ process.exit(`)}`);
     const unseal = sealWorktrees(at);
     try {
       expect(await mutateChange(at))
-        .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^worktree-failed: .*; judged 3 of 3 mutant\(s\); survived: src\/ledger\.mjs:2:3 guard-removal/s) });
+        .toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^worktree-failed: .*; judged 4 of 4 mutant\(s\); survived: src\/ledger\.mjs:2:3 guard-removal/s) });
     } finally {
       unseal();
     }
@@ -985,7 +985,7 @@ process.exit(`)}`);
     const unseal = sealWorktrees(at, { when: "process.argv.length > 3", then: "rmSync(REPORT);" });
     try {
       const result = await mutateChange(at, { order: quickFirst(20_000) });
-      expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^worktree-failed: .*; judged [12] of 3 mutant\(s\); let live by the changed tests asked first, [^:]*: src\/ledger\.mjs:2:3 guard-removal/s) });
+      expect(result).toMatchObject({ kind: "unavailable", reason: expect.stringMatching(/^worktree-failed: .*; judged [123] of 4 mutant\(s\); let live by the changed tests asked first, [^:]*: src\/ledger\.mjs:2:3 guard-removal/s) });
     } finally {
       unseal();
     }
