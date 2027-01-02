@@ -176,12 +176,18 @@ export type MutationOperator =
   | "statement-removal";
 
 /**
- * Every operator a mutation plan can apply: the Wave Gate's six and
- * `guard-removal`, which only the Task mutation check's set includes.
- * Declared here so both operator sets and the Java seam's site vocabulary
- * name one union.
+ * Every operator a mutation plan can apply: the Wave Gate's six and the
+ * Task/Change Gate-only operators (`guard-removal`, `boundary-shift`,
+ * `nullish-fallback`, `error-path-suppression`, `await-drop`). Declared here
+ * so both operator sets and the Java seam's site vocabulary name one union.
  */
-export type TaskMutationOperator = "guard-removal" | MutationOperator;
+export type TaskMutationOperator =
+  | "guard-removal"
+  | "boundary-shift"
+  | "nullish-fallback"
+  | "error-path-suppression"
+  | "await-drop"
+  | MutationOperator;
 
 /**
  * One mutant: one operator applied to one site of the owner. `[start, end)`

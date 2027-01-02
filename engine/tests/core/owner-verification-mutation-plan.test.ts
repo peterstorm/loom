@@ -4,6 +4,7 @@ import {
   MUTANT_CAP_PER_INVARIANT,
   MUTANT_CAP_PER_TASK,
   MIN_MUTANT_LIMIT_MS,
+  OPERATOR_RISK_TIER,
   TASK_MUTATION_OPERATORS,
   WAVE_GATE_OPERATORS,
   applyMutant,
@@ -328,14 +329,23 @@ describe("the operator sets", () => {
     ]);
   });
 
-  it("ADR-0071: the Task mutation check applies guard-removal first, then the Wave Gate's six", () => {
-    expect(TASK_MUTATION_OPERATORS).toEqual(["guard-removal", ...WAVE_GATE_OPERATORS]);
+  it("ADR-0071, loom#619: the Task mutation check applies its five extra operators before the Wave Gate's six", () => {
+    expect(TASK_MUTATION_OPERATORS).toEqual([
+      "guard-removal",
+      "boundary-shift",
+      "nullish-fallback",
+      "error-path-suppression",
+      "await-drop",
+      ...WAVE_GATE_OPERATORS,
+    ]);
     expect(MUTANT_CAP_PER_TASK).toBe(8);
   });
 
-  it("ADR-0036: a Wave Gate plan never holds a guard-removal mutant, and its ids are what they were before the operator existed", () => {
+  it("ADR-0036: a Wave Gate plan never holds a Task-only mutant, and its ids are what they were before those operators existed", () => {
     const plan = planOf(GUARDED, lines(1, 8));
-    expect(plan.mutants.map(({ operator }) => operator)).not.toContain("guard-removal");
+    for (const op of ["guard-removal", "boundary-shift", "nullish-fallback", "error-path-suppression", "await-drop"] as const) {
+      expect(plan.mutants.map(({ operator }) => operator)).not.toContain(op);
+    }
     expect(plan.candidates).toBe(9);
     // The ids of the owner's guard-line mutants, computed before `guard-removal` existed.
     expect(plan.mutants.slice(0, 2).map(({ id, operator }) => [operator, id])).toEqual([
@@ -344,14 +354,15 @@ describe("the operator sets", () => {
     ]);
   });
 
-  it("ADR-0036: over generated owners, the Wave Gate plan is the Task selection of the same file with every guard-removal dropped", () => {
+  it("ADR-0036: over generated owners, the Wave Gate plan is the Task selection of the same file with every Task-only operator dropped", () => {
+    const waveSet = new Set<string>(WAVE_GATE_OPERATORS);
     fc.assert(fc.property(ownerInput, ({ ownerText, changedLines }) => {
       const gate = planOf(ownerText, changedLines, 1_000);
       const selected = taskMutants([{ path: OWNER, text: ownerText, changedLines }], capOf(1_000));
       if (!selected.ok) throw new Error("generated owner does not parse");
-      const withoutGuards = selected.value.mutants.filter(({ operator }) => operator !== "guard-removal");
-      expect(withoutGuards.map(({ id }) => id)).toEqual(gate.mutants.map(({ id }) => id));
-      expect(withoutGuards.map(({ path: _path, ...mutant }) => mutant)).toEqual(gate.mutants);
+      const waveOnly = selected.value.mutants.filter(({ operator }) => waveSet.has(operator));
+      expect(waveOnly.map(({ id }) => id)).toEqual(gate.mutants.map(({ id }) => id));
+      expect(waveOnly.map(({ path: _path, ...mutant }) => mutant)).toEqual(gate.mutants);
     }), { seed: 6_101, numRuns: 60 });
   });
 });
@@ -366,8 +377,8 @@ describe("taskMutants", () => {
     ]);
     // Line 6's `if` does not exit, so it is no guard.
     expect(mutants.filter(({ line }) => line === 6).map(({ operator }) => operator)).not.toContain("guard-removal");
-    expect(mutants.slice(0, 3).map(({ operator, line }) => [operator, line])).toEqual([
-      ["guard-removal", 2], ["condition-negation", 2], ["comparison-flip", 2],
+    expect(mutants.slice(0, 4).map(({ operator, line }) => [operator, line])).toEqual([
+      ["guard-removal", 2], ["condition-negation", 2], ["boundary-shift", 2], ["comparison-flip", 2],
     ]);
     expect(candidates).toBe(mutants.length);
     expect(applyMutant(GUARDED, guards[0]!).split("\n")[1]).toBe("  ;");
@@ -401,19 +412,246 @@ describe("taskMutants", () => {
     expect(refused).toMatchObject({ ok: false, error: { kind: "owner-unparseable", path: "src/broken.ts" } });
   });
 
-  const taskFiles = fc.array(fc.array(fc.constantFrom(...STATEMENTS, "if (x) return;", "if (x) { throw new Error(); }"), { minLength: 0, maxLength: 12 }), { minLength: 1, maxLength: 4 })
+  const taskFiles = fc.array(fc.array(fc.constantFrom(
+    ...STATEMENTS,
+    "if (x) return;",
+    "if (x) { throw new Error(); }",
+    "const k = x + 1;",
+    "const m = a ?? b;",
+    "const s = xs.slice(0, n);",
+    "try { work(); } catch (e) { fail(e); }",
+  ), { minLength: 0, maxLength: 12 }), { minLength: 1, maxLength: 4 })
     .map((files) => files.map((statements, index): readonly [string, string] => [`src/file-${index}.ts`, `function f() {\n${statements.join("\n")}\n}\n`]));
 
-  it("ADR-0071: the selection holds min(candidates, cap) mutants: the evenly spaced indices floor(i * n / cap) of all files' candidates together", () => {
+  it("ADR-0071, loom#619: risk-weighted selection holds min(candidates, cap) mutants, fills higher-risk tiers first, spaces evenly within the saturating tier, and preserves file+position order", () => {
     fc.assert(fc.property(taskFiles, fc.integer({ min: 1, max: 12 }), (files, cap) => {
       const all = taskMutantsOf(files);
       const capped = taskMutantsOf(files, cap);
       const n = all.mutants.length;
       expect(capped.candidates).toBe(n);
       expect(capped.mutants.length).toBe(Math.min(n, cap));
-      const expected = n <= cap ? all.mutants : Array.from({ length: cap }, (_, i) => all.mutants[Math.floor((i * n) / cap)]);
-      expect(capped.mutants).toEqual(expected);
+      // Subsequence of full candidate list (deterministic file + position order).
+      const ids = all.mutants.map((mutant) => mutant.id);
+      let cursor = 0;
+      for (const mutant of capped.mutants) {
+        cursor = ids.indexOf(mutant.id, cursor);
+        expect(cursor).toBeGreaterThanOrEqual(0);
+        cursor += 1;
+      }
+      // Tier dominance + exact floor(i * inTier.length / remaining) spacing inside the saturating tier.
+      const selectedIds = new Set(capped.mutants.map((mutant) => mutant.id));
+      let remaining = Math.min(n, cap);
+      for (const tier of [1, 2, 3] as const) {
+        const inTier = all.mutants.filter((mutant) => OPERATOR_RISK_TIER[mutant.operator] === tier);
+        const expectedTier = inTier.length <= remaining
+          ? inTier
+          : Array.from({ length: remaining }, (_, i) => inTier[Math.floor((i * inTier.length) / remaining)]!);
+        expect(capped.mutants.filter((mutant) => OPERATOR_RISK_TIER[mutant.operator] === tier)).toEqual(expectedTier);
+        remaining -= expectedTier.length;
+      }
+      for (const tier of [1, 2] as const) {
+        const droppedHigher = all.mutants.some((mutant) => OPERATOR_RISK_TIER[mutant.operator] <= tier && !selectedIds.has(mutant.id));
+        if (droppedHigher) {
+          expect(capped.mutants.some((mutant) => OPERATOR_RISK_TIER[mutant.operator] > tier)).toBe(false);
+        }
+      }
     }), { seed: 6_102, numRuns: 80 });
+  });
+
+  it("loom#619: OPERATOR_RISK_TIER assigns every operator to its documented risk tier", () => {
+    expect(OPERATOR_RISK_TIER).toEqual({
+      "guard-removal": 1,
+      "boundary-shift": 1,
+      "error-path-suppression": 1,
+      "condition-negation": 1,
+      "comparison-flip": 1,
+      "nullish-fallback": 2,
+      "await-drop": 2,
+      "logical-swap": 2,
+      "return-value-replacement": 2,
+      "boolean-literal-flip": 2,
+      "statement-removal": 3,
+    });
+  });
+
+  it("loom#619: boundary-shift mutates < <-> <=, > <-> >=, + 1 <-> - 1 (non-string), and .slice(0, n) -> .slice(0, n - 1)", () => {
+    const text = [
+      "export function bounds(x: number, xs: number[], n: number, obj: { len: number }, getLen: () => number, lens: number[], slice: (a: number, b: number) => number[], rest: [number]) {",
+      "  const a = x < 10;",
+      "  const b = x <= 10;",
+      "  const c = x > 0;",
+      "  const d = x >= 0;",
+      "  const e = x + 1;",
+      "  const f = x - 1;",
+      "  const e2 = x + 2;",
+      "  const f2 = x - 2;",
+      '  const g = "prefix" + 1;',
+      '  const gChain = "prefix" + x + 1;',
+      '  const gRight = x + "suffix" + 1;',
+      "  const h = `${x}` + 1;",
+      "  const i = xs.slice(0, n);",
+      "  const iNum = xs.slice(0, 3);",
+      "  const iProp = xs.slice(0, obj.len);",
+      "  const iCall = xs.slice(0, getLen());",
+      "  const iElem = xs.slice(0, lens[0]);",
+      "  const iParen = xs.slice(0, (n));",
+      "  const j = xs.slice(0, n + 2);",
+      "  const k = xs.slice(0, 0);",
+      "  const l = xs.slice(1, n);",
+      "  const m = xs.slice(0);",
+      "  const o = xs.other(0, n);",
+      "  const p = slice(0, n);",
+      "  const q = xs.slice(0, ...rest);",
+      "  return [a, b, c, d, e, f, e2, f2, g, gChain, gRight, h, i, iNum, iProp, iCall, iElem, iParen, j, k, l, m, o, p, q];",
+      "}",
+      "",
+    ].join("\n");
+    const shiftMutants = taskMutantsOf([[OWNER, text]]).mutants.filter(({ operator }) => operator === "boundary-shift");
+    expect(shiftMutants.map(({ line, original, replacement }) => [line, original, replacement])).toEqual([
+      [2, "<", "<="],
+      [3, "<=", "<"],
+      [4, ">", ">="],
+      [5, ">=", ">"],
+      [6, "+", "-"],
+      [7, "-", "+"],
+      [14, "n", "n - 1"],
+      [15, "3", "3 - 1"],
+      [16, "obj.len", "obj.len - 1"],
+      [17, "getLen()", "getLen() - 1"],
+      [18, "lens[0]", "lens[0] - 1"],
+      [19, "(n)", "(n) - 1"],
+      [20, "n + 2", "(n + 2) - 1"],
+    ]);
+    for (const mutant of shiftMutants) {
+      const mutated = applyMutant(text, mutant);
+      expect(taskMutants([{ path: OWNER, text: mutated, changedLines: lines(1, 29) }], capOf(10)).ok).toBe(true);
+    }
+  });
+
+  it("loom#619: nullish-fallback drops ?? fallback unless right side is already undefined", () => {
+    const text = [
+      "export function fallback(a?: string, b?: string) {",
+      '  const x = a ?? "default";',
+      "  const y = a ?? b ?? 'last';",
+      "  const z = a ?? undefined;",
+      "  return [x, y, z];",
+      "}",
+      "",
+    ].join("\n");
+    const fallbacks = taskMutantsOf([[OWNER, text]]).mutants
+      .filter(({ operator }) => operator === "nullish-fallback")
+      .map(({ line, original, replacement }) => [line, original, replacement]);
+    expect(fallbacks).toEqual([
+      [2, 'a ?? "default"', "a"],
+      [3, "a ?? b", "a"],
+      [3, "a ?? b ?? 'last'", "a ?? b"],
+    ]);
+  });
+
+  it("loom#619: error-path-suppression empties non-empty catch blocks and skips empty ones", () => {
+    const text = [
+      "export function recover(run: () => number): number {",
+      "  try { return run(); } catch (err) { log(err); return -1; }",
+      "  try { run(); } catch " + "{}",
+      "}",
+      "",
+    ].join("\n");
+    const suppressed = taskMutantsOf([[OWNER, text]]).mutants
+      .filter(({ operator }) => operator === "error-path-suppression")
+      .map(({ line, original, replacement }) => [line, original, replacement]);
+    expect(suppressed).toEqual([
+      [2, "{ log(err); return -1; }", "{}"],
+    ]);
+  });
+
+  it("loom#619: await-drop removes await and parenthesizes signed, object, function, and class operands so mutated code always parses", () => {
+    const text = [
+      "export async function load(p: Promise<number>) {",
+      "  const v = await p;",
+      "  const neg = -await -p;",
+      "  const pos = +await +p;",
+      "  const objFn = async () => await { a: 1, b: 2 };",
+      "  await function () {}();",
+      "  await async function () {}();",
+      "  await class {};",
+      "  return [v, neg, pos, objFn];",
+      "}",
+      "",
+    ].join("\n");
+    const dropMutants = taskMutantsOf([[OWNER, text]]).mutants.filter(({ operator }) => operator === "await-drop");
+    expect(dropMutants.map(({ line, original, replacement }) => [line, original, replacement])).toEqual([
+      [2, "await p", "p"],
+      [3, "await -p", "(-p)"],
+      [4, "await +p", "(+p)"],
+      [5, "await { a: 1, b: 2 }", "({ a: 1, b: 2 })"],
+      [6, "await function () {}()", "(function () {}())"],
+      [7, "await async function () {}()", "(async function () {}())"],
+      [8, "await class {}", "(class {})"],
+    ]);
+    for (const mutant of dropMutants) {
+      const mutated = applyMutant(text, mutant);
+      expect(taskMutants([{ path: OWNER, text: mutated, changedLines: lines(1, 10) }], capOf(10)).ok).toBe(true);
+    }
+  });
+
+  it("loom#619: risk-weighted selection prioritizes Tier-1 over Tier-2 (including await-drop) over Tier-3 boilerplate", () => {
+    const text = [
+      "export async function process(x: number, p: Promise<number>, a?: string) {",
+      "  step1();",
+      "  step2();",
+      "  const v = await p;",
+      '  const s = a ?? "x";',
+      "  if (x <= 0) throw new Error();",
+      "  try { work(); } catch { fail(); }",
+      "  return v + s.length;",
+      "}",
+      "",
+    ].join("\n");
+    // Cap 5 picks all 5 Tier-1 sites ahead of Tier-2 (await-drop, nullish-fallback, return-value-replacement) and Tier-3 (statement-removal).
+    expect(taskMutantsOf([[OWNER, text]], 5).mutants.map(({ operator }) => operator)).toEqual([
+      "guard-removal",
+      "condition-negation",
+      "boundary-shift",
+      "comparison-flip",
+      "error-path-suppression",
+    ]);
+    // Cap 8 fills all 5 Tier-1 + all 3 Tier-2 sites (await-drop, nullish-fallback, return-value-replacement) before any Tier-3 statement-removal.
+    expect(taskMutantsOf([[OWNER, text]], 8).mutants.map(({ operator }) => operator)).toEqual([
+      "await-drop",
+      "nullish-fallback",
+      "guard-removal",
+      "condition-negation",
+      "boundary-shift",
+      "comparison-flip",
+      "error-path-suppression",
+      "return-value-replacement",
+    ]);
+  });
+
+  it("loom#619: risk-weighted selection takes Tier-2 before Tier-3 and spaces evenly (not prefix) within the saturating tier", () => {
+    const text = [
+      "export function fallback(a?: string) {",
+      "  step1();",
+      "  step2();",
+      "  step3();",
+      "  step4();",
+      '  const v = a ?? "x";',
+      "  return v;",
+      "}",
+      "",
+    ].join("\n");
+    expect(taskMutantsOf([[OWNER, text]], 2).mutants.map(({ operator }) => operator)).toEqual([
+      "nullish-fallback",
+      "return-value-replacement",
+    ]);
+    // Cap 4: both Tier-2 sites plus 2 evenly spaced of 4 Tier-3 statement-removals -> indices floor(0*4/2)=0 (line 2) and floor(1*4/2)=2 (line 4), NOT prefix lines 2 & 3.
+    const cap4 = taskMutantsOf([[OWNER, text]], 4);
+    expect(cap4.mutants.map(({ operator, line }) => [operator, line])).toEqual([
+      ["statement-removal", 2],
+      ["statement-removal", 4],
+      ["nullish-fallback", 6],
+      ["return-value-replacement", 7],
+    ]);
   });
 
   it("ADR-0071: the selection is deterministic, and every mutant rewrites only its own span on a changed line of its own file", () => {
@@ -514,7 +752,7 @@ describe("a Java owner's plan (issue #254)", () => {
     ].join("\n");
     const mutants = taskMutantsOf([[JAVA_OWNER, guard]]);
     expect(mutants.mutants.map(({ operator }) => operator)).toEqual(
-      expect.arrayContaining(["guard-removal", "condition-negation", "comparison-flip"]),
+      expect.arrayContaining(["guard-removal", "boundary-shift", "condition-negation", "comparison-flip"]),
     );
     for (const mutant of mutants.mutants) {
       expect(parseJava(applyMutant(guard, mutant)).ok, mutant.operator).toBe(true);

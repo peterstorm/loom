@@ -798,6 +798,10 @@ export function taskMutationStopVerdict(taskId: string, observation: TaskMutatio
 /** The test that kills a surviving mutant of each operator. */
 export const KILLING_TEST: Readonly<Record<TaskMutationOperator, string>> = Object.freeze({
   "guard-removal": "a test that makes the guard's condition true and asserts the exit it causes (the throw, or what the early return yields)",
+  "boundary-shift": "a test at the exact boundary value (equal to the threshold, +/- 1, or the last element of a slice)",
+  "nullish-fallback": "a test that passes null or undefined so the fallback value is used and asserted",
+  "error-path-suppression": "a test that triggers the catch block and asserts its error, fallback, or recovery effect",
+  "await-drop": "a test that asserts the resolved value or rejection/ordering behaviour of the awaited promise",
   "condition-negation": "a test for each branch of the condition, asserting what differs between them",
   "comparison-flip": "a test at the boundary value, on both sides of the comparison",
   "logical-swap": "a test in which exactly one operand holds, so `&&` and `||` disagree",

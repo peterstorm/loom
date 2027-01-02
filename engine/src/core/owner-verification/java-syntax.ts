@@ -25,8 +25,9 @@
  * - `sites`, every mutation site the operators offer, as UTF-16 spans of the
  *   original text (Chevrotain offsets are string indices, so non-ASCII text
  *   needs no byte mapping). The operator set is a parameter of the plan, not
- *   of this seam: `guard-removal` is reported here too, and the Task mutation
- *   check's set alone selects it.
+ *   of this seam: `guard-removal` and `boundary-shift` are reported here too,
+ *   and the Task/Change Gate operator set (`TASK_MUTATION_OPERATORS`) alone
+ *   selects them.
  *
  * A name is every token the grammar files under its `Identifier` category, not
  * only the plain `Identifier` token: a contextual keyword (`record`, `module`,
@@ -348,6 +349,13 @@ function usesOf(unit: CstNode): Uses {
 
 const NUMERIC_PRIMITIVES: ReadonlySet<string> = new Set(["byte", "short", "int", "long", "char", "float", "double"]);
 
+const BOUNDARY_SHIFTS: ReadonlyMap<string, string> = new Map([
+  ["<", "<="],
+  ["<=", "<"],
+  [">", ">="],
+  [">=", ">"],
+]);
+
 const COMPARISON_FLIPS: ReadonlyMap<string, string> = new Map([
   ["<", ">="],
   [">=", "<"],
@@ -492,9 +500,11 @@ function operatorSites(node: CstNode): readonly Site[] {
   // only when the node has a logical operator to swap.
   const swaps = !binaryOperators.some((token) => LOGICAL_SWAPS.has(token.image)) || !declaresPattern(node);
   const operatorTokens = binaryOperators.flatMap((token): readonly Site[] => {
+    const shifted = BOUNDARY_SHIFTS.get(token.image);
     const flipped = COMPARISON_FLIPS.get(token.image);
     const swapped = swaps ? LOGICAL_SWAPS.get(token.image) : undefined;
     return [
+      ...(shifted === undefined ? [] : [{ operator: "boundary-shift" as const, ...spanOf(token), replacement: shifted }]),
       ...(flipped === undefined ? [] : [{ operator: "comparison-flip" as const, ...spanOf(token), replacement: flipped }]),
       ...(swapped === undefined ? [] : [{ operator: "logical-swap" as const, ...spanOf(token), replacement: swapped }]),
     ];
