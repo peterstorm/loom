@@ -44,7 +44,7 @@ export function cliTaskRefusal(task: CliTask, place: CliPlace | null): string | 
 const PORT: CliWorkerPort = Object.freeze({
   signedIn: (provider) => isCliBackend(provider) && isCliSignedIn(provider, process.env),
   refusal: (task, place) => cliTaskRefusal(task, place ?? null),
-  usualRefusal: usualCliRefusal,
+  usualRefusal: (agent, backend) => usualCliRefusal(agent, backend, observeCliMachine(process.env)),
   run: (request) => runCliWorker(request),
 });
 

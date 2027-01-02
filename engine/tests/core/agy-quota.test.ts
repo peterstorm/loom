@@ -5,9 +5,14 @@ import { agyOutage as outageOf } from "../../src/core/agy-quota";
 const agyOutage = (error: string, usage: string | null, now: number, reported = false) => outageOf({ error, reported }, usage, "gemini-helium", now);
 
 const NOW = Date.parse("2026-12-25T10:00:00Z");
-const report = (...buckets: readonly Readonly<{ remaining_fraction: number; reset_time?: string }>[]) => JSON.stringify({
-  status: "SUCCESS", command: { data: { groups: [{ name: "Gemini Models", buckets: buckets.map((bucket) => ({ window: "weekly", ...bucket })) }] } },
+const groupsReport = (...groups: readonly unknown[]) => JSON.stringify({ status: "SUCCESS", command: { data: { groups } } });
+const quotaGroup = (name: string, models: string, remaining_fraction: number, reset_time = "2026-12-26T12:00:00Z") => ({
+  name,
+  description: `Models within this group: ${models}`,
+  buckets: [{ remaining_fraction, reset_time }],
 });
+const report = (...buckets: readonly Readonly<{ remaining_fraction: number; reset_time?: string }>[]) =>
+  groupsReport({ name: "Gemini Models", buckets: buckets.map((bucket) => ({ window: "weekly", ...bucket })) });
 const PLENTY = report({ remaining_fraction: 0.87, reset_time: "2026-12-28T12:00:00Z" });
 
 describe("why an agy run failed", () => {
@@ -32,21 +37,77 @@ describe("why an agy run failed", () => {
     ["the test at line 429 checks the rate limiter", null],
     ["could not open docs/design in the worktree", null],
     ["cannot read line 500 of a file with 503 lines", null],
+    ["documented usage limit in README", null],
   ])("is told by the error when quota is left: %s", (error, reason) => {
     expect(agyOutage(error, PLENTY, NOW)?.reason ?? null).toBe(reason);
   });
 
   it("is judged by the quota the model draws on, not by another model's", () => {
-    const group = (name: string, models: string, remaining_fraction: number) => ({ name, description: `Models within this group: ${models}`, buckets: [{ remaining_fraction, reset_time: "2026-12-26T12:00:00Z" }] });
-    const usage = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [group("Gemini Models", "Gemini Helium, Gemini Hydrogen", 0.9), group("Other Models", "Argon", 0)] } } });
-    const outage = (model: string, report = usage) => outageOf({ error: "agent failed", reported: true }, report, model, NOW);
+    const usage = groupsReport(quotaGroup("Gemini Models", "Gemini Helium, Gemini Hydrogen", 0.9), quotaGroup("Other Models", "Argon", 0));
+    const outage = (model: string, raw = usage) => outageOf({ error: "agent failed", reported: true }, raw, model, NOW);
     expect(outage("gemini-helium")).toBeNull();
     expect(outage("argon")?.reason).toBe("usage limit reached");
     // A model no group names may draw on any of them, so it is out only when all are, until the first is back.
     expect(outage("neon")).toBeNull();
+    // Generic words in group names ("Other", "Models") never match an unknown model by family.
+    expect(outage("other-unknown")).toBeNull();
+    expect(outage("models-unknown")).toBeNull();
     const spent = (name: string, reset_time: string) => ({ name, buckets: [{ remaining_fraction: 0, reset_time }] });
-    const allSpent = JSON.stringify({ status: "SUCCESS", command: { data: { groups: [spent("One", "2026-12-27T12:00:00Z"), spent("Two", "2026-12-26T12:00:00Z")] } } });
+    const allSpent = groupsReport(spent("One", "2026-12-27T12:00:00Z"), spent("Two", "2026-12-26T12:00:00Z"));
     expect(outage("neon", allSpent)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z"), scope: "model" });
+  });
+
+  it("matches agy 1.6.1 versioned, effort-suffixed, and orchestrator model IDs to their quota group", () => {
+    const geminiSpent = groupsReport(
+      quotaGroup("Gemini Models", "Gemini Neon, Gemini Carbon, Gemini Helium, Gemini Hydrogen, Orchestrator (Neon), Orchestrator (Carbon)", 0, "2026-12-26T12:00:00Z"),
+      quotaGroup("Claude and GPT models", "Claude Opus 5.5, Claude Sonnet 5.5", 0.38, "2026-12-27T12:00:00Z"),
+    );
+    const outage = (model: string, raw = geminiSpent) => outageOf({ error: "agent failed", reported: true }, raw, model, NOW);
+    for (const model of ["gemini-4-neon", "gemini-4-neon-xhigh", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator"]) {
+      expect(outage(model)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z"), scope: "model" });
+    }
+    expect(outage("claude-opus-5-5")).toBeNull();
+    expect(outage("claude-opus-5-5-high")).toBeNull();
+
+    // Dotted versions and effort suffixes match directly against a spent Claude group while Gemini has quota left.
+    const claudeSpent = groupsReport(
+      quotaGroup("Gemini Models", "Gemini Neon, Gemini Helium", 0.9, "2026-12-26T12:00:00Z"),
+      quotaGroup("Partner Models", "Claude Opus 5.5, Claude Sonnet 5.5", 0, "2026-12-27T12:00:00Z"),
+    );
+    for (const model of ["claude-opus-5-5", "claude-opus-5-5-high"]) {
+      expect(outage(model, claudeSpent)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-27T12:00:00Z"), scope: "model" });
+    }
+    expect(outage("gemini-4-neon", claudeSpent)).toBeNull();
+
+    // When a family is split across groups, a versioned or effort-suffixed ID still resolves uniquely by description and an unknown member never guesses.
+    const splitGemini = groupsReport(
+      quotaGroup("Gemini Pro Models", "Gemini Neon, Gemini Carbon", 0, "2026-12-26T12:00:00Z"),
+      quotaGroup("Gemini Flash Models", "Gemini Helium, Gemini Hydrogen", 0.9, "2026-12-27T12:00:00Z"),
+    );
+    expect(outage("gemini-4-neon", splitGemini)?.reason).toBe("usage limit reached");
+    expect(outage("gemini-4-neon-xhigh", splitGemini)?.reason).toBe("usage limit reached");
+    expect(outage("gemini-helium", splitGemini)).toBeNull();
+    expect(outage("gemini-5-unknown", splitGemini)).toBeNull();
+
+    // An ambiguous match at a specific tier never falls through to a coarser family match.
+    const ambiguousNeon = groupsReport(
+      quotaGroup("Gemini Models", "Gemini Neon", 0, "2026-12-26T12:00:00Z"),
+      quotaGroup("Preview Models", "Gemini Neon", 0.9, "2026-12-27T12:00:00Z"),
+    );
+    expect(outage("gemini-4-neon", ambiguousNeon)).toBeNull();
+
+    // Stripping numbers down to a single word never matches a multi-word model description.
+    const singleWordTrap = groupsReport(
+      quotaGroup("Other Models", "Gemini Neon", 0, "2026-12-26T12:00:00Z"),
+      quotaGroup("Extra Models", "Argon", 0.9, "2026-12-27T12:00:00Z"),
+    );
+    expect(outage("neon-4", singleWordTrap)).toBeNull();
+  });
+
+  it("reads quota wording as a model-scoped usage limit when the usage report could not prove it", () => {
+    expect(agyOutage("429 quota exceeded for model", null, NOW, true)).toMatchObject({ reason: "usage limit reached", scope: "model" });
+    expect(agyOutage("Individual quota reached", PLENTY, NOW, true)).toMatchObject({ reason: "usage limit reached", scope: "model" });
+    expect(agyOutage("You have reached your usage limit.", PLENTY, NOW, true)).toMatchObject({ reason: "usage limit reached", scope: "model" });
   });
 
   it("is the login when the run or the report says so", () => {
