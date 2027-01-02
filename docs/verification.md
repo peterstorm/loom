@@ -319,7 +319,9 @@ A pending Task whose list turns out wrong after population is repaired in place 
 
 ## Enrolling a critical-repair check
 
-Critical-remediation checks must use `required-file`. For other projects, here is a complete Vitest alternative whose fixed argv names the exact output file:
+When `.loom/verification-manifest.json` already declares `affectedRunner` (and optionally `acceptanceRunner`), critical remediation does **not** need a new entry in `checks`: pass `{"files": ["tests/repair-regression.test.ts"], "historicalRed": ...}` in the repair group's `checks` array and the engine executes the operator-frozen runner (`acceptanceRunner` when it shares `affectedRunner.cwd`, otherwise `affectedRunner`, or a secondary toolchain's runner under ADR-0207) over those exact test files without adding permanent `scope: "wave"` entries to the manifest.
+
+Only enroll a standalone check in `checks` when the repository has no `affectedRunner` or the check is not a test-file run. Enrolled critical-remediation checks must use `required-file`. For other projects, here is a complete Vitest alternative whose fixed argv names the exact output file:
 
 <!-- wire-example: verification-manifest -->
 ```json

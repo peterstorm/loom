@@ -184,12 +184,20 @@ the user did not give. List the deferred advisories in the plan, or in the repor
 when no fix follows and no plan is written, and offer to file them as one
 issue. A first round keeps the default above (`triage-on-merit`).
 
-### A repair needs an enrolled check
+### A repair needs an enrolled check or runner
 
-A `repaired` critical selects its check from `.loom/verification-manifest.json`.
-Look for that file as soon as one critical is `repaired`, not in Phase 4. When
-the repository has none, install one made from its own test runner, as part of
-this fix:
+A `repaired` critical verifies its fix using `.loom/verification-manifest.json`.
+When the manifest declares `affectedRunner` (and optionally `acceptanceRunner`),
+prefer targeting the repair's regression test files directly with
+`{"files": ["tests/repair-regression.test.ts"], "historicalRed": ...}` in
+`defectFamily.groups[].checks`: the engine runs the operator-frozen runner over
+those test files without editing `.loom/verification-manifest.json` or adding
+permanent `scope: "wave"` checks. You can also select a fixed manifest `checkId`
+(such as `project:verify` or `project:tests`).
+
+Look for `.loom/verification-manifest.json` as soon as one critical is `repaired`,
+not in Phase 4. When the repository has none, install one made from its own test
+runner, as part of this fix:
 
 ```bash
 git check-ignore -q .loom/completion-reports/tests.xml || printf '\n.loom/completion-reports/\n' >> .gitignore
@@ -338,8 +346,10 @@ bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration start remediation
 JSON
 ```
 
-For critical repairs, copy real Finding IDs and selected manifest check IDs;
-do not reuse these placeholders literally:
+For critical repairs, copy real Finding IDs and target regression test files
+through the manifest's operator-frozen runner (`files`) — no manifest edit
+needed — or select a manifest `checkId` (do not reuse these placeholders
+literally):
 
 <!-- wire-example: remediation-start -->
 ```json
@@ -378,7 +388,7 @@ do not reuse these placeholders literally:
         },
         "checks": [
           {
-            "checkId": "project:repair-regression",
+            "files": ["tests/repair-regression.test.ts"],
             "historicalRed": {
               "kind": "historical-red",
               "provenance": "DECLARED",

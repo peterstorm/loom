@@ -240,7 +240,7 @@ export async function prepareRemediationFacadeStart(
       reviewedPaths: paths.state.authority.reviewedScope.paths,
       supportPaths: request.input.supportPaths,
       siblingPaths: accounting.value.siblingPaths,
-      inputSourcePaths: [],
+      inputSourcePaths: accounting.value.selectedCheckFiles,
     },
     runDirectory: runReference.value.runDirectory,
   }, repositoryWitness.value);
