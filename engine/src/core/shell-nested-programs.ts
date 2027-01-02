@@ -173,8 +173,30 @@ const distinct = <Handed extends HandedText>(texts: readonly Handed[]): readonly
 /** Commands whose OUTPUT is the content of their files, or else of their stdin. */
 const FILE_READERS: ReadonlySet<string> = new Set(["cat", "tac", "head", "tail", "less", "more"]);
 const MAX_PRINTED_FILES = 8;
-/** The options of `head`/`tail` that take the next word as their value, not as a file operand. */
-const FILE_READER_OPTION_VALUE: ReadonlySet<string> = new Set(["-n", "-c", "--lines", "--bytes"]);
+/** A file reader's options that take a value: short letters and long names (long names may be abbreviated as GNU does). */
+type ReaderOptions = Readonly<{ short: string; long: readonly string[] }>;
+const NO_READER_OPTIONS: ReaderOptions = Object.freeze({ short: "", long: [] });
+const FILE_READER_OPTIONS: Readonly<Record<string, ReaderOptions>> = Object.freeze({
+  cat: NO_READER_OPTIONS,
+  tac: { short: "s", long: ["--separator"] },
+  head: { short: "nc", long: ["--lines", "--bytes"] },
+  tail: { short: "ncs", long: ["--lines", "--bytes", "--sleep-interval", "--pid"] },
+  less: { short: "pP", long: ["--pattern"] },
+  more: NO_READER_OPTIONS,
+});
+
+/** Does `word` (already unquoted, starting with `-`) take the next word as its value? */
+function optionTakesNextValue(word: string, options: ReaderOptions): boolean {
+  if (word.startsWith("--")) {
+    if (word.includes("=")) return false;
+    return options.long.filter((one) => one.startsWith(word)).length === 1;
+  }
+  for (let at = 1; at < word.length; at++) {
+    if (!options.short.includes(word[at] as string)) continue;
+    return at === word.length - 1;
+  }
+  return false;
+}
 
 /** The file operands of a file reader, `-` kept as the stdin operand; an option's value is no file. */
 function fileOperands({ head, args }: SegmentCommand): readonly string[] {
@@ -189,7 +211,7 @@ function fileOperands({ head, args }: SegmentCommand): readonly string[] {
       continue;
     }
     if (bare === "--") { afterEnd = true; continue; }
-    if ((head === "head" || head === "tail") && FILE_READER_OPTION_VALUE.has(bare)) index++;
+    if (optionTakesNextValue(bare, FILE_READER_OPTIONS[head] ?? NO_READER_OPTIONS)) index++;
   }
   return operands;
 }

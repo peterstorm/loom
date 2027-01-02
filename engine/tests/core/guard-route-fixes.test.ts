@@ -80,6 +80,10 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     ["a later device redirect overriding a file", `echo 'rm -rf /protected/dir/x' > notes > /dev/stdout; bash`, "unopened-text"],
     ["a later fd duplication overriding a file", `echo 'rm -rf /protected/dir/x' > notes >&2; bash`, "unopened-text"],
     ["a wrapped reader in a command substitution", `eval "$(timeout 5 cat)" <<'EOF'\nrm -rf /protected/dir/x\nEOF`, "authority-path-write"],
+    ["a bare assignment before a spaced redirect", `T=/protected > /dev/null; rm -rf "$T/dir/x"`, "authority-path-write"],
+    ["a bare assignment before a fused redirect", `T=/protected >/dev/null; rm -rf "$T/dir/x"`, "authority-path-write"],
+    ["a bare assignment before an fd redirect", `T=/protected 2>/dev/null; rm -rf "$T/dir/x"`, "authority-path-write"],
+    ["an assignment behind a leading redirect", `>/dev/null D=/protected/other; rm -rf "$D/../dir/x"`, "authority-path-write"],
   ])("%s → %s", (_label, command, rule) => {
     expect(authorityRule(command)).toBe(rule);
   });
@@ -99,6 +103,9 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     expect(ruleIn(context, "head -c 100 < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, "tail --lines 5 < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, "head --bytes 100 < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "head --line 100 < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "tac -s : < evil.sh | bash")).toBe("authority-helper-operation");
+    expect(ruleIn(context, "tail -s 1 -f < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, "cat /dev/null - < evil.sh | bash")).toBe("authority-helper-operation");
     expect(ruleIn(context, `eval "$(< /repo/evil.sh)"`)).toBe("authority-helper-operation");
     expect(ruleIn(context, `bash -c "$(< /repo/evil.sh)"`)).toBe("authority-helper-operation");
@@ -153,6 +160,41 @@ describe("guard-subagent-authority — a whole spelling, operator and binding re
     const gitContext: SubagentAuthorityContext = { ...PROTECTED_DIR_CONTEXT, protectedDirectories: [] };
     expect(gitInvocations(`a="$(printf '%*s' 0 'git reset --hard')"; eval "$a"`, gitContext)).toMatchObject([{ kind: "unread-line" }]);
     expect(decideSharedTreeGit(`a="$(printf '%*s' 0 'git reset --hard')"; eval "$a"`, gitContext, () => ({ kind: "project" }))).not.toBeNull();
+    const deep = `bash -c "$($($($($($($(g\\it reset --hard)))))))"`;
+    expect(gitInvocations(deep, gitContext)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "unread-line", cause: "unread-program" })]));
+    expect(decideSharedTreeGit(deep, gitContext, () => ({ kind: "project" }))).not.toBeNull();
+  });
+
+  it("keeps both the static and the runtime-fed verify invocation of the same text", () => {
+    const text = "loom helper security-audit verify --out /repo/run.json --from run.v1";
+    const found = securityAuditVerifyInvocations(`${text}; a="${text}"; eval "$a"`, PROTECTED_DIR_CONTEXT);
+    expect(found.map((one) => one.kind)).toEqual(expect.arrayContaining(["static", "unresolved"]));
+  });
+
+  it("keeps a typed loose git write when a script has the same segment", () => {
+    const context: SubagentAuthorityContext = {
+      ...PROTECTED_DIR_CONTEXT,
+      cwd: "/work/shop",
+      protectedDirectories: [],
+      filesystem: {
+        canonicalize: (path) => path,
+        readScript: (path) => path === "/work/shop/s.sh"
+          ? { kind: "text", text: "cd /elsewhere\ngit reset --hard\n" }
+          : { kind: "unreadable", reason: "not this script" },
+      },
+    };
+    const repositoryAt = (path: string) => path.startsWith("/work/shop")
+      ? { kind: "project" as const }
+      : { kind: "elsewhere" as const };
+    expect(decideSharedTreeGit(`bash s.sh; x='git reset --hard'; eval "$x"`, context, repositoryAt)).not.toBeNull();
+    const twoStarts: SubagentAuthorityContext = {
+      ...context,
+      cwd: "/repo",
+      filesystem: { canonicalize: (path) => path, readScript: () => ({ kind: "unreadable", reason: "no script" }) },
+    };
+    const probe = (path: string) => path.startsWith("/tmp/other") ? { kind: "elsewhere" as const } : { kind: "project" as const };
+    const command = `cd /tmp/other && bash -c 'git reset --hard'; x='git reset --hard'; echo "$x" | sh`;
+    expect(decideSharedTreeGit(command, twoStarts, probe)).not.toBeNull();
   });
 
   it("does not trust a relative read-only script after a move it cannot place", () => {

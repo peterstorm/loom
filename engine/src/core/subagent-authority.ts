@@ -1110,7 +1110,13 @@ function assignmentsOf(words: readonly string[]): readonly Assignment[] {
     leading.push(assignment);
     at++;
   }
-  if (at === words.length && leading.length > 0) return leading;
+  let commandAt = at;
+  while (commandAt < words.length) {
+    const redirect = redirectsInWord(words[commandAt] as string);
+    if (redirect === null || redirect.before !== "") break;
+    commandAt += redirect.redirects.at(-1)?.inline === "" ? 2 : 1;
+  }
+  if (commandAt === words.length && leading.length > 0) return leading;
   if (leading.length === 0) {
     const loop = loopHeader(words);
     if (loop !== null) {
@@ -1121,8 +1127,8 @@ function assignmentsOf(words: readonly string[]): readonly Assignment[] {
     }
   }
   const prefix = leading.map((one): Assignment => ({ ...one, form: "prefix" }));
-  if (at >= words.length || !DECLARATION_HEADS.has(unquote(words[at] as string))) return prefix;
-  const declarations = words.slice(at + 1).flatMap((word) => {
+  if (commandAt >= words.length || !DECLARATION_HEADS.has(unquote(words[commandAt] as string))) return prefix;
+  const declarations = words.slice(commandAt + 1).flatMap((word) => {
     const assignment = parse(word, "declaration");
     return assignment === null ? [] : [assignment];
   });
@@ -2765,8 +2771,12 @@ export function readAuthorityLine(raw: string, observed: SubagentAuthorityContex
     const found = scoped === null ? collectFromLine(line, context, scope, reader) : collectReadings(scoped, context, scope, reader);
     const loose = scoped === null ? [] : collectLooseTexts(wideScoped(scoped, line, scope), context, parse, reader, found);
     const known = new Set(found.map(foundIdentity));
-    const segments = new Set(found.flatMap((one) => typeof (one as { readonly segment?: unknown }).segment === "string" ? [one.segment] : []));
-    const all = [...found, ...loose.filter((one) => !known.has(foundIdentity(one)) && !segments.has(one.segment))];
+    const sameUnresolved = (left: Found, right: Found): boolean => {
+      if ((left as { readonly kind?: unknown }).kind !== "unresolved" || (right as { readonly kind?: unknown }).kind !== "unresolved") return false;
+      return left.segment === right.segment ||
+        (left as { readonly reason?: unknown }).reason === (right as { readonly reason?: unknown }).reason;
+    };
+    const all = [...found, ...loose.filter((one) => !known.has(foundIdentity(one)) && !found.some((existing) => sameUnresolved(existing, one)))];
     return isSpent(budget) ? [reader.tooMuch(commandShown(command))] : all;
   };
   return {
@@ -2853,6 +2863,8 @@ type LineReader<Found> = Readonly<{
   code: (code: InterpreterCode, segment: string) => readonly Found[];
   unread: (unread: UnreadText, scope: PathScope) => readonly Found[];
   fed: (found: readonly Found[], source: string) => readonly Found[];
+  /** Does an unread loose text add a finding when the detailed reading already found what it found? */
+  looseUnread: (existing: readonly Found[]) => boolean;
   tooMuch: (command: string) => Found;
 }>;
 
@@ -2877,13 +2889,9 @@ function collectLooseTexts<Found extends Readonly<{ segment: string }>>(
   // not a script file's own words, so its origin is the typed line's while its placement stays what the line reaches.
   const scope: PathScope = { ...looseScopeOf(everywhere), mode: "typed" };
   const found: Found[] = [];
-  const alreadyUnresolved = existing.some((one) => {
-    const kind = (one as { readonly kind?: unknown }).kind;
-    return kind === "unresolved" || kind === "unread-line";
-  });
   for (const one of looseTexts(line.text, scope.budget, () => false)) {
     if (one.kind === "unread") {
-      if (!alreadyUnresolved) append(found, reader.unread({ kind: "unread-program", segment: commandShown(line.text), source: one.source, reason: one.reason }, scope));
+      if (reader.looseUnread(existing)) append(found, reader.unread({ kind: "unread-program", segment: commandShown(line.text), source: one.source, reason: one.reason }, scope));
       continue;
     }
     append(found, reader.fed(collectFromLine(parse(one.text, 1), context, scope, reader), one.source));
@@ -2989,6 +2997,7 @@ const verifyReader = (context: LiteralContext, budget: ReadingBudget): LineReade
   unread: unreadVerifyInvocations,
   fed: (found, source) => found.map(({ segment }) =>
     ({ kind: "unresolved", segment, reason: `the invocation is fed to the shell from ${source} at runtime` })),
+  looseUnread: (existing) => !existing.some((one) => one.kind === "unresolved"),
   tooMuch: (segment) => ({
     kind: "unresolved",
     segment,
@@ -3123,6 +3132,7 @@ const GIT_READER: LineReader<FoundGitInvocation> = {
     .with({ kind: "unparseable" }, ({ kind, text, spellings }) => [{ kind: "unread-line", cause: kind, segment: text, spellings }])
     .exhaustive(),
   fed: (found) => found,
+  looseUnread: () => true,
   tooMuch: (segment) => ({ kind: "unread-line", cause: "too-much", segment }),
 };
 
