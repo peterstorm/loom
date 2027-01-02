@@ -225,9 +225,7 @@ function selectCallees(
     ...siblingPaths.map((path): readonly [string, "sibling"] => [path, "sibling"]),
   ]) {
     if (callees.length >= MAX_CALLEE_MODULES) break;
-    const text = files.get(path);
-    if (text === undefined) continue;
-    const summary = summarizeModule(path, relation, text);
+    const summary = summarizeModule(path, relation, files.get(path) ?? "");
     if (summary !== null) callees.push(summary);
   }
   return Object.freeze(callees);

@@ -67,15 +67,7 @@ const callerStemOf = (path: string): string => {
   return dir === "" ? "" : dir.slice(dir.lastIndexOf("/") + 1);
 };
 
-/**
- * Find out-of-scope tracked TS/JS files mentioning any Task implementation
- * stem (or containing directory name for barrel `index.*` files) via `git grep`
- * (capped at `MAX_CALLER_CANDIDATES`, fail-open). Root-level `index.*` files
- * have no directory stem and are skipped.
- */
-function candidateCallerPaths(realRoot: string, taskImplFiles: readonly string[], taskSet: ReadonlySet<string>): readonly string[] {
-  const stems = [...new Set(taskImplFiles.map(callerStemOf).filter((stem) => stem !== ""))];
-  if (stems.length === 0) return [];
+function grepCallerCandidates(realRoot: string, stems: readonly string[], taskSet: ReadonlySet<string>): readonly string[] {
   const args = ["grep", "-l", "-F", ...stems.flatMap((stem) => ["-e", stem]), "--", "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"];
   try {
     const out = runGit(args, { output: "text", cwd: realRoot });
@@ -91,21 +83,28 @@ function candidateCallerPaths(realRoot: string, taskImplFiles: readonly string[]
   }
 }
 
+/**
+ * Find out-of-scope tracked TS/JS files mentioning any Task implementation
+ * stem (or containing directory name for barrel `index.*` files) via `git grep`
+ * (capped at `MAX_CALLER_CANDIDATES`, fail-open). Root-level `index.*` files
+ * have no directory stem and are skipped.
+ */
+function candidateCallerPaths(realRoot: string, taskImplFiles: readonly string[], taskSet: ReadonlySet<string>): readonly string[] {
+  const stems = [...new Set(taskImplFiles.map(callerStemOf).filter((stem) => stem !== ""))];
+  return stems.length === 0 ? [] : grepCallerCandidates(realRoot, stems, taskSet);
+}
+
 function loadTaskAndImportedFiles(
   taskImplFiles: readonly string[],
   files: Map<string, string>,
-  load: (relPath: string) => void,
+  load: (relPath: string) => boolean,
 ): void {
   for (const implPath of taskImplFiles) {
     load(implPath);
     const text = files.get(implPath);
     if (text === undefined) continue;
     for (const specifier of moduleImportedNames(implPath, text).keys()) {
-      for (const candidate of resolutionCandidates(implPath, specifier, [])) {
-        if (!isBriefContextSource(candidate)) continue;
-        load(candidate);
-        if (files.has(candidate)) break;
-      }
+      resolutionCandidates(implPath, specifier, []).filter(isBriefContextSource).some(load);
     }
   }
 }
@@ -156,10 +155,12 @@ export function observeBriefCodeContext(
 
   const taskSet = new Set(taskFiles);
   const files = new Map<string, string>();
-  const load = (relPath: string): void => {
-    if (files.has(relPath)) return;
-    const text = readTextBounded(realRoot, relPath);
-    if (text !== null) files.set(relPath, text);
+  const load = (relPath: string): boolean => {
+    if (!files.has(relPath)) {
+      const text = readTextBounded(realRoot, relPath);
+      if (text !== null) files.set(relPath, text);
+    }
+    return files.has(relPath);
   };
 
   loadTaskAndImportedFiles(taskImplFiles, files, load);

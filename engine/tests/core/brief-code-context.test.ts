@@ -244,7 +244,7 @@ describe("deriveBriefCodeContext & renderBriefCodeContext", () => {
       files: new Map([["src/helper.ts", "export const x = 1;"]]),
       isTestFile: isTest,
     });
-    expect(ctx).toEqual(EMPTY_BRIEF_CODE_CONTEXT);
+    expect(ctx).toBe(EMPTY_BRIEF_CODE_CONTEXT);
     expect(renderBriefCodeContext(ctx)).toBe("");
   });
 
@@ -255,6 +255,7 @@ describe("deriveBriefCodeContext & renderBriefCodeContext", () => {
       ["tests/core/pricing.test.ts", 'import { price } from "../../src/core/pricing";\nexport const t = price();'],
       ["src/core/helper.test.ts", paddedModule("colocatedTestHelper", 20)],
       ["src/other/unrelated.ts", "export const unrelated = 1;"],
+      ["lib/far/distant.ts", paddedModule("distantHelper", 20)],
       ["src/other/consumer.d.ts", 'import { price } from "../core/pricing";\nexport declare const d: typeof price;'],
       ["tests/integration/orders.test.ts", 'import { readFileSync } from "node:fs";\nimport { unrelated } from "../../src/other/unrelated";\nimport { price } from "../../src/core/pricing";\nexport const itCall = () => { void readFileSync; return price() + unrelated; };'],
     ]);
@@ -541,7 +542,8 @@ describe("observeBriefCodeContext shell & renderTaskImplementationBrief integrat
     const dir = makeTempDir();
     const observed = observeBriefCodeContext(dir, { file_list: ["src/new-feature/index.ts"] }, undefined);
     expect(observed).toEqual(EMPTY_BRIEF_CODE_CONTEXT);
-    expect(observeBriefCodeContext(join(dir, "missing-root"), { file_list: ["src/a.ts"] }, undefined)).toEqual(EMPTY_BRIEF_CODE_CONTEXT);
+    expect(observeBriefCodeContext(join(dir, "missing-root"), { file_list: ["src/a.ts"] }, undefined)).toBe(EMPTY_BRIEF_CODE_CONTEXT);
+    expect(observeBriefCodeContext(dir, { file_list: ["docs/readme.md"] }, undefined)).toBe(EMPTY_BRIEF_CODE_CONTEXT);
   });
 
   it("enforces exact directory-read (60) and caller-candidate (120) budgets in observeBriefCodeContext", () => {
