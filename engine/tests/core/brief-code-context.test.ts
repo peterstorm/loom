@@ -4,7 +4,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -30,12 +30,14 @@ import {
 } from "../../src/core/implementation-brief";
 import { authorizeImplementationSpawn } from "../../src/core/implementation-retry";
 import { parseSpec } from "../../src/core/parse-spec";
+import { derivePendingTaskProof } from "../../src/core/proof-obligations";
 import type { SpecIndexAvailability } from "../../src/core/requirement-coverage";
 import { readTsExportSignatures } from "../../src/core/skeleton/ts-surface";
 import { deriveTaskImplementationDispatch } from "../../src/core/task-implementation-dispatch";
 import { findResidualPlaceholders } from "../../src/core/validate-template-substitution";
 import { observeBriefCodeContext } from "../../src/orchestration/brief-code-context";
 import { IMPLEMENTATION_BRIEF_TEMPLATE, renderTaskImplementationBrief } from "../../src/orchestration/implementation-brief";
+import { parseTaskGraph } from "../../src/state-manager";
 import type { PlanInvariant, Task } from "../../src/types";
 import { LOOM_PACKAGE_ROOT } from "../../src/utils/loom-package-root";
 import { digest } from "../fixtures/acceptance-fixtures";
@@ -49,7 +51,9 @@ import { NO_TASK_ADVISORIES } from "../fixtures/task-advisories";
 import { distillTaskFixture, graphFixture, taskFixture } from "../fixtures/task-lifecycle";
 import { NO_I6_REPAIR } from "../../src/core/i6-restore-scope";
 import { frozenManifestWith } from "../fixtures/skeleton-builders";
+import { frozenDocument } from "../fixtures/manifest-documents";
 import { cleanupSkeletonRepos, PATHS, skeletonRepo } from "../fixtures/skeleton-repo";
+import { preI6DefaultVerificationManifest } from "../../src/core/verification-manifest";
 
 const TEMPLATE = readFileSync(join(LOOM_PACKAGE_ROOT, IMPLEMENTATION_BRIEF_TEMPLATE), "utf8");
 const RULES: ReadonlyMap<RuleDocument, string> = new Map(RULE_DOCUMENTS.map((name) =>
@@ -139,6 +143,14 @@ const paddedModule = (name: string, lines: number): string => [
   "}",
 ].join("\n");
 
+const initGitRepo = (dir: string): void => {
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  execFileSync("git", ["add", "."], { cwd: dir });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+};
+
 const tempDirs: string[] = [];
 const makeTempDir = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "loom-brief-ctx-"));
@@ -155,7 +167,7 @@ afterEach(() => {
 });
 
 describe("readTsExportSignatures", () => {
-  it("extracts functions, typed/arrow/plain variables, types, interfaces, classes, enums, and re-exports", () => {
+  it("extracts functions, default exports, typed/arrow/plain variables, types, interfaces, classes, enums, and re-exports", () => {
     const source = [
       "const internalOnly = 1;",
       "export function computeTotal(a: number, b: number): number { return a + b; }",
@@ -171,6 +183,7 @@ describe("readTsExportSignatures", () => {
       "export interface Ledger { readonly entries: readonly string[]; }",
       "export interface Box<T, U> { readonly left: T; readonly right: U; }",
       "export class Pricer { run(): void {} }",
+      "export default class DefaultPricer { run(): void {} }",
       "export default class { anonymous(): void {} }",
       "export enum Currency { EUR, USD }",
       'export * from "./shared";',
@@ -181,7 +194,7 @@ describe("readTsExportSignatures", () => {
     const signatures = readTsExportSignatures("src/pricing.ts", source);
     expect(signatures).toEqual([
       "function computeTotal(a: number, b: number): number",
-      "function fallback(x: string): void",
+      "default function fallback(x: string): void",
       "declare function externalCheck(flag: boolean): string;",
       "const RATE: number",
       "const applyRate = (amount: number, rate: number): number => …",
@@ -192,6 +205,7 @@ describe("readTsExportSignatures", () => {
       "interface Ledger",
       "interface Box<T, U>",
       "class Pricer",
+      "default class DefaultPricer",
       "enum Currency",
       'export * from "./shared"',
       'export * as helpers from "./helpers"',
@@ -203,7 +217,7 @@ describe("readTsExportSignatures", () => {
     const longType = `export type VeryLongUnion =\n  | "${"a".repeat(60)}"\n  | "${"b".repeat(60)}"\n  | "${"c".repeat(60)}";`;
     const [sig] = readTsExportSignatures("src/long.ts", longType);
     expect(sig).toBeDefined();
-    expect(sig!.length).toBeLessThanOrEqual(140);
+    expect(sig!.length).toBe(140);
     expect(sig!.endsWith("…")).toBe(true);
     expect(sig).not.toContain("\n");
   });
@@ -232,6 +246,35 @@ describe("deriveBriefCodeContext & renderBriefCodeContext", () => {
     });
     expect(ctx).toEqual(EMPTY_BRIEF_CODE_CONTEXT);
     expect(renderBriefCodeContext(ctx)).toBe("");
+  });
+
+  it("excludes in-scope task files from all sections and excludes out-of-scope test files from callees and exemplars", () => {
+    const files = new Map<string, string>([
+      ["src/core/pricing.ts", 'import { readFileSync } from "node:fs";\nimport { colocatedTestHelper } from "./helper.test";\nexport function price(): number { void readFileSync; return colocatedTestHelper(1); }'],
+      ["src/core/checkout.ts", 'import { price } from "./pricing";\nexport function checkout(): number { return price(); }'],
+      ["tests/core/pricing.test.ts", 'import { price } from "../../src/core/pricing";\nexport const t = price();'],
+      ["src/core/helper.test.ts", paddedModule("colocatedTestHelper", 20)],
+      ["src/other/unrelated.ts", "export const unrelated = 1;"],
+      ["src/other/consumer.d.ts", 'import { price } from "../core/pricing";\nexport declare const d: typeof price;'],
+      ["tests/integration/orders.test.ts", 'import { readFileSync } from "node:fs";\nimport { unrelated } from "../../src/other/unrelated";\nimport { price } from "../../src/core/pricing";\nexport const itCall = () => { void readFileSync; return price() + unrelated; };'],
+    ]);
+
+    const ctx = deriveBriefCodeContext({
+      taskFiles: ["src/core/pricing.ts", "src/core/checkout.ts", "tests/core/pricing.test.ts"],
+      files,
+      isTestFile: isTest,
+    });
+
+    expect(ctx.callees).toEqual([]);
+    expect(ctx.exemplars).toEqual([]);
+    expect(ctx.callers).toEqual({
+      shown: [{
+        callerPath: "tests/integration/orders.test.ts",
+        targetPath: "src/core/pricing.ts",
+        imports: { kind: "named", names: ["price"] },
+      }],
+      omitted: 0,
+    });
   });
 
   it("prioritizes imported callees before same-directory siblings and enforces module & signature caps", () => {
@@ -266,10 +309,11 @@ describe("deriveBriefCodeContext & renderBriefCodeContext", () => {
     expect(rendered).toContain("… (+4 more exports)");
   });
 
-  it("collects out-of-scope callers with imported names, handles side-effect imports, and caps at MAX_EXTERNAL_CALLERS", () => {
+  it("merges duplicate specifiers per (caller, target), handles side-effect imports, and caps at MAX_EXTERNAL_CALLERS", () => {
     const files = new Map<string, string>([
-      ["src/core/pricing.ts", "export const price = () => 1;"],
+      ["src/core/pricing.ts", "export const price = () => 1;\nexport const tax = () => 2;"],
       ["src/app/side-effect.ts", 'import "../core/pricing";'],
+      ["src/app/dup.ts", 'import { tax } from "../core/pricing";\nimport { price } from "../core/pricing.ts";\nexport const both = () => price() + tax();'],
       ...Array.from({ length: MAX_EXTERNAL_CALLERS + 2 }, (_, i) => [
         `src/app/caller-${String(i).padStart(2, "0")}.ts`,
         `import { price } from "../core/pricing";\nexport const c${i} = price;`,
@@ -282,28 +326,39 @@ describe("deriveBriefCodeContext & renderBriefCodeContext", () => {
       isTestFile: isTest,
     });
 
-    expect(ctx.callers.length).toBe(MAX_EXTERNAL_CALLERS);
-    expect(ctx.omittedCallers).toBe(3);
-    expect(ctx.callers[0]).toEqual({
+    expect(ctx.callers).not.toBeNull();
+    expect(ctx.callers!.shown.length).toBe(MAX_EXTERNAL_CALLERS);
+    expect(ctx.callers!.omitted).toBe(4);
+    expect(ctx.callers!.shown[0]).toEqual({
       callerPath: "src/app/caller-00.ts",
       targetPath: "src/core/pricing.ts",
-      importedNames: ["price"],
+      imports: { kind: "named", names: ["price"] },
     });
 
-    const sideEffectCtx = deriveBriefCodeContext({
+    const mergedCtx = deriveBriefCodeContext({
       taskFiles: ["src/core/pricing.ts"],
       files: new Map([
-        ["src/core/pricing.ts", "export const price = () => 1;"],
+        ["src/core/pricing.ts", "export const price = () => 1;\nexport const tax = () => 2;"],
+        ["src/app/dup.ts", 'import { tax } from "../core/pricing";\nimport { price } from "../core/pricing.ts";\nexport const both = () => price() + tax();'],
         ["src/app/side-effect.ts", 'import "../core/pricing";'],
       ]),
       isTestFile: isTest,
     });
-    const renderedSideEffect = renderBriefCodeContext(sideEffectCtx);
-    expect(renderedSideEffect).toContain("`src/app/side-effect.ts` imports side-effect import from `src/core/pricing.ts`");
+    expect(mergedCtx.callers).toEqual({
+      shown: [
+        { callerPath: "src/app/dup.ts", targetPath: "src/core/pricing.ts", imports: { kind: "named", names: ["price", "tax"] } },
+        { callerPath: "src/app/side-effect.ts", targetPath: "src/core/pricing.ts", imports: { kind: "side-effect" } },
+      ],
+      omitted: 0,
+    });
+
+    const renderedMerged = renderBriefCodeContext(mergedCtx);
+    expect(renderedMerged).toContain("`src/app/dup.ts` imports `price`, `tax` from `src/core/pricing.ts`");
+    expect(renderedMerged).toContain("`src/app/side-effect.ts` imports side-effect import from `src/core/pricing.ts`");
 
     const renderedCapped = renderBriefCodeContext(ctx);
     expect(renderedCapped).toContain("### Out-of-Scope Callers");
-    expect(renderedCapped).toContain("… (+3 more out-of-scope callers)");
+    expect(renderedCapped).toContain("… (+4 more out-of-scope callers)");
   });
 
   it("selects non-barrel same-directory exemplars near 80 lines ahead of barrels and parent-layer siblings, truncating by lines and chars", () => {
@@ -325,7 +380,9 @@ describe("deriveBriefCodeContext & renderBriefCodeContext", () => {
 
     expect(ctx.exemplars.length).toBe(MAX_EXEMPLARS);
     expect(ctx.exemplars.map((e) => e.path)).toEqual(["src/core/ideal.tsx", "src/core/oversized.js"]);
+    expect(ctx.exemplars[0]!.proximity).toEqual({ kind: "same-directory", dir: "src/core" });
     expect(ctx.exemplars[0]!.truncated).toBe(true);
+    expect(ctx.exemplars[0]!.excerpt.split("\n").length).toBe(MAX_EXEMPLAR_LINES);
     expect(ctx.exemplars[1]!.truncated).toBe(true);
 
     const rendered = renderBriefCodeContext(ctx);
@@ -344,55 +401,176 @@ describe("deriveBriefCodeContext & renderBriefCodeContext", () => {
     });
     expect(charTruncated.exemplars[0]).toMatchObject({
       path: "src/other/char-heavy.jsx",
-      reason: "nearby module in src/other",
+      proximity: { kind: "nearby-layer", dir: "src/other" },
       truncated: true,
     });
-    expect(charTruncated.exemplars[0]!.excerpt.length).toBeLessThanOrEqual(MAX_EXEMPLAR_CHARS);
+    expect(charTruncated.exemplars[0]!.excerpt.length).toBe(MAX_EXEMPLAR_CHARS);
+    expect(renderBriefCodeContext(charTruncated)).toContain("nearby module in src/other");
     expect(renderBriefCodeContext(charTruncated)).toContain("```jsx");
+  });
+
+  it("renders short exemplars without the truncation marker and widens backtick fences when excerpts contain triple backticks", () => {
+    const withTicks = [
+      "/** Example:\n * ```ts\n * run(1);\n * ```\n */",
+      ...paddedModule("run", 12).split("\n"),
+    ].join("\n");
+    const ctx = deriveBriefCodeContext({
+      taskFiles: ["src/core/target.ts"],
+      files: new Map([
+        ["src/core/target.ts", "export const target = 1;"],
+        ["src/core/short.ts", withTicks],
+      ]),
+      isTestFile: isTest,
+    });
+
+    expect(ctx.exemplars).toHaveLength(1);
+    expect(ctx.exemplars[0]!.truncated).toBe(false);
+    const rendered = renderBriefCodeContext(ctx);
+    expect(rendered).toContain("````typescript");
+    expect(rendered).toContain("\n````");
+    expect(rendered).not.toContain("// ... (truncated)");
+  });
+
+  it("enforces exact exemplar minimum-line and truncation boundaries", () => {
+    const sevenLines = Array.from({ length: 7 }, (_, i) => `export const a${i} = ${i};`).join("\n");
+    const eightLines = Array.from({ length: 8 }, (_, i) => `export const b${i} = ${i};`).join("\n");
+    const exactMaxLines = Array.from({ length: MAX_EXEMPLAR_LINES }, (_, i) => `export const c${i} = ${i};`).join("\n");
+    const ctx = deriveBriefCodeContext({
+      taskFiles: ["src/core/target.ts"],
+      files: new Map([
+        ["src/core/target.ts", "export const target = 1;"],
+        ["src/core/seven.ts", sevenLines],
+        ["src/core/eight.ts", eightLines],
+        ["src/core/fifty.ts", exactMaxLines],
+      ]),
+      isTestFile: isTest,
+    });
+    expect(ctx.exemplars.map((e) => e.path)).toEqual(["src/core/fifty.ts", "src/core/eight.ts"]);
+    expect(ctx.exemplars[0]!.truncated).toBe(false);
+    expect(ctx.exemplars[1]!.truncated).toBe(false);
   });
 });
 
 describe("observeBriefCodeContext shell & renderTaskImplementationBrief integration", () => {
-  it("observes callees, git-grep external callers, and nearby exemplars from a real git repository", () => {
+  it("observes callees, git-grep external callers (including barrel index.ts), and nearby exemplars while skipping huge and symlinked files", () => {
     const repo = makeTempDir();
-    mkdirSync(join(repo, "src", "core"), { recursive: true });
+    const outside = makeTempDir();
+    writeFileSync(join(outside, "secret.ts"), paddedModule("leakedSecret", 20));
+    mkdirSync(join(repo, "src", "core", "pricing"), { recursive: true });
     mkdirSync(join(repo, "src", "shared"), { recursive: true });
     mkdirSync(join(repo, "src", "api"), { recursive: true });
 
     writeFileSync(join(repo, "src", "shared", "money.ts"), "export type Money = { readonly cents: number };\nexport function addMoney(a: Money, b: Money): Money { return { cents: a.cents + b.cents }; }\n");
-    writeFileSync(join(repo, "src", "core", "pricing.ts"), 'import { addMoney, type Money } from "../shared/money";\nexport function quote(a: Money, b: Money): Money { return addMoney(a, b); }\n');
-    writeFileSync(join(repo, "src", "core", "discounts.ts"), paddedModule("discount", 15));
+    writeFileSync(join(repo, "src", "core", "pricing", "index.ts"), 'import { addMoney, type Money } from "../../shared/money";\nexport function quote(a: Money, b: Money): Money { return addMoney(a, b); }\n');
+    writeFileSync(join(repo, "src", "core", "pricing", "discounts.ts"), paddedModule("discount", 15));
     writeFileSync(join(repo, "src", "api", "orders-route.ts"), 'import { quote } from "../core/pricing";\nexport const handleOrder = () => quote({ cents: 1 }, { cents: 2 });\n');
-    writeFileSync(join(repo, "src", "core", "huge.ts"), `export const huge = "${"z".repeat(140_000)}";\n`);
+    writeFileSync(join(repo, "src", "core", "pricing", "huge.ts"), `export const huge = "${"z".repeat(140_000)}";\n`);
+    symlinkSync(join(outside, "secret.ts"), join(repo, "src", "core", "pricing", "linked.ts"));
 
-    execFileSync("git", ["init", "-q"], { cwd: repo });
-    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
-    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
-    execFileSync("git", ["add", "."], { cwd: repo });
-    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+    initGitRepo(repo);
 
     const observed = observeBriefCodeContext(
       repo,
-      { file_list: ["src/core/pricing.ts", "tests/core/pricing.test.ts"] },
+      { file_list: ["src/core/pricing/index.ts", "tests/core/pricing.test.ts"] },
       frozenManifestWith([".test.ts"]),
     );
 
     expect(observed.callees.map((c) => [c.path, c.relation])).toEqual([
       ["src/shared/money.ts", "imported"],
-      ["src/core/discounts.ts", "sibling"],
+      ["src/core/pricing/discounts.ts", "sibling"],
     ]);
-    expect(observed.callers).toEqual([
-      { callerPath: "src/api/orders-route.ts", targetPath: "src/core/pricing.ts", importedNames: ["quote"] },
+    expect(observed.callers).toEqual({
+      shown: [{
+        callerPath: "src/api/orders-route.ts",
+        targetPath: "src/core/pricing/index.ts",
+        imports: { kind: "named", names: ["quote"] },
+      }],
+      omitted: 0,
+    });
+    expect(observed.exemplars.map((e) => e.path)).toEqual(["src/core/pricing/discounts.ts"]);
+    expect(observed.callees.some((c) => c.path === "src/core/pricing/huge.ts" || c.path === "src/core/pricing/linked.ts")).toBe(false);
+    expect(observed.exemplars.some((e) => e.path === "src/core/pricing/linked.ts")).toBe(false);
+  });
+
+  it("discovers parent-layer exemplars while skipping hidden/node_modules directories and rejecting non-importing git-grep matches", () => {
+    const repo = makeTempDir();
+    mkdirSync(join(repo, "src", "billing"), { recursive: true });
+    mkdirSync(join(repo, "src", "ledger"), { recursive: true });
+    mkdirSync(join(repo, "src", ".hidden"), { recursive: true });
+    mkdirSync(join(repo, "src", "node_modules"), { recursive: true });
+    mkdirSync(join(repo, "src", "notes"), { recursive: true });
+
+    writeFileSync(join(repo, "src", "billing", "invoice.ts"), "export const invoice = () => 1;\n");
+    writeFileSync(join(repo, "src", "ledger", "entry.ts"), paddedModule("ledgerEntry", 15));
+    writeFileSync(join(repo, "src", ".hidden", "secret.ts"), paddedModule("hiddenModule", 20));
+    writeFileSync(join(repo, "src", "node_modules", "pkg.ts"), paddedModule("vendorModule", 20));
+    writeFileSync(join(repo, "src", "notes", "mention.ts"), "// Mentions invoice in a comment only\nexport const note = 'invoice';\n");
+
+    initGitRepo(repo);
+
+    const observed = observeBriefCodeContext(repo, { file_list: ["src/billing/invoice.ts"] }, undefined);
+    expect(observed.exemplars.map((e) => [e.path, e.proximity])).toEqual([
+      ["src/ledger/entry.ts", { kind: "nearby-layer", dir: "src/ledger" }],
     ]);
-    expect(observed.exemplars.map((e) => e.path)).toEqual(["src/core/discounts.ts"]);
-    // Huge (>128KB) files are skipped silently
-    expect(observed.callees.some((c) => c.path === "src/core/huge.ts")).toBe(false);
+    expect(observed.callers).toBeNull();
+  });
+
+  it("classifies test files via manifest rules when present and falls back to ENGINE_DEFAULT_TEST_FILES when manifest is undefined", () => {
+    const repo = makeTempDir();
+    mkdirSync(join(repo, "src", "core"), { recursive: true });
+    mkdirSync(join(repo, "src", "fixtures"), { recursive: true });
+
+    writeFileSync(join(repo, "src", "core", "calc.ts"), "export const calc = () => 1;\n");
+    writeFileSync(join(repo, "src", "core", "calc.test.ts"), paddedModule("calcTest", 15));
+    writeFileSync(join(repo, "src", "core", "calc.spec.ts"), paddedModule("calcSpec", 15));
+    writeFileSync(join(repo, "src", "fixtures", "builder.ts"), paddedModule("fixtureBuilder", 15));
+
+    const withoutManifest = observeBriefCodeContext(repo, { file_list: ["src/core/calc.ts", "src/core/calc.test.ts"] }, undefined);
+    expect(withoutManifest.callees).toEqual([]);
+    expect(withoutManifest.exemplars.map((e) => e.path)).toEqual(["src/fixtures/builder.ts"]);
+
+    const withSupportRoot = observeBriefCodeContext(
+      repo,
+      { file_list: ["src/core/calc.ts"] },
+      frozenDocument({ testFileSuffixes: [".test.ts", ".spec.ts"], testSupportRoots: ["src/fixtures"] }),
+    );
+    expect(withSupportRoot.exemplars).toEqual([]);
   });
 
   it("fails open outside a git repository and when target directories do not exist yet", () => {
     const dir = makeTempDir();
     const observed = observeBriefCodeContext(dir, { file_list: ["src/new-feature/index.ts"] }, undefined);
     expect(observed).toEqual(EMPTY_BRIEF_CODE_CONTEXT);
+    expect(observeBriefCodeContext(join(dir, "missing-root"), { file_list: ["src/a.ts"] }, undefined)).toEqual(EMPTY_BRIEF_CODE_CONTEXT);
+  });
+
+  it("enforces exact directory-read (60) and caller-candidate (120) budgets in observeBriefCodeContext", () => {
+    const repo = makeTempDir();
+    mkdirSync(join(repo, "src", "core"), { recursive: true });
+    mkdirSync(join(repo, "src", "callers"), { recursive: true });
+    writeFileSync(join(repo, "src", "core", "target.ts"), "export const target = 1;\n");
+    for (let i = 0; i < 59; i++) {
+      writeFileSync(join(repo, "src", "core", `a${String(i).padStart(2, "0")}.ts`), `export const a${i} = ${i};\n`);
+    }
+    writeFileSync(join(repo, "src", "core", "z59.ts"), paddedModule("sixtieth", 15));
+    writeFileSync(join(repo, "src", "core", "z60.ts"), paddedModule("sixtyFirst", 20));
+    for (let i = 0; i < 119; i++) {
+      writeFileSync(join(repo, "src", "callers", `m${String(i).padStart(3, "0")}.ts`), "// target comment only\nexport const m = 1;\n");
+    }
+    writeFileSync(join(repo, "src", "callers", "z119.ts"), 'import { target } from "../core/target";\nexport const lastAllowed = target;\n');
+    writeFileSync(join(repo, "src", "callers", "z120.ts"), 'import { target } from "../core/target";\nexport const overCap = target;\n');
+    initGitRepo(repo);
+
+    const observed = observeBriefCodeContext(repo, { file_list: ["src/core/target.ts"] }, undefined);
+    expect(observed.exemplars.map((e) => e.path)).toEqual(["src/core/z59.ts"]);
+    expect(observed.callers).toEqual({
+      shown: [{
+        callerPath: "src/callers/z119.ts",
+        targetPath: "src/core/target.ts",
+        imports: { kind: "named", names: ["target"] },
+      }],
+      omitted: 0,
+    });
   });
 
   it("injects Local Code Context into renderTaskImplementationBrief without breaking spawn admission", () => {
@@ -443,6 +621,16 @@ describe("implementation brief ceremony stripping (loom#625)", () => {
     expect(fugueOnly).not.toContain("Lifecycle (`LC-N`");
     expect(fugueOnly).not.toContain("Invariants (`INV-N`)");
 
+    const authoredDagOnly = renderBrief(makeTask({ plan_context: "Implement AuthoredDag node body." }));
+    expect(authoredDagOnly).toContain("Pipeline node body");
+    expect(authoredDagOnly).not.toContain("Lifecycle (`LC-N`");
+    expect(authoredDagOnly).not.toContain("Invariants (`INV-N`)");
+
+    const planInvOnly = renderBrief(makeTask({ plan_context: "Respect INV-4 advisory invariant." }));
+    expect(planInvOnly).toContain("Invariants (`INV-N`)");
+    expect(planInvOnly).not.toContain("Lifecycle (`LC-N`");
+    expect(planInvOnly).not.toContain("AuthoredDag");
+
     const invariantOwner: PlanInvariant = {
       id: invariantId("INV-1"),
       title: "Single pricing owner",
@@ -490,7 +678,7 @@ describe("implementation brief ceremony stripping (loom#625)", () => {
     expect(populated).toContain("handle zero");
   });
 
-  it("renders only the active retry/distill explanation paragraphs and workflow lead", () => {
+  it("renders only the active retry, attestation, and distill explanations from typed dispatch state", () => {
     const initial = makeTask();
     const initialPrompt = renderBrief(initial);
     expect(initialPrompt).toContain(`## Engine-Issued Implementation Retry Context\n\n${NO_RETRY_CONTEXT}\n\n`);
@@ -518,5 +706,50 @@ describe("implementation brief ceremony stripping (loom#625)", () => {
     expect(distillPrompt).toContain("When it carries a `LOOM_DISTILL_PASS: 1`");
     expect(distillPrompt).toContain("## Required Workflow\n\nA distill pass (a `LOOM_DISTILL_PASS: 1` appendix");
     expect(distillPrompt).not.toContain("When this is an exact `LOOM_IMPLEMENTATION_RETRY_CONTEXT`");
+
+    const retriedDistill: Task = {
+      ...distill,
+      implementation_attempt_history: [semanticAttemptReceipt("T9", 1, [])],
+      implementation_retry_protocol: 2,
+      implementation_retry_history_start: 0,
+    };
+    const retriedDistillPrompt = renderBrief(retriedDistill, { verificationManifest: frozenManifestWith([".test.ts"]) });
+    expect(retriedDistillPrompt).toContain("When this is an exact `LOOM_IMPLEMENTATION_RETRY_CONTEXT`");
+    expect(retriedDistillPrompt).toContain("When it carries a `LOOM_DISTILL_PASS: 1`");
+    expect(retriedDistillPrompt).not.toContain("When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT`");
+
+    const policy = {
+      regression: { kind: "required" as const },
+      newTests: { kind: "waived" as const, reason: "existing-tests-sufficient" as const },
+    };
+    const parsedGraph = parseTaskGraph({
+      current_phase: "execute",
+      verification_manifest: preI6DefaultVerificationManifest(),
+      current_wave: 1,
+      phase_artifacts: {},
+      skipped_phases: [],
+      spec_file: null,
+      plan_file: null,
+      wave_gates: {},
+      tasks: [{
+        id: "T5",
+        description: "Re-attest T5",
+        agent: "code-implementer-agent",
+        wave: 1,
+        depends_on: [],
+        file_list: ["src/core/pricing.ts"],
+        status: "pending",
+        implementation_attestation: true,
+        verification_policy: { regression: { kind: "required" }, new_tests: { kind: "waived", reason: "existing-tests-sufficient" } },
+        proof: derivePendingTaskProof({ verificationPolicy: policy, declaredArtifacts: ["src/core/pricing.ts"], declaredArtifactExpectation: "attested" }),
+      }],
+    });
+    if (!parsedGraph.ok) throw new Error(parsedGraph.error);
+    const attestTask = parsedGraph.value.tasks[0]!;
+    const attestPrompt = renderBrief(attestTask, { spec: { kind: "unavailable", reason: { kind: "no-spec-file" } } });
+    expect(attestPrompt).toContain("When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT`");
+    expect(attestPrompt).not.toContain("instead of the paragraph above");
+    expect(attestPrompt).not.toContain("When this is an exact `LOOM_IMPLEMENTATION_RETRY_CONTEXT`");
+    expect(attestPrompt).not.toContain("When it carries a `LOOM_DISTILL_PASS: 1`");
   });
 });

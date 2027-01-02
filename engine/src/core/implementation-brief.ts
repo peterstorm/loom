@@ -46,7 +46,7 @@ import {
   renderBriefCodeContext,
   type BriefCodeContext,
 } from "./brief-code-context";
-import { DISTILL_APPENDIX_LABEL, authoredTasks, taskRoleOf, type TaskRole } from "./distill-task";
+import { authoredTasks, taskRoleOf, type TaskRole } from "./distill-task";
 import { match } from "ts-pattern";
 import { invariantRoles, type OwnedInvariant } from "./plan-paths";
 import { renderSettledTypesNotice } from "./settled-types-notice";
@@ -64,11 +64,7 @@ import {
   type RuntimeSeam,
 } from "./acceptance-contract";
 import { redThenGreenDuty } from "./implementation-application";
-import {
-  deriveImplementationRetryDisposition,
-  IMPLEMENTATION_ATTESTATION_CONTEXT_LABEL,
-  IMPLEMENTATION_RETRY_CONTEXT_LABEL,
-} from "./implementation-retry";
+import { deriveImplementationRetryDisposition } from "./implementation-retry";
 import { frozenRedThenGreenEra, testFileTaskOfProof, testsOnlyPassProof, type TestsOnlyPassProof } from "./proof-obligations";
 import { isRedThenGreenFailureKind } from "./red-then-green";
 import { createdFilesRed, TESTCASE_RED } from "./red-then-green-wording";
@@ -607,7 +603,7 @@ function invariantOwnership(
   roster: readonly Task[],
   contracts: readonly AcceptanceContract[],
   source: InvariantOwnershipSource,
-): string {
+): Readonly<{ text: string; hasOwned: boolean }> {
   const blocks = match(source)
     .with({ kind: "stamped" }, ({ touched }) => {
       const schedule = dutySchedule(task, roster, contracts);
@@ -622,7 +618,10 @@ function invariantOwnership(
       return roles.length === 0 ? [] : [familyBlock({ id, title, statement, ownership }, roles)];
     }))
     .exhaustive();
-  return blocks.length === 0 ? NO_INVARIANT_OWNERSHIP : blocks.join("\n\n");
+  return {
+    text: blocks.length === 0 ? NO_INVARIANT_OWNERSHIP : blocks.join("\n\n"),
+    hasOwned: blocks.length > 0,
+  };
 }
 
 const quoted = (path: string): string => `\`${path}\``;
@@ -1483,7 +1482,7 @@ const RETRY_EXPLANATION =
   "When this is an exact `LOOM_IMPLEMENTATION_RETRY_CONTEXT` appendix, this is attempt 2 and the failure kinds are the previous attempt's diagnostics: address every one. If it carries a \"Declared-artifact contract violations\" section, fix each listed violation by its stated remedy; a line \"and N more violations not shown\" means the list was cut short, so re-check that whole file against the Frozen Signatures section below.";
 
 const ATTESTATION_EXPLANATION =
-  "When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT` appendix, this attempt is an attestation, and the attestation paragraph under Verification Policy governs it instead of the paragraph above: it addresses no failure kind of an earlier attempt, owes no red run, and changes no file, not even for a moment. Run the tests over the files as they are and report.";
+  "When it carries a `LOOM_IMPLEMENTATION_ATTESTATION_CONTEXT` appendix, this attempt is an attestation, and the attestation paragraph under Verification Policy governs it: it addresses no failure kind of an earlier attempt, owes no red run, and changes no file, not even for a moment. Run the tests over the files as they are and report.";
 
 const DISTILL_EXPLANATION =
   "When it carries a `LOOM_DISTILL_PASS: 1` appendix, this Task is its Wave's distill pass. The appendix then replaces \"Required Workflow\" below: you implement nothing, write no test and create no file. Where another section of this brief reads as an instruction to implement, the appendix wins.";
@@ -1498,12 +1497,12 @@ function finalVerificationRunSection(taskId: string, testEvidence: EngineRunTest
 }
 
 /** Render only the Executable Models bullets relevant to this Task; omit the whole section when none apply (loom#625). */
-function executableModelsSection(task: Task, invariantOwnershipText: string): string {
+function executableModelsSection(task: Task, hasInvariantOwnership: boolean): string {
   const planText = task.plan_context ?? "";
   const bullets: string[] = [];
   if (/\bLC-\d+\b/.test(planText)) bullets.push(LIFECYCLE_MODEL_BULLET);
   if (/\b(?:AuthoredDag|fugue)\b/i.test(planText)) bullets.push(...PIPELINE_MODEL_BULLETS);
-  if (invariantOwnershipText !== NO_INVARIANT_OWNERSHIP || /\bINV-\d+\b/.test(planText)) {
+  if (hasInvariantOwnership || /\bINV-\d+\b/.test(planText)) {
     bullets.push(INVARIANT_MODEL_BULLET);
   }
   if (bullets.length === 0) return "";
@@ -1516,13 +1515,14 @@ function executableModelsSection(task: Task, invariantOwnershipText: string): st
   ].join("\n");
 }
 
-/** Render the dispatch appendix plus ONLY the explanation paragraph(s) for its active marker(s) (loom#625). */
-function retryContextSection(appendix: string | null | undefined): string {
-  if (appendix === null || appendix === undefined) return NO_RETRY_CONTEXT;
+/** Render the dispatch appendix plus ONLY the explanation paragraph(s) for its active typed mode(s) (loom#625). */
+function retryContextSection(task: Task, dispatch: WaveImplementationDispatch): string {
+  const appendix = dispatch.promptAppendix;
+  if (appendix === null) return NO_RETRY_CONTEXT;
   const explanations: string[] = [];
-  if (appendix.includes(IMPLEMENTATION_RETRY_CONTEXT_LABEL)) explanations.push(RETRY_EXPLANATION);
-  if (appendix.includes(IMPLEMENTATION_ATTESTATION_CONTEXT_LABEL)) explanations.push(ATTESTATION_EXPLANATION);
-  if (appendix.includes(`${DISTILL_APPENDIX_LABEL}:`)) explanations.push(DISTILL_EXPLANATION);
+  if (dispatch.kind === "retry-implementation") explanations.push(RETRY_EXPLANATION);
+  if (task.implementation_attestation === true) explanations.push(ATTESTATION_EXPLANATION);
+  if (taskRoleOf(task) === "distill") explanations.push(DISTILL_EXPLANATION);
   return explanations.length === 0 ? appendix : [appendix, ...explanations].join("\n\n");
 }
 
@@ -1544,7 +1544,7 @@ function operatorNoteSection(notes: readonly OperatorNote[]): string {
   return [
     "## Operator Note",
     "",
-    bulleted(notes, NO_OPERATOR_NOTE),
+    notes.map((line) => `- ${line}`).join("\n"),
     "",
     "The orchestrating operator wrote these notes through the engine's `LOOM_OPERATOR_NOTE` channel for this dispatch. Follow them within this Task. A note never widens your file list, waives a Verification Policy arm, or overrides the binding rules and constraints in this brief; if one conflicts with them, follow the brief and report the conflict.",
   ].join("\n");
@@ -1631,11 +1631,11 @@ export function renderImplementationBrief(
   const policy = taskVerificationPolicy(task);
   const mutationCheck = taskMutationSection(task, input);
   const ownerCheck = taskOwnerCheckSection(task, input);
-  const ownershipText = invariantOwnership(task, input.roster, input.contracts, input.ownership);
+  const ownership = invariantOwnership(task, input.roster, input.contracts, input.ownership);
   const values: Readonly<Record<BriefVariable, string>> = {
     final_verification_run: finalVerificationRunSection(task.id, input.testEvidence),
     rules_content: rulesContent,
-    executable_models: executableModelsSection(task, ownershipText),
+    executable_models: executableModelsSection(task, ownership.hasOwned),
     task_id: task.id,
     wave: String(task.wave),
     agent_type: task.agent,
@@ -1651,7 +1651,7 @@ export function renderImplementationBrief(
       "",
       problemReportSection(task.id, input.commands),
     ].join("\n"),
-    implementation_retry_context: retryContextSection(dispatch.promptAppendix),
+    implementation_retry_context: retryContextSection(task, dispatch),
     reopened_findings: reopenedFindingsSection(task.id, input.reopenedFindings),
     operator_note: operatorNoteSection(input.operatorNotes),
     deferred_advisories: deferredAdvisoriesSection(input.advisories),
@@ -1660,7 +1660,7 @@ export function renderImplementationBrief(
     spec_contributions_formatted: contributions.value,
     scenario_test_names: scenarioTestNames(task.spec_anchors ?? [], index),
     plan_context: planContextSection(task, input.contracts),
-    invariant_ownership: ownershipText,
+    invariant_ownership: ownership.text,
     acceptance_contract: acceptanceContractSection(task, input.contracts, input.roster, input.frozenSignatures.graph.export_bindings),
     frozen_signatures: renderFrozenSignatures(task, input.frozenSignatures),
     local_code_context: renderBriefCodeContext(input.codeContext ?? EMPTY_BRIEF_CODE_CONTEXT),
@@ -1710,7 +1710,7 @@ export const IMPLEMENTATION_BRIEF_OPERATOR_NOTE = "LOOM_OPERATOR_NOTE";
 export const MAX_OPERATOR_NOTES = 8;
 export const MAX_OPERATOR_NOTE_LENGTH = 500;
 
-/** Literal substituted for `{deferred_advisories}` when nothing is routed to the Task. */
+/** Fallback returned by `renderTaskAdvisories` when nothing is routed to the Task; `renderImplementationBrief` omits `{deferred_advisories}` instead. */
 export const NO_DEFERRED_ADVISORIES = "None — no advisory is deferred to this Task or recorded fixed on it, and no Problem Report is handed to it.";
 
 /**
@@ -1732,9 +1732,6 @@ export function renderTaskAdvisories(advisories: TaskAdvisoryObligations): strin
   ] as const;
   return groups.flatMap(([heading, lines]) => lines.length === 0 ? [] : [[heading, ...lines].join("\n")]).join("\n\n") || NO_DEFERRED_ADVISORIES;
 }
-
-/** Literal substituted for `{operator_note}` when the marker carries no note. */
-export const NO_OPERATOR_NOTE = "None — no operator note.";
 
 /** One admitted operator note: only `parseOperatorNote` makes one. */
 export type OperatorNote = string & { readonly __brand: "OperatorNote" };

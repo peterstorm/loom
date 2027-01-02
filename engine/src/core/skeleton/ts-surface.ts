@@ -23,6 +23,8 @@
  * - `typesImportStyle` — the specifier style and quote character of the
  *   first relative import, in declaration order, that names the types file
  *   (AD-8, ADR-0138).
+ * - `readTsExportSignatures` — concise single-line exported signatures for
+ *   implementation-brief local code context (loom#625).
  *
  * "Object-shaped" means a type literal, `Readonly<…>` of one, an intersection
  * with at least one object-shaped part, or a reference to a top-level type
@@ -511,7 +513,7 @@ const compactText = (raw: string): string => {
 const functionHeaderOf = (node: ts.FunctionDeclaration, source: ts.SourceFile): string => {
   const start = node.getStart(source);
   const end = node.body === undefined ? node.getEnd() : node.body.getStart(source);
-  return compactText(source.text.slice(start, end).replace(/^export\s+(?:default\s+)?/, ""));
+  return compactText(source.text.slice(start, end).replace(/^export\s+/, ""));
 };
 
 const variableSignatureOf = (decl: ts.VariableDeclaration, kindText: string, source: ts.SourceFile): string | null => {
@@ -550,16 +552,21 @@ const statementExportSignatures = (statement: ts.Statement, source: ts.SourceFil
     const params = statement.typeParameters === undefined ? "" : `<${statement.typeParameters.map((p) => p.getText(source)).join(", ")}>`;
     return [compactText(`interface ${statement.name.text}${params}`)];
   }
-  if (ts.isClassDeclaration(statement) && statement.name !== undefined) return [`class ${statement.name.text}`];
+  if (ts.isClassDeclaration(statement) && statement.name !== undefined) {
+    const prefix = hasModifier(statement, ts.SyntaxKind.DefaultKeyword) ? "default class" : "class";
+    return [`${prefix} ${statement.name.text}`];
+  }
   if (ts.isEnumDeclaration(statement)) return [`enum ${statement.name.text}`];
   return [];
 };
 
 /**
  * Concise single-line exported signatures of a TypeScript or JavaScript module
- * (functions, typed/arrow consts, types, interfaces, classes, enums, re-exports)
- * for injection into implementation briefs (loom#625). Parse-only; returns `[]`
- * on syntax errors so context enrichment never blocks a brief.
+ * (named functions, identifier-bound const/let/var declarations, types,
+ * interfaces, named classes, enums, and from-clause re-exports; skips local
+ * export lists, destructured bindings, and anonymous defaults) for injection
+ * into implementation briefs (loom#625). Parse-only; returns `[]` on syntax
+ * errors so context enrichment never blocks a brief.
  */
 export function readTsExportSignatures(path: string, text: string): readonly string[] {
   const parsed = parse(path, text);
