@@ -208,20 +208,17 @@ describe("canonical verification command", () => {
     expect(() => readFileSync(join(directory, "stages"))).toThrow();
   });
 
-  it("the repository manifest freezes the same root command through the real parser", () => {
+  it("the repository manifest freezes the same root command through the real parser without repair-check pollution", () => {
     const parsed = freezeVerificationManifest(readFileSync(join(repository, ".loom/verification-manifest.json")));
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error(parsed.error.errors.join("\n"));
-    // The root command is frozen exactly. Repair enrollments (docs/verification.md
-    // "Enrolling a critical-repair check") join the same manifest as further
-    // checks — the parser holds their shape and unique ids — so the pin freezes
-    // the one canonical verify entry rather than the manifest's length.
-    const verify = parsed.value.projectChecks.filter((check) => check.checkId === "project:verify");
-    expect(verify).toHaveLength(1);
-    expect(verify[0]).toEqual({
+    // Targeted critical repairs run through acceptanceRunner/affectedRunner via
+    // `files` (loom#621) rather than accumulating permanent `scope: "wave"`
+    // entries in the manifest, so only `project:verify` lives in `checks`.
+    expect(parsed.value.projectChecks).toEqual([{
       kind: "project-command", checkId: "project:verify", executable: "npm", args: ["run", "verify"], cwd: ".", scope: "wave", timeoutMs: 1_800_000,
       reportPolicy: { kind: "required-file", path: ".loom/completion-reports/verify.junit.xml" },
-    });
+    }]);
   });
 
   it.each([

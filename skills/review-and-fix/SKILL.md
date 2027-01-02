@@ -184,12 +184,20 @@ the user did not give. List the deferred advisories in the plan, or in the repor
 when no fix follows and no plan is written, and offer to file them as one
 issue. A first round keeps the default above (`triage-on-merit`).
 
-### A repair needs an enrolled check
+### A repair needs an enrolled check or runner
 
-A `repaired` critical selects its check from `.loom/verification-manifest.json`.
-Look for that file as soon as one critical is `repaired`, not in Phase 4. When
-the repository has none, install one made from its own test runner, as part of
-this fix:
+A `repaired` critical verifies its fix using `.loom/verification-manifest.json`.
+When the manifest declares `affectedRunner` (and optionally `acceptanceRunner`),
+prefer targeting the repair's regression test files directly with
+`{"files": ["tests/repair-regression.test.ts"], "historicalRed": ...}` in
+`defectFamily.groups[].checks`: the engine runs the operator-frozen runner over
+those test files without editing `.loom/verification-manifest.json` or adding
+permanent `scope: "wave"` checks. You can also select a fixed manifest `checkId`
+(such as `project:verify` or `project:tests`).
+
+Look for `.loom/verification-manifest.json` as soon as one critical is `repaired`,
+not in Phase 4. When the repository has none, install one made from its own test
+runner, as part of this fix:
 
 ```bash
 git check-ignore -q .loom/completion-reports/tests.xml || printf '\n.loom/completion-reports/\n' >> .gitignore
@@ -197,9 +205,9 @@ bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper suggest-verification-manifest >
   bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper write-verification-manifest < /tmp/loom-verification-manifest.json
 ```
 
-- It enrols the whole suite as `project:tests`, the check to select, and the
-  `affectedRunner` the Change Gate needs: without one, the gate runs no test,
-  no mutant and no fix proof.
+- It enrols the whole suite as `project:tests` and the `affectedRunner` used
+  both for targeted `files` repair checks and by the Change Gate: without
+  `affectedRunner`, the gate runs no test, no mutant and no fix proof.
 - Name `.loom/verification-manifest.json`, and `.gitignore` when you changed
   it, in `supportPaths` and in the plan. Tell the user in the report that their
   project has one from now on, and which command it runs.
@@ -338,8 +346,10 @@ bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration start remediation
 JSON
 ```
 
-For critical repairs, copy real Finding IDs and selected manifest check IDs;
-do not reuse these placeholders literally:
+For critical repairs, copy real Finding IDs and target regression test files
+through the manifest's operator-frozen runner (`files`) — no manifest edit
+needed — or select a manifest `checkId` (do not reuse these placeholders
+literally):
 
 <!-- wire-example: remediation-start -->
 ```json
@@ -378,7 +388,7 @@ do not reuse these placeholders literally:
         },
         "checks": [
           {
-            "checkId": "project:repair-regression",
+            "files": ["tests/repair-regression.test.ts"],
             "historicalRed": {
               "kind": "historical-red",
               "provenance": "DECLARED",
@@ -460,15 +470,17 @@ bun --cwd=/ ${LOOM_DIR}/engine/src/cli.ts helper orchestration abandon \
 run's program, state, per-slot capture, and rejection diagnostics in one
 command — use it instead of hand-reading `checkpoint.json` and `events/`.
 
-Resume until `done`. For a critical repair, each selected check must be
-enrolled with `report.kind = "required-file"` and must itself write its report
-anew on every run; the engine deletes the old report before launch, so touching
-an existing file cannot pass. This reset works on Linux and macOS. A report
-path it cannot reset safely fails before launch with
+Resume until `done`. For a critical repair, every authorized check — whether an
+enrolled manifest `checkId` (which must declare `report.kind = "required-file"`)
+or an operator-frozen runner invoked over declared `files` — must itself write
+its report anew on every run; the engine deletes the old report before launch,
+so touching an existing file cannot pass. This reset works on Linux and macOS.
+A report path it cannot reset safely fails before launch with
 `required report reset failed before launch`. The engine then requires a normal
 exit, more than zero executed tests, zero failures, and an unchanged candidate.
-Several groups may select one check ID; it runs once. Enrollment and the report
-limits are in
+Several groups may select the same check ID, or declare `files` owned by the
+same runner; each runs once (with declared `files` unioned per owning runner).
+Enrollment, runner-over-files checks, and the report limits are in
 [verification: enrolling a critical-repair check](../../docs/verification.md#enrolling-a-critical-repair-check).
 
 The engine audits the dirty paths, stages them in a temporary index and
