@@ -335,6 +335,7 @@ describe("renderGateBlock", () => {
     if (d.kind === "allow") throw new Error("expected a block");
     expect(renderGateBlock(d, "edit x", "pi")).toContain("skill:deepen — ask the user to run /skill:deepen   (");
     expect(renderGateBlock(d, "edit x", "claude-code")).toContain(`skill:deepen — invoke the Skill tool with "deepen"   (`);
+    expect(renderGateBlock(d, "edit x", "agy")).toContain(`skill:deepen — read the "deepen" SKILL.md in full   (`);
   });
 
   const blockAfter = (lines: readonly string[], gatePorts = ports): string => {

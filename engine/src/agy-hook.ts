@@ -22,7 +22,6 @@ const MAX_STDIN_BYTES = 4_194_304;
 const eventArg = process.argv[2];
 
 function readStdin(): Promise<string> {
-  if (process.stdin.isTTY) return Promise.resolve("");
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;

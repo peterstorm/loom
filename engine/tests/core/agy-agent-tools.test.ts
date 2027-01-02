@@ -54,6 +54,8 @@ describe("agyReadOnlyCommandRefusal", () => {
     "sort package.json | uniq -c",
     "ls -la engine/src",
     "cat package.json",
+    "cat /dev/null",
+    "find src -name '*.ts' 2> /dev/null",
     "git status --short",
     "git diff HEAD~1 -- engine/src",
     "git diff -- src/*.ts",

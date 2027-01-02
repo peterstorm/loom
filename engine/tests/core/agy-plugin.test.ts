@@ -59,7 +59,16 @@ describe("renderAgyAgentMarkdown & verifyAgyAgentDigest", () => {
     expect(reviewer.ok).toBe(true);
     if (!reviewer.ok) return;
     expect(reviewer.value).not.toContain("  - ask_question");
+    expect(reviewer.value).not.toContain("Read-only search confinement");
     expect(verifyAgyAgentDigest(reviewer.value)).toBe(true);
+
+    const readOnly = renderAgyAgentMarkdown(
+      { name: "decompose-agent", content: REVIEWER_AGENT.replace("code-reviewer", "decompose-agent"), preloadedSkills: [] },
+      "/opt/loom",
+    );
+    expect(readOnly.ok).toBe(true);
+    if (!readOnly.ok) return;
+    expect(readOnly.value).toContain("Read-only search confinement");
   });
 });
 

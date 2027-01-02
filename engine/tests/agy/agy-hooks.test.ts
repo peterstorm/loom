@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { parseAgyHookPayload } from "../../src/agy/payload";
 import { withAnswerFormat } from "../../src/core/answer-formats";
 import { REVIEW_REQUEST_EXPANDING_HARNESSES, renderReviewRequestMarker } from "../../src/core/review-request-marker";
 import { renderAgyAgentMarkdown } from "../../src/core/agy-plugin";
+import { recordAgySpawnCorrelator } from "../../src/orchestration/agy-run-authority";
 import { readAgySpawnSidecar, recordAgyStartError, writeAgySpawnSidecar } from "../../src/orchestration/agy-spawn-sidecar";
 import { readAttemptBackend } from "../../src/orchestration/attempt-backend-store";
 import { buildContextPacket, encodeByteSection } from "../../src/orchestration/context-packets";
@@ -108,6 +109,29 @@ describe("parseAgyHookPayload & fail-closed dispatch", () => {
     expect(await dispatchAgyHook("session-start", "{bad")).toEqual({});
     expect(await dispatchAgyHook("post-tool-use", "{bad")).toEqual({});
     expect(await dispatchAgyHook("stop", "{bad")).toEqual({});
+
+    delete process.env.CORTEX_EXTRACTING;
+    // Unreachable payload.cwd fails closed with error.message (no double "Error: " prefix).
+    const missingCwd = join(root, "no-such-workspace-dir");
+    const badCwd = await dispatchAgyHook("pre-tool-use", payloadJson({
+      cwd: missingCwd,
+      toolCall: { name: "read_file", args: { Path: "/repo/a.ts" } },
+    }));
+    expect(badCwd).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining(`cannot enter workspace ${missingCwd}:`),
+    });
+    expect((badCwd as { reason: string }).reason).not.toContain("Error: ENOENT");
+
+    // Valid payload.cwd different from process.cwd() updates process.cwd().
+    const otherWs = join(root, "other-workspace");
+    mkdirSync(otherWs, { recursive: true });
+    process.chdir(join(root, "workspace"));
+    expect(await dispatchAgyHook("pre-tool-use", payloadJson({
+      cwd: otherWs,
+      toolCall: { name: "read_file", args: { Path: join(otherWs, "a.ts") } },
+    }))).toEqual({});
+    expect(process.cwd()).toBe(otherWs);
   });
 });
 
@@ -562,6 +586,11 @@ describe("Child PreInvocation & PreToolUse guards", () => {
       rootConversationId: PARENT_ID,
       toolCall: { name: "run_command", args: { CommandLine: `rm -f ${stateFile}` } },
     }))).toMatchObject({ decision: "deny" });
+    expect(await dispatchAgyHook("pre-tool-use", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      toolCall: { name: "write_file", args: { Path: stateFile, Content: "{}" } },
+    }))).toMatchObject({ decision: "deny" });
 
     // Missing sidecar during active orchestration fails closed on PreInvocation and PreToolUse.
     const orphanChild = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
@@ -679,6 +708,209 @@ describe("Child PreInvocation & PreToolUse guards", () => {
       result: "Created file.",
     }))).toEqual({});
   });
+
+  async function dispatchImplT1(ws: string, stateFile: string): Promise<{ expandedPrompt: string; srcFile: string }> {
+    const srcFile = join(ws, "src", "a.ts");
+    mkdirSync(dirname(stateFile), { recursive: true });
+    mkdirSync(dirname(srcFile), { recursive: true });
+    writeFileSync(join(ws, ".gitignore"), ".claude/\n", "utf8");
+    writeFileSync(join(ws, "plan.md"), "# Plan\n", "utf8");
+    writeFileSync(srcFile, "export const a = 1;\n", "utf8");
+    execFileSync("git", ["init", "-q"], { cwd: ws });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: ws });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: ws });
+    execFileSync("git", ["add", ".gitignore", "plan.md", "src/a.ts"], { cwd: ws });
+    execFileSync("git", ["commit", "-qm", "baseline"], { cwd: ws });
+
+    writeFileSync(stateFile, JSON.stringify({
+      ...graphFixture([
+        taskFixture({
+          id: "T1",
+          description: "implement a",
+          agent: "code-implementer-agent",
+          wave: 1,
+          status: "pending",
+          depends_on: [],
+          file_list: ["src/a.ts"],
+        }),
+      ]),
+      plan_file: "plan.md",
+      skipped_phases: ["brainstorm", "specify", "clarify", "architecture", "plan-alignment", "decompose"],
+    }), "utf8");
+    process.env.LOOM_STATE_PATH = stateFile;
+
+    const preSpawn = await dispatchAgyHook("pre-tool-use", payloadJson({
+      toolCall: {
+        name: "invoke_subagent",
+        args: {
+          TypeName: "code-implementer-agent",
+          Role: "Implement T1",
+          Model: "Gemini Neon (High)",
+          Prompt: "LOOM_IMPLEMENTATION_BRIEF: T1",
+        },
+      },
+    }));
+    expect(preSpawn).toMatchObject({ decision: "allow", overwrite: { Prompt: expect.stringContaining("**Task ID:** T1") } });
+    const expandedPrompt = (preSpawn as { overwrite: { Prompt: string } }).overwrite.Prompt;
+
+    await dispatchAgyHook("post-tool-use", payloadJson({
+      toolCall: {
+        name: "invoke_subagent",
+        args: {
+          TypeName: "code-implementer-agent",
+          Role: "Implement T1",
+          Model: "Gemini Neon (High)",
+          Prompt: expandedPrompt,
+        },
+      },
+      result: JSON.stringify({ conversationId: CHILD_ID }),
+    }));
+    return { expandedPrompt, srcFile };
+  }
+
+  it("snapshots session evidence during TaskGraph impl settlement and skips TaskGraph settlement when run-bound capture errors", async () => {
+    // 1. Real agy impl dispatch -> PostToolUse edit evidence -> Stop snapshots evidence and records files_modified on T1.
+    const ws = join(root, "workspace");
+    const stateFile = join(ws, ".claude", "state", "active_task_graph.json");
+    const { expandedPrompt, srcFile } = await dispatchImplT1(ws, stateFile);
+
+    const implTranscript = join(root, "impl-stop.jsonl");
+    writeFileSync(implTranscript, `${JSON.stringify({
+      step_index: 1,
+      type: "USER_INPUT",
+      status: "DONE",
+      content: expandedPrompt,
+    })}\n`, "utf8");
+
+    expect(await dispatchAgyHook("session-start", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      transcriptPath: implTranscript,
+    }))).toEqual({});
+
+    writeFileSync(srcFile, "export const a = 2;\n", "utf8");
+    await dispatchAgyHook("post-tool-use", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      transcriptPath: implTranscript,
+      stepIdx: 2,
+      toolCall: { name: "edit_file", args: { Path: srcFile, Target: "1", Replacement: "2" } },
+      result: "Edited.",
+    }));
+
+    writeFileSync(implTranscript, [
+      JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE", content: expandedPrompt }),
+      JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", model: "gemini-4-neon-high", content: "Implemented T1" }),
+    ].join("\n") + "\n", "utf8");
+
+    // The dispatcher's evidence snapshot must be read (never labeled snapshot-read-failed) for a valid session id.
+    let stderrText = "";
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+      stderrText += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      return true;
+    }) as typeof process.stderr.write);
+    let stopResponse: unknown;
+    try {
+      stopResponse = await dispatchAgyHook("stop", payloadJson({
+        conversationId: CHILD_ID,
+        rootConversationId: PARENT_ID,
+        transcriptPath: implTranscript,
+        fullyIdle: true,
+      }));
+    } finally {
+      stderrSpy.mockRestore();
+    }
+    expect(stopResponse).toEqual({});
+    expect(stderrText).not.toContain("snapshot-read-failed");
+
+    const updatedRaw = readFileSync(stateFile, "utf8");
+    expect(updatedRaw).not.toContain("snapshot-read-failed");
+    const updated = JSON.parse(updatedRaw) as { tasks: Array<{ id: string; files_modified?: string[] }> };
+    expect(updated.tasks[0]?.files_modified).toContain("src/a.ts");
+
+    // 2. Run-bound child whose capture fails (missing transcriptPath) must NOT fall through into TaskGraph phase settlement.
+    const specifyStateFile = join(root, "specify-state", "active_task_graph.json");
+    mkdirSync(dirname(specifyStateFile), { recursive: true });
+    writeFileSync(specifyStateFile, JSON.stringify(protectedGraphFixture({
+      current_phase: "specify",
+      phase_artifacts: {},
+      skipped_phases: [],
+      spec_dir: ".claude/specs/demo",
+      spec_file: null,
+      plan_file: null,
+      current_wave: 1,
+      tasks: [],
+      wave_gates: {},
+    })), "utf8");
+    process.env.LOOM_STATE_PATH = specifyStateFile;
+
+    const { run, authority } = await stageVerifierRequest(
+      join(root, "err-runs"),
+      "run.capture-err",
+      "request:agy-capture-err:1",
+      "finding E-1",
+    );
+    const recorded = await recordAgySpawnCorrelator(run, {
+      identity: { requestId: authority.requestId, contextDigest: authority.contextDigest },
+      role: authority.role,
+      nativeId: CHILD_ID,
+    });
+    expect(recorded.ok).toBe(true);
+    process.env[RUNS_ROOT_ENV] = run.runsRoot;
+    process.env[RUN_DIR_ENV] = run.runDirectory;
+
+    writeAgySpawnSidecar({
+      schemaVersion: 1,
+      rootConversationId: PARENT_ID,
+      childConversationId: CHILD_ID,
+      agentType: "specify-agent",
+      isLoomAgent: true,
+      prompt: "bound child",
+      model: "Gemini Neon (High)",
+      workspace: null,
+      createdAtMs: Date.now(),
+      startState: "ready",
+      startError: null,
+    });
+
+    // If captureRunBoundAgyStop erroneously returned false on capture error, settleAgyPhase would hold open with decision:"continue".
+    expect(await dispatchAgyHook("stop", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+      transcriptPath: null,
+      fullyIdle: true,
+    }))).toEqual({});
+    expect(readAgySpawnSidecar(PARENT_ID, CHILD_ID).kind).toBe("absent");
+  });
+
+  it("settles a TaskGraph impl attempt through settleOnFault when transcriptPath is missing", async () => {
+    const ws = join(root, "workspace");
+    const stateFile = join(ws, ".claude", "state", "active_task_graph.json");
+    await dispatchImplT1(ws, stateFile);
+    expect(await dispatchAgyHook("session-start", payloadJson({
+      conversationId: CHILD_ID,
+      rootConversationId: PARENT_ID,
+    }))).toEqual({});
+
+    let stderrText = "";
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+      stderrText += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      return true;
+    }) as typeof process.stderr.write);
+    try {
+      expect(await dispatchAgyHook("stop", payloadJson({
+        conversationId: CHILD_ID,
+        rootConversationId: PARENT_ID,
+        transcriptPath: null,
+        fullyIdle: true,
+      }))).toEqual({});
+    } finally {
+      stderrSpy.mockRestore();
+    }
+    expect(stderrText).toContain("transcript-unavailable");
+    const updated = JSON.parse(readFileSync(stateFile, "utf8")) as { executing_tasks?: string[] };
+    expect(updated.executing_tasks ?? []).not.toContain("T1");
+  });
 });
 
 describe("Parent SessionStart, PreInvocation note draining, post-compaction resume, and helper model-profiles routing", () => {
@@ -750,6 +982,12 @@ describe("Parent SessionStart, PreInvocation note draining, post-compaction resu
 });
 
 describe("Parent rules gate on agy", () => {
+  it("admits an ungated parent run_command with an empty JSON response", async () => {
+    expect(await dispatchAgyHook("pre-tool-use", payloadJson({
+      toolCall: { name: "run_command", args: { CommandLine: "ls" } },
+    }))).toEqual({});
+  });
+
   it("blocks edits until all required Loom rules/skills and the target file are read post-CHECKPOINT, while exempting agy scratch dir", async () => {
     const ws = join(root, "workspace");
     const targetFile = join(ws, "src.ts");
