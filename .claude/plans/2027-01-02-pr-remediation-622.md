@@ -24,3 +24,8 @@
 - **Comments & docs** (`comment-analyzer-2`..`9`): update stale `tsc`/`tsconfig` and `bracketDepthSpans` comments and `docs/operations.md`.
 - **Test coverage** (`pr-test-analyzer-3`..`6`): add structured Cargo property tests & boundary cases, handler PATH/wrapper/Groovy/crash tests, Java declaration/lambda forms, and Java purity ambient globals/prefix-boundary/fallback tests.
 - **Deferred (3)**: `silent-failure-hunter-2` (error-tolerant fallback on incomplete Java edits), `type-design-analyzer-4` (preserving numeric TS `DiagnosticCode` backward compatibility), `architecture-tech-lead-3` (preserving ADR-0102's single `JAVA_GRAMMAR_SEAMS` file).
+
+## Fix Review Round 1 (`run.fix1.20270102T161000Z.622`)
+
+1. **`group.cargo-workspace-memory-key`** (`code-reviewer-1`, upheld 3/3):
+   Key `locateCargoProject` on the checked member's `manifestPath` (matching `--manifest-path`) while keeping `projectDir` and `cwd` at `workspaceDir` so workspace-relative rustc spans resolve to `touchedFile` without sibling crates overwriting each other's diagnostic memory baseline. Regression test added in `engine/tests/handlers/type-diagnostics-adapters.test.ts`.

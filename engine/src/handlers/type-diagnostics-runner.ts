@@ -307,7 +307,8 @@ export function locateCargoProject(
     ok: true,
     value: {
       adapterId: "cargo-check",
-      projectKey: join(workspaceDir, "Cargo.toml"),
+      // Scope memory and run slots to the checked member manifest so sibling crates never overwrite each other's baseline.
+      projectKey: manifestPath,
       projectDir: workspaceDir,
       compilerLabel: "cargo check",
       executable: cargo,

@@ -89,7 +89,10 @@ describe("per-language compiler diagnostic adapters (loom#622)", () => {
     const touched = join(ws, "crates/core/src/lib.rs");
     const located = locateCargoProject(touched, { PATH: binDir });
     expect(located.ok).toBe(true);
-    if (located.ok) expect(located.value.projectDir).toBe(ws);
+    if (located.ok) {
+      expect(located.value.projectDir).toBe(ws);
+      expect(located.value.projectKey).toBe(join(ws, "crates/core/Cargo.toml"));
+    }
 
     const advisory = await typeDiagnosticsAdvisory(touched, {
       cacheDir,
@@ -97,6 +100,37 @@ describe("per-language compiler diagnostic adapters (loom#622)", () => {
     });
     expect(advisory.forModel).toContain("crates/core/src/lib.rs");
     expect(advisory.forModel).toContain("E0308 env=from-options-env");
+  });
+
+  it("isolates diagnostic memory per member crate in a Cargo workspace so sibling edits do not wipe pre-existing baselines", async () => {
+    const ws = scratch("loom-rust-ws-iso-");
+    const cacheDir = scratch("loom-rust-ws-iso-cache-");
+    const binDir = scratch("loom-rust-ws-iso-bin-");
+    writeFiles(ws, {
+      "Cargo.toml": '[workspace]\nmembers = ["crates/a", "crates/b"]\n',
+      "crates/a/Cargo.toml": '[package]\nname = "a"\n',
+      "crates/a/src/lib.rs": "pub fn ok() -> i32 { 1 }\n",
+      "crates/b/Cargo.toml": '[package]\nname = "b"\n',
+      "crates/b/src/lib.rs": "pub fn ok() -> i32 { 2 }\n",
+      "crates/b/src/other.rs": "pub fn broken() -> i32 { \"bad\" }\n",
+    });
+    // Fake cargo emits zero diagnostics for crate a, and a pre-existing error in crates/b/src/other.rs for crate b.
+    makeExecutable(
+      join(binDir, "cargo"),
+      `case "$*" in *crates/b/Cargo.toml*) printf '{"reason":"compiler-message","message":{"level":"error","code":{"code":"E0308"},"message":"mismatched types","spans":[{"file_name":"crates/b/src/other.rs","line_start":1,"column_start":26,"is_primary":true}]}}\\n'; exit 101 ;; *) exit 0 ;; esac`,
+    );
+
+    const crateA = join(ws, "crates/a/src/lib.rs");
+    const crateB = join(ws, "crates/b/src/lib.rs");
+    let clock = 1_000_000;
+    const now = () => { clock += 1_000; return clock; };
+
+    // 1. Establish crate B's baseline with pre-existing error in crates/b/src/other.rs (cold run -> suppressed).
+    expect((await typeDiagnosticsAdvisory(crateB, { cacheDir, env: { PATH: binDir }, now })).forModel).toBeNull();
+    // 2. Clean edit in sibling crate A must not overwrite crate B's baseline.
+    expect((await typeDiagnosticsAdvisory(crateA, { cacheDir, env: { PATH: binDir }, now })).forModel).toBeNull();
+    // 3. Subsequent clean edit in crate B still suppresses crates/b/src/other.rs as pre-existing.
+    expect((await typeDiagnosticsAdvisory(crateB, { cacheDir, env: { PATH: binDir }, now })).forModel).toBeNull();
   });
 
   it("locates Maven/Gradle wrappers or PATH fallbacks (including Groovy build.gradle and multi-module parent wrappers) and reports failing/crashing builds", async () => {
