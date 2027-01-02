@@ -23,10 +23,47 @@ const parsed = (raw: string): unknown => {
 
 const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
 
-const words = (value: unknown): string => typeof value === "string" ? value.toLowerCase().replace(/[^a-z0-9]+/g, " ") : "";
+const words = (value: unknown): string => typeof value === "string" ? value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() : "";
 
-/** Whether a quota group is the one `model` draws on: the report names a group's models in its description ("Gemini Helium, …"). */
-const covers = (group: UnknownRecord, model: string): boolean => `${words(group.name)} ${words(group.description)} `.includes(`${words(model)} `);
+const padded = (value: unknown): string => ` ${words(value)} `;
+
+/** `agy models` IDs may end with an effort suffix (for example "gemini-4-neon-high" or "claude-opus-5-5-high"). */
+const EFFORT_SUFFIX = /-(?:none|low|medium|high|xhigh|max)$/iu;
+
+const GENERIC_FAMILY = new Set(["model", "models", "other", "and", "the"]);
+
+/** The single group matching `predicate`, or undefined when none or more than one matches (never guess between split groups). */
+function uniqueGroup(groups: readonly UnknownRecord[], predicate: (group: UnknownRecord) => boolean): UnknownRecord | undefined {
+  const matched = groups.filter(predicate);
+  return matched.length === 1 ? matched[0] : undefined;
+}
+
+/**
+ * The quota group `model` draws on, or undefined when none matches uniquely.
+ * `agy usage --json` names models in prose ("Gemini Neon", "Claude Opus 5.5"), whereas
+ * `agy models` / routing IDs insert generation numbers ("gemini-4-neon"), prefixes
+ * ("gemini-pro-orchestrator-neon"), or effort suffixes ("gemini-4-neon-high").
+ */
+function groupFor(groups: readonly UnknownRecord[], model: string): UnknownRecord | undefined {
+  const trimmed = model.trim();
+  const base = trimmed.replace(EFFORT_SUFFIX, "") || trimmed;
+  const exact = words(base);
+  if (exact === "") return undefined;
+  const direct = uniqueGroup(groups, (group) => padded(`${words(group.name)} ${words(group.description)}`).includes(` ${exact} `));
+  if (direct !== undefined) return direct;
+  const tokens = exact.split(" ");
+  const withoutNumbers = tokens.filter((token) => !/^\d+$/u.test(token));
+  if (withoutNumbers.length >= 2 && withoutNumbers.length < tokens.length) {
+    const alpha = withoutNumbers.join(" ");
+    const byAlpha = uniqueGroup(groups, (group) => padded(group.description).includes(` ${alpha} `));
+    if (byAlpha !== undefined) return byAlpha;
+  }
+  const family = tokens.length >= 2 ? tokens[0] : undefined;
+  if (family !== undefined && !GENERIC_FAMILY.has(family)) {
+    return uniqueGroup(groups, (group) => padded(group.name).includes(` ${family} `));
+  }
+  return undefined;
+}
 
 /** Whether a quota is used up, and then when the last of its spent windows is full again (null when the report does not say). */
 type Quota = Readonly<{ spent: false }> | Readonly<{ spent: true; resetsAt: number | null }>;
@@ -49,7 +86,7 @@ function quotaOf(group: UnknownRecord): Quota {
 function quotaFor(report: unknown, model: string): Quota | null {
   if (!isRecord(report) || report.status !== "SUCCESS" || !isRecord(report.command) || !isRecord(report.command.data)) return null;
   const groups = list(report.command.data.groups).filter(isRecord);
-  const own = groups.find((group) => covers(group, model));
+  const own = groupFor(groups, model);
   if (own !== undefined) return quotaOf(own);
   const ends = groups.map(quotaOf).flatMap((quota) => quota.spent ? [quota.resetsAt] : []);
   if (groups.length === 0 || ends.length < groups.length) return LEFT;
@@ -57,6 +94,7 @@ function quotaFor(report: unknown, model: string): Quota | null {
 }
 
 const SIGNED_OUT = /\b(?:not logged in|not signed in|sign in|log ?in (?:again|required)|authentication failed|unauthenticated|invalid_grant)/iu;
+const QUOTA_EXCEEDED = /\b(?:usage.?limits?|quota.?(?:exceeded|reached|exhausted|used\s+up)|insufficient_quota)\b/iu;
 /** A status counts where an error opens with it or names it as one: the text may hold other numbers. */
 const RATE_LIMITED = /(?:^|\(|\b(?:http|status|code|error)[: ]+)429\b|RESOURCE_EXHAUSTED|rate.?limit(?:ed| exceeded| reached)|too many requests/iu;
 const UNREACHED = /connection (?:refused|reset|timed out)|no such host|network is unreachable|\bdial tcp\b/iu;
@@ -64,7 +102,8 @@ const SERVER_FAILED = /(?:^|\(|\b(?:http|status|code|error)[: ]+)5(?:0[0-4]|29)\
 
 /** The outage an error names by itself. */
 const wordedOutage = (error: string, now: number): CliOutage | null =>
-  RATE_LIMITED.test(error) ? heldOutage("rate limited", now)
+  QUOTA_EXCEEDED.test(error) ? outageUntil("usage limit reached", null, "model", now)
+  : RATE_LIMITED.test(error) ? heldOutage("rate limited", now)
   : SERVER_FAILED.test(error) ? heldOutage("server unavailable", now)
   : UNREACHED.test(error) ? heldOutage("not answering", now)
   : null;

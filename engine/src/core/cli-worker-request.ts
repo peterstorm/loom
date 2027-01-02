@@ -130,13 +130,17 @@ export function cliRequestOf(asked: CliTask, place: CliPlace | null): CliRequest
   return requestByTools(agent, tools, identity.kind !== "unbound");
 }
 
+/** What work a backend usually does for an Agent, or why it can never do what the Agent is there for. */
+export type UsualCliWork =
+  | Readonly<{ kind: "work"; work: JudgedWork | "answer" }>
+  | Readonly<{ kind: "refused"; reason: string }>;
+
 /**
- * Why `backend` can never do the work this Agent is there for, or null when it
- * can: what an operator is told who has yet to start a task. A Loom Agent whose
- * work is issued is judged as an issued request is, one that writes a document as if it
- * had its permission and a user to ask, and any other by its tools.
+ * The kind of work `backend` usually does for this Agent (with its best place,
+ * permission, and user where applicable), or why it can never do it. Used by
+ * the port to pair role eligibility with machine checks (`cliMachineObstacle`).
  */
-export function usualCliRefusal({ agent, tools }: Omit<CliTask, "task">, backend: CliBackend): string | null {
+export function usualCliWork({ agent, tools }: Omit<CliTask, "task">, backend: CliBackend): UsualCliWork {
   const policy = resolveAgentPolicy(agent);
   const isIssued = policy.ok && match(policy.value.kind)
     .with({ kind: "impl" }, { kind: "phase" }, { kind: "arch-panel" }, { kind: "utility" }, () => false)
@@ -144,8 +148,25 @@ export function usualCliRefusal({ agent, tools }: Omit<CliTask, "task">, backend
     // Of a security audit's Agents only the verifier is issued; the parent briefs the hunter and the critic.
     .with({ kind: "security-verdict" }, () => isCliAnswerRole(policy.value.agent))
     .exhaustive();
-  if (isIssued && isCliAnswerRole(policy.value.agent)) return null;
-  if (policy.ok && writesDocument(policy.value.agent)) return authorRefusal(policy.value.agent, tools, true);
+  if (isIssued && isCliAnswerRole(policy.value.agent)) return Object.freeze({ kind: "work", work: "answer" });
+  if (policy.ok && writesDocument(policy.value.agent)) {
+    const refusal = authorRefusal(policy.value.agent, tools, true);
+    if (refusal !== null) return Object.freeze({ kind: "refused", reason: refusal });
+    return Object.freeze({ kind: "work", work: writingWork(policy.value, tools) ?? "answer" });
+  }
   const request = isIssued ? requestByTools(agent, tools, true) : cliRequestOf({ agent, tools, task: "" }, { backend, cwd: null });
-  return request.kind === "refused" ? request.reason : null;
+  return request.kind === "refused"
+    ? Object.freeze({ kind: "refused", reason: request.reason })
+    : Object.freeze({ kind: "work", work: request.kind === "judged" ? request.work : "answer" });
+}
+
+/**
+ * Why `backend` can never do the work this Agent is there for, or null when it
+ * can: what an operator is told who has yet to start a task. A Loom Agent whose
+ * work is issued is judged as an issued request is, one that writes a document as if it
+ * had its permission and a user to ask, and any other by its tools.
+ */
+export function usualCliRefusal(agent: Omit<CliTask, "task">, backend: CliBackend): string | null {
+  const usual = usualCliWork(agent, backend);
+  return usual.kind === "refused" ? usual.reason : null;
 }

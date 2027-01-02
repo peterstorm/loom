@@ -403,6 +403,10 @@ describe("the port", () => {
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toBeNull();
     expect(port.refusal(scout, { backend: "agy", cwd: "/repo" })).toContain("your own global customizations");
     expect(port.refusal(...reader)).toContain("your own global customizations");
+    // /backends status sees the same machine obstacles before any task starts.
+    expect(port.usualRefusal({ agent: "code-reviewer", tools: ["bash", "read"] }, "agy")).toContain("your own global customizations");
+    expect(port.usualRefusal({ agent: "review-verifier-agent", tools: ["read"] }, "agy")).toContain("your own global customizations");
+    expect(port.usualRefusal({ agent: "code-reviewer", tools: ["bash", "read"] }, "claude")).toBeNull();
     // Asked of no program in particular, it is refused only when neither can.
     expect(port.refusal(scout)).toBeNull();
     // A look that fails says so of that backend, and leaves the others alone.
@@ -419,10 +423,13 @@ describe("the port", () => {
     env.setEnv("PATH", onlyBun);
     expect(port.refusal(comparing, { backend: "agy", cwd: "/repo" })).toContain("needs node");
     expect(port.refusal(...reader)).toContain("runs on node, and there is none in PATH");
+    expect(port.usualRefusal({ agent: "plan-alignment-agent", tools: ["read", "write"] }, "agy")).toContain("needs node");
+    expect(port.usualRefusal({ agent: "review-verifier-agent", tools: ["read"] }, "agy")).toContain("runs on node, and there is none in PATH");
     expect([port.refusal(comparing, { backend: "claude", cwd: "/repo" }), port.refusal(scout, { backend: "agy", cwd: "/repo" })]).toEqual([null, null]);
     env.setEnv("PATH", "/nowhere");
     expect([port.refusal(scout), port.refusal(scout, { backend: "claude", cwd: "/repo" })]).toEqual([expect.stringMatching(/^judging what agy does needs bun, .*; judging what claude does needs bun, /), expect.stringContaining("needs bun")]);
     expect(port.refusal(implementer, { backend: "claude", cwd: "/repo/.pi/worktrees/agent-1" })).toContain("needs bun");
+    expect(port.usualRefusal({ agent: "code-reviewer", tools: ["bash", "read"] }, "claude")).toContain("needs bun");
     expect(["agy", "claude", "openai-codex"].map(port.signedIn)).toEqual([false, false, false]);
     env.setEnv("FAKE_CLAUDE_MODE", "text");
     expect((await port.run(request({ backend: "claude" }))).answer).toBe("CLAUDE_OK");

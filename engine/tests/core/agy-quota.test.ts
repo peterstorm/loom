@@ -49,6 +49,52 @@ describe("why an agy run failed", () => {
     expect(outage("neon", allSpent)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z"), scope: "model" });
   });
 
+  it("matches agy 1.6.1 versioned, effort-suffixed, and orchestrator model IDs to their quota group", () => {
+    const group = (name: string, models: string, remaining_fraction: number, reset_time = "2026-12-26T12:00:00Z") => ({
+      name,
+      description: `Models within this group: ${models}`,
+      buckets: [{ remaining_fraction, reset_time }],
+    });
+    const geminiSpent = JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        data: {
+          groups: [
+            group("Gemini Models", "Gemini Neon, Gemini Carbon, Gemini Helium, Gemini Hydrogen, Orchestrator (Neon), Orchestrator (Carbon)", 0, "2026-12-26T12:00:00Z"),
+            group("Claude and GPT models", "Claude Opus 5.5, Claude Sonnet 5.5", 0.38, "2026-12-27T12:00:00Z"),
+          ],
+        },
+      },
+    });
+    const outage = (model: string, report = geminiSpent) => outageOf({ error: "agent failed", reported: true }, report, model, NOW);
+    for (const model of ["gemini-4-neon", "gemini-4-neon-xhigh", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator"]) {
+      expect(outage(model)).toEqual({ reason: "usage limit reached", until: Date.parse("2026-12-26T12:00:00Z"), scope: "model" });
+    }
+    expect(outage("claude-opus-5-5")).toBeNull();
+    expect(outage("claude-opus-5-5-high")).toBeNull();
+
+    // When a family is split across groups, a versioned ID still resolves uniquely by description and an unknown member never guesses.
+    const splitGemini = JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        data: {
+          groups: [
+            group("Gemini Pro Models", "Gemini Neon, Gemini Carbon", 0, "2026-12-26T12:00:00Z"),
+            group("Gemini Flash Models", "Gemini Helium, Gemini Hydrogen", 0.9, "2026-12-27T12:00:00Z"),
+          ],
+        },
+      },
+    });
+    expect(outage("gemini-4-neon", splitGemini)?.reason).toBe("usage limit reached");
+    expect(outage("gemini-helium", splitGemini)).toBeNull();
+    expect(outage("gemini-5-unknown", splitGemini)).toBeNull();
+  });
+
+  it("reads quota wording as a model-scoped usage limit when the usage report could not prove it", () => {
+    expect(agyOutage("429 quota exceeded for model", null, NOW, true)).toMatchObject({ reason: "usage limit reached", scope: "model" });
+    expect(agyOutage("Individual quota reached", PLENTY, NOW, true)).toMatchObject({ reason: "usage limit reached", scope: "model" });
+  });
+
   it("is the login when the run or the report says so", () => {
     expect(agyOutage("You are not logged into Antigravity", null, NOW)?.reason).toBe("login refused");
     expect(agyOutage("authentication failed or timed out", null, NOW)?.reason).toBe("login refused");

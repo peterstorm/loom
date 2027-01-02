@@ -10,7 +10,7 @@
 
 import { CLI_BACKENDS, isCliBackend, type CliBackend } from "../engine/src/core/cli-backend";
 import { cliMachineObstacle } from "../engine/src/core/cli-machine";
-import { cliRequestOf, usualCliRefusal, type CliPlace, type CliTask } from "../engine/src/core/cli-worker-request";
+import { cliRequestOf, usualCliWork, type CliPlace, type CliTask } from "../engine/src/core/cli-worker-request";
 import { isRecord } from "../engine/src/core/plain-record";
 import type { CliWorkerResult } from "../engine/src/core/worker-result";
 import { isCliSignedIn } from "../engine/src/utils/cli-login";
@@ -41,10 +41,17 @@ export function cliTaskRefusal(task: CliTask, place: CliPlace | null): string | 
   return obstacles.includes(null) ? null : obstacles.join("; ");
 }
 
+/** Why `backend` cannot do what `agent` is there for on this machine now, or null when it can. */
+export function usualCliTaskRefusal(agent: Omit<CliTask, "task">, backend: CliBackend): string | null {
+  const usual = usualCliWork(agent, backend);
+  if (usual.kind === "refused") return usual.reason;
+  return cliMachineObstacle(usual.work, backend, observeCliMachine(process.env));
+}
+
 const PORT: CliWorkerPort = Object.freeze({
   signedIn: (provider) => isCliBackend(provider) && isCliSignedIn(provider, process.env),
   refusal: (task, place) => cliTaskRefusal(task, place ?? null),
-  usualRefusal: usualCliRefusal,
+  usualRefusal: usualCliTaskRefusal,
   run: (request) => runCliWorker(request),
 });
 
